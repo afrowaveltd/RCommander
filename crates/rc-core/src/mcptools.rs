@@ -21,6 +21,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod craft;
+
 /// How dangerous a tool looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -243,6 +245,30 @@ pub struct ToolRecord {
     pub requires_review: bool,
 }
 
+impl ToolRecord {
+    /// Apply the host's current rules even to a catalogue saved by an older version.
+    pub fn dispatch_policy(&self, level: TrustLevel) -> (Danger, ToolTrust) {
+        match craft::GatewayTool::from_name(&self.name) {
+            Some(tool) => {
+                let trust = if self.owner_answer == Some(ToolTrust::Deny) {
+                    ToolTrust::Deny
+                } else {
+                    self.trust
+                };
+                (tool.danger(), tool.standing_trust(level, trust))
+            }
+            None => (self.danger, self.trust),
+        }
+    }
+
+    pub fn dispatch_reason(&self) -> &str {
+        match craft::GatewayTool::from_name(&self.name) {
+            Some(tool) => tool.summary(),
+            None => &self.reason,
+        }
+    }
+}
+
 /// Everything remembered about one server.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerRecord {
@@ -279,7 +305,7 @@ impl ServerRecord {
     pub fn available(&self) -> Vec<&ToolRecord> {
         self.tools
             .iter()
-            .filter(|tool| tool.trust.permits())
+            .filter(|tool| tool.dispatch_policy(self.trust).1.permits())
             .collect()
     }
 
@@ -302,6 +328,15 @@ impl ServerRecord {
 
     /// Estimate the danger of a tool from its name and the words in its argument schema.
     pub fn estimate(name: &str, schema_text: &str) -> (Danger, String) {
+        if let Some(tool) = craft::GatewayTool::from_name(name) {
+            let reason = match tool {
+                craft::GatewayTool::Find | craft::GatewayTool::Describe => {
+                    "the gateway can start an app server to read its tools"
+                }
+                craft::GatewayTool::Call => "the gateway dispatches a nested operation",
+            };
+            return (tool.danger(), reason.into());
+        }
         let lower_name = name.to_ascii_lowercase();
         let lower_schema = schema_text.to_ascii_lowercase();
         // The name is the strongest signal; the schema can only raise the estimate, never lower it.
@@ -403,6 +438,9 @@ impl ServerRecord {
     /// read-only server refuses anything that could change something, because that level is a
     /// statement about the peer rather than about one of its buttons.
     pub fn effective_trust(level: TrustLevel, tool: &ToolRecord) -> ToolTrust {
+        if let Some(gateway) = craft::GatewayTool::from_name(&tool.name) {
+            return gateway.standing_trust(level, tool.owner_answer.unwrap_or_default());
+        }
         if level == TrustLevel::ReadOnly && tool.danger != Danger::ReadOnly {
             return ToolTrust::Deny;
         }
@@ -455,6 +493,11 @@ impl ServerRecord {
         let Some(record) = self.tools.iter_mut().find(|record| record.name == tool) else {
             return Err(format!("this server publishes no tool called “{tool}”"));
         };
+        if let Some(gateway) = craft::GatewayTool::from_name(tool)
+            && !gateway.supports_standing_trust(trust)
+        {
+            return Err(gateway.summary().into());
+        }
         if trust == ToolTrust::Allow
             && record.danger.needs_confirmation()
             && !typed_confirmation.trim().eq_ignore_ascii_case("yes")

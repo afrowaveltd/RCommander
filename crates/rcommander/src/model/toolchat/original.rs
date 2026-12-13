@@ -4,10 +4,11 @@ use std::collections::BTreeMap;
 
 use super::{OfferedTool, ToolRound};
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
-use rc_core::original_text::{MAX_TEXT_BYTES, TextRead, TextTarget};
+use rc_core::original_text::{MAX_ANALYSIS_RANGE_BYTES, MAX_TEXT_BYTES, TextRead, TextTarget};
 use rc_core::policy::Policy;
 use rc_llm::StreamControl;
 use rc_runtime::{ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
+use rc_viewer::{Document, DocumentError};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -15,22 +16,68 @@ use std::sync::atomic::Ordering;
 pub(super) const SERVER: &str = rc_runtime::native::BUILTIN_SERVER;
 pub(super) const TOOL: &str = "read_selected_text";
 
+pub(in crate::model) enum DocumentRangeError {
+    Changed,
+    Message(String),
+}
+
 struct OriginalReadTransport {
     /// The approved set, by the path spelling the model was given. A path that is not
     /// in this map is refused: the model never gets to name a file it was not given.
     targets: BTreeMap<String, Arc<TextTarget>>,
+    /// The approved sources that are documents rather than text.
+    ///
+    /// A PDF is not text: decoding its container and handing the model object syntax is not reading
+    /// the document. They are held here so one transport can serve both vocabularies — bytes for a
+    /// text file, pages for a document — without either reader being offered something it cannot
+    /// honestly read.
+    documents: super::document::ApprovedDocuments,
     policy: Policy,
     include_source_bytes: bool,
+    /// The largest single range this caller may ask for.
+    ///
+    /// The model-facing tool keeps the ordinary [`MAX_TEXT_BYTES`] contract, because that is one
+    /// payload the owner asked to see. The application's own progressive analysis is a schedule of
+    /// requests and raises the ceiling to what its budget allows — still bounded by
+    /// [`MAX_ANALYSIS_RANGE_BYTES`], and still the same reader underneath.
+    max_bytes: usize,
 }
 
 impl OriginalReadTransport {
-    fn one(target: Arc<TextTarget>, policy: Policy, include_source_bytes: bool) -> Self {
+    fn one(
+        target: Arc<TextTarget>,
+        policy: Policy,
+        include_source_bytes: bool,
+        max_bytes: usize,
+    ) -> Self {
         let mut targets = BTreeMap::new();
         targets.insert(target.path().to_string_lossy().into_owned(), target);
         Self {
             targets,
+            documents: super::document::ApprovedDocuments::default(),
             policy,
             include_source_bytes,
+            max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
+        }
+    }
+
+    /// One already-opened document, for the application's own page-range read.
+    fn one_document(
+        spelling: String,
+        document: Arc<Document>,
+        policy: Policy,
+        max_bytes: usize,
+    ) -> Self {
+        Self {
+            targets: BTreeMap::new(),
+            documents: super::document::ApprovedDocuments::from_open(
+                spelling,
+                document,
+                max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
+            ),
+            policy,
+            include_source_bytes: false,
+            max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
         }
     }
 }
@@ -40,6 +87,9 @@ impl ToolTransport for OriginalReadTransport {
         let args = arguments
             .as_object()
             .ok_or("Expected an object for selected original reading.")?;
+        if server == SERVER && tool == super::document::TOOL {
+            return self.documents.call(tool, arguments);
+        }
         if server != SERVER || tool != TOOL {
             return Err("Only the exact selected original may be read.".into());
         }
@@ -62,16 +112,16 @@ impl ToolTransport for OriginalReadTransport {
             Some(value) => value
                 .as_u64()
                 .and_then(|value| usize::try_from(value).ok())
-                .filter(|value| (4..=MAX_TEXT_BYTES).contains(value))
+                .filter(|value| (4..=self.max_bytes).contains(value))
                 .ok_or("Invalid maximum byte count.")?,
-            None => MAX_TEXT_BYTES,
+            None => self.max_bytes,
         };
-        let result = target.read_range(
-            &self.policy,
-            chrono::Utc::now().timestamp(),
-            offset,
-            maximum_bytes,
-        )?;
+        let now = chrono::Utc::now().timestamp();
+        let result = if self.max_bytes <= MAX_TEXT_BYTES {
+            target.read_range(&self.policy, now, offset, maximum_bytes)?
+        } else {
+            target.read_analysis_range(&self.policy, now, offset, maximum_bytes)?
+        };
         let mut response = json!({
             "path": target.path().to_str(),
             "text": result.text,
@@ -100,7 +150,57 @@ impl ToolRound {
     /// call, so cross-referencing a set never becomes an arbitrary path lookup: the
     /// enum is the whole vocabulary the model may mention, and the transport refuses
     /// anything outside it.
-    pub(in crate::model) fn with_original_readers(mut self, targets: Vec<Arc<TextTarget>>) -> Self {
+    pub(in crate::model) fn with_original_readers(self, targets: Vec<Arc<TextTarget>>) -> Self {
+        self.readers(targets, true)
+    }
+
+    /// The same readers, for the application's own progressive analysis.
+    ///
+    /// A progressive turn never offers its tool list to the model — the pass assembles every request
+    /// itself — so the only thing classifying documents here would achieve is opening (and hashing) a
+    /// PDF a second time on the path the owner is waiting on. The pass opens it once and reads page
+    /// ranges through the broker instead. A container is still kept away from the byte reader, so no
+    /// reader is ever offered a file it cannot honestly read.
+    pub(in crate::model) fn with_progressive_readers(self, targets: Vec<Arc<TextTarget>>) -> Self {
+        self.readers(targets, false)
+    }
+
+    fn readers(mut self, targets: Vec<Arc<TextTarget>>, open_documents: bool) -> Self {
+        // Split by what each file's own bytes are, before either reader is offered. A document must
+        // never reach the byte reader: decoding a PDF's container is not reading the document, and a
+        // model given object syntax will reason about the container instead of its content.
+        let approved: Vec<(String, std::path::PathBuf)> = targets
+            .iter()
+            .map(|target| {
+                (
+                    target.path().to_string_lossy().into_owned(),
+                    target.path().to_path_buf(),
+                )
+            })
+            .collect();
+        let documents = if open_documents {
+            super::document::ApprovedDocuments::classify(&approved)
+        } else {
+            super::document::ApprovedDocuments::default()
+        };
+        let document_tool = documents.offered();
+        let targets: Vec<Arc<TextTarget>> = targets
+            .into_iter()
+            .filter(|target| super::document::document_format(target.path()).is_none())
+            .collect();
+        // Nothing this reader can honestly serve. The document tool, if there is one, is the whole
+        // answer for this turn.
+        if targets.is_empty() {
+            self.tools = document_tool.into_iter().collect();
+            self.transport = Arc::new(OriginalReadTransport {
+                targets: BTreeMap::new(),
+                documents,
+                policy: self.policy.clone(),
+                include_source_bytes: false,
+                max_bytes: MAX_TEXT_BYTES,
+            });
+            return self;
+        }
         let paths: Vec<String> = targets
             .iter()
             .map(|target| target.path().to_string_lossy().into_owned())
@@ -140,7 +240,7 @@ impl ToolRound {
             .to_string(),
             fingerprint: "builtin-original-text-v2".into(),
         };
-        self.tools = vec![OfferedTool {
+        let mut tools = vec![OfferedTool {
             offered_name: format!("{SERVER}__{TOOL}"),
             server: SERVER.into(),
             tool: TOOL.into(),
@@ -153,19 +253,31 @@ impl ToolRound {
             definition,
             configuration: None,
         }];
+        // A set of sources can hold a PDF and a text file. Both readers are offered, each naming
+        // only its own spellings, so neither can be asked for a file it cannot honestly read.
+        tools.extend(document_tool);
+        self.tools = tools;
         self.transport = Arc::new(OriginalReadTransport {
             targets: by_path,
+            documents,
             policy: self.policy.clone(),
             include_source_bytes: false,
+            max_bytes: MAX_TEXT_BYTES,
         });
         self
     }
 
+    /// Read one range of an approved original on the application's own behalf.
+    ///
+    /// `max_bytes` is the caller's permitted ceiling for this read — the analysis budget's range
+    /// size — and the transport refuses anything above it, so a smaller budget cannot be widened by
+    /// a later request.
     pub(in crate::model) fn read_original_range(
         &self,
         target: &Arc<TextTarget>,
         offset: u64,
         maximum_bytes: usize,
+        max_bytes: usize,
         connection: Option<&str>,
         control: &StreamControl,
     ) -> Result<TextRead, String> {
@@ -186,7 +298,8 @@ impl ToolRound {
         let mut audit = self.audit.clone();
         // Raw bytes are only for the application checkpoint's fingerprint,
         // never part of a model-facing tool result.
-        let transport = OriginalReadTransport::one(target.clone(), self.policy.clone(), true);
+        let transport =
+            OriginalReadTransport::one(target.clone(), self.policy.clone(), true, max_bytes);
         match ToolBroker::new(transport).call_controlled(
             &self.policy,
             &mut audit,
@@ -203,11 +316,187 @@ impl ToolRound {
             ToolOutcome::Failed { error, .. } => Err(error),
         }
     }
+
+    /// Read one unit range of an approved document on the application's own behalf.
+    ///
+    /// The same broker, audit and policy path the byte reader uses, with the page vocabulary on the
+    /// other side: a document read by the application is not a privileged operation that skips the
+    /// checks a selected file goes through. `max_bytes` is the analysis room this request may use, so
+    /// a schedule of page requests can carry more than the model-facing tool's single payload while
+    /// still being bounded by the budget that authorised it.
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::model) fn read_document_range(
+        &self,
+        document: &Arc<Document>,
+        spelling: &str,
+        first: u32,
+        last: u32,
+        max_bytes: usize,
+        connection: Option<&str>,
+        control: &StreamControl,
+    ) -> Result<super::document::UnitRead, DocumentRangeError> {
+        let mut request = ToolCallRequest::new(
+            format!(
+                "analysis-document-{}-{}",
+                std::process::id(),
+                super::NEXT_TOOL_CALL.fetch_add(1, Ordering::Relaxed)
+            ),
+            SERVER,
+            super::document::TOOL,
+            json!({"path": spelling, "first_unit": first, "last_unit": last}),
+        );
+        request.danger = Some(Danger::ReadOnly);
+        request.trust = ToolTrust::Allow;
+        request.model.clone_from(&self.model);
+        request.connection_id = connection.map(str::to_string);
+        let mut audit = self.audit.clone();
+        let transport = OriginalReadTransport::one_document(
+            spelling.to_owned(),
+            document.clone(),
+            self.policy.clone(),
+            max_bytes,
+        );
+        match ToolBroker::new(transport).call_controlled(
+            &self.policy,
+            &mut audit,
+            &request,
+            control,
+            || chrono::Utc::now().timestamp(),
+            || self.admit(control),
+        ) {
+            ToolOutcome::Ran { result, .. } => {
+                super::document::UnitRead::from_json(&result).map_err(DocumentRangeError::Message)
+            }
+            ToolOutcome::Denied { denial, .. } => Err(DocumentRangeError::Message(denial.message)),
+            ToolOutcome::NeedsApproval { question, .. } => {
+                Err(DocumentRangeError::Message(question))
+            }
+            // Only the local page reader can produce this failure. Recover its change error
+            // from the canonical description at the broker's string-error boundary.
+            ToolOutcome::Failed { error, .. }
+                if error == super::document::describe(&DocumentError::Changed) =>
+            {
+                Err(DocumentRangeError::Changed)
+            }
+            ToolOutcome::Failed { error, .. } => Err(DocumentRangeError::Message(error)),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The production offer: a selected PDF reaches the agent as a page reader, and the byte reader
+    /// is not offered for it.
+    ///
+    /// This is the wiring the document extraction exists for. It is asserted at the level the turn
+    /// actually uses — the offered tool list and the transport behind it — rather than at the
+    /// extractor, because an extractor that passes its own tests but is never offered reads nothing.
+    #[test]
+    fn a_selected_pdf_is_offered_as_pages_and_never_as_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("report.pdf");
+        std::fs::write(
+            &pdf,
+            super::super::document::pdf_fixture_for_tests(Some("page one text"), 2),
+        )
+        .unwrap();
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "plain text\n").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let targets = vec![
+            Arc::new(TextTarget::capture(&pdf, &policy, 0).unwrap()),
+            Arc::new(TextTarget::capture(&text, &policy, 0).unwrap()),
+        ];
+        let round = round_with(&policy, targets);
+        let offered: Vec<&str> = round.tools.iter().map(|tool| tool.tool.as_str()).collect();
+        assert_eq!(
+            offered,
+            vec!["read_selected_text", "read_document_units"],
+            "one reader per vocabulary"
+        );
+        // The byte reader names only the text file; the page reader names only the PDF.
+        for tool in &round.tools {
+            let schema: Value = serde_json::from_str(&tool.definition.input_schema).unwrap();
+            let paths: Vec<&str> = schema["properties"]["path"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            match tool.tool.as_str() {
+                "read_selected_text" => {
+                    assert_eq!(paths, vec![text.to_string_lossy()], "{}", tool.tool);
+                }
+                "read_document_units" => {
+                    assert_eq!(paths, vec![pdf.to_string_lossy()], "{}", tool.tool);
+                }
+                other => panic!("unexpected tool {other}"),
+            }
+        }
+        // And the transport really reads it: page one of the selected document, with its revision.
+        let result = round
+            .transport
+            .call(
+                SERVER,
+                "read_document_units",
+                &json!({"path": pdf.to_string_lossy(), "first_unit": 1}),
+            )
+            .expect("the selected document reads");
+        assert_eq!(result["units_total"], 2);
+        assert_eq!(result["units"][0]["unit"], 1);
+        assert!(
+            result["units"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("page one text"),
+            "{}",
+            result["units"][0]["text"]
+        );
+        // A PDF named through the byte reader is refused, not decoded.
+        assert!(
+            round
+                .transport
+                .call(
+                    SERVER,
+                    "read_selected_text",
+                    &json!({"path": pdf.to_string_lossy()}),
+                )
+                .is_err(),
+            "a document must not be readable as bytes"
+        );
+    }
+
+    /// A selection that holds only a document offers only the page reader.
+    #[test]
+    fn a_document_only_selection_offers_no_byte_reader() {
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("only.pdf");
+        std::fs::write(&pdf, super::super::document::pdf_fixture_for_tests(None, 1)).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let targets = vec![Arc::new(TextTarget::capture(&pdf, &policy, 0).unwrap())];
+        let round = round_with(&policy, targets);
+        let offered: Vec<&str> = round.tools.iter().map(|tool| tool.tool.as_str()).collect();
+        assert_eq!(offered, vec!["read_document_units"]);
+    }
+
+    /// A round built the way the worker builds one, for the tests that assert what is offered.
+    fn round_with(policy: &Policy, targets: Vec<Arc<TextTarget>>) -> ToolRound {
+        ToolRound {
+            tools: Vec::new(),
+            policy: policy.clone(),
+            authorization_invalidated: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
+            model: "fixture".into(),
+            audit: super::super::AuditForward::new(std::sync::mpsc::channel().0),
+            approval_timeout: std::time::Duration::from_secs(1),
+            transport: std::sync::Arc::new(rc_runtime::native::NativeTools::builtin()),
+            discovery: None,
+        }
+        .with_original_readers(targets)
+    }
 
     #[test]
     fn exact_selected_range_reports_real_coverage_and_rejects_bad_arguments() {
@@ -216,7 +505,7 @@ mod tests {
         std::fs::write(&path, "abcdž🙂END").unwrap();
         let policy = Policy::for_user_profile(None);
         let target = TextTarget::capture(&path, &policy, 0).unwrap();
-        let transport = OriginalReadTransport::one(Arc::new(target), policy, false);
+        let transport = OriginalReadTransport::one(Arc::new(target), policy, false, MAX_TEXT_BYTES);
         let first = transport
             .call(
                 SERVER,

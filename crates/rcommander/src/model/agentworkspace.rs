@@ -188,7 +188,7 @@ impl Model {
         };
         // Each workspace gets its own directory, named after the moment it was made: two runs a
         // minute apart must not share copies.
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S-%f");
         let directory = self
             .config_dir()
             .join("agent-workspaces")
@@ -211,6 +211,11 @@ impl Model {
             "workspace.note",
             &[("files", &summary), ("directory", &directory_text)],
         );
+        if self.has_developer_scope() {
+            self.cancel_chat_job();
+            self.end_developer_scope("a new workspace conversation started");
+        }
+        self.chat_session.project_pin = None;
         self.chat_session.lines.clear();
         self.exit_original_analysis();
         self.chat_note(note);
@@ -245,6 +250,10 @@ impl Model {
         let Some(state) = self.agent_workspace.take() else {
             return CommandOutcome::None;
         };
+        if self.chat_workspace_is_progressive() {
+            self.chat_stop();
+            self.exit_original_analysis();
+        }
         let side = state.side;
         if self.panel_shows_chat(side) {
             self.set_panel_chat(side, false);
@@ -317,7 +326,7 @@ mod tests {
             .open_in(Side::Left, Location::local(files.path()))
             .unwrap();
         model.focus = Side::Left;
-        model.active_mut().set_cursor(0);
+        model.active_mut().cursor_home();
         assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
         // The workspace exists with a copy, and the original is untouched.
         let workspace = model.workspace().cloned().expect("a workspace");
@@ -359,7 +368,7 @@ mod tests {
             .open_in(Side::Left, Location::local(files.path()))
             .unwrap();
         model.focus = Side::Left;
-        model.active_mut().set_cursor(0);
+        model.active_mut().cursor_home();
         model.process_with_agent();
         let directory = model.workspace().unwrap().directory.clone();
         assert!(directory.exists());
@@ -399,7 +408,7 @@ mod tests {
             .open_in(Side::Left, Location::local(files.path()))
             .unwrap();
         model.focus = Side::Left;
-        model.active_mut().set_cursor(0);
+        model.active_mut().cursor_home();
         model.process_with_agent();
         match model.process_with_agent() {
             CommandOutcome::Failed(_) => {}

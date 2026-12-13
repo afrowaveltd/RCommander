@@ -46,9 +46,23 @@ impl Page {
                         socket
                             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
                             .unwrap();
-                        let mut buffer = [0_u8; 4096];
-                        let _ = socket.read(&mut buffer);
+                        // Read the whole request head before answering. A single `read` may return
+                        // a prefix of it, and answering then closes the socket while the client is
+                        // still sending the rest — which Windows reports as a forcibly closed
+                        // connection rather than as the successful exchange the test describes.
+                        let mut request = Vec::new();
+                        let mut buffer = [0_u8; 1024];
+                        while !request.windows(4).any(|window| window == b"\r\n\r\n")
+                            && request.len() < 64 * 1024
+                        {
+                            match socket.read(&mut buffer) {
+                                Ok(0) => break,
+                                Ok(read) => request.extend_from_slice(&buffer[..read]),
+                                Err(_) => break,
+                            }
+                        }
                         let _ = socket.write_all(response.as_bytes());
+                        let _ = socket.flush();
                     }
                     Err(_) => std::thread::sleep(std::time::Duration::from_millis(5)),
                 }

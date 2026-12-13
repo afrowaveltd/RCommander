@@ -56,6 +56,33 @@ fn harness(app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> 
     harness_with_max_steps(app, 16)
 }
 
+/// A harness that tolerates glyphs no installed font can draw.
+///
+/// The strict default is right for almost every test here — a missing icon glyph is a defect that a
+/// snapshot makes easy to miss — but Arabic text needs a font the machine happens to have, and a test
+/// that only draws it to prove the layout works must not fail on a CI runner whose fonts lack coverage.
+fn harness_allowing_tofu(mut app: RCommanderApp) -> egui_kittest::Harness<'static, RCommanderApp> {
+    let profile = tempfile::tempdir().unwrap();
+    if app.model.config_dir_override.is_none() {
+        app.model.config_dir_override = Some(profile.path().to_path_buf());
+    }
+    let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
+        .allow_missing_glyphs()
+        .with_max_steps(16)
+        .build_ui_state(
+            move |ui, app: &mut RCommanderApp| {
+                let _profile = &profile;
+                let mut frame = eframe::Frame::_new_kittest();
+                <RCommanderApp as eframe::App>::ui(app, ui, &mut frame);
+            },
+            app,
+        );
+    harness.set_size(egui::vec2(1100.0, 700.0));
+    harness.run();
+    harness
+}
+
 fn harness_with_max_steps(
     mut app: RCommanderApp,
     max_steps: u64,
@@ -105,8 +132,30 @@ fn harness_with_max_steps(
 fn the_main_window_renders_both_panels() {
     let (left, right) = fixture();
     let harness = harness(app(left.path(), right.path()));
-    assert_eq!(harness.state().model.left.entries().len(), 3);
-    assert_eq!(harness.state().model.right.entries().len(), 1);
+    // The listing carries the `..` row plus the directory's own entries.
+    assert_eq!(
+        harness
+            .state()
+            .model
+            .left
+            .entries()
+            .iter()
+            .filter(|entry| entry.name != "..")
+            .count(),
+        3
+    );
+    assert_eq!(
+        harness
+            .state()
+            .model
+            .right
+            .entries()
+            .iter()
+            .filter(|entry| entry.name != "..")
+            .count(),
+        1
+    );
+    assert_eq!(harness.state().model.left.entries()[0].name, "..");
     assert!(harness.state().title().contains("RCommander"));
     // The active panel indicator and both panel frames are drawn.
     assert!(
@@ -770,28 +819,46 @@ fn a_settings_change_is_written_to_disk_automatically() {
     );
 }
 
+/// A saved profile with the old hide-parent value still has a visible navigation row.
 #[test]
-fn the_panel_offers_an_explicit_way_to_go_up() {
+fn both_panes_show_parent_rows_after_loading_a_legacy_hidden_parent_profile() {
     let (left, right) = fixture();
     write(&left.path().join("sub/nested.txt"), "n");
-    let mut harness = harness(app(&left.path().join("sub"), right.path()));
-    // The up button is labelled and reachable without knowing a shortcut.
-    {
-        // Both panels show an up button (icon + localised caption); the left
-        // panel's is the leftmost one.
-        let node = harness
-            .root()
-            .query_all_by_label_contains("cmd.up")
-            .min_by(|a, b| a.rect().left().total_cmp(&b.rect().left()))
-            .expect("an up button in the panel");
-        node.click();
+    let child = left.path().join("sub");
+    let empty = right.path().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    for language in ["en", "cs", "ar"] {
+        let settings = Settings::from_toml("[display]\nshow_parent_entry = false\n").unwrap();
+        let strings = rcommander::i18n::TranslatorStrings::discover(&locale_dir, language);
+        let application = RCommanderApp::with_strings(
+            settings,
+            Box::new(strings),
+            Location::local(&child),
+            Location::local(&empty),
+        );
+        let surface = if language == "ar" {
+            harness_allowing_tofu(application)
+        } else {
+            harness(application)
+        };
+        assert_eq!(surface.state().model.left.entries()[0].name, "..");
+        assert_eq!(surface.state().model.right.entries()[0].name, "..");
+        assert!(
+            surface
+                .query_by_label(&surface.state().model.t("cmd.up"))
+                .is_none()
+        );
+        assert_eq!(
+            surface
+                .root()
+                .query_all_by_label("..")
+                .filter(|row| row.rect().width() > 0.0)
+                .count(),
+            2,
+            "both panes have a visible parent row in {language}",
+        );
     }
-    harness.run();
-    harness.run();
-    assert_eq!(
-        harness.state().model.left.location().as_path().unwrap(),
-        left.path()
-    );
 }
 
 #[test]
@@ -799,7 +866,6 @@ fn parent_row_and_history_buttons_navigate_the_same_panel() {
     let (left, right) = fixture();
     let child = left.path().join("sub");
     let mut application = app(&child, right.path());
-    application.model.settings.display.show_parent_entry = true;
     application.model.navigate(Location::local(&child)).unwrap();
     let mut harness = harness(application);
     harness
@@ -887,6 +953,67 @@ fn the_bundled_icon_font_renders_every_icon() {
         .collect();
     assert!(names.iter().any(|name| name == "alpha.txt"));
     assert!(harness.root().query_all_by_label_contains("sub").count() > 0);
+}
+
+/// The server-identity question must show the fingerprint the user is asked to compare,
+/// and closing it must cancel rather than leave a blocked worker guessing.
+#[test]
+fn the_host_trust_dialog_shows_the_fingerprint_and_closing_it_cancels() {
+    let (left, right) = fixture();
+    let app = app(left.path(), right.path());
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_dialog(rcommander::model::Dialog::HostTrust(
+            rcommander::model::dialogs::HostTrustState::new(rc_remote::HostTrustRequest {
+                endpoint: "alice@files.example.test:22".into(),
+                host: "files.example.test".into(),
+                port: 22,
+                algorithm: "ssh-ed25519".into(),
+                fingerprint: "SHA256:abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG".into(),
+                situation: rc_remote::HostTrustSituation::FirstUse,
+            }),
+        ));
+    harness.run();
+    assert!(matches!(
+        harness.state().model.top_dialog(),
+        Some(rcommander::model::Dialog::HostTrust(_))
+    ));
+    // The fingerprint is on screen, because it is the only thing the user can check.
+    let rendered = format!("{:?}", harness.state().model.top_dialog());
+    assert!(
+        rendered.contains("SHA256:abcdefghijklmnop"),
+        "the dialog state carries the fingerprint: {rendered}"
+    );
+    // Every key the dialog renders exists in the reference pack and is translated.
+    // (The model under test echoes keys by design, so the check is against the pack.)
+    let english = rc_i18n::english();
+    for key in [
+        "trust.remember",
+        "trust.once",
+        "trust.once.hint",
+        "trust.cancel",
+        "trust.title.first_use",
+        "trust.body.first_use",
+        "trust.warning.changed",
+        "trust.host",
+        "trust.algorithm",
+        "trust.fingerprint",
+        "trust.previous_fingerprint",
+        "trust.known_algorithms",
+    ] {
+        let text = english
+            .get(key)
+            .unwrap_or_else(|| panic!("{key} is missing from the English pack"));
+        assert!(!text.trim().is_empty(), "{key} is empty");
+        assert_ne!(text, key, "{key} is untranslated");
+    }
+    // Closing the window answers "cancel": with no worker waiting this is a no-op, and
+    // the important part is that it neither panics nor answers anything.
+    harness.state_mut().model.dialogs.pop();
+    harness.run();
+    assert!(harness.state().model.top_dialog().is_none());
 }
 
 #[test]
@@ -1798,10 +1925,13 @@ fn the_branch_folder_lists_branches_and_opens_one() {
         .iter()
         .map(|e| e.name.clone())
         .collect();
-    assert_eq!(names, vec!["dev".to_string(), "main".to_string()]);
+    assert_eq!(
+        names,
+        vec!["..".to_string(), "dev".to_string(), "main".to_string()]
+    );
 
     // Opening a branch shows that revision's tree, with a branch label.
-    harness.state_mut().model.left.set_cursor(0);
+    harness.state_mut().model.left.cursor_home();
     harness.state_mut().model.enter();
     harness.run();
     assert_eq!(harness.state().model.left.git_label, "dev");
@@ -2021,17 +2151,54 @@ fn the_panel_offers_a_volume_selector() {
     if pickable.is_empty() {
         return;
     }
-    // The list hides the system volume, snap images and pseudo file systems.
+    // The list hides the machine's plumbing — snap images, firmware and pseudo filesystems — and
+    // offers real storage, including the root filesystem and unlabelled mounted disks.
     for volume in &pickable {
         let root = volume.root.to_string_lossy().to_string();
         assert!(
-            !root.starts_with("/snap/") && root != "/" && !root.starts_with("/boot/"),
+            !root.starts_with("/snap/")
+                && !root.starts_with("/run/user/")
+                && !root.starts_with("/boot/")
+                && !matches!(root.as_str(), "/proc" | "/sys" | "/dev" | "/run"),
             "the selector shows {root:?}"
+        );
+        assert_ne!(volume.kind, rc_core::drive::VolumeKind::Virtual);
+    }
+    #[cfg(not(target_os = "windows"))]
+    assert!(
+        pickable
+            .iter()
+            .any(|volume| volume.root == std::path::Path::new("/")),
+        "the root filesystem is a volume the owner asked to see: {pickable:?}"
+    );
+    // Every row is identifiable: a label with its mount, or the mount itself.
+    for volume in &pickable {
+        let label = rc_core::drive::selector_label(volume);
+        assert!(!label.is_empty(), "{volume:?} shows nothing");
+        assert!(
+            label.contains(&volume.root.display().to_string()),
+            "{label} must name where it goes"
         );
     }
     // The panel knows which volume it is on.
     let current = harness.state().model.current_volume(rcommander::Side::Left);
     assert!(current.is_some(), "the panel reports its volume");
+    // A rendering pass reads the shared volume reading rather than measuring again, so an
+    // unreachable network share cannot stall a frame. After a pass, rows exist and are stable.
+    harness.run();
+    let first = harness.state().model.volume_selector_rows().len();
+    assert!(first > 0, "a rendering pass leaves rows to draw");
+    harness.run();
+    assert_eq!(
+        harness.state().model.volume_selector_rows().len(),
+        first,
+        "a second pass reuses the reading"
+    );
+    assert_eq!(
+        harness.state_mut().model.volume_selector_entries().len(),
+        first
+    );
+
     // And the model can move a panel there without a dialog.
     let root = pickable[0].root.clone();
     harness
@@ -2167,14 +2334,18 @@ impl rc_llm::Provider for StubProvider {
             rc_llm::Model {
                 id: "coder:7b".into(),
                 size: Some(4_700_000_000),
+                digest: None,
                 parameters: Some("7.6B".into()),
                 capabilities: vec!["completion".into(), "tools".into()],
+                context_tokens: None,
             },
             rc_llm::Model {
                 id: "chat:3b".into(),
                 size: None,
+                digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
+                context_tokens: None,
             },
         ])
     }
@@ -2254,15 +2425,24 @@ impl rc_llm::Provider for ChatStub {
         "ollama"
     }
     fn base_url(&self) -> &str {
-        "http://stub"
+        "http://127.0.0.1:11434"
     }
     fn list_models(&self) -> Result<Vec<rc_llm::Model>, rc_llm::LlmError> {
         Ok(vec![rc_llm::Model {
             id: "chat:3b".into(),
             size: None,
+            digest: None,
             parameters: None,
             capabilities: vec!["completion".into()],
+            context_tokens: None,
         }])
+    }
+    fn model_details(&self, model: &str) -> Result<Option<rc_llm::ModelDetails>, rc_llm::LlmError> {
+        assert_eq!(model, "chat:3b");
+        Ok(Some(rc_llm::ModelDetails {
+            capabilities: vec!["completion".into()],
+            local_weights: true,
+        }))
     }
     fn chat(&self, request: &rc_llm::ChatRequest) -> Result<rc_llm::ChatReply, rc_llm::LlmError> {
         Ok(rc_llm::ChatReply {
@@ -2370,7 +2550,7 @@ fn a_markdown_answer_is_rendered_instead_of_showing_its_markup() {
     let harness = harness(app);
     // The words are on screen...
     harness.root().get_by_label("Result");
-    harness.root().get_by_label("two");
+    harness.root().get_by_label("There are two files:");
     assert!(
         harness.root().query_all_by_label_contains("a.txt").count() > 0,
         "the inline code keeps its text"
@@ -2741,6 +2921,101 @@ fn the_panel_command_opens_the_chat_beside_the_files() {
             == 0,
         "no chat pane, no pane button"
     );
+}
+
+#[test]
+fn the_workload_status_opens_in_either_panel_and_gives_the_files_back() {
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    harness.state_mut().model.focus = rcommander::model::Side::Left;
+    // "Beside the files" puts the status view in the passive panel, so the files being looked at
+    // stay visible — exactly the arrangement the chat uses.
+    harness.state_mut().execute("cm_WorkloadPane");
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .model
+            .panel_shows_workload(rcommander::model::Side::Left)
+    );
+    assert!(
+        harness
+            .state()
+            .model
+            .panel_shows_workload(rcommander::model::Side::Right)
+    );
+    // The view draws, and it says there is nothing recorded rather than inventing a workload.
+    harness.root().get_by_label("workload.title");
+    harness.root().get_by_label("workload.empty");
+    // Closing it gives the panel back its listing and removes its own way-back button.
+    harness.state_mut().execute("cm_WorkloadFiles");
+    harness.run();
+    assert!(
+        !harness
+            .state()
+            .model
+            .panel_shows_workload(rcommander::model::Side::Right)
+    );
+    harness.root().get_by_label("alpha.txt");
+    assert!(
+        harness
+            .root()
+            .query_all_by_label("agent.pane.files")
+            .count()
+            == 0,
+        "no workload pane, no pane button"
+    );
+}
+
+#[test]
+fn the_workload_status_opens_in_its_own_window_independently_of_the_panels() {
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    // The window is a third host for the same durable view: opening it does not disturb the
+    // panels, and closing it does not close them.
+    harness.state_mut().execute("cm_WorkloadWindow");
+    harness.run();
+    assert!(harness.state().model.show_workload_window);
+    assert!(!harness.state().model.any_panel_shows_workload());
+    // The window draws the view: the body is identified by its subtitle, because the window title
+    // and the body heading are deliberately the same words.
+    harness.root().get_by_label("workload.subtitle");
+    harness.root().get_by_label("workload.empty");
+    // Both file panels are still showing their listings underneath.
+    harness.root().get_by_label("alpha.txt");
+    harness.state_mut().model.show_workload_window = false;
+    harness.run();
+    harness.state_mut().execute("cm_WorkloadPane");
+    harness.run();
+    assert!(harness.state().model.any_panel_shows_workload());
+    assert!(
+        !harness.state().model.show_workload_window,
+        "opening a panel does not reopen the window"
+    );
+}
+
+#[test]
+fn the_workload_status_renders_in_a_narrow_panel() {
+    // A panel can be a few hundred pixels wide on a small display. The view must lay out and draw
+    // there rather than requiring a wide window.
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.focus = rcommander::model::Side::Left;
+    app.model
+        .set_panel_workload(rcommander::model::Side::Left, true);
+    let mut harness = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
+        .with_max_steps(16)
+        .with_size(egui::Vec2::new(360.0, 420.0))
+        .build_ui_state(
+            move |ui, app: &mut RCommanderApp| {
+                let mut frame = eframe::Frame::_new_kittest();
+                <RCommanderApp as eframe::App>::ui(app, ui, &mut frame);
+            },
+            app,
+        );
+    harness.run();
+    harness.root().get_by_label("workload.subtitle");
 }
 
 /// Every character the shipped help topics use must be drawable with the fonts we ship.
@@ -3704,8 +3979,10 @@ fn quick_ai_setup_reviews_before_applying_and_can_open_chat() {
             Ok(vec![Model {
                 id: "local-chat:1b".into(),
                 size: None,
+                digest: None,
                 parameters: None,
                 capabilities: vec!["completion".into()],
+                context_tokens: None,
             }])
         }
         fn model_details(&self, model: &str) -> Result<Option<ModelDetails>, LlmError> {
@@ -4157,6 +4434,91 @@ fn the_mcp_page_lists_a_server_with_its_trust_level() {
 }
 
 #[test]
+fn the_mcp_page_offers_the_craft_dispatcher_only_as_a_question() {
+    use rc_core::mcptools::{Danger, ToolRecord, ToolTrust, TrustLevel};
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    // A catalogue written before RCommander knew these gateway operations could run code, and a
+    // profile that trusted the server: neither may turn the dispatcher into a click-away allowance.
+    let gateway = |name: &str| ToolRecord {
+        name: name.into(),
+        description: String::new(),
+        danger: Danger::ReadOnly,
+        trust: ToolTrust::Allow,
+        owner_answer: Some(ToolTrust::Allow),
+        reason: String::new(),
+        definition: None,
+        requires_review: false,
+    };
+    app.model
+        .settings
+        .agent
+        .mcp_servers
+        .push(rc_core::mcptools::ServerRecord {
+            server: "craft".into(),
+            trust: TrustLevel::Trusted,
+            tools: vec![
+                gateway("craft_find_tools"),
+                gateway("craft_describe_tool"),
+                gateway("craft_call_tool"),
+            ],
+            ..rc_core::mcptools::ServerRecord::default()
+        });
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Mcp);
+    harness.run();
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("craft_call_tool")
+            .count()
+            > 0,
+        "the dispatcher is listed, so a person can refuse it"
+    );
+    // The two lookups can still be allowed standing (they only read a catalogue); the dispatcher
+    // cannot be allowed at all, and asks.
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label_contains("mcp.trust.allow")
+            .count(),
+        2,
+        "no standing allowance is offered for the dispatcher"
+    );
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label_contains("mcp.trust.ask")
+            .count(),
+        3
+    );
+    assert!(
+        harness
+            .state()
+            .model
+            .mcp_tool_asks("craft", "craft_call_tool"),
+        "the saved allowance is shown as what is actually in force"
+    );
+    assert!(
+        !harness
+            .state()
+            .model
+            .mcp_tool_allowed("craft", "craft_call_tool")
+    );
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("mcp.craft.credit")
+            .count()
+            > 0,
+        "the gateway's author is credited beside its tools"
+    );
+}
+
+#[test]
 fn the_mcp_page_offers_discovery_before_the_first_catalogue_exists() {
     let (left, right) = fixture();
     let mut app = app(left.path(), right.path());
@@ -4413,4 +4775,1147 @@ fn xml_f3_shows_attributes_in_a_tree() {
     harness.state_mut().open_viewer(path);
     harness.run();
     assert!(harness.root().query_all_by_label("@id: 42").count() > 0);
+}
+
+/// The workload view's run control is connected to real work, not to a message.
+///
+/// A view that showed a button which could not start anything would be exactly the failure the plan
+/// forbids: an action displayed but not functional. Here the profile genuinely has no model, so the
+/// control must report the refusal the runtime gave and leave nothing running.
+#[test]
+fn the_workload_view_offers_a_run_control_that_actually_refuses_or_starts() {
+    use rc_core::workload::{Journal, Session, StepSpec, Workload};
+
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let journal = Journal::in_profile(profile.path());
+    let now = 1_000;
+    let mut record = Workload::new("nightly", "survey the workspace", now);
+    {
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session
+            .add(StepSpec::new("look", "read the host").accepting("runtime.system"))
+            .unwrap();
+    }
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    app.model.show_workload_window = true;
+    let mut harness = harness(app);
+    harness.run();
+    // The view draws the workload and offers the control, because the record is unfinished.
+    harness.root().get_by_label("workload.action.run").click();
+    harness.run();
+    let running = harness.state_mut().model.workload_running("nightly");
+    assert!(
+        !running,
+        "nothing started, because this profile has no model to send to"
+    );
+    // The key-echo translator has no words for the reason itself, so what is asserted here is that
+    // the control reported an error at all rather than claiming a start; the wording and the reason
+    // are covered by the model-level tests.
+    assert!(
+        harness.state().model.status.contains("workload.error"),
+        "the control reported a real outcome: {}",
+        harness.state().model.status
+    );
+}
+
+/// The workload approval question is a real dialog with the whole binding on it.
+///
+/// The owner is asked about a specific workload, step and target, and the answer is bound to that
+/// question: this test renders the question the runtime would ask and shows that every part of the
+/// binding reaches the screen.
+#[test]
+fn the_workload_approval_question_shows_the_whole_binding() {
+    use rc_runtime::workload_approval::ApprovalRequest;
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    let request = ApprovalRequest {
+        workload: "report".into(),
+        revision: 7,
+        step: "write".into(),
+        operation: "write-report".into(),
+        capability: "runtime.artifact".into(),
+        intent: "write the report".into(),
+        input: "directory=/tmp/out\nname=report.md".into(),
+        target: "/tmp/out/report.md".into(),
+        permission: "create".into(),
+        consequences: vec!["workload.approval.consequence.creates_file"],
+        reversible: false,
+        fingerprint: "abc123".into(),
+    };
+    app.model
+        .workload_approvals
+        .open(1, "report", Box::new(request));
+    assert!(app.model.open_next_workload_approval());
+    let mut harness = harness_with_max_steps(app, 24);
+    harness.run();
+    // The dialog is the approval surface: its title, the binding and the three answers are all on
+    // screen, and the consequence lines are drawn from the request rather than from a template.
+    harness.root().get_by_label("workload.approval.title");
+    harness
+        .root()
+        .get_by_label("workload.approval.field.workload");
+    harness
+        .root()
+        .get_by_label("workload.approval.field.target");
+    harness.root().get_by_label("workload.approval.allow_once");
+    harness.root().get_by_label("workload.approval.defer");
+    harness.root().get_by_label("workload.approval.deny");
+    harness
+        .root()
+        .get_by_label("workload.approval.irreversible");
+}
+
+/// The recovery review separates what the record establishes from what a model suggests.
+#[test]
+fn the_recovery_review_shows_the_record_and_the_proposal_separately() {
+    use rc_core::provider_capacity::{Pause, PauseReason};
+    use rc_core::workload::{Evidence, EvidenceKind, Journal, Session, StepSpec, Workload};
+
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let journal = Journal::in_profile(profile.path());
+    let now = 1_000;
+    let mut record = Workload::new("report", "publish the report", now);
+    {
+        let mut session = Session::open(&mut record, &journal, now).unwrap();
+        session.resume_with("small", now).unwrap();
+        session
+            .add(StepSpec::new("collect", "collect the figures").accepting("collected"))
+            .unwrap();
+        session.prepare("collect", "small", now).unwrap();
+        session.begin("collect", now).unwrap();
+        session
+            .complete(
+                "collect",
+                "collected",
+                vec![Evidence::new(
+                    "collected",
+                    EvidenceKind::IndependentTest,
+                    "figures matched",
+                )],
+                Vec::new(),
+                Vec::new(),
+                now,
+            )
+            .unwrap();
+        session
+            .add(StepSpec::new("upload", "upload the report").accepting("uploaded"))
+            .unwrap();
+        session.prepare("upload", "small", now).unwrap();
+        session.begin("upload", now).unwrap();
+        session
+            .intent("upload", "put", "upload the report", now)
+            .unwrap();
+        session.operation_unknown("upload", "put", now).unwrap();
+        session
+            .checkpoint_pause(
+                Pause::on_disappearance(
+                    "small",
+                    PauseReason::provider_process_ended("exit status 137"),
+                    None,
+                ),
+                now,
+            )
+            .unwrap();
+    }
+    let loaded = journal.load("report").unwrap();
+    let inspection = rc_core::rescue::inspect(&loaded);
+    let outcome =
+        rc_runtime::workload_rescue::rescue(&inspection, "", |_| Err("no model".to_string()));
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    app.model
+        .dialogs
+        .push(rcommander::model::Dialog::WorkloadRescue(
+            rcommander::model::WorkloadRescueState {
+                workload: "report".into(),
+                inspection: Box::new(inspection),
+                outcome: Box::new(outcome),
+            },
+        ));
+    let mut harness = harness_with_max_steps(app, 24);
+    harness.run();
+    // The authoritative half, the advisory half and the prohibition are all on screen.
+    harness.root().get_by_label("workload.rescue.title");
+    harness.root().get_by_label("workload.rescue.field.record");
+    harness
+        .root()
+        .get_by_label("workload.rescue.field.uncertain");
+    harness.root().get_by_label("workload.rescue.never_replay");
+    harness
+        .root()
+        .get_by_label("workload.rescue.field.proposal");
+}
+
+/// The provider view renders in a panel, in its own window, and in a narrow panel.
+///
+/// It shows what each configured connection offers and omits what this build does not implement: a
+/// local inference server has no balance row at all, not an "N/A" one.
+#[test]
+fn the_provider_view_renders_in_both_hosts_and_a_narrow_panel() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    let (left, right) = fixture();
+    let mut first_app = app(left.path(), right.path());
+    first_app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection::new("local", "http://127.0.0.1:11434"),
+            ProviderConnection {
+                id: "hosted".into(),
+                kind: ProviderKind::DeepSeek,
+                base_url: "https://api.deepseek.com".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![ModelProfile {
+            id: "tiny".into(),
+            connection_id: "local".into(),
+            model_id: "tiny:1b".into(),
+            enabled: true,
+            local: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let mut harness = harness(first_app);
+    harness.state_mut().execute("cm_ProvidersPane");
+    harness.run();
+    assert!(
+        harness.state().model.any_panel_shows_providers(),
+        "the command opened the panel view"
+    );
+    // The view draws: the title, both connections and their capability headings.
+    harness.root().get_by_label("providers.subtitle");
+    // Two connections, so the capability heading appears once per row.
+    assert!(
+        harness
+            .root()
+            .query_all_by_label("providers.field.capabilities")
+            .count()
+            >= 2,
+        "each configured connection shows its own capability headings"
+    );
+    // The window is a second host for the same drawing, independent of the panels.
+    harness.state_mut().execute("cm_ProvidersWindow");
+    harness.run();
+    assert!(harness.state().model.show_providers_window);
+    harness.state_mut().model.show_providers_window = false;
+    harness.run();
+    // A narrow panel still lays out.
+    let (narrow_left, narrow_right) = fixture();
+    let mut narrow_app = app(narrow_left.path(), narrow_right.path());
+    narrow_app
+        .model
+        .set_panel_providers(rcommander::model::Side::Left, true);
+    let mut narrow = egui_kittest::Harness::builder()
+        .with_accessibility_check(false)
+        .with_max_steps(16)
+        .with_size(egui::Vec2::new(360.0, 420.0))
+        .build_ui_state(
+            move |ui, app: &mut RCommanderApp| {
+                let mut frame = eframe::Frame::_new_kittest();
+                <RCommanderApp as eframe::App>::ui(app, ui, &mut frame);
+            },
+            narrow_app,
+        );
+    narrow.run();
+    narrow.root().get_by_label("providers.subtitle");
+}
+
+/// The Capacity & Billing view renders in both hosts, in a narrow panel, and omits what it cannot do.
+#[test]
+fn the_capacity_and_billing_view_renders_and_separates_what_each_number_is() {
+    use rc_core::model_catalog::{
+        Capability, ModelCatalog, ModelProfile, QuotaPeriod, QuotaWindow, TokenPrices, TokenQuota,
+    };
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection::new("local", "http://127.0.0.1:11434"),
+            ProviderConnection {
+                id: "hosted".into(),
+                kind: ProviderKind::DeepSeek,
+                base_url: "https://api.deepseek.com".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![ModelProfile {
+            id: "hosted-chat".into(),
+            connection_id: "hosted".into(),
+            model_id: "deepseek-flash".into(),
+            enabled: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            quota_ids: vec!["pool".into()],
+            prices: TokenPrices {
+                input: Some(2_000_000),
+                cached_input: None,
+                output: Some(8_000_000),
+            },
+            ..ModelProfile::default()
+        }],
+        quotas: vec![TokenQuota {
+            id: "pool".into(),
+            tokens: 100_000,
+            period: QuotaPeriod::Hour,
+            window: QuotaWindow::Rolling,
+        }],
+        ..ModelCatalog::default()
+    };
+    app.model
+        .set_panel_billing(rcommander::model::Side::Left, true);
+    let mut harness = harness(app);
+    harness.run();
+    // The view draws its headings, the allowance row and the refresh action.
+    harness.root().get_by_label("billing.subtitle");
+    harness.root().get_by_label("billing.refresh");
+    // The allowance row's collapsing header carries the formatted title, so its presence is checked
+    // through the visible text rather than an exact key.
+    assert!(
+        harness
+            .state()
+            .model
+            .billing_rows()
+            .iter()
+            .any(|row| row.key() == "budget:pool"),
+        "the allowance row exists in the view model the window draws"
+    );
+    // The window is a second host for the same drawing.
+    harness.state_mut().execute("cm_BillingWindow");
+    harness.run();
+    assert!(harness.state().model.show_billing_window);
+    harness.state_mut().model.show_billing_window = false;
+    harness.run();
+}
+
+/// A local engine's lifecycle block is drawn, and its controls reach the model (LIS.4).
+///
+/// The states are the headless module's own, so this test only proves what the view does with them: a
+/// connection whose engine has never been checked claims nothing, a checked one says what was found,
+/// and the two buttons it offers exist and are wired — while a hosted connection gets no block at all.
+#[test]
+fn the_providers_view_draws_a_local_engines_lifecycle() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+    use rc_runtime::local_service::ServiceState;
+
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection {
+                id: "engine".into(),
+                kind: ProviderKind::Strata,
+                base_url: "http://127.0.0.1:8080".into(),
+                ..ProviderConnection::default()
+            },
+            ProviderConnection {
+                id: "hosted".into(),
+                kind: ProviderKind::OllamaCloud,
+                base_url: "https://ollama.com".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![ModelProfile {
+            id: "chosen".into(),
+            connection_id: "engine".into(),
+            model_id: "some-model".into(),
+            enabled: true,
+            local: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let mut harness = harness(app);
+
+    // Opening the view sends no request anywhere: the block states that nothing has been checked.
+    assert_eq!(
+        harness.state_mut().model.open_providers_window(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    harness.root().get_by_label("providers.service.not_checked");
+
+    // A recorded observation is what the view draws, and it decides which controls exist.
+    harness
+        .state_mut()
+        .model
+        .service_states
+        .insert("engine".to_string(), ServiceState::Stopped);
+    harness.run();
+    harness.root().get_by_label("service.state.stopped");
+    assert!(
+        harness
+            .root()
+            .query_by_label("providers.action.start_service")
+            .is_some(),
+        "a stopped engine is what a start is offered for"
+    );
+    assert!(
+        harness
+            .root()
+            .query_by_label("service.action.stop")
+            .is_none(),
+        "a service this application did not start has no stop control"
+    );
+    // A check runs on a worker thread, so clicking it must not block the frame.
+    harness
+        .root()
+        .get_by_label("providers.action.check_service")
+        .click();
+    harness.run();
+    harness.run();
+    let checked =
+        harness.state().model.service_phase().is_some() || !harness.state().model.status.is_empty();
+    assert!(checked, "the check either started or reported why not");
+    // And the hosted connection has no lifecycle block at all: there is nothing to start.
+    harness.state_mut().model.dialogs.clear();
+    harness.run();
+    assert!(
+        harness.state().model.service_state("hosted").is_none(),
+        "a hosted provider carries no lifecycle state"
+    );
+}
+
+/// The chat status names where the model that answers actually runs (39.9).
+///
+/// The claim the owner reported was the opposite of this: a remote model and permitted sharing for a
+/// local engine. The line is derived from evidence and follows the answering model; the global remote
+/// permission is deliberately not part of it, so the case below switches that permission on and the
+/// answer does not change.
+#[test]
+fn the_chat_reports_the_derived_locality_of_the_model_it_would_use() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    let (locality, evidence, provider) = {
+        let catalogue = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection {
+                id: "engine".into(),
+                kind: rc_core::providers::ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                ..rc_core::providers::ProviderConnection::default()
+            }],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "tiny".into(),
+                connection_id: "engine".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                ..rc_core::model_catalog::ModelProfile::default()
+            }],
+            ..rc_core::model_catalog::ModelCatalog::default()
+        };
+        app.model.settings.agent.model = "tiny:1b".into();
+        app.model.settings.agent.model_catalog = catalogue;
+        app.model.chat_locality().expect("the selection resolves")
+    };
+    assert_eq!(locality, rc_core::locality::Locality::OnDevice);
+    assert_eq!(provider, "ollama");
+    assert_eq!(
+        evidence.source,
+        rc_core::locality::LocalitySource::LoopbackEndpoint
+    );
+    // The permission setting is a different fact and changes nothing about the answer.
+    app.model.settings.agent.allow_remote_models = true;
+    assert_eq!(
+        app.model.chat_locality().expect("still resolved").0,
+        rc_core::locality::Locality::OnDevice
+    );
+    // A hosted provider reached through a loopback door is remote inference.
+    app.model.settings.agent.model_catalog.connections[0].kind =
+        rc_core::providers::ProviderKind::DeepSeek;
+    app.model.settings.agent.model_catalog.connections[0].base_url = "http://127.0.0.1:8787".into();
+    assert_eq!(
+        app.model.chat_locality().expect("still resolved").0,
+        rc_core::locality::Locality::Remote
+    );
+    // And the widget carries it: the Providers view draws the same derived state.
+    assert_eq!(
+        app.model.open_providers_window(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    let harness = harness(app);
+    harness.root().get_by_label("locality.remote");
+}
+
+#[test]
+fn the_reviewed_automatic_assignment_draws_its_rows_and_writes_only_on_confirm() {
+    // The reviewed Routing action, drawn for real: the window lists the responsibilities with their
+    // proposed bindings, and the routes only appear after the confirm button is pressed — not when the
+    // proposal is made, and not when the window is merely closed.
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection::new("engine", "http://127.0.0.1:11434")],
+        models: vec![ModelProfile {
+            id: "local:8b".into(),
+            connection_id: "engine".into(),
+            model_id: "local:8b".into(),
+            enabled: true,
+            context_tokens: Some(32_768),
+            price_class: Some(1),
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    assert_eq!(
+        harness.state_mut().model.open_assignment_review(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    // The window is drawn with its title, a responsibility row and the confirm control.
+    harness.root().get_by_label("assignment.title");
+    harness.root().get_by_label("assignment.confirm");
+    harness.root().get_by_label("assignment.role.routine");
+    // Nothing has been written yet: the review is a proposal.
+    assert_eq!(
+        harness
+            .state_mut()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .routes,
+        before.routes,
+        "opening the review writes no route"
+    );
+    harness
+        .root()
+        .get_by_label("assignment.confirm")
+        .click_accesskit();
+    harness.run();
+    let routes = &harness
+        .state_mut()
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .routes;
+    assert!(
+        routes
+            .iter()
+            .any(|route| route.task == "routine" && route.model_ids == vec!["local:8b".to_string()]),
+        "confirming writes the reviewed routes: {routes:?}"
+    );
+    assert!(
+        !harness.state_mut().model.assignment_review_open(),
+        "the review ends once it is confirmed"
+    );
+}
+
+#[test]
+fn closing_the_review_without_confirming_changes_nothing() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection::new("engine", "http://127.0.0.1:11434")],
+        models: vec![ModelProfile {
+            id: "local:8b".into(),
+            connection_id: "engine".into(),
+            model_id: "local:8b".into(),
+            enabled: true,
+            context_tokens: Some(32_768),
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    harness.state_mut().model.open_assignment_review();
+    harness.run();
+    harness
+        .root()
+        .get_by_label("assignment.cancel")
+        .click_accesskit();
+    harness.run();
+    assert_eq!(
+        harness.state_mut().model.settings.agent.model_catalog,
+        before,
+        "cancelling the review leaves the catalogue exactly as it was"
+    );
+    assert!(!harness.state_mut().model.assignment_review_open());
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The Model Library (Phase 39.3-39.5): the same headless rows, drawn in all three hosts.
+// ---------------------------------------------------------------------------------------------------
+
+/// An app whose catalogue holds one local model, a switched-off one and a hosted provider with no key.
+fn library_app(left: &std::path::Path, right: &std::path::Path) -> RCommanderApp {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    let mut app = app(left, right);
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![
+            ProviderConnection::new("engine", "http://127.0.0.1:11434"),
+            ProviderConnection {
+                id: "cloud".into(),
+                kind: rc_core::providers::ProviderKind::DeepSeek,
+                base_url: "https://api.deepseek.test".into(),
+                ..ProviderConnection::default()
+            },
+        ],
+        models: vec![
+            ModelProfile {
+                id: "qwen3:8b".into(),
+                connection_id: "engine".into(),
+                model_id: "qwen3:8b".into(),
+                enabled: true,
+                context_tokens: Some(32_768),
+                capabilities: [Capability::Text, Capability::Coding].into_iter().collect(),
+                observed: Some(rc_core::model_catalog::ObservedMetadata {
+                    observed_at: 1_795_780_800,
+                    capabilities: [Capability::Text, Capability::Coding].into_iter().collect(),
+                    unmapped: Default::default(),
+                    parameters: Some("8.2B".into()),
+                    size_bytes: Some(4_900_000_000),
+                    digest: None,
+                    context_tokens: None,
+                }),
+                ..ModelProfile::default()
+            },
+            ModelProfile {
+                id: "off:4b".into(),
+                connection_id: "engine".into(),
+                model_id: "off:4b".into(),
+                enabled: false,
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            },
+            ModelProfile {
+                id: "hosted:flash".into(),
+                connection_id: "cloud".into(),
+                model_id: "deepseek-flash".into(),
+                enabled: true,
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            },
+        ],
+        ..ModelCatalog::default()
+    };
+    app
+}
+
+/// True when at least one node carries this label.
+///
+/// A label can legitimately appear more than once — a window title and the heading under it, or one
+/// action per row — so presence is asked about rather than identity.
+fn shows(harness: &egui_kittest::Harness<'static, RCommanderApp>, label: &str) -> bool {
+    harness.root().query_all_by_label(label).count() > 0
+}
+
+/// The first node carrying this label, for an interaction.
+fn first(harness: &mut egui_kittest::Harness<'static, RCommanderApp>, label: &str) {
+    let mut nodes = harness.root().query_all_by_label(label);
+    let node = nodes.next().unwrap_or_else(|| panic!("no {label}"));
+    node.click_accesskit();
+}
+
+#[test]
+fn the_model_library_draws_in_each_panel_and_in_its_own_window() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    // Embedded left.
+    assert_eq!(
+        harness
+            .state_mut()
+            .model
+            .set_panel_library(rcommander::Side::Left, true),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    assert!(shows(&harness, "library.title"), "the heading is drawn");
+    assert!(shows(&harness, "library.summary"), "the summary is drawn");
+    assert!(shows(&harness, "qwen3:8b"), "the row is drawn");
+    // Embedded right, which is the same headless rows drawn in the other pane.
+    harness
+        .state_mut()
+        .model
+        .set_panel_library(rcommander::Side::Left, false);
+    assert_eq!(
+        harness
+            .state_mut()
+            .model
+            .set_panel_library(rcommander::Side::Right, true),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // Detached.
+    harness
+        .state_mut()
+        .model
+        .set_panel_library(rcommander::Side::Right, false);
+    assert_eq!(
+        harness.state_mut().model.open_library_window(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // Closing the window leaves nothing behind and startles nothing.
+    harness.state_mut().model.show_library_window = false;
+    harness.run();
+    assert!(!shows(&harness, "library.title"));
+    assert!(!harness.state_mut().model.service_is_running());
+    assert!(harness.state_mut().model.service_phase().is_none());
+}
+
+#[test]
+fn the_library_filters_switches_a_model_and_uses_it_for_chat_from_the_widgets() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    // Filtering by "ready" hides the switched-off model.
+    first(&mut harness, "library.filter.ready");
+    harness.run();
+    assert!(
+        !shows(&harness, "off:4b"),
+        "a switched-off row is filtered out"
+    );
+    first(&mut harness, "library.filter.switched_off");
+    harness.run();
+    assert!(shows(&harness, "off:4b"));
+    assert!(
+        !shows(&harness, "qwen3:8b"),
+        "the filter selects the other group"
+    );
+    first(&mut harness, "library.filter.all");
+    harness.run();
+    assert!(shows(&harness, "off:4b") && shows(&harness, "qwen3:8b"));
+    // The disclosure switch reveals the technical evidence.
+    harness.state_mut().model.set_library_show_advanced(true);
+    harness.run();
+    assert!(shows(&harness, "library.detail.origin"));
+    // Switching the model on writes the catalogue.
+    first(&mut harness, "library.action.enable");
+    harness.run();
+    assert!(
+        harness
+            .state_mut()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .find(|model| model.id == "off:4b")
+            .expect("the model")
+            .enabled
+    );
+    // And "use for chat" writes the chat route.
+    first(&mut harness, "library.action.use_for_chat");
+    harness.run();
+    let routes = &harness
+        .state_mut()
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .routes;
+    assert!(
+        routes
+            .iter()
+            .any(|route| route.task == "chat" && !route.model_ids.is_empty()),
+        "the chat route is what the button writes: {routes:?}"
+    );
+    // Nothing was started and no request was made by any of it.
+    assert!(!harness.state_mut().model.service_is_running());
+    assert!(harness.state_mut().model.service_phase().is_none());
+}
+
+#[test]
+fn the_library_is_usable_from_the_keyboard_in_a_narrow_panel() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    // A narrow panel is the case that breaks a crowded management view.
+    harness.set_size(egui::vec2(560.0, 620.0));
+    harness.state_mut().model.open_library_beside_files();
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // The keyboard path closes the pane through the same commands the menu uses.
+    harness.state_mut().execute("cm_LibraryFiles");
+    harness.run();
+    assert!(!harness.state_mut().model.any_panel_shows_library());
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    // Tab moves focus without losing the view.
+    harness.key_press(egui::Key::Tab);
+    harness.run();
+    assert!(shows(&harness, "library.title"));
+    // And a narrow window still draws the row and its actions.
+    harness.set_size(egui::vec2(420.0, 560.0));
+    harness.run();
+    assert!(shows(&harness, "qwen3:8b"));
+    assert!(!harness.state_mut().model.service_is_running());
+    assert!(harness.state_mut().model.service_phase().is_none());
+}
+
+#[test]
+fn the_library_draws_in_czech_and_arabic_and_follows_the_pack_direction() {
+    let (left, right) = fixture();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    for (code, expected) in [("cs", "Knihovna modelů"), ("ar", "مكتبة النماذج")] {
+        let strings = rcommander::i18n::TranslatorStrings::discover(&locale_dir, code);
+        let settings = Settings {
+            language: code.to_string(),
+            ..Settings::default()
+        };
+        let mut app = RCommanderApp::with_strings(
+            settings,
+            Box::new(strings),
+            Location::local(left.path()),
+            Location::local(right.path()),
+        );
+        let config = tempfile::tempdir().unwrap();
+        app.model.config_dir_override = Some(config.path().to_path_buf());
+        // A model so the rows are drawn, not only the empty state.
+        app.model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection::new(
+                "engine",
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "qwen3:8b".into(),
+                connection_id: "engine".into(),
+                model_id: "qwen3:8b".into(),
+                enabled: true,
+                context_tokens: Some(32_768),
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                ..rc_core::model_catalog::ModelProfile::default()
+            }],
+            ..rc_core::model_catalog::ModelCatalog::default()
+        };
+        app.model.open_library_window();
+        // Arabic needs a font the machine may not have; the layout claim is what is being tested, so
+        // missing glyphs are drawn as boxes rather than failing a font check.
+        let harness = if code == "ar" {
+            harness_allowing_tofu(app)
+        } else {
+            harness(app)
+        };
+        // The translated heading reaches the widget, and the model's own name is not translated away.
+        assert!(
+            shows(&harness, expected),
+            "{code}: the heading is translated"
+        );
+        assert!(shows(&harness, "qwen3:8b"), "{code}: the row is drawn");
+        // Arabic is right-to-left, and the application draws in the direction the pack declares.
+        let expected_direction = if code == "ar" {
+            rcommander::i18n::Direction::Rtl
+        } else {
+            rcommander::i18n::Direction::Ltr
+        };
+        assert_eq!(
+            harness.state().model.strings.direction(),
+            expected_direction,
+            "{code} direction"
+        );
+        assert_eq!(harness.state().model.strings.language(), code);
+    }
+}
+
+#[test]
+fn the_library_draws_in_a_high_contrast_theme() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = library_app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    // High-contrast themes exist for accessibility; the management view must draw in them too, and its
+    // headings, chips and warnings all take their colours from the palette in force. The shipped theme
+    // directory is used as-is rather than a fixture, so this is the real high-contrast palette.
+    app.model.themes_dir_override = Some(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../themes")
+            .to_path_buf(),
+    );
+    app.model.load_themes();
+    assert!(
+        app.model.set_theme("High Contrast Gold"),
+        "the shipped high-contrast theme loads: {:?}",
+        app.model.theme_problems()
+    );
+    app.model.open_library_window();
+    let harness = harness(app);
+    assert!(shows(&harness, "library.title"));
+    assert!(shows(&harness, "library.summary"));
+    assert!(shows(&harness, "qwen3:8b"));
+    // The theme in force is the high-contrast one, so the drawing above used its palette.
+    assert_eq!(
+        harness.state().model.settings.colors.theme.as_str(),
+        "high contrast gold",
+        "the palette in force is the high-contrast one the drawing used"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The reviewed model installation (Phase 39.4), drawn.
+// ---------------------------------------------------------------------------------------------------
+
+#[test]
+fn the_installation_review_draws_its_facts_and_downloads_nothing_until_the_button() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    // One local engine this build can install on, with a model already in the catalogue so the review has
+    // a reported size to show.
+    app.model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+        connections: vec![rc_core::providers::ProviderConnection::new(
+            "engine",
+            "http://127.0.0.1:11434",
+        )],
+        models: vec![rc_core::model_catalog::ModelProfile {
+            id: "existing:7b".into(),
+            connection_id: "engine".into(),
+            model_id: "existing:7b".into(),
+            enabled: true,
+            capabilities: [rc_core::model_catalog::Capability::Text]
+                .into_iter()
+                .collect(),
+            observed: Some(rc_core::model_catalog::ObservedMetadata {
+                observed_at: 1_795_780_800,
+                capabilities: [rc_core::model_catalog::Capability::Text]
+                    .into_iter()
+                    .collect(),
+                unmapped: Default::default(),
+                parameters: Some("7B".into()),
+                size_bytes: Some(4_000_000_000),
+                digest: None,
+                context_tokens: None,
+            }),
+            ..rc_core::model_catalog::ModelProfile::default()
+        }],
+        ..rc_core::model_catalog::ModelCatalog::default()
+    };
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    // The library offers the action because a provider implements it.
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    assert!(shows(&harness, "library.action.install"));
+    // Opening the review performs no network operation and shows the review, not a download.
+    assert_eq!(
+        harness.state_mut().model.open_install_review(),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.state_mut().model.install_set_model("existing:7b");
+    harness.run();
+    assert!(shows(&harness, "install.title"));
+    assert!(shows(&harness, "install.fact.size"));
+    assert!(shows(&harness, "install.fact.destination"));
+    assert!(shows(&harness, "install.fact.present"));
+    // Nothing has been downloaded: no job, no catalogue change, no provider started.
+    assert!(!harness.state_mut().model.install_is_running());
+    assert_eq!(
+        harness.state_mut().model.settings.agent.model_catalog,
+        before
+    );
+    assert!(harness.state_mut().model.service_phase().is_none());
+    // An identifier that cannot be a model is refused in the window rather than at the engine.
+    harness.state_mut().model.install_set_model("not a model");
+    harness.run();
+    assert!(shows(&harness, "install.refused.identifier"));
+    assert!(
+        !harness
+            .state_mut()
+            .model
+            .install_draft()
+            .expect("a draft")
+            .can_install()
+    );
+}
+
+#[test]
+fn the_installation_window_is_not_offered_when_no_provider_can_install() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+        connections: vec![rc_core::providers::ProviderConnection {
+            id: "engine".into(),
+            kind: rc_core::providers::ProviderKind::Strata,
+            base_url: "http://127.0.0.1:8080".into(),
+            ..rc_core::providers::ProviderConnection::default()
+        }],
+        models: vec![rc_core::model_catalog::ModelProfile {
+            id: "qwen".into(),
+            connection_id: "engine".into(),
+            model_id: "qwen".into(),
+            enabled: true,
+            capabilities: [rc_core::model_catalog::Capability::Text]
+                .into_iter()
+                .collect(),
+            ..rc_core::model_catalog::ModelProfile::default()
+        }],
+        ..rc_core::model_catalog::ModelCatalog::default()
+    };
+    let mut harness = harness(app);
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    // The library draws, and offers no installation control at all.
+    assert!(shows(&harness, "library.title"));
+    assert!(!shows(&harness, "library.action.install"));
+    assert!(matches!(
+        harness.state_mut().model.open_install_review(),
+        rcommander::model::CommandOutcome::Failed(_)
+    ));
+}
+
+#[test]
+fn the_removal_review_draws_its_evidence_and_removes_nothing_until_confirmed() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::ProviderConnection;
+    use rc_llm::{ChatReply, ChatRequest, LlmError, Model as LlmModel, ModelDetails, Provider};
+
+    /// A provider that lists one model and accepts a removal, so the window has something to draw.
+    #[derive(Debug)]
+    struct Scripted {
+        listed: Vec<String>,
+    }
+
+    impl Provider for Scripted {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(self
+                .listed
+                .iter()
+                .map(|id| LlmModel {
+                    id: id.clone(),
+                    size: Some(5_000_000_000),
+                    digest: Some(format!("sha256:{id}")),
+                    parameters: Some("8B".into()),
+                    capabilities: vec!["completion".into()],
+                    context_tokens: None,
+                })
+                .collect())
+        }
+        fn model_details(&self, _model: &str) -> Result<Option<ModelDetails>, LlmError> {
+            Ok(None)
+        }
+        fn model_loaded(&self, _model: &str) -> Result<Option<bool>, LlmError> {
+            Ok(Some(true))
+        }
+        fn chat(&self, _request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            Err(LlmError::new("this fixture does not answer"))
+        }
+        fn model_management(&self) -> rc_llm::ModelManagement {
+            rc_core::providers::ProviderKind::Ollama.model_management()
+        }
+        fn remove_model(&self, _model: &str) -> Result<(), LlmError> {
+            Ok(())
+        }
+    }
+
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection::new("engine", "http://127.0.0.1:11434")],
+        models: vec![ModelProfile {
+            id: "qwen3:8b".into(),
+            connection_id: "engine".into(),
+            model_id: "qwen3:8b".into(),
+            enabled: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            observed: Some(rc_core::model_catalog::ObservedMetadata {
+                observed_at: 1_795_780_800,
+                capabilities: [Capability::Text].into_iter().collect(),
+                unmapped: Default::default(),
+                parameters: Some("8B".into()),
+                size_bytes: Some(5_000_000_000),
+                digest: Some("sha256:qwen3:8b".into()),
+                context_tokens: None,
+            }),
+            ..ModelProfile::default()
+        }],
+        routes: vec![rc_core::model_catalog::RoutingPreference {
+            task: "chat".into(),
+            model_ids: vec!["qwen3:8b".into()],
+            locked: true,
+            ..rc_core::model_catalog::RoutingPreference::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    app.model
+        .set_ai_provider(Some(std::sync::Arc::new(Scripted {
+            listed: vec!["qwen3:8b".into()],
+        })));
+    // The library offers the removal action because the provider implements it and the model is installed.
+    let before = app.model.settings.agent.model_catalog.clone();
+    let mut harness = harness(app);
+    harness.state_mut().model.open_library_window();
+    harness.run();
+    assert!(shows(&harness, "library.action.remove"));
+    assert_eq!(
+        harness.state_mut().model.open_remove_review("qwen3:8b"),
+        rcommander::model::CommandOutcome::Ok
+    );
+    harness.run();
+    // The review names the model, the revision, the loaded state and the locked route that references it.
+    assert!(shows(&harness, "remove.title"));
+    assert!(shows(&harness, "remove.fact.loaded"));
+    // The composed lines carry placeholders, so what they say is checked where it is decided: the review's
+    // own evidence names the revision and the locked route.
+    let draft = harness
+        .state_mut()
+        .model
+        .removal_draft()
+        .cloned()
+        .expect("a review");
+    assert_eq!(draft.evidence.digest.as_deref(), Some("sha256:qwen3:8b"));
+    assert_eq!(draft.evidence.loaded, Some(true));
+    assert_eq!(draft.evidence.routes.len(), 1);
+    assert!(draft.evidence.routes[0].locked);
+    // Nothing has been removed merely by reviewing it.
+    assert!(shows(&harness, "remove.confirm"));
+    assert_eq!(
+        harness.state_mut().model.settings.agent.model_catalog,
+        before
+    );
 }

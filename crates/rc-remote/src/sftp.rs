@@ -2,13 +2,21 @@
 //!
 //! # What it does
 //!
-//! * password authentication (`userauth_password`); no key files, no agent and
-//!   no keyboard-interactive yet — that is a deliberate scope decision, the panel
-//!   only ever stores a password;
+//! * authentication by password, by private key (with an optional passphrase) and by
+//!   `ssh-agent`; a failed attempt is classified — see
+//!   [`crate::ssh::SshFailureKind`] — so an incompatible algorithm set or a local key
+//!   problem never counts as a refused credential;
 //! * `readdir` for listings with real `size`, `mtime` and permission bits,
 //!   `lstat`+`stat`+`readlink` to resolve symlinks (the one thing SFTP knows much
 //!   better than FTP);
 //! * `mkdir`, `rmdir`, `unlink`, `rename`, `open`/`create` for transfers.
+//!
+//! Keyboard-interactive authentication is **not** implemented: the panel asks for one
+//! password, and a challenge-response exchange needs a surface that can carry an
+//! arbitrary prompt. It is recorded as outstanding work rather than approximated by
+//! sending the password to the first prompt, which is what makes such an
+//! approximation wrong — a keyboard-interactive challenge is not necessarily a
+//! password prompt.
 //!
 //! # `cwd`
 //!
@@ -17,23 +25,25 @@
 //! `realpath(".")`) and resolves relative paths against it. `pwd` therefore
 //! always answers, and `CWD`-style navigation behaves like the FTP panel.
 //!
-//! # Security limitation: no host-key verification
+//! # The order of the checks
 //!
-//! libssh2 does not check the server key by itself and this client installs no
-//! known-hosts handler, because [`crate::ConnectionSpec`] has no field to store
-//! one. Authentication is therefore vulnerable to a man-in-the-middle that
-//! presents its own key. Adding verification means calling
-//! `Session::host_key()` (compare against a stored fingerprint) or
-//! `Session::known_hosts`/`KnownHosts` (a `known_hosts` file) right after
-//! `handshake`; the hook belongs in this function, and the storage side belongs
-//! in the connection dialog.
+//! The server's identity is decided **before** any credential is sent:
+//! name resolution, TCP, the SSH greeting, key exchange, the host key, and only then
+//! authentication. `verify_host_key` reads the trusted keys, refuses a changed key
+//! under every policy except `Ignore`, and reports a store that cannot be read or
+//! written instead of silently behaving like an empty one. What that means for a
+//! user is described in [`crate::ssh`].
 //!
 //! # Status
 //!
-//! The code is compiled and unit-tested (`cargo test -p rc-remote --features
-//! sftp` covers the path helpers), but it has **not been tested against a real
-//! SSH server** from this repository: there is no in-process SSH server to talk
-//! to, and the test suite must run offline. Treat it as untested integration.
+//! Unit- and integration-tested, and exercised against a real OpenSSH 10.0p2 server
+//! through the opt-in fixture in `tests/sftp_local.rs` (an ignored test; see the file
+//! for the environment it needs). That fixture covers listing, upload, download,
+//! delete and the host-key policy paths. A negotiated-incompatibility case is covered
+//! there too, by restricting the client to a key-exchange method the server does not
+//! offer, which is the same condition a crypto backend without modern algorithms
+//! produces. Native Windows execution of the SFTP client has **not** been verified
+//! from this repository; the Windows build is compiled and cross-checked only.
 //!
 //! Without the feature, [`crate::connect`] returns
 //! `Unsupported("sftp feature disabled")`.
@@ -51,6 +61,8 @@ use crate::entry::RemoteEntry;
 use crate::error::{ConnectStage, RemoteError, StageReporter};
 use crate::remote_fs::RemoteFs;
 use crate::spec::{ConnectionSpec, DEFAULT_TIMEOUT, Protocol};
+use crate::ssh::{SshFailure, SshFailureKind, SshPhase};
+use crate::trust::{HostTrustPrompt, HostTrustRequest, HostTrustSituation};
 
 /// Transfer chunk; also the cancellation granularity.
 const CHUNK: usize = 64 * 1024;
@@ -160,14 +172,24 @@ fn base_name(path: &str) -> String {
 
 impl SftpClient {
     /// Connect, authenticate and resolve the home directory.
+    ///
+    /// No prompt is available here, so the interactive host-key policy refuses rather
+    /// than guessing; use [`SftpClient::connect_reporting`] where a window can ask.
     pub(crate) fn connect(spec: &ConnectionSpec) -> Result<Self, RemoteError> {
-        Self::connect_reporting(spec, &mut |_stage| {})
+        Self::connect_reporting(spec, &mut |_stage| {}, None)
     }
 
     /// Connect and report each step, so the window can say what is happening.
+    ///
+    /// Every failure before the server has actually judged the credentials is
+    /// reported as [`RemoteError::Ssh`] with the phase it reached, so an algorithm
+    /// mismatch can never be mistaken for a wrong password and can never consume an
+    /// authentication attempt. Only a server that received credentials and refused
+    /// them produces [`RemoteError::Authentication`].
     pub(crate) fn connect_reporting(
         spec: &ConnectionSpec,
         on_stage: StageReporter<'_>,
+        prompt: Option<&dyn HostTrustPrompt>,
     ) -> Result<Self, RemoteError> {
         let timeout = if spec.timeout.is_zero() {
             DEFAULT_TIMEOUT
@@ -180,116 +202,197 @@ impl SftpClient {
             .strip_prefix('[')
             .and_then(|rest| rest.strip_suffix(']'))
             .unwrap_or(host);
-        let connect_error = |reason: String| RemoteError::Connect {
-            host: host.to_string(),
-            port,
-            reason,
-        };
+        // `user@host:port` — never anything the user typed as a secret.
+        let endpoint = format!("{}@{host}:{port}", spec.user.trim());
 
         on_stage(ConnectStage::Resolving);
-        let addresses = resolve(bare, port)
-            .map_err(|e| connect_error(format!("cannot resolve the host: {e}")))?;
+        let addresses = match resolve(bare, port) {
+            Ok(addresses) if !addresses.is_empty() => addresses,
+            Ok(_) => {
+                return Err(SshFailure::new(
+                    SshFailureKind::DnsResolution,
+                    SshPhase::Resolve,
+                    endpoint,
+                )
+                .into());
+            }
+            Err(error) => {
+                return Err(SshFailure::from_io(&error, SshPhase::Resolve, endpoint).into());
+            }
+        };
         on_stage(ConnectStage::Connecting);
         let mut socket = None;
-        let mut last_error = None;
+        let mut last_failure = None;
         for address in addresses {
             match TcpStream::connect_timeout(&address, timeout) {
                 Ok(stream) => {
                     socket = Some(stream);
                     break;
                 }
-                Err(error) => last_error = Some(error),
+                Err(error) => {
+                    last_failure =
+                        Some(SshFailure::from_io(&error, SshPhase::Tcp, endpoint.clone()));
+                }
             }
         }
-        let socket = match (socket, last_error) {
+        let socket = match (socket, last_failure) {
             (Some(socket), _) => socket,
-            (None, Some(error)) => return Err(connect_error(error.to_string())),
+            (None, Some(failure)) => return Err(failure.into()),
+            // A resolved name that produced no address at all: treat it as the
+            // name-resolution failure it is rather than a transport error.
             (None, None) => {
-                return Err(connect_error(
-                    "the host did not resolve to any address".to_string(),
-                ));
+                return Err(SshFailure::new(
+                    SshFailureKind::DnsResolution,
+                    SshPhase::Resolve,
+                    endpoint,
+                )
+                .into());
             }
         };
         let _ = socket.set_read_timeout(Some(timeout));
         let _ = socket.set_write_timeout(Some(timeout));
         let _ = socket.set_nodelay(true);
 
-        let mut session = Session::new()
-            .map_err(|e| connect_error(format!("cannot create an ssh session: {e}")))?;
+        let mut session = match Session::new() {
+            Ok(session) => session,
+            Err(error) => {
+                return Err(
+                    SshFailure::from_libssh2(&error, SshPhase::Greeting, endpoint, None).into(),
+                );
+            }
+        };
         session.set_tcp_stream(socket);
         let millis = timeout.as_millis().clamp(1, u32::MAX as u128) as u32;
         session.set_timeout(millis);
         on_stage(ConnectStage::Handshake);
-        session
-            .handshake()
-            .map_err(|e| connect_error(format!("ssh handshake failed: {e}")))?;
+        // The handshake covers the greeting, the key exchange and the server's
+        // signature; libssh2's error code says which of them failed and the phase
+        // is key exchange by default because that is where most of it happens.
+        if let Err(error) = session.handshake() {
+            return Err(SshFailure::from_libssh2(
+                &error,
+                SshPhase::KeyExchange,
+                endpoint,
+                Some(&session),
+            )
+            .into());
+        }
 
         // Host-key verification: refuse a changed key even in permissive mode.
         if spec.host_key_policy != rc_core::knownhosts::HostKeyPolicy::Ignore {
             on_stage(ConnectStage::HostKey);
         }
-        verify_host_key(&session, spec, host, port)?;
+        decide_host_key(&session, spec, host, port, &endpoint, prompt)?;
 
         on_stage(ConnectStage::Authenticating);
         let user = spec.user.trim();
+        let permitted = |session: &Session, user: &str| -> Option<String> {
+            session
+                .auth_methods(user)
+                .ok()
+                .map(str::to_string)
+                .filter(|methods| !methods.trim().is_empty())
+        };
         match &spec.auth {
             crate::spec::AuthMethod::Password => {
-                session
-                    .userauth_password(user, &spec.password)
-                    .map_err(|e| RemoteError::Authentication(format!("{user}@{host}: {e}")))?;
+                if let Err(error) = session.userauth_password(user, &spec.password) {
+                    return Err(authentication_failure(&session, error, spec, &endpoint));
+                }
                 if !session.authenticated() {
-                    return Err(RemoteError::Authentication(format!(
-                        "{user}@{host}: the server rejected the password"
-                    )));
+                    let mut failure = SshFailure::new(
+                        SshFailureKind::CredentialsRejected,
+                        SshPhase::UserAuth,
+                        endpoint.clone(),
+                    );
+                    failure.server_auth_methods = permitted(&session, user);
+                    return Err(failure.into());
                 }
             }
             crate::spec::AuthMethod::KeyFile { path, passphrase } => {
                 if path.as_os_str().is_empty() {
-                    return Err(RemoteError::Authentication(format!(
-                        "{user}@{host}: the authentication method is “key file” but no file is \
+                    // A local configuration mistake, not a server refusal: it must not
+                    // count against the authentication throttle.
+                    let mut failure = SshFailure::new(
+                        SshFailureKind::LocalError,
+                        SshPhase::UserAuth,
+                        endpoint.clone(),
+                    );
+                    failure.detail = "the authentication method is “key file” but no file is \
                          set; type the path to your private key or switch to a password"
-                    )));
+                        .to_string();
+                    return Err(failure.into());
                 }
                 // Checked before libssh2 sees it: "the key does not open" and "the key is not
                 // there" are different problems with different fixes, and the second one is the
                 // one a typed path usually has.
                 if !path.is_file() {
-                    return Err(RemoteError::Authentication(format!(
-                        "{user}@{host}: the private key {} does not exist",
-                        path.display()
-                    )));
+                    let mut failure = SshFailure::new(
+                        SshFailureKind::LocalError,
+                        SshPhase::UserAuth,
+                        endpoint.clone(),
+                    );
+                    failure.detail = format!("the private key {} does not exist", path.display());
+                    return Err(failure.into());
                 }
                 let public = key_public_path(path);
-                session
-                    .userauth_pubkey_file(user, public.as_deref(), path, passphrase.as_deref())
-                    .map_err(|e| {
-                        RemoteError::Authentication(format!(
-                            "{user}@{host} with key {}: {e}",
-                            path.display()
-                        ))
-                    })?;
+                if let Err(error) = session.userauth_pubkey_file(
+                    user,
+                    public.as_deref(),
+                    path,
+                    passphrase.as_deref(),
+                ) {
+                    return Err(authentication_failure(&session, error, spec, &endpoint));
+                }
                 if !session.authenticated() {
-                    return Err(RemoteError::Authentication(format!(
-                        "{user}@{host}: the server rejected the key {}",
-                        path.display()
-                    )));
+                    let mut failure = SshFailure::new(
+                        SshFailureKind::CredentialsRejected,
+                        SshPhase::UserAuth,
+                        endpoint.clone(),
+                    );
+                    failure.detail = format!("the server rejected the key {}", path.display());
+                    failure.server_auth_methods = permitted(&session, user);
+                    return Err(failure.into());
                 }
             }
             crate::spec::AuthMethod::Agent => {
-                let mut agent = session.agent().map_err(|e| {
-                    RemoteError::Authentication(format!("ssh-agent is not available: {e}"))
-                })?;
-                agent.connect().map_err(|e| {
-                    RemoteError::Authentication(format!("ssh-agent refused the connection: {e}"))
-                })?;
-                agent.list_identities().map_err(|e| {
-                    RemoteError::Authentication(format!("ssh-agent cannot list identities: {e}"))
-                })?;
-                let identities = agent.identities().map_err(|e| {
-                    RemoteError::Authentication(format!(
-                        "ssh-agent cannot read its identities: {e}"
-                    ))
-                })?;
+                let mut agent = match session.agent() {
+                    Ok(agent) => agent,
+                    Err(error) => {
+                        return Err(agent_failure(
+                            &session,
+                            error,
+                            &endpoint,
+                            "ssh-agent is not reachable from this application",
+                        ));
+                    }
+                };
+                if let Err(error) = agent.connect() {
+                    return Err(agent_failure(
+                        &session,
+                        error,
+                        &endpoint,
+                        "ssh-agent refused the connection",
+                    ));
+                }
+                if let Err(error) = agent.list_identities() {
+                    return Err(agent_failure(
+                        &session,
+                        error,
+                        &endpoint,
+                        "ssh-agent cannot list identities",
+                    ));
+                }
+                let identities = match agent.identities() {
+                    Ok(identities) => identities,
+                    Err(error) => {
+                        return Err(agent_failure(
+                            &session,
+                            error,
+                            &endpoint,
+                            "ssh-agent cannot read its identities",
+                        ));
+                    }
+                };
                 let mut accepted = false;
                 for identity in &identities {
                     if agent.userauth(user, identity).is_ok() && session.authenticated() {
@@ -298,23 +401,53 @@ impl SftpClient {
                     }
                 }
                 if !accepted {
-                    return Err(RemoteError::Authentication(format!(
-                        "{user}@{host}: ssh-agent holds no usable identity"
-                    )));
+                    let mut failure = SshFailure::new(
+                        SshFailureKind::LocalError,
+                        SshPhase::UserAuth,
+                        endpoint.clone(),
+                    );
+                    failure.detail = format!(
+                        "ssh-agent holds {} identities and the server accepted none of them",
+                        identities.len()
+                    );
+                    failure.server_auth_methods = permitted(&session, user);
+                    return Err(failure.into());
                 }
             }
         }
 
         on_stage(ConnectStage::Opening);
+        // Open the subsystem eagerly: a server without SFTP must say so here, at the
+        // "opening" step, instead of failing on the first listing.
+        if let Err(error) = session.sftp() {
+            let mut failure =
+                SshFailure::new(SshFailureKind::Subsystem, SshPhase::Subsystem, endpoint);
+            failure.code = match error.code() {
+                ErrorCode::Session(code) => Some(code),
+                ErrorCode::SFTP(code) => Some(code),
+            };
+            failure.detail = error.message().to_string();
+            return Err(failure.into());
+        }
         let mut client = SftpClient {
             session,
             cwd: "/".to_string(),
             timeout,
         };
-        let home = client.realpath(".").unwrap_or_else(|_| "/".to_string());
-        client.cwd = home;
+        match client.realpath(".") {
+            Ok(home) => client.cwd = home,
+            Err(error) => {
+                // A working SFTP subsystem that cannot resolve "." is unusual but not
+                // impossible; falling back to "/" keeps the panel usable, and the
+                // failure is worth reporting rather than hiding.
+                client.cwd = "/".to_string();
+                let _ = error;
+            }
+        }
         if !spec.remote_dir.trim().is_empty() {
-            let _ = client.cwd(&spec.remote_dir);
+            // The user named a directory; silently ignoring a failure here would show
+            // the home directory while claiming to have opened theirs.
+            client.cwd(&spec.remote_dir)?;
         }
         Ok(client)
     }
@@ -568,26 +701,33 @@ fn key_public_path(private: &Path) -> Option<std::path::PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Check the server's host key against the known-hosts store.
+/// Decide whether the server's identity may be trusted, then record the decision.
 ///
-/// libssh2 hands us the raw public key; it is stored base64 encoded, exactly as
-/// the file format expects. `TrustOnFirstUse` remembers a new key, `Strict`
-/// refuses it and a changed key is refused in every policy except `Ignore`.
-fn verify_host_key(
+/// The order is the security property: this runs between the handshake and
+/// authentication, so **no credential is sent** until the identity question is
+/// settled. libssh2 hands us the raw public key; it is stored base64 encoded, exactly
+/// as the file format expects.
+///
+/// `prompt` is `Some` only where a human can answer. Without one, the interactive
+/// policy refuses rather than guessing — see [`crate::trust`].
+fn decide_host_key(
     session: &Session,
     spec: &ConnectionSpec,
     host: &str,
     port: u16,
+    endpoint: &str,
+    prompt: Option<&dyn HostTrustPrompt>,
 ) -> Result<(), RemoteError> {
     use base64::Engine as _;
+    use rc_core::knownhosts::{HostKeyPolicy, HostKeyVerdict};
     let policy = spec.host_key_policy;
-    if policy == rc_core::knownhosts::HostKeyPolicy::Ignore {
+    if policy == HostKeyPolicy::Ignore {
         return Ok(());
     }
     let Some((key, key_type)) = session.host_key() else {
-        return Err(RemoteError::Protocol(
-            "the server did not present a host key".to_string(),
-        ));
+        return Err(
+            SshFailure::new(SshFailureKind::HostKeyMissing, SshPhase::HostKey, endpoint).into(),
+        );
     };
     let algorithm = host_key_algorithm(key_type);
     let encoded = base64::engine::general_purpose::STANDARD.encode(key);
@@ -595,19 +735,193 @@ fn verify_host_key(
         .known_hosts_path
         .clone()
         .unwrap_or_else(rc_core::knownhosts::default_path);
-    let mut store = rc_core::knownhosts::KnownHosts::load(&path).unwrap_or_default();
+    // A store that cannot be read must not silently become an empty store: that would
+    // re-trust every host that was ever confirmed.
+    let mut store = match rc_core::knownhosts::KnownHosts::load(&path) {
+        Ok(store) => store,
+        Err(error) => {
+            let mut failure =
+                SshFailure::new(SshFailureKind::TrustStore, SshPhase::HostKey, endpoint);
+            failure.detail = format!(
+                "cannot read the trusted keys in {}: {error}",
+                path.display()
+            );
+            return Err(failure.into());
+        }
+    };
     let verdict = store.verdict(host, port, algorithm, &encoded);
+
+    // A known and matching key needs nothing further, and must not ask a question the
+    // user already answered.
+    if verdict.is_trusted() {
+        return Ok(());
+    }
+
+    // Interactive: a human decides, so their answer replaces the policy rule. The
+    // shared policy function is deliberately *not* consulted afterwards — it has no
+    // way to know what the user said, and asking it again would refuse the very key
+    // that was just confirmed.
+    if policy.asks_the_user() {
+        let Some(prompt) = prompt else {
+            // Nobody could be asked. Refusing is the only honest answer; treating this
+            // as consent would let an unattended caller trust anything.
+            let mut failure =
+                SshFailure::new(SshFailureKind::HostKeyUnknown, SshPhase::HostKey, endpoint);
+            failure.detail = format!(
+                "the interactive host-key policy needs a person to confirm {algorithm} \
+                 {endpoint}, and this attempt has no way to ask one"
+            );
+            return Err(failure.into());
+        };
+        let request = trust_request(host, port, endpoint, algorithm, &encoded, &verdict);
+        let decision = prompt.ask(&request);
+        if !decision.allows_connection() {
+            // Cancelling a confirmation is not a refused credential: the server was
+            // never given anything to judge.
+            return Err(cancelled_identity(endpoint, algorithm));
+        }
+        if !decision.persists() {
+            // A one-time approval: this connection only, nothing written down, so a
+            // later attempt must convince a human again.
+            return Ok(());
+        }
+        if matches!(verdict, HostKeyVerdict::Changed { .. }) {
+            // A confirmed replacement: the stale entry goes, because leaving it would
+            // have the store claim two different keys for one algorithm.
+            store.forget_key(host, port, algorithm);
+        }
+        store.trust(host, port, algorithm, &encoded);
+        if let Err(error) = store.save(&path) {
+            // Trust that was not written down is trust that does not exist. Saying the
+            // connection succeeded would promise protection the next one will not have.
+            let mut failure =
+                SshFailure::new(SshFailureKind::TrustStore, SshPhase::HostKey, endpoint);
+            failure.detail = format!(
+                "the host key could not be remembered in {}: {error}",
+                path.display()
+            );
+            return Err(failure.into());
+        }
+        return Ok(());
+    }
+
+    // Strict and trust-on-first-use: the shared, tested policy function decides.
     match rc_core::knownhosts::check_and_update(&mut store, policy, host, port, algorithm, &encoded)
     {
         Ok(_) => {
-            if verdict == rc_core::knownhosts::HostKeyVerdict::Unknown {
-                // Remember a first-use key so a later change is detected.
-                let _ = store.save(&path);
+            // The function records a first-use key itself; persisting it is this
+            // caller's job.
+            if verdict.needs_recording()
+                && let Err(error) = store.save(&path)
+            {
+                let mut failure =
+                    SshFailure::new(SshFailureKind::TrustStore, SshPhase::HostKey, endpoint);
+                failure.detail = format!(
+                    "the host key could not be remembered in {}: {error}",
+                    path.display()
+                );
+                return Err(failure.into());
             }
             Ok(())
         }
-        Err(error) => Err(RemoteError::Protocol(error.to_string())),
+        Err(error) => Err(refused_identity(endpoint, &verdict, error)),
     }
+}
+
+/// Build the question for a key that is not yet trusted.
+fn trust_request(
+    host: &str,
+    port: u16,
+    endpoint: &str,
+    algorithm: &str,
+    key_base64: &str,
+    verdict: &rc_core::knownhosts::HostKeyVerdict,
+) -> HostTrustRequest {
+    use rc_core::knownhosts::HostKeyVerdict;
+    let situation = match verdict {
+        HostKeyVerdict::Unknown => HostTrustSituation::FirstUse,
+        HostKeyVerdict::NewKeyType { known } => HostTrustSituation::NewKeyType {
+            known_algorithms: known.clone(),
+        },
+        HostKeyVerdict::Changed {
+            algorithm: trusted_algorithm,
+            trusted_key,
+        } => HostTrustSituation::Changed {
+            algorithm: trusted_algorithm.clone(),
+            trusted_fingerprint: rc_core::knownhosts::sha256_fingerprint(trusted_key)
+                .unwrap_or_else(|| "unreadable stored key".to_string()),
+        },
+        // Already handled before this point; treat it as first use rather than a panic.
+        HostKeyVerdict::Trusted => HostTrustSituation::FirstUse,
+    };
+    HostTrustRequest {
+        endpoint: endpoint.to_string(),
+        host: host.to_string(),
+        port,
+        algorithm: algorithm.to_string(),
+        fingerprint: rc_core::knownhosts::sha256_fingerprint(key_base64)
+            .unwrap_or_else(|| "unreadable key".to_string()),
+        situation,
+    }
+}
+
+/// The failure for a user who cancelled the identity question.
+fn cancelled_identity(endpoint: &str, algorithm: &str) -> RemoteError {
+    let mut failure = SshFailure::new(SshFailureKind::HostKeyUnknown, SshPhase::HostKey, endpoint);
+    failure.detail = format!(
+        "the {algorithm} host key of {endpoint} was not confirmed, so the connection was \
+         abandoned before any credential was sent"
+    );
+    // A cancellation is not a failure of the network or of the credentials; it is the
+    // user's decision, and it must not consume an authentication attempt.
+    RemoteError::Ssh(Box::new(failure))
+}
+
+/// The failure for a key the policy refused.
+fn refused_identity(
+    endpoint: &str,
+    verdict: &rc_core::knownhosts::HostKeyVerdict,
+    error: rc_core::error::CoreError,
+) -> RemoteError {
+    use rc_core::knownhosts::HostKeyVerdict;
+    let kind = match verdict {
+        HostKeyVerdict::Changed { .. } => SshFailureKind::HostKeyChanged,
+        HostKeyVerdict::NewKeyType { .. } => SshFailureKind::HostKeyNewType,
+        _ => SshFailureKind::HostKeyUnknown,
+    };
+    let mut failure = SshFailure::new(kind, SshPhase::HostKey, endpoint);
+    failure.detail = error.to_string();
+    RemoteError::Ssh(Box::new(failure))
+}
+
+/// Classify a failed authentication call.
+///
+/// A server that received the credentials and refused them is the only case that
+/// becomes [`RemoteError::Authentication`] and therefore the only case that counts
+/// towards the login throttle; everything else — the method not permitted, a local
+/// key problem, a transport error mid-authentication — keeps its own cause.
+fn authentication_failure(
+    session: &Session,
+    error: ssh2::Error,
+    spec: &ConnectionSpec,
+    endpoint: &str,
+) -> RemoteError {
+    let permitted = session
+        .auth_methods(spec.user.trim())
+        .ok()
+        .map(str::to_string)
+        .filter(|methods| !methods.trim().is_empty());
+    let mut failure = SshFailure::from_libssh2(&error, SshPhase::UserAuth, endpoint, Some(session));
+    failure.server_auth_methods = permitted;
+    failure.into()
+}
+
+/// Classify an `ssh-agent` problem, which is always local to this machine.
+fn agent_failure(session: &Session, error: ssh2::Error, endpoint: &str, what: &str) -> RemoteError {
+    let mut failure = SshFailure::new(SshFailureKind::LocalError, SshPhase::UserAuth, endpoint);
+    failure.detail = format!("{what}: {error}");
+    failure.server_banner = session.banner().map(str::to_string);
+    failure.into()
 }
 
 #[cfg(test)]

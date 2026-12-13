@@ -3497,6 +3497,7 @@ version = "0.1.0"
 dependencies = [
  "aes-gcm",
  "argon2",
+ "base64",
  "chardetng",
  "chrono",
  "crc32fast",
@@ -3512,6 +3513,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "toml 0.9.12+spec-1.1.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3543,6 +3545,7 @@ dependencies = [
 name = "rc-llm"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "rc-core",
  "rc-network",
  "serde",
@@ -3594,6 +3597,7 @@ dependencies = [
  "rc-llm",
  "rc-network",
  "rc-research",
+ "serde",
  "serde_json",
  "tempfile",
 ]
@@ -3603,9 +3607,11 @@ name = "rc-viewer"
 version = "0.1.0"
 dependencies = [
  "image",
+ "quick-xml",
  "rc-core",
  "tempfile",
  "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
@@ -3639,6 +3645,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.9.12+spec-1.1.0",
+ "zip",
 ]
 
 [[package]]

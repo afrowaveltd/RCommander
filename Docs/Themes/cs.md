@@ -107,8 +107,9 @@ funguje dál a jen získá barvy.
 | **Sahara Night** | půlnoční modř, zlatá a fialová |
 | **Ocean** | hluboká tyrkysová a světlá akvamarínová |
 | **Ember** | terakota a broskvová |
+| **Midnight Indigo** | tmavé indigo, fialový kurzor a jemný levandulový text; inspirace rozhraním Hermes Agent |
 
-Devět nových motivů výslovně definuje všech 23 barevných rolí. Běžný text,
+Deset dalších motivů výslovně definuje všech 23 barevných rolí. Běžný text,
 typ souboru a syntaxe na obou pozadích řádků, kurzor, označení, záhlaví, stavový
 řádek a akcent mají cílový kontrast alespoň 4,5:1; tři nové vysokokontrastní
 motivy mají pro běžný text na obou pozadích řádků cíl alespoň 7:1. Jde o

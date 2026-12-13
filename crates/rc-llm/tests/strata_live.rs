@@ -71,6 +71,9 @@ fn candidate(provider: &StrataProvider, model: &str) -> rc_core::generation::Res
         working_context: capabilities
             .effective_context
             .map(|capacity| capacity.tokens),
+        working_context_source: capabilities
+            .effective_context
+            .map(|_| rc_core::generation::WorkingContextSource::Provider),
         requested_runtime_context: None,
         max_generated: capabilities.max_generated,
         answer_reserve: None,

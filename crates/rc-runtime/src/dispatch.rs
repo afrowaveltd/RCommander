@@ -135,6 +135,30 @@ impl Receipt {
             save_error: None,
         }
     }
+
+    /// Fold one more request of the same answer into this receipt.
+    ///
+    /// A continued answer is several requests, so the note that reports what it cost has to report
+    /// all of them. Summing is only honest for the fields that are counts: the provider, connection
+    /// and model are the ones the first round established, and the request identity stays the first
+    /// round's, which is what the dispatch intent was persisted under.
+    pub fn absorb(&mut self, other: &Receipt) {
+        self.reserved = self.reserved.saturating_add(other.reserved);
+        self.charged = match (self.charged, other.charged) {
+            (Some(mine), Some(theirs)) => Some(mine.saturating_add(theirs)),
+            _ => None,
+        };
+        self.reported_tokens = match (self.reported_tokens, other.reported_tokens) {
+            (Some(mine), Some(theirs)) => Some(mine.saturating_add(theirs)),
+            _ => None,
+        };
+        // One request whose usage the provider did not state makes the whole sum an estimate, and
+        // the note must say so rather than present a mixed total as measured.
+        self.usage_missing |= other.usage_missing;
+        if self.save_error.is_none() {
+            self.save_error.clone_from(&other.save_error);
+        }
+    }
 }
 
 /// The answer of [`Dispatcher::dispatch`].
@@ -208,6 +232,11 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Preserve connection failures for callers that can offer a reviewed local-engine start.
+    fn verify_local_weights(&self, resolved: &ResolvedModel) -> Result<bool, LlmError> {
+        Ok(self.has_local_weights(resolved))
+    }
+
     /// Query capability evidence for a resolved binding on an already permitted transport.
     fn generation_capabilities(
         &self,
@@ -256,6 +285,10 @@ impl Backend for std::sync::Arc<dyn Backend> {
 
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
         (**self).has_local_weights(resolved)
+    }
+
+    fn verify_local_weights(&self, resolved: &ResolvedModel) -> Result<bool, LlmError> {
+        (**self).verify_local_weights(resolved)
     }
 
     fn generation_capabilities(
@@ -359,7 +392,108 @@ impl LlmBackend {
                 }
                 Box::new(provider)
             }
+            ProviderKind::OllamaCloud => {
+                // The hosted service speaks the native protocol, so the same client is used with a
+                // credential and a hosted endpoint instead of a second implementation.
+                let mut provider =
+                    rc_llm::OllamaProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = self.timeout {
+                    provider = provider.with_timeout(timeout);
+                }
+                if let Some(timeout) = self.generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                if let Some(key) = self
+                    .credentials
+                    .0
+                    .get(&providers::provider_secret_id(kind, id, base_url))
+                {
+                    provider = provider.with_api_key(key);
+                }
+                Box::new(provider)
+            }
+            ProviderKind::DeepSeek => {
+                let mut provider =
+                    rc_llm::DeepSeekProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = self.timeout {
+                    provider = provider.with_timeout(timeout);
+                }
+                if let Some(timeout) = self.generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                // The credential comes from the owner's encrypted store, keyed by kind, connection
+                // and endpoint, so a key for one endpoint is never offered to another.
+                if let Some(key) = self
+                    .credentials
+                    .0
+                    .get(&providers::provider_secret_id(kind, id, base_url))
+                {
+                    provider = provider.with_api_key(key);
+                }
+                Box::new(provider)
+            }
         }
+    }
+
+    /// Read one hosted connection's documented account readings.
+    ///
+    /// Both hosted kinds are read through their provider's own documented endpoint: DeepSeek's
+    /// `/user/balance` and Ollama Cloud's `/api/balance`. Nothing is written, nothing is bought and
+    /// nothing is reset: these are reads.
+    pub fn hosted_balance(
+        &self,
+        connection: &providers::ProviderConnection,
+        control: &rc_llm::StreamControl,
+    ) -> Result<rc_llm::CloudBalance, String> {
+        if connection.kind != ProviderKind::OllamaCloud {
+            return Err("this connection is not an Ollama Cloud connection".to_string());
+        }
+        let endpoint = providers::normalize_base_url(&connection.base_url)
+            .unwrap_or_else(|_| connection.base_url.clone());
+        let mut provider = rc_llm::OllamaProvider::new(&endpoint).with_proxy(self.proxy.clone());
+        if let Some(timeout) = self.timeout {
+            provider = provider.with_timeout(timeout);
+        }
+        if let Some(key) = self.credentials.0.get(&providers::provider_secret_id(
+            connection.kind,
+            &connection.id,
+            &endpoint,
+        )) {
+            provider = provider.with_api_key(key);
+        }
+        let client = provider.balance().map_err(|error| error.to_string())?;
+        let _ = control;
+        Ok(client)
+    }
+
+    /// A DeepSeek balance reader for one connection, when that connection is one.
+    ///
+    /// The balance is monetary evidence and nothing else: it is never converted into a token
+    /// allowance, and this build never tops it up, resets it or buys credit.
+    pub fn deepseek_balance(
+        &self,
+        connection: &providers::ProviderConnection,
+        control: &rc_llm::StreamControl,
+    ) -> Result<rc_llm::Balance, rc_llm::LlmError> {
+        if connection.kind != ProviderKind::DeepSeek {
+            return Err(rc_llm::LlmError::new(
+                "this connection is not a DeepSeek connection",
+            ));
+        }
+        let endpoint = providers::normalize_base_url(&connection.base_url)
+            .unwrap_or_else(|_| connection.base_url.clone());
+        let mut provider = rc_llm::DeepSeekProvider::new(&endpoint).with_proxy(self.proxy.clone());
+        if let Some(timeout) = self.timeout {
+            provider = provider.with_timeout(timeout);
+        }
+        if let Some(key) = self.credentials.0.get(&providers::provider_secret_id(
+            connection.kind,
+            &connection.id,
+            &endpoint,
+        )) {
+            provider = provider.with_api_key(key);
+        }
+        provider.balance(control)
     }
 }
 
@@ -369,13 +503,17 @@ impl Backend for LlmBackend {
     }
 
     fn has_local_weights(&self, resolved: &ResolvedModel) -> bool {
+        self.verify_local_weights(resolved).unwrap_or(false)
+    }
+
+    fn verify_local_weights(&self, resolved: &ResolvedModel) -> Result<bool, LlmError> {
         Self {
             timeout: Some(std::time::Duration::from_secs(3)),
             ..self.clone()
         }
         .provider(resolved)
         .model_details(&resolved.provider_model)
-        .is_ok_and(|details| details.is_some_and(|details| details.local_weights))
+        .map(|details| details.is_some_and(|details| details.local_weights))
     }
 
     fn generation_capabilities(
@@ -437,6 +575,11 @@ impl<B: Backend> Dispatcher<B> {
     /// `now` is Unix seconds, supplied by the caller so the whole path is deterministic. The ledger
     /// must have a path: its dispatch intent is persisted **before** the call, because an
     /// allowance that was taken and then lost to a crash must remain visible.
+    ///
+    /// This convenience holds `ledger` for the whole call. A caller that shares the ledger with
+    /// another thread — the application's chat worker does, and the configuration window reads it —
+    /// uses [`Self::admit`], [`Self::execute`] and [`Self::settle`] instead, so no mutex is held while
+    /// a provider is generating.
     pub fn dispatch(
         &self,
         catalog: &ModelCatalog,
@@ -479,29 +622,55 @@ impl<B: Backend> Dispatcher<B> {
         now: i64,
         call: &mut dyn FnMut(&ResolvedModel, &ChatRequest) -> Result<ChatReply, LlmError>,
     ) -> DispatchOutcome {
+        match self.admit(catalog, ledger, request, now) {
+            Ok(admitted) => {
+                let executed = self.execute(&admitted, call);
+                self.settle(ledger, admitted, executed)
+            }
+            Err(outcome) => *outcome,
+        }
+    }
+
+    /// **Stage A** — resolve, admit, reserve and record the intent, then let go of the ledger.
+    ///
+    /// Every durable fact a request needs is established here, before anything leaves the machine:
+    /// the admission decision, the reservation and the persisted intent. Once this returns `Ok` the
+    /// request is paid for on paper, so nothing that follows may skip settlement — and nothing that
+    /// follows needs the ledger.
+    ///
+    /// The refusal is boxed because [`DispatchOutcome`] carries a receipt and an answer: a caller that
+    /// refuses pays for one allocation, and a caller that succeeds does not pay for the shape of a
+    /// variant it will never see.
+    pub fn admit(
+        &self,
+        catalog: &ModelCatalog,
+        ledger: &mut QuotaLedger,
+        request: &DispatchRequest,
+        now: i64,
+    ) -> Result<Admitted, Box<DispatchOutcome>> {
         let resolved = match providers::resolve(catalog, &request.model_id) {
             Ok(resolved) => resolved,
-            Err(error) => return DispatchOutcome::Unresolvable { error },
+            Err(error) => return Err(Box::new(DispatchOutcome::Unresolvable { error })),
         };
         let output_limit = request.output_limit();
         if let Some(generation) = &request.generation {
             let Some(limit) = NonZeroU64::new(output_limit) else {
-                return DispatchOutcome::InvalidGeneration {
+                return Err(Box::new(DispatchOutcome::InvalidGeneration {
                     error: GenerationError::InvalidOutputLimit,
-                };
+                }));
             };
             if let Some(context) = generation.working_context
                 && request.reservation_tokens() > context.get()
             {
-                return DispatchOutcome::Refused {
+                return Err(Box::new(DispatchOutcome::Refused {
                     refusal: Refusal::ContextTooSmall {
                         needed: request.reservation_tokens(),
                         available: context.get(),
                     },
-                };
+                }));
             }
             if let Err(error) = generation.validate_output_limit(Some(limit)) {
-                return DispatchOutcome::InvalidGeneration { error };
+                return Err(Box::new(DispatchOutcome::InvalidGeneration { error }));
             }
         }
         let requirement = Requirement {
@@ -514,12 +683,14 @@ impl<B: Backend> Dispatcher<B> {
         };
         let grant = match admission::admit(catalog, ledger, &requirement, now) {
             Admission::Admitted(grant) => grant,
-            Admission::Refused(refusal) => return DispatchOutcome::Refused { refusal },
+            Admission::Refused(refusal) => {
+                return Err(Box::new(DispatchOutcome::Refused { refusal }));
+            }
         };
         let reserved = grant.reservation_tokens;
-        let mut receipt = Receipt::new(request, &resolved, reserved);
+        let receipt = Receipt::new(request, &resolved, reserved);
         if let Err(error) = ledger.reserve(&request.request_id, &grant.quota_ids, reserved, now) {
-            return DispatchOutcome::NotReserved { error };
+            return Err(Box::new(DispatchOutcome::NotReserved { error }));
         }
         // Persist the intent before anything leaves the machine. If that fails, nothing is sent:
         // a request whose cost cannot be recorded is not worth sending.
@@ -530,32 +701,72 @@ impl<B: Backend> Dispatcher<B> {
         if let Err(error) = persisted {
             // Nothing was sent, and we know it: the intent itself could not be recorded.
             let _ = ledger.abandon(&request.request_id);
-            return DispatchOutcome::NotPersisted { error };
+            return Err(Box::new(DispatchOutcome::NotPersisted { error }));
         }
-        let mut chat = ChatRequest::new(resolved.provider_model.clone(), request.messages.clone())
-            .max_output_tokens(output_limit);
-        if let Some(temperature) = request.temperature {
-            chat = chat.temperature(temperature);
+        Ok(Admitted {
+            resolved,
+            request: request.clone(),
+            receipt,
+            quota_ids: grant.quota_ids,
+            now,
+        })
+    }
+
+    /// **Stage B** — call the provider. Nothing here touches the ledger.
+    pub fn execute(
+        &self,
+        admitted: &Admitted,
+        call: &mut dyn FnMut(&ResolvedModel, &ChatRequest) -> Result<ChatReply, LlmError>,
+    ) -> Executed {
+        Executed {
+            result: call(&admitted.resolved, &admitted.chat_request()),
         }
-        if let Some(generation) = &request.generation {
-            chat = chat
-                .with_generation(generation)
-                .max_output_tokens(output_limit);
+    }
+
+    /// **Stage B**, streaming.
+    pub fn execute_stream(
+        &self,
+        admitted: &Admitted,
+        control: &rc_llm::StreamControl,
+        on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
+    ) -> Executed {
+        Executed {
+            result: self.backend.chat_stream(
+                &admitted.resolved,
+                &admitted.chat_request(),
+                control,
+                on_event,
+            ),
         }
-        if let Some(think) = request.think {
-            chat = chat.think(think);
-        }
-        if !request.tools.is_empty() {
-            chat = chat.tools(request.tools.clone());
-        }
-        match call(&resolved, &chat) {
+    }
+
+    /// **Stage C** — settle, abandon or record a wait, and persist.
+    ///
+    /// The bookkeeping that used to happen at the end of one long function, with the same rules: a
+    /// rate limit is not usage, a refused connection never generated anything, and anything else may
+    /// have been processed so it is charged conservatively.
+    pub fn settle(
+        &self,
+        ledger: &mut QuotaLedger,
+        admitted: Admitted,
+        executed: Executed,
+    ) -> DispatchOutcome {
+        let request_id = admitted.request.request_id.clone();
+        let quota_ids = admitted.quota_ids.clone();
+        let mut receipt = admitted.receipt;
+        let now = admitted.now;
+        match executed.result {
             Ok(reply) => {
-                // Verified metadata only: both counts, or none.
-                let reported = match (reply.prompt_tokens, reply.answer_tokens) {
-                    (Some(prompt), Some(answer)) => Some(prompt.saturating_add(answer)),
+                // Verified metadata only: both counts, or none. The split is what makes an estimate
+                // of cost possible later; a provider that reports only one side leaves both absent.
+                let split = match (reply.prompt_tokens, reply.answer_tokens) {
+                    (Some(input), Some(output)) => {
+                        Some(rc_core::quota::UsageSplit { input, output })
+                    }
                     _ => None,
                 };
-                settle_and_save(ledger, &request.request_id, reported, &mut receipt);
+                let reported = split.map(|split| split.input.saturating_add(split.output));
+                settle_and_save(ledger, &request_id, reported, split, &mut receipt);
                 DispatchOutcome::Answered { reply, receipt }
             }
             Err(error) => {
@@ -568,10 +779,10 @@ impl<B: Backend> Dispatcher<B> {
                 {
                     // The provider refused the request, which is evidence that it generated
                     // nothing; charging for a rejection would burn the allowance on every 429.
-                    let _ = ledger.abandon(&request.request_id);
-                    let scope = admission::model_scope(&request.model_id);
+                    let _ = ledger.abandon(&request_id);
+                    let scope = admission::model_scope(&admitted.request.model_id);
                     ledger.record_rate_limit(&scope, notice.retry_after_seconds, now);
-                    for quota_id in &grant.quota_ids {
+                    for quota_id in &quota_ids {
                         // A 429 does not prove a token quota is spent, but blocking the shared pool
                         // for the announced delay is the conservative reading and costs nothing
                         // except patience.
@@ -589,8 +800,25 @@ impl<B: Backend> Dispatcher<B> {
                         receipt,
                     };
                 }
+                // A connection that was never established proves nothing was generated: the request
+                // did not reach the provider at all. The allowance goes back for the same reason a
+                // rate limit's does, and it is what lets a failed turn be retried on another provider
+                // without charging the owner twice for one answer.
+                if error.transport == Some(rc_llm::http::HttpErrorKind::Connection) {
+                    let _ = ledger.abandon(&request_id);
+                    if let Err(save) = ledger.save() {
+                        receipt.save_error = Some(save.to_string());
+                    }
+                    receipt.charged = Some(0);
+                    return DispatchOutcome::Failed {
+                        error: error.to_string(),
+                        notice: error.notice,
+                        transport: error.transport,
+                        receipt,
+                    };
+                }
                 // Anything else may have been processed before it failed; charge the reservation.
-                settle_and_save(ledger, &request.request_id, None, &mut receipt);
+                settle_and_save(ledger, &request_id, None, None, &mut receipt);
                 DispatchOutcome::Failed {
                     error: error.to_string(),
                     notice: error.notice,
@@ -602,14 +830,88 @@ impl<B: Backend> Dispatcher<B> {
     }
 }
 
+/// A request that has been admitted, reserved and recorded, and is ready to be sent.
+///
+/// It holds no ledger and no guard: everything Stage B needs is here, and everything Stage C must
+/// settle is here too. That is what lets a provider take minutes without anything else waiting.
+#[derive(Clone, Debug)]
+pub struct Admitted {
+    resolved: ResolvedModel,
+    request: DispatchRequest,
+    receipt: Receipt,
+    quota_ids: Vec<String>,
+    now: i64,
+}
+
+impl Admitted {
+    /// What will be sent: the provider model, messages and generation settings.
+    pub fn chat_request(&self) -> ChatRequest {
+        let output_limit = self.request.output_limit();
+        let mut chat = ChatRequest::new(
+            self.resolved.provider_model.clone(),
+            self.request.messages.clone(),
+        )
+        .max_output_tokens(output_limit);
+        if let Some(temperature) = self.request.temperature {
+            chat = chat.temperature(temperature);
+        }
+        if let Some(generation) = &self.request.generation {
+            chat = chat
+                .with_generation(generation)
+                .max_output_tokens(output_limit);
+        }
+        if let Some(think) = self.request.think {
+            chat = chat.think(think);
+        }
+        if !self.request.tools.is_empty() {
+            chat = chat.tools(self.request.tools.clone());
+        }
+        chat
+    }
+
+    /// The catalogue model and connection this request was admitted for.
+    pub fn resolved(&self) -> &ResolvedModel {
+        &self.resolved
+    }
+
+    /// What is held until settlement.
+    pub fn receipt(&self) -> &Receipt {
+        &self.receipt
+    }
+
+    /// The request id the ledger knows this reservation by.
+    pub fn request_id(&self) -> &str {
+        &self.request.request_id
+    }
+}
+
+/// What the provider did, before the ledger has been told about it.
+#[derive(Clone, Debug)]
+pub struct Executed {
+    result: Result<ChatReply, LlmError>,
+}
+
+impl Executed {
+    /// The answer, when there was one.
+    pub fn reply(&self) -> Option<&ChatReply> {
+        self.result.as_ref().ok()
+    }
+
+    /// The transport error, when there was one.
+    pub fn error(&self) -> Option<&LlmError> {
+        self.result.as_ref().err()
+    }
+}
+
 /// Reconcile the reservation, persisting the result, and fill in the receipt.
 fn settle_and_save(
     ledger: &mut QuotaLedger,
     request_id: &str,
     reported: Option<u64>,
+    usage: Option<rc_core::quota::UsageSplit>,
     receipt: &mut Receipt,
 ) {
-    match ledger.settle(request_id, reported) {
+    match ledger.settle_with(request_id, reported, usage) {
         Ok(report) => {
             receipt.charged = Some(report.charged);
             receipt.usage_missing = report.usage_missing;

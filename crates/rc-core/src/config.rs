@@ -277,8 +277,6 @@ pub struct Display {
     /// `brief`, `full`, `comments`, `tree`, `thumbnails`, `custom`.
     pub view_mode: String,
     pub show_hidden: bool,
-    /// Show a `..` row at the top of every list.
-    pub show_parent_entry: bool,
     /// Only show files matching this mask.
     pub file_mask: String,
     pub show_size_in_bytes: bool,
@@ -301,7 +299,6 @@ impl Default for Display {
         Display {
             view_mode: "full".to_string(),
             show_hidden: false,
-            show_parent_entry: false,
             file_mask: "*.*".to_string(),
             show_size_in_bytes: false,
             dirs_first: true,
@@ -821,7 +818,11 @@ pub struct SavedConnection {
     /// Passphrase of that key; never written to disk (credential store).
     #[serde(default, skip_serializing)]
     pub key_passphrase: String,
-    /// `strict`, `tofu` (default) or `ignore` — see `rc_core::knownhosts`.
+    /// `interactive` (default for a new profile), `tofu`, `strict` or `ignore` — see
+    /// `rc_core::knownhosts`.
+    ///
+    /// A profile written before the interactive policy existed keeps whatever it
+    /// stored, so an explicit `tofu` choice is not silently replaced.
     pub host_key_policy: String,
     pub remote_dir: String,
     pub local_dir: String,
@@ -881,7 +882,10 @@ impl SavedConnection {
             port: SavedConnection::default_port(protocol),
             host: "localhost".to_string(),
             auth_method: "password".to_string(),
-            host_key_policy: "tofu".to_string(),
+            // A person is present in the dialog that is creating this profile, so the
+            // honest default is to ask them about an unknown server identity rather
+            // than to trust it silently or refuse it outright.
+            host_key_policy: "interactive".to_string(),
             passive: true,
             ..Default::default()
         }
@@ -1023,6 +1027,22 @@ pub struct Agent {
         skip_serializing_if = "crate::model_catalog::ModelCatalog::is_empty"
     )]
     pub model_catalog: crate::model_catalog::ModelCatalog,
+    /// An explicit default for new chat requests. Older profiles use their existing configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_model: Option<crate::ai_configuration::ChatPreference>,
+    /// The chat preference used only when a new task explicitly requests remote analysis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_chat_model: Option<crate::ai_configuration::ChatPreference>,
+    /// Pause a provider-backed workload at a safe point at or below this percentage.
+    pub capacity_warning_percent: crate::provider_capacity::WarningThreshold,
+    /// The catalogue model id used as the optional local rescue worker (Phase 25.11.4).
+    ///
+    /// `None` is the default and the normal state: every recovery fact is durable and the
+    /// deterministic proposal always exists, so no model is required to recover work. Setting this
+    /// only adds a summary and a suggested next step, both checked against the durable record
+    /// before they are shown; if the model cannot be reached the deterministic proposal is kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rescue_model: Option<String>,
     /// Preferences for exact inference bindings, optionally scoped to a task.
     #[serde(skip_serializing_if = "crate::generation::GenerationProfiles::is_empty")]
     pub generation_profiles: crate::generation::GenerationProfiles,
@@ -1097,6 +1117,10 @@ impl Default for Agent {
             response_wait_seconds: 120,
             model_load_seconds: BTreeMap::new(),
             model_catalog: crate::model_catalog::ModelCatalog::default(),
+            chat_model: None,
+            remote_chat_model: None,
+            capacity_warning_percent: Default::default(),
+            rescue_model: None,
             generation_profiles: Default::default(),
             allow_remote_models: false,
             artifact_collision: crate::artifacts::CollisionPreference::Ask,

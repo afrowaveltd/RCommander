@@ -326,6 +326,79 @@ pub struct ChangedArtifact {
     pub recovery: Option<String>,
 }
 
+/// What the owner decided when the Manager reviewed the assignment (25.12.4).
+///
+/// The four decisions are the owner's, and the fourth one - "use the original despite the
+/// recommendations" - is recorded as a decision rather than as an absence of review: the
+/// application must not repeatedly re-argue a question the owner has answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AssignmentDecision {
+    /// The owner accepted the Manager's revised wording.
+    AcceptedRevision,
+    /// The owner edited the wording themselves.
+    Edited,
+    /// The owner kept their own original wording, having read the recommendations.
+    Original,
+}
+
+impl AssignmentDecision {
+    /// A stable identifier for the journal and the status surface.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AssignmentDecision::AcceptedRevision => "accepted_revision",
+            AssignmentDecision::Edited => "edited",
+            AssignmentDecision::Original => "original",
+        }
+    }
+}
+
+/// One approved version of the assignment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentRevision {
+    /// What was agreed, verbatim.
+    pub assignment: String,
+    /// How the owner arrived at it.
+    pub decision: AssignmentDecision,
+    /// The concerns the owner was shown when they decided, in the record's own words.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concerns: Vec<String>,
+    /// When the owner decided.
+    pub at: i64,
+}
+
+/// The owner's assignment decision and every revision it produced.
+///
+/// A change during execution creates a new revision rather than editing the old one, so completed
+/// work is neither silently invalidated nor silently kept (25.12.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentRecord {
+    /// The owner's own words, exactly as they first described the result they want.
+    pub original: String,
+    /// Every approved revision, oldest first. The last one is in force.
+    pub revisions: Vec<AssignmentRevision>,
+}
+
+impl AssignmentRecord {
+    /// A record with the owner's first decision.
+    pub fn new(original: impl Into<String>, revision: AssignmentRevision) -> Self {
+        Self {
+            original: original.into(),
+            revisions: vec![revision],
+        }
+    }
+
+    /// The assignment currently in force.
+    pub fn current(&self) -> Option<&AssignmentRevision> {
+        self.revisions.last()
+    }
+
+    /// Add a later revision, keeping every earlier one.
+    pub fn revise(&mut self, revision: AssignmentRevision) {
+        self.revisions.push(revision);
+    }
+}
+
 /// The recorded state of one step.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepRecord {
@@ -458,6 +531,22 @@ pub enum Resolution {
     NeedsHuman,
 }
 
+/// One recorded move of a workload from one provider to another.
+///
+/// Labels only, never credentials or endpoints with embedded secrets: this is the history an owner
+/// reads to understand why their work keeps moving, and a history that leaks is worse than none.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandoverRecord {
+    /// The provider the workload left.
+    pub from: String,
+    /// The provider the workload moved to.
+    pub to: String,
+    /// Why the move happened, when the reason was established.
+    pub reason: crate::provider_capacity::PauseKind,
+    /// Unix seconds.
+    pub at: i64,
+}
+
 /// One workload: an ordered set of steps with a shared objective.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
@@ -469,6 +558,23 @@ pub struct Workload {
     pub objective: String,
     /// The provider label the workload was last prepared under. A label, never a secret.
     pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacity_pause: Option<crate::provider_capacity::Pause>,
+    /// Every provider handover this workload has performed, in order.
+    ///
+    /// Recorded durably rather than kept in one run's memory, because "previous handovers" is what
+    /// tells the owner whether a provider keeps failing them and is the evidence behind the rule
+    /// that a failing destination is not returned to repeatedly. The field is additive: a record
+    /// written before it existed loads with no history rather than failing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handovers: Vec<HandoverRecord>,
+    /// The owner's assignment decision, when this workload was created from an objective (25.12.4).
+    ///
+    /// A workload that was not created through a review has none, and a record written before this
+    /// field existed loads without it. The original assignment is kept verbatim beside the approved
+    /// revision, so "what the owner asked for" and "what was agreed" can never be confused later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<AssignmentRecord>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
     /// What the last publication actually proved about crash durability.
@@ -489,6 +595,9 @@ impl Workload {
             revision: 0,
             objective: objective.into(),
             provider: None,
+            capacity_pause: None,
+            handovers: Vec::new(),
+            assignment: None,
             steps: Vec::new(),
             last_durability: None,
             updated: now,
@@ -1233,6 +1342,47 @@ impl Journal {
         Ok(workload)
     }
 
+    /// Every record in the journal, including the ones this build cannot read.
+    ///
+    /// [`Journal::ids`] deliberately lists only records that parse, which is right for a caller
+    /// that wants to act on them. A *status view* needs the opposite: a record that cannot be read
+    /// is still the owner's work, so it is reported beside the readable ones instead of vanishing
+    /// from the list. Reusing the same directory walk keeps one definition of "a journal record".
+    pub fn scan(&self) -> (Vec<Workload>, Vec<(String, String)>) {
+        let mut readable = Vec::new();
+        let mut unreadable = Vec::new();
+        let Ok(read) = std::fs::read_dir(&self.directory) else {
+            return (readable, unreadable);
+        };
+        for path in read
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "json")
+            })
+        {
+            let name = path
+                .file_stem()
+                .map(|stem| stem.to_string_lossy().to_string())
+                .unwrap_or_default();
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match serde_json::from_str::<Workload>(&text) {
+                    Ok(workload) if workload.version > SCHEMA_VERSION => unreadable.push((
+                        name,
+                        WorkloadError::NewerSchema(workload.version).to_string(),
+                    )),
+                    Ok(workload) => readable.push(workload),
+                    Err(error) => unreadable.push((name, error.to_string())),
+                },
+                Err(error) => unreadable.push((name, error.to_string())),
+            }
+        }
+        readable.sort_by(|left, right| left.id.cmp(&right.id));
+        unreadable.sort_by(|left, right| left.0.cmp(&right.0));
+        (readable, unreadable)
+    }
+
     /// Every workload id the journal holds, read from the records themselves so a
     /// normalised file name can never be mistaken for the identifier.
     pub fn ids(&self) -> Vec<String> {
@@ -1798,6 +1948,93 @@ impl<'a> Session<'a> {
         })
     }
 
+    /// Durably record why work is paused, at a safe point, before anything else happens.
+    ///
+    /// One entry point for every verified reason. A capacity reading, a provider that stopped
+    /// answering, a dropped connection, a process that ended, an owner cancellation and an
+    /// orderly application shutdown all leave the *same* durable state through this method, which
+    /// is what makes them enter the same recovery path instead of five different ones.
+    ///
+    /// The provider label is refused when it is empty or credential-shaped; a pause is a record,
+    /// not a place to leak a secret.
+    pub fn checkpoint_pause(
+        &mut self,
+        pause: crate::provider_capacity::Pause,
+        now: i64,
+    ) -> Result<(), WorkloadError> {
+        if pause.provider.trim().is_empty() || contains_secret(&pause.provider) {
+            return Err(WorkloadError::SecretInLabel("provider".into()));
+        }
+        if let Some(detail) = &pause.reason.detail
+            && contains_secret(detail)
+        {
+            return Err(WorkloadError::SecretInLabel("reason".into()));
+        }
+        self.now = now;
+        self.transact(|workload| {
+            workload.capacity_pause = Some(pause);
+            Ok(())
+        })
+    }
+
+    /// Re-point a workload at another provider *and* record why, in one journalled transition.
+    ///
+    /// A handover is history the owner reads later, so the move and its reason are committed
+    /// together: a record that says the workload is on provider B but does not say it left
+    /// provider A cannot answer "why does my work keep moving". The `from` label comes from the
+    /// durable pause, which is the only thing that knows where the work actually stopped.
+    pub fn hand_over_to(
+        &mut self,
+        provider: &str,
+        reason: crate::provider_capacity::PauseKind,
+        now: i64,
+    ) -> Result<HandoverRecord, WorkloadError> {
+        if provider.trim().is_empty() {
+            return Err(WorkloadError::NotPersisted(
+                "workload.provider_required".into(),
+            ));
+        }
+        if contains_secret(provider) {
+            return Err(WorkloadError::SecretInLabel("provider".into()));
+        }
+        let Some(from) = self
+            .workload
+            .capacity_pause
+            .as_ref()
+            .map(|pause| pause.provider.clone())
+            .or_else(|| self.workload.provider.clone())
+        else {
+            return Err(WorkloadError::WrongState {
+                step: String::new(),
+                state: "not_paused",
+                wanted: "paused",
+            });
+        };
+        let record = HandoverRecord {
+            from: from.clone(),
+            to: provider.to_string(),
+            reason,
+            at: now,
+        };
+        self.now = now;
+        let stored = record.clone();
+        self.transact(move |workload| {
+            for step in &mut workload.steps {
+                if matches!(
+                    step.state,
+                    StepState::Prepared | StepState::Interrupted | StepState::Pending
+                ) {
+                    step.provider = Some(stored.to.clone());
+                }
+            }
+            workload.provider = Some(stored.to.clone());
+            workload.capacity_pause = None;
+            workload.handovers.push(stored);
+            Ok(())
+        })?;
+        Ok(record)
+    }
+
     /// Re-point a workload at another provider without carrying the old one's credentials.
     ///
     /// The caller is responsible for re-checking privacy, capabilities and authorization;
@@ -1823,6 +2060,7 @@ impl<'a> Session<'a> {
                 }
             }
             workload.provider = Some(provider);
+            workload.capacity_pause = None;
             Ok(())
         })
     }

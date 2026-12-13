@@ -66,8 +66,21 @@ impl RcRemoteBackend {
         spec: &rc_remote::ConnectionSpec,
         on_stage: rc_remote::StageReporter<'_>,
     ) -> Result<Self, rc_remote::RemoteError> {
+        Self::connect_reporting_with_trust(spec, on_stage, None)
+    }
+
+    /// Connect, reporting stages and able to ask about the server's identity.
+    ///
+    /// The prompt is invoked on this worker thread — never on the thread that draws
+    /// the window — and only when the profile uses the `Interactive` host-key policy
+    /// for a key that is not already trusted.
+    pub fn connect_reporting_with_trust(
+        spec: &rc_remote::ConnectionSpec,
+        on_stage: rc_remote::StageReporter<'_>,
+        prompt: Option<&dyn rc_remote::HostTrustPrompt>,
+    ) -> Result<Self, rc_remote::RemoteError> {
         let description = rc_remote::describe(spec);
-        let inner = rc_remote::connect_send_reporting(spec, on_stage)?;
+        let inner = rc_remote::connect_send_reporting_with_trust(spec, on_stage, prompt)?;
         Ok(RcRemoteBackend { inner, description })
     }
 }
@@ -512,6 +525,15 @@ mod tests {
             model.remote_session(Side::Left).unwrap().backend.describe(),
             "fake:///pub"
         );
+        assert_eq!(names.first().map(String::as_str), Some(".."));
+        model.focus = Side::Left;
+        model.left.set_cursor(0);
+        assert!(model.enter().is_ok());
+        assert_eq!(
+            model.left.location(),
+            &Location::remote("ftp", "example.com", Some("bob".into()), "/")
+        );
+        assert!(model.left.entries().iter().all(|entry| entry.name != ".."));
     }
 
     #[test]

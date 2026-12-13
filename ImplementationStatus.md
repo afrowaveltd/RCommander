@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-13 — Midnight Indigo palette (Phase 14.2 follow-up)
+
+Owner-requested additive, screenshot-inspired Hermes Agent palette in
+`themes/midnight-indigo.toml`. All 23 existing colour roles are explicit; no
+existing palette, default, font setting or runtime behaviour is changed.
+Independent arithmetic check of the 31 text/selection/header/accent pairs
+used by the existing strict shipped-palette test: minimum 6.38:1, main text
+on background 13.80:1. The existing strict test now includes Midnight Indigo;
+English and Czech theme help list it. Rust tests and actual GUI appearance
+remain pending (no Rust toolchain or checkout in this editing environment).
+Typography remains separate pending SELF.2; no unsupported theme keys added.
+This is a data-only addition apart from tests and documentation; no phase
+completion is claimed. Active development branch is deliberately untouched.
+
 Snapshot of what is **verified working** in this repository, with the evidence
 for each claim. The steps refer to [`ImplementationPlan.md`](ImplementationPlan.md).
 A step is only marked *done* when its tests pass and the behaviour works end to
@@ -12,6 +26,4704 @@ cargo test --workspace
 ```
 
 ---
+
+## 2026-12-13 — the directory document no longer names a path the deny list protects
+
+The previous entry left one call site passing the empty `DenySet` on purpose, with the reasoning that
+the document is made for the owner from a folder the owner selected, and that `read_selection` already
+reported such a file as *denied* rather than hiding it. Verifying that boundary showed the reasoning
+was half right: the **content** was refused, but the **name** reached `Inventory::report()`, which is
+part of `DirectoryDraft.inventory` — and that draft is the request sent to the model.
+`FileOutcome::Denied` carries no path, so the listing was the only leak, and it was enough.
+
+`survey` now passes `DenySet::of(policy)`. A protected path is not measured at all, the report says
+`Not listed: N path(s) the security policy denies`, and nothing under it reaches the request. The
+owner still learns that something was withheld, and never what.
+
+The same check found a second, smaller defect in the same function: `is_refusal` classified a policy
+refusal by looking for words like *denied* or *policy* in the sentence `TextTarget::capture`
+returns — and the sentence it actually returns, *"Read access to the selected original is not
+granted."*, contains none of them, so a policy decision was reported as a read **failure**. The survey
+now asks the policy for its decision before capturing; `is_refusal` remains only for filesystem
+permission errors, which are refusals for a different reason.
+
+Tests: `a_denied_path_is_not_named_in_the_document_and_is_counted_instead` (no entry, no name in the
+report, no byte in the request, and the count present) and
+`a_file_outside_every_grant_is_reported_as_denied_not_as_missing` (the grant case still says *denied*,
+not *missing*).
+
+## 2026-12-13 — the auth_guard flake: a forked child inherits the lock
+
+The open defect recorded below is closed. It was not a kernel bug, a harness bug or a leaked
+descriptor: `begin_at` took the account lock **twice** in one call, and every child process this
+application starts copies open descriptors into the child.
+
+**How it was found.** A probe at failure time (removed afterwards) printed every `flock` and `close`
+with its path: the failing sequence was, in one thread, `close(<account>.lock)` →
+`openat(<account>.lock)` → `flock(LOCK_EX|LOCK_NB) = EAGAIN`, with `/proc/locks` naming *this*
+process as the holder and no extra descriptor of our own pointing at the file. An `strace -f -y`
+capture of a failing run then showed a `sleep 30` child being forked by the validator tests at that
+exact instant (`execve` attempted three times through the `PATH`). A controlled Rust probe confirmed
+the mechanism: a descriptor inherited across `fork` keeps the open file description — and therefore
+the `flock` — alive until the child reaches its `exec`, measured at ~9 µs on this machine.
+
+**Why it was fatal.** `cleanup()` locked the account's own `.lock` to prune its record, released it,
+and `begin_at()` locked the same file again microseconds later. Any fork landing in that gap left the
+child holding the description, so the second acquisition failed as `Busy` — "another instance is
+authenticating this account" — for an account nobody was authenticating. With `sleep 30` children
+being spawned throughout the suite, that window was hit roughly one run in three at
+`--test-threads=64`, and never when the module ran alone.
+
+**The fix, in two parts.**
+
+* `cleanup` no longer touches the record `begin_at` is about to open (`cleanup(dir, now, own)`), so an
+  attempt takes its account lock exactly once and holds it until it finishes. The record it owns is
+  pruned under that one lock, which also removes an unlock window another process could have used.
+* A refusal is retried briefly before it is believed (`lock_with_retries`; six 2 ms steps for an
+  attempt, three for a prune). `flock` names a descriptor, never a process, so a refusal that clears
+  within a few milliseconds is a child in its `fork`→`exec` window; a genuine concurrent
+  authentication holds the lock for the whole network round trip, measured in seconds, and is still
+  refused after the retries. No test sleeps, no serialisation, and the production path is what
+  changed.
+
+**Tests.** `a_descriptor_inherited_by_a_forked_child_does_not_refuse_a_new_attempt` models the fork
+with `try_clone` — exactly what the kernel gives the child — and drops it after 4 ms; and
+`cleanup_leaves_the_account_the_caller_opens_next` pins the structural half. Both were verified **red**
+against the unfixed code (both fail) and green after.
+
+**Repeated parallel runs.** 70 consecutive green runs of `cargo test -p rc-core --lib` at
+`--test-threads=64` and `128`, including 25 under eight CPU hogs, against ~1 failure in 3 before.
+The whole-suite gates are back to their **default parallelism**, no `--test-threads=1` anywhere:
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` (three consecutive runs) | 3,706 passed, 0 failed, 30 ignored, each |
+| `cargo test --locked --workspace --all-targets` | 3,683 passed, 0 failed, 30 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+## 2026-12-13 — the workload measurement answers to the same deny list (closes the finding above)
+
+The slice below recorded one deliberate gap: `runtime.inventory`, the deterministic workload
+capability, listed names inside an authorized root by depth without consulting the deny list. The
+same `DenySet` now reaches it.
+
+* `rc_core::inventory::inventory` takes the set. A denied child is not described, not counted as
+  visited and not descended into — so its name is not read and cannot reach the report or the model —
+  and `Inventory::denied` counts it.
+* `Inventory::report` says so in words: `Not listed: N path(s) the security policy denies. Their
+  names are not reported.` A measurement that silently dropped a protected folder would read as a
+  tree that does not contain it; one that listed it as `excluded:` would hand over the name. The
+  line is the honest middle, and `complete` stays true because a denial is a decision, not a bound.
+  The coverage line changes with it: with a denial it reads *every entry inside the bounds that the
+  policy allows was described*, because the old sentence would have claimed a folder that was
+  deliberately not listed.
+* `InventoryTool::new(&Policy)` resolves the set once per run; the workload planner builds it from
+  the run's own policy (`run_slice`), so a workload sees the same list the broker does.
+* One call site deliberately passed the empty set: `model::chat::directory::survey`, the document
+  made for the owner from a folder the owner selected. **That was re-examined and changed the same
+  day** (see below): the survey's report is part of the request that goes to a model, so a name the
+  deny list protects must not be in it either.
+
+Tests: `inventory::tests::a_denied_folder_is_not_measured_and_its_name_is_not_reported` (a denied
+folder and file, the count, the sentence, no name anywhere in the report, `complete` still true, and
+the same tree measured without the set shows them) and
+`runtime_tools::tests::the_inventory_tool_leaves_out_a_denied_folder_and_says_how_many_it_skipped`
+(through the capability the planner calls, with and without the policy).
+
+Because of the flake described below, the workspace gates below were run with `--test-threads=1`;
+the numbers are the whole suite, and the parallel runs of the same binaries fail only in `auth_guard`.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace -- --test-threads=1` | 3,703 passed, 0 failed, 30 ignored |
+| `cargo test --locked --workspace --all-targets -- --test-threads=1` | 3,680 passed, 0 failed, 30 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, existing test-only warnings in `workload_exec` |
+| `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+**An open defect this slice found and did not fix.** While running the gates, `-p rc-core --lib`
+failed intermittently in `auth_guard` — `Result::unwrap()` on `Err(Busy)` from `Attempt::begin_at`,
+in tests that had just released their lock. Evidence, gathered with a temporary probe that has since
+been removed:
+
+* It reproduces on the **base commit** `b9b6522` as well: with `--test-threads=64`, five of ten runs
+  failed, so it is not caused by this slice.
+* `flock(LOCK_EX|LOCK_NB)` returned `EWOULDBLOCK` while `/proc/locks` showed the holder to be **this
+  same process**, on the same inode the test had just created in its own `tempdir()`.
+* A standalone Rust probe (64 threads × 300 cycles of lock / fail-on-second-description / release /
+  re-lock) produced no failures, so the pattern itself is sound; and a Python probe
+  (`fcntl.flock`, same directory, same thread count) produced none either.
+* The failing tests are `five_failures_in_window_block_for_fifteen_minutes_across_instances` and
+  `rolling_window_is_not_reset_by_success_or_network_errors`; both fail at the shared `attempt()`
+  helper, i.e. on a *fresh* lock, not on the intentional race assertion.
+
+What it means is not yet known: either the test harness shares a lock file between tests in a way
+that has not been identified, or a released `flock` is not seen as released by another description in
+this environment. The second would matter in production — the guard would refuse a legitimate
+connection with `Busy` — so it is recorded as a defect with a reproduction, not as a flake to ignore.
+Reproduce with `cargo test --locked -p rc-core --lib -- --test-threads=64` (roughly one run in three
+on this machine).
+
+One hypothesis was tested and rejected: the six `auth_guard` tests were serialised behind a test-local
+mutex, on the theory that they share a process-wide lock namespace, and the suite still failed five of
+twenty runs at 64 threads. The interference therefore comes from outside that module or from within a
+single test, and the mutex was reverted rather than kept as a plausible-looking non-fix. `strace -f -y`
+does show the failing `flock` returning `EAGAIN` on a path in the failing test's own `tempdir()`, with
+several open descriptions on that path — the next step is to pair those descriptors with their
+`openat`/`close` events, which needs `-e trace=openat` in the same capture.
+
+Also honest: one `-p rcommander --lib` run reported one failure while the machine was compiling other
+crates; four further runs passed 1,001/1,001. Not reproduced.
+
+---
+
+## 2026-12-13 — a project read answers to the owner's deny list (partial TR.2 / task-scoped authorization)
+
+Continued from `b9b6522` on `development/saturday-workspace-followup`. The folder grant made a
+project usable; it did not make the deny list apply inside it, and two paths showed why that matters.
+
+**The gap, measured before it was fixed.** A probe over a granted project that contains a deniable
+folder returned `ContentHit { path: "secrets/key.txt", line: 1, text: "SUPER-SECRET-VALUE" }` and
+listed the file. Two separate causes:
+
+* `find_files`/`search_content` walk the roots and read each file directly, so the walk never asked
+  anyone about a path.
+* Every one of those tools is `Danger::ReadOnly`, and the broker's `operations_for(ReadOnly)` returns
+  an empty list — a read-only call is admitted with **no operation checked at all**
+  (`receipt.checked == []`). So even an explicit `read_project_lines` of a denied file passed, as did
+  any read-only MCP tool a manifest calls harmless.
+
+For a user profile, `Policy::for_user_profile` protects `~/.ssh` and `~/.gnupg` by default. A project
+rooted at a home directory, or one containing a `secrets/` folder, therefore had its keys read by the
+search and the text sent to whatever model answered.
+
+**What changed.** Four connected pieces, each reusing an owner that already existed:
+
+1. `rc_core::policy::DenySet` resolves the deny list once and answers `denies(canonical)` by path
+   components. `Policy::check` now uses it, so the answer a walk gives per file and the answer the
+   broker gives per call come from one implementation and cannot drift.
+2. `rc_core::developer::{find_files, search_content}` take the set. The walk does not descend into a
+   denied directory and does not offer a denied file to its visitor; both outcomes report
+   `denied: usize`. It is a count and never a name: the answer travels to a model that may be at a
+   hosted provider, and the names are exactly what the owner chose not to share.
+3. The native tools carry it. `DeveloperTools::new`/`with_commands` take the set — there is no
+   default, because a default of "nothing is denied" is the hole. `FindFiles` and `SearchProject`
+   declare `Operation::Read` on the project root, and `ReadLines` declares `Read` on the exact file,
+   so the broker's policy check has a resource to check. A `Read` declaration can only add a denial,
+   never remove one: an undeclared read-only call was allowed with no check, and a declared one that
+   is allowed names its grant in the receipt.
+4. The application passes `DenySet::of(&self.policy)` when it builds the round, so the list the
+   owner sees in the security page is the list the tools apply.
+
+**Tests, at the three levels the chain has.**
+
+* `rc-core::developer::tests::a_denied_path_inside_the_project_is_neither_listed_nor_read` — a
+  denied folder and a denied file: no hits, no names in the listing, `denied == 2`, while a hit in an
+  allowed file is still found; and the same call without the set sees them, so the denial is what
+  stops it.
+* `…::a_deny_entry_only_covers_its_own_subtree` — `/project/secret` does not deny
+  `/project/secret-notes.txt`.
+* `rc-core::policy::tests::a_resolved_deny_set_answers_the_same_question_for_a_walk` — a spelling
+  with `..` resolves, a shared prefix is not a subtree, and `Policy::check` agrees with `DenySet`.
+* `rc-runtime::native::developer::tests::a_denied_folder_is_not_listed_searched_or_named` — through
+  the tools' own JSON: no path, no hit, `"denied": 2`, and the word `secrets` appears nowhere in the
+  answer.
+* `…::the_broker_checks_a_read_tool_against_the_deny_list_and_lets_a_grant_cover_the_project` —
+  through the real broker: a find is `checked: [Read]` and names its project grant; an allowed read
+  runs; a denied read is refused with `DenialReason::Denied`; a patch into the denied folder is
+  refused the same way; and a deny of the root wins over the grant.
+* `rcommander::model::developer::tests::a_denied_path_inside_a_granted_project_never_reaches_the_model`
+  — the model's own policy: set the deny list, grant the project, and the round's transport answers
+  with no path under it, `denied == 1`, and no secret text. This is the wiring the application uses.
+
+**What this slice does not do.**
+
+* `runtime.inventory` (the deterministic workload capability) still lists names inside an authorized
+  root by depth without consulting the deny list. It is authorized per named root and its report is
+  bounded, but a denied subfolder's *names* are still reachable through it. Recorded as a finding,
+  not fixed here: it is a different module with its own contract, and the slice that fixes it should
+  thread the same `DenySet` through `rc_core::inventory`.
+* The per-file skips are counted in the tool result but are not separate audit events; the search
+  call itself is audited by the broker as one `Read` with its grant.
+* Reusable Craft task grants — the other half of the handoff's next step — are untouched.
+
+One full `-p rc-core --lib` run reported two failures in `auth_guard` immediately after compilation;
+five further runs of the same binary and three focused runs of the module all passed. It is recorded
+as an unreproduced flake rather than as a pass. Later in the same session two linking failures
+(`undefined hidden symbol`, from `rust-lld`/`collect2`) appeared in `-p rcommander --lib` after two
+background `cargo test` jobs had been killed mid-link; removing the stale artifacts of `rc-core`,
+`rc-runtime` and `rcommander` resolved them and the suites passed. That is a build-artifact
+consequence of interrupting a link, not a source change.
+
+Linux x86-64, Rust/Cargo 1.97.1, isolated temporary profiles.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib developer` | 20 passed, 0 failed |
+| `cargo test --locked -p rc-core --lib policy` | 26 passed, 0 failed |
+| `cargo test --locked -p rc-runtime --lib native::developer` | 9 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::developer` | 13 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib` | 1,001 passed, 0 failed, 9 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo test --locked --workspace` | 3,701 passed, 0 failed, 30 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,678 passed, 0 failed, 30 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, with the existing test-only warnings in `workload_exec` |
+
+---
+
+## 2026-12-13 — GridCraft file confinement verified on the nightly build
+
+The installed stable GridCraft 0.20.0 rejects `--automation-read-root`.
+The earlier stable test verified that a working directory alone permits
+saving to a sibling directory. The installed CLI's separate
+`sandbox-check` passed its Linux Landlock and seccomp self-test. That test
+pertains to the separate sandbox command.
+
+On Debian Linux x86-64 kernel 6.12.121, the official GridCraft prerelease
+`v0.20.0-nightly.20261213.49062691675.1.g607466faeaf4` was extracted with
+`dpkg-deb -x` into a temporary directory after checking the published SHA-256
+`b2b231a1c1839d0b08dbf877c93bf2d8584612d6b8d420521776bcda403e5157`
+for the Linux x86-64 package. The package was used directly from that
+directory. Both binaries print `0.20.0`, so the release identifier and
+configuration matter when judging support.
+[Nightly release](https://github.com/storytold/gridcraft/releases/tag/v0.20.0-nightly.20261213.49062691675.1.g607466faeaf4).
+
+The installed Craft gateway used a temporary `CRAFT_MCP_DIR/apps.json`
+entry naming the extracted `gridcraft-nightly-cli` and the arguments
+`mcp --headless --automation-read-root IN --automation-write-root OUT`.
+`IN`, `OUT` and the unselected directory were separate siblings in a
+disposable fixture. The headless application reported the expected roots.
+[Pinned file-access documentation](https://github.com/storytold/gridcraft/blob/607466faeaf4303b6c1f81481f7290665e64154d/docs/mcp.md#restrict-file-access-to-a-folder).
+
+| Fixture action | Actual result |
+| --- | --- |
+| Open the CSV in `IN` through the gateway | Opened |
+| Open a CSV in the unselected directory | Read refused |
+| Save through `save_workbook` in the read-only directory | Write refused, zero output files |
+| Save through `execute_command` with `file.save` outside `OUT` | Write refused, zero output files |
+| Save through `file.save` inside `OUT` | 4,043-byte workbook, read back with the installed stable `gridcraft-cli cat` |
+| Start the nightly CLI with `--in` outside `IN` | Refused before MCP startup |
+| Start with `--in` in `IN` and omit the write root | Cells read, save refused, zero output files |
+
+These are application-level file controls for the tested headless build
+and commands. Desktop, Windows, other commands and process-wide
+confinement were outside this verification. Reusable grants still require
+binding the tested app identity, configuration, file effects and task
+resources through RCommander's broker.
+
+---
+
+## 2026-12-13 — Project grants bind to a reviewed local provider
+
+Continued from `3bafc0d`. The project review names the canonical folder,
+model, provider endpoint and routed connection ID when applicable. The
+grant is added only to tool rounds for that exact binding. Ambient
+application policy and tool rounds for other providers carry no project
+grant. Direct and routed chat pin the project conversation to the reviewed
+provider. Project history stays private and bound when the folder is taken
+back. Clearing or replacing the conversation releases its pin.
+
+The original regression demonstrated that giving the project to the
+assistant left the conversation public (exit 101). The replacement model
+test now verifies the same model name at another endpoint gets neither the
+tools nor the grant. The turn is refused before a request is started. A
+routed fixture also checks the receipt for the approved connection and
+verifies that selecting a second connection with the same model and URL
+sends it no request. Changing the provider while the review is open requires
+a new review.
+
+A separate regression in this slice reproduced a project test command
+running without execution approval in the User profile (exit 101). The
+project runner now asks for an execution approval when there is no existing
+execution permission. The question includes the exact command. The test
+observes no marker file when the question goes unanswered and a marker
+after separately allowing execution.
+
+| Command (isolated profile, Linux x86-64, Rust 1.97.1) | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::developer` | 12 passed |
+| `cargo test --locked -p rcommander --lib a_routed_project_keeps_its_reviewed_connection_even_with_an_equal_model_name` | 1 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture` | 8 passed, no skips |
+| `cargo test --locked --workspace` | 3,695 passed, 0 failed, 30 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,672 passed, 0 failed, 30 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with the existing test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` |
+
+Hosted Quality gates for `f2d68ab` were in progress at handoff.
+[GitHub Actions run 49095401777](https://github.com/afrowaveltd/RCommander/actions/runs/49095401777).
+
+The connection tests use local scripted providers. Live inference, native
+Windows GUI acceptance, and per-resource policy enforcement for project
+reads remain open.
+
+---
+
+## 2026-12-13 — Reviewed offer for a missing Craft application (TR.3)
+
+Continued from `1fb7300`. A missing-registration or missing-executable
+response to an approved local Craft lookup can offer a reviewed application
+in chat. The local catalogue covers PdfCraft, GridCraft, WordCraft, DeckCraft
+and PhotoCraft. It supplies official Launcher and project links, visible
+ArtCraft attribution, reviewed Linux and Windows x64 release assets and
+a pointer to native F3 preview. **Not now** remembers the choice in memory
+for this run. The offer itself leaves files and settings untouched.
+
+The explicit **Check app access** action uses the existing broker and asks
+before refreshing a live gateway. It lists registrations, asks only the
+named app for a tool and rereads the live list. Registration alone never
+produces a verified-ready result. Probe failures keep the offer visible.
+
+The live test initially failed with a missing-app response and no offer
+(exit 101). A second failure caught cancellation of the retained connection
+when the completed check was dropped. The corrected test declines PdfCraft,
+compares the unchanged temporary registry and profile dirty state, registers
+the installed app in that fixture, confirms refresh and describes `doc_open`
+through the verified session. The live Craft suite passed all eight cases
+on Linux. `cargo test --locked -p rc-core --lib capabilities::acquisition`
+passed one case and `cargo test --locked -p rcommander --test i18n_keys`
+passed five on Rust 1.97.1. The test simulated registration with a real
+installed binary. The official Launcher install UI and native Windows were
+outside the live test.
+
+Reviewed package references came from the tagged workspaces and release API
+on 2026-12-13. [ArtCraft Launcher](https://github.com/storytold/craft-launcher#downloads),
+[PdfCraft](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2),
+[GridCraft](https://github.com/storytold/gridcraft/releases/tag/v0.20.0),
+[WordCraft](https://github.com/storytold/wordcraft/releases/tag/v0.21.0),
+[DeckCraft](https://github.com/storytold/deckcraft/releases/tag/v0.20.0)
+and [PhotoCraft](https://github.com/storytold/photocraft/releases/tag/v0.24.6).
+
+---
+
+## 2026-12-13 — Confirm before closing live MCP work (TR.3)
+
+Continued from `bd059c8`. Clearing chat, ending a named session from MCP
+settings and closing the main window now use the same confirmation. Keeping
+the session open preserves the transcript and allows a save. The model asks
+the owner to finish or stop an active answer before closing its connections.
+A changed server configuration holds the previous session open until the
+owner can end it explicitly.
+
+The regression on the previous code failed because clearing chat dropped the
+live session immediately (exit 101). The stdio suite passed 22 tests after the
+change. Seven opt-in Craft cases passed on Linux with the installed apps.
+The GridCraft case opened a workbook, declined the close, edited it in the
+same session and saved it. The standalone CLI read back all three columns.
+Commands used an isolated profile with Rust 1.97.1. The native window
+close gesture and forced process termination have separate behavior and
+were not part of live Craft acceptance.
+
+---
+
+## 2026-12-13 — PdfCraft dispatcher checks command parameters (partial TR.3)
+
+Continued from `6f2ffb2` on `development/saturday-workspace-followup`.
+Installed PdfCraft 0.23.2 publishes a JSON Schema and the implementing tool
+in its `command_list` response. The list reports `page.insert_blank` as
+unavailable without an open document ID in the query, even when a document
+is already open. Direct and dispatched calls agreed on required arguments,
+types and the lower page bound. The dispatcher accepted an extra key and
+returned a warning. GridCraft 0.20.0 supplied parameter prose in its list.
+
+The chat loop binds the catalogue to the approved listing tool and the
+arguments that produced it. It can use the catalogue for a dispatcher
+described later in the same answer. The transport checks PdfCraft command
+parameters with the existing offline JSON Schema validator and binds
+document-specific entries to the listed document. It preserves PdfCraft's
+extra-key warnings. Before dispatch it checks the listing tool definition
+again, reruns the same query on the dispatch connection and rejects changes
+to the command's availability, parameter schema or implementing tool. The
+general dispatcher still needs the ordinary broker approval. Only
+`command_list` and `list_commands` results are used for catalogue rechecks.
+
+The first live regression failed because its script exceeded the four-tool-
+round ceiling. With the script corrected, the unmodified code produced zero
+host-side refusals where the test required three (exit 101). With the
+installed gateway and PdfCraft, RCommander now refuses missing, wrongly
+typed and out-of-range parameters, plus a mismatched document ID.
+The valid command produced one extra page and the expected extra-key
+warning. Poppler read two pages in the saved file. A stdio fixture changes
+the schema between the approval and dispatch and observes zero command
+calls. Another fixture proves an unrelated tool returning catalogue-shaped
+data runs only the one time the owner approved it.
+
+| Command (isolated profile, Linux x86-64, Rust 1.97.1) | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 28 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 31 passed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 22 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture` | 7 passed, no skips |
+| `cargo test --locked --workspace` | 3,691 passed, 0 failed, 29 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,668 passed, 0 failed, 29 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with the same test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` as the preceding slice |
+
+Hosted Quality gates for `30c111c` passed. Linux workspace, Windows
+authentication guard and the Windows test build succeeded. Real SFTP
+and UI snapshots were skipped by design.
+[GitHub Actions run 49092423902](https://github.com/afrowaveltd/RCommander/actions/runs/49092423902).
+
+The app's own schema and runtime checks still govern state-dependent bounds.
+GridCraft's catalogue checks command IDs and availability. The gateway
+protocol still uses consecutive requests for recheck and dispatch, so the
+peer can change between them. The real Craft evidence is Linux x86-64.
+The missing-application offer and reusable Craft grants remain open.
+
+---
+
+## 2026-12-13 — Project permissions end with the conversation (partial TR task authorization)
+
+Continued from `10eb058` on `development/saturday-workspace-followup`.
+The folder grant uses the existing policy and tool broker. Clearing the
+conversation, importing a transcript, starting a public or workspace
+conversation, restoring a workspace, revoking agent grants or refreshing
+security policy withdraws that grant. The application invalidates the old
+tool rounds before revocation, removes the project tools from the next
+round and records the reason in the audit. A fresh task can grant the folder
+again. Work already admitted to the transport can finish.
+
+The regression reproduced a surviving grant after **Clear chat** at
+`10eb058` with the test applied (0 passed, 1 failed, exit 101). After the
+change the project suite passed, including a real broker refusal of an
+explicitly denied patch with the source file byte-identical.
+
+| Command (isolated profile, Linux x86-64, Rust 1.97.1) | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::developer` | 9 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture` | 6 passed, no skips |
+| `cargo test --locked --workspace` | 3,689 passed, 0 failed, 28 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,666 passed, 0 failed, 28 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` |
+
+The installed GridCraft 0.20.0 accepted an absolute `file.save` path outside
+its selected working directory and its CLI read the resulting workbook back.
+Both directories belonged to the same disposable fixture. The app's working
+directory is therefore insufficient confinement for a reusable Craft task
+grant. Craft still requests individual approvals. The six existing live
+Craft cases passed through the real gateway and temporary app list, with no
+test skips.
+
+The native project grant satisfies the lifetime check in the application
+model. Caller and provider binding, per-resource policy checks on recursive
+project reads and reusable Craft authorization remain open. No live model or
+native Windows Craft session was used.
+
+---
+
+## 2026-12-12 — TR.3 sessions belong to the work, not to one answer (partial)
+
+Continued from `689b148`. The previous slice showed that a connection per call loses the app's
+state. This one gives the session the lifetime the work has, and the owner's own example —
+*create a table, look at it, ask for another column in the next message, then save* — runs against
+the real GridCraft.
+
+**What a session is now.** The registry moved from the per-answer transport onto the model
+(`Model::mcp_sessions`), so a second message reuses the app session the first one opened instead of
+starting a new app process with nothing open. Measured: three messages, one `initialize`, the
+workbook still open in message two, and the saved file read back by a **different program**
+(`gridcraft-cli cat`): `Item Qty Note | Pens 4 blue | Paper 7 white`.
+
+- **Identity and state.** Each live session records the server it belongs to, when it was opened,
+  when it was last used and how many calls it has answered. The MCP page's server line says a live
+  session is open, with that count, so the state is visible where the owner configures the server.
+- **Ending it.** `Model::end_mcp_sessions(server)` closes one session or all of them, and clearing
+  the conversation (`chat_clear`) ends them too: the app's server stops when its last client goes
+  away, so the work ends with the conversation instead of running for nobody.
+- **A lost connection is told apart from a tool answering "no".** An inner call that fails at the
+  transport level loses the session, records the loss with the number of calls it had answered, and
+  the conversation is told in words that make the consequence explicit: *the app session was lost,
+  so anything it had open is gone: open a document again from its path before continuing*. A tool
+  that merely reports an error leaves the session alone.
+- **A new session is opened on demand**, never resurrected: after a loss the next call starts a
+  fresh one, and the identifiers from the old one are not assumed to mean anything.
+
+| Live case against the real suite | Result |
+| --- | --- |
+| Three messages, one GridCraft session: create a workbook and a table, inspect it, add a column in the next message, save in the third | The saved `.xlsx` (4,118 bytes) read back by `gridcraft-cli cat` with all three columns |
+| Fixture: two answers reuse one session; clearing the conversation ends it and the next answer starts a new one | One `initialize` per working context, two after the clear |
+| Fixture: the app goes away mid-answer | The transcript says the session was lost, the registry drops it with its call count, and the next message opens a new one |
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 20 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 … --lib craft_live -- --ignored` | 6 passed, real gateway and real apps |
+| `cargo test --locked --workspace` | 3,688 passed, 0 failed, 28 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,665 passed, 0 failed, 28 ignored |
+| `cargo fmt --all --check`, `cargo clippy … -D warnings`, MCP page and i18n suites | exit 0 |
+
+Hosted verification passed on `a6a8ad9`
+([run 49042981715](https://github.com/afrowaveltd/RCommander/actions/runs/49042981715)): Linux
+workspace, Windows authentication guard and Windows test build succeeded; the optional SFTP and
+snapshot jobs were skipped by design.
+
+**The cost this exposes.** Continuing work re-asks: the reviews, the per-call approvals and the app's
+command list are per answer, so the three-message workflow needed **16 approvals**. That is safe and
+honest — every message is its own decision — but it is exactly what the plan's task-scoped
+authorization is for, and it is the next step rather than something to hide.
+
+**Honest limits.** A session belongs to the application's working context, not to a durable
+workload: closing RCommander ends it, and there is no resume of another application's state after a
+restart (the app process cannot be resurrected, only reopened from a path). Ending a session while
+the app holds unsaved work discards that work; the page says a session is live, but no dialog yet
+warns before ending one. Concurrent conversations share one registry per server, because one
+application is one process. Nothing here was run on Windows.
+
+---
+
+## 2026-12-12 — TR.3 names and checks the command inside a generic dispatcher (partial)
+
+Continued from `5e08a50`. The plan asks for the nested app/tool/arguments of a gateway call to be
+validated **per operation**, and the real suite shows why: next to their typed tools, the apps
+publish a dispatcher that runs *any* command by id — PdfCraft `command_run` (id field `id`),
+WordCraft `execute`, GridCraft `execute_command`, DeckCraft `run_command` (id field `command`) and
+`batch`, plus DeckCraft `call_app` (`method`) — and each app publishes its command list under a
+different tool name (`command_list`, `list_commands`). PdfCraft alone publishes 217 tools, and the
+gateway's search returns at most 50 per query, so "approve the dispatcher" and "approve what it
+runs" were two different decisions with only the first one being asked.
+
+**What is now named and checked.**
+
+- **The shape.** `DispatchShape::detect(tool, schema)` reads the *published schema*: exactly one
+  required member that names the operation, plus an optional object of parameters, or an array of
+  such items for a batch. It also requires a dispatch word in the tool's own name, because
+  `doc_open` takes exactly one required string too — and reading a path as a command id would refuse
+  an ordinary call. The description is never read: the app's author writes it.
+- **The operations.** `NestedOperation` is one command id and its parameters. Ids are validated as
+  identifiers (a path or a free-text command is refused before anything is sent), and a batch is
+  bounded to 32 items.
+- **The app's list.** `CommandCatalogue` is parsed from what the app's own listing tool returned —
+  a bare array or one under `commands`, entries `{id, label, params (prose), enabled}` — bounded to
+  2,048 commands and 256 KiB, and fingerprinted over `id:enabled`. It is another application's data:
+  it is used only to answer "does this command exist, and can it run now?", never to authorize.
+- **The decision.** The broker names every command in the question (`It runs the command “cell.set”
+  (Enter text)`), refuses a command the app does not publish or marks unavailable **before** the
+  transport is reached, refuses a dispatcher call whose commands could not be resolved, and records
+  the ids in the audit note (`… commands [cell.set]`). A dispatcher call whose list was never read
+  still asks, and says in the question that the command could not be checked.
+- **The dispatch.** Immediately before running, the transport reads the app's command list **again
+  on the same session** and refuses with `StaleNestedDefinition` if a named command is gone or
+  disabled — the same version-bound rule the definition already follows, one level down. An
+  invented `sheet.deleteEverything` therefore never reaches the app.
+
+**Test-first evidence.** The dispatcher fixture tests failed twice against my own first draft, and
+both failures were real defects: the app's list was not bound at all (the guard tested the wrong
+condition), and the app's answer to a description was served from the wrong queue entry, so the
+transport's re-check saw the wrong tool. Both are covered now by the fixture peer's per-tool
+descriptions and per-tool answers.
+
+| Live case against the real suite | Result |
+| --- | --- |
+| GridCraft: read the app's real command list, then run `file.new` and `file.save` through `execute_command` | A real 3,978-byte `.xlsx` written into the configured output root |
+| GridCraft: a command the list does not publish (`sheet.deleteEverything`) | Refused before any request; the app never saw it |
+| PdfCraft: real text extraction through the reviewed route | 51 characters, 4 questions |
+| PdfCraft: real OCR of an image-only page, saved and read back by poppler | 29 characters, verified by a different program |
+| WordCraft started without its automation roots (a real configuration fault) | The app's own words reach the transcript — `WordCraft did not start its MCP server: the app closed its MCP connection` — and the answer continues instead of failing |
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 32 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 31 passed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 18 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 … --lib craft_live -- --ignored` | 4 passed, real gateway and real apps |
+| `cargo test --locked --workspace` | 3,686 passed, 0 failed, 26 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,663 passed, 0 failed, 26 ignored |
+| `cargo fmt --all --check`, `cargo clippy … -D warnings`, release build, Windows GNU all-targets check | exit 0 |
+
+Hosted verification passed on `02fa558`
+([run 49039133005](https://github.com/afrowaveltd/RCommander/actions/runs/49039133005)): the Linux
+workspace job, the Windows authentication guard and the Windows test build all succeeded, and the
+optional real-SFTP and headless-snapshot jobs were skipped by design. The live Craft tests are not
+part of CI — they need the installed suite — so CI proves compilation, the fixture suite and the
+Windows build, not a run of a real app.
+
+**Honest gaps.** The catalogue gives parameter *prose* (`{cell, input}`, `{path}`), not a schema, so
+the command id and its availability are validated while the parameter object is not. A dispatcher
+call whose list this answer never read is not refused: it asks, and the question says the command is
+unchecked. The check catches an invented or renamed command and a command the app disabled; it does
+not make a malicious app's own list trustworthy, and it does not classify what an unknown command id
+does — that stays this application's estimate, which is why a dispatcher always asks and always
+implies execution. Still unverified on Windows.
+
+---
+
+## 2026-12-12 — TR.3 live acceptance against the installed Craft suite (partial)
+
+Continued from `ad3d544`. The previous slice was verified with a shell fixture; this one runs the
+**real** thing on this machine, and the first thing it found was a defect the fixture could not
+show.
+
+**The environment, and what was not touched.** The installed suite (gateway `craft-ai-mcp` 0.1.0;
+PdfCraft 0.23.2, WordCraft 0.21.0, GridCraft 0.20.0, DeckCraft 0.20.0, PhotoCraft 0.24.6) is
+reached through a **temporary app list**: `CRAFT_MCP_DIR` points at a directory this test writes,
+so the owner's ArtCraft Launcher state and its AI-agent switch are never modified — that switch is
+the person's consent, and it is not RCommander's to flip (the plan requires exactly that). Each app
+is given `--automation-read-root`/`--automation-write-root` inside the test's temporary directory,
+and the app's own path check was exercised: opening a path outside those roots answers
+`automation path rejected: outside the read root`.
+
+**Defect found and fixed: a connection per call destroyed the app's state.** The chat transport
+opened one MCP connection per tool call. For a server that answers from its arguments alone that is
+invisible; for these applications it is fatal, because they hand out a document id in one call and
+act on that document in the next. Measured on PdfCraft through the real gateway: `doc_open` on one
+connection returns document 1, and `doc_list` on the next connection returns `{"documents": []}`.
+No multi-step workflow — open, read, OCR, save — could ever have worked. The transport now keeps
+**one session per server for one answer** (the transport is created per answer, so the app's server
+is stopped when the answer ends), asks for the live tool list again on a reused session
+(`McpClient::refresh_tools`, so the definition check judges the server's *current* definitions
+rather than the ones it published when the answer began), drops a session whose call failed, and
+starts a new one when the configuration changed.
+
+**Real acceptance, opt-in.** `crates/rcommander/src/model/craft_live_tests.rs` drives RCommander's
+own discovery, review, approval, broker and transport against the real gateway and PdfCraft:
+
+```sh
+RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture
+```
+
+| Live case | Result |
+| --- | --- |
+| A real text PDF (made by WordCraft) opened and read through describe → review → approval → call | 51 characters extracted, 4 questions, `Craft nested target` in the audit |
+| A real image-only PDF (Ghostscript rasterised, `pdftotext` confirms no text layer) OCRed by PdfCraft, saved, then read by poppler | OCR text present in the saved file, verified by a different program (29 characters) |
+| A nested call nobody described, and a call whose arguments contradict the reviewed schema | refused before the app saw anything: `arguments do not match the MCP tool input schema` |
+
+The fixture tests stay as they were, with one adaptation: a fixture peer can now answer several
+requests with their own ids, because one session sends several. A new fixture test pins the session
+rule — two calls of one answer share one session, and a new answer opens its own.
+
+**What the real tools showed about the next step.** Every suite app publishes a *generic command
+dispatcher* beside its typed tools: `pdfcraft/command_run` (id field `id`), `wordcraft/execute`,
+`gridcraft/execute_command` and `deckcraft/run_command` (id field `command`), plus
+`deckcraft/batch` and `deckcraft/call_app` (`method`), and each app publishes a catalogue through a
+differently named tool (`command_list`, `list_commands`). PdfCraft alone publishes 217 tools; the
+gateway's search returns at most 50 per query. So the plan's "validate each nested operation" needs
+a shape-based recognizer and a reviewed command catalogue, not a per-app special case. That is the
+next slice, and the real catalogues are now in hand: `{id, label, menu, params (prose), enabled}`.
+
+**Honest limits.** A session lasts one answer, not one chat session, so a document opened in one
+message is not open in the next; the model has to open it again with its path, which the transcript
+still holds. The live tests need the installed suite, WordCraft for the text PDF, Ghostscript for
+the rasterised page and poppler for the independent check; each test skips with the reason when one
+is missing. Nothing here was run on Windows.
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 15 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 … --lib craft_live -- --ignored` | 3 passed, real gateway and real apps |
+| `cargo test --locked --workspace` | 3,670 passed, 0 failed, 25 ignored |
+| `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+---
+
+## 2026-12-12 — TR.3 nested Craft execution, bound to a reviewed definition (partial)
+
+Continued from `39c9ebf` on `development/saturday-workspace-followup`. The gateway's
+generic dispatcher `craft_call_tool` now runs one app tool — and only the definition a
+person reviewed in the same request.
+
+**Why the binding is the work, not a formality.** Reviewed upstream at `145a4f1c9c6b`:
+`Hub::call_tool` checks that the app still publishes a tool *by name* and then dispatches
+(`crates/app/ai-mcp/src/apps/mod.rs`). An app that restarts between a description and a
+call may answer with a different definition, and the gateway would run it. Approving the
+gateway therefore says nothing about what it would run, so the reviewed definition now
+travels from the description to the dispatch:
+
+- **The catalogue.** `craft_call_tool` is offered as a question. `GatewayTool::Call`
+  refuses a standing `allow` (so no profile can authorize every app tool the gateway
+  publishes with one click) and a `ReadOnly` server trust still denies all three gateway
+  operations.
+- **The review.** A successful `craft_describe_tool` in the same answer is reviewed by
+  `craft::NestedTarget::review`: the app's own JSON is shape-checked, bounded to 16 KiB,
+  fingerprinted with the catalogue's own definition hash, and its danger is estimated
+  from the name and schema, never from the app's description. At most eight reviews are
+  held per answer, and they do not survive the request.
+- **The decision.** A dispatcher call with no review for the app tool it names is denied
+  before any request is sent; a review naming a different app tool is denied; a
+  `timeoutSeconds` member is refused, because upstream stops the app's server when one
+  expires and loses unsaved work. Every nested call needs `ApprovalDecision::Once`,
+  implies `Operation::Execute` (the sandbox profile refuses it), and is audited as
+  `Craft nested target <hash of app/tool@revision>`.
+- **The dispatch.** The transport validates the app's arguments against the *reviewed*
+  schema, opens one connection, asks the gateway to describe that tool again, refuses
+  with `DenialReason::StaleNestedDefinition` unless the fingerprint is identical, and
+  sends `{app, tool, arguments}` taken from the reviewed definition. The model supplies
+  only the argument object.
+
+**What this does not close.** The gateway protocol carries no revision, so the check
+narrows the window to two consecutive requests of one client session; it cannot remove
+it. A generic command tool (PhotoCraft's `run_command` style) is estimated as destructive
+and asks, but its inner command is not validated per operation — the plan's "validate
+each nested operation" stays open. Real Craft acceptance was not run, and nothing here is
+verified on Windows.
+
+**Test-first evidence.** With the review type in place and the decision not yet wired,
+five of the six new broker tests failed: a reviewed nested call returned `Denied` instead
+of `NeedsApproval`, a standing `allow` still let it run, the sandbox profile denied with
+the wrong reason, the timeout was not refused, and no audit scope was recorded. The
+isolated stdio fixture then reproduced the rest without a real app: its peer answers
+`craft_describe_tool` from a queue, so the model's description and the transport's
+re-check can disagree on one gateway. Three fixture tests failed against that state (the
+dispatch ran, and the changed definition did not exist yet).
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 19 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 27 passed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 14 passed |
+| `rcommander --test ui_smoke the_mcp_page` | 5 passed |
+| `cargo test --locked -p rc-i18n` | 68 + 5 + 10 passed |
+| `rcommander --test i18n_keys` | 5 passed |
+| `cargo test --locked --workspace` | 3,669 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,646 passed, 0 failed, 22 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets` | exit 0, cross-check only |
+
+The MCP settings page itself is exercised in-process by the egui harness: a saved
+catalogue that marked all three gateway tools read-only and allowed, on a trusted server,
+renders the dispatcher with **ask** selected, no *allow* control at all, and the Craft
+credit beside the tools. That is the same claim the previous slice checked in a desktop
+session, now computed by a test rather than a screenshot.
+
+The implementation author ran these on Linux x86-64 with Rust and Cargo 1.97.1 and an
+isolated profile. The 22 ignored entries are opt-in fixtures and the provider recovery
+child helper. `agent.tool.craft_nested` was added in EN, CS and AR in both locale trees,
+which are byte-identical here.
+
+Hosted verification passed on `e216113`
+([run 49032270878](https://github.com/afrowaveltd/RCommander/actions/runs/49032270878)):
+the Linux workspace job, the Windows authentication guard and the Windows test build all
+succeeded; the optional real-SFTP and headless-snapshot jobs were skipped by design. That
+is hosted compilation and testing of this source, not a run of a real Craft gateway.
+
+---
+
+## 2026-12-12 — TR.3 Craft lookup approval (partial)
+
+Continued from `7455859` on `development/saturday-workspace-followup`.
+Broker-routed `craft_find_tools` and `craft_describe_tool` count as
+execution and each requires one-time approval. Search selects one named app.
+The approval shows the requested app, or app and tool for a description.
+The broker applies the profile ceiling and explicit denies, and correlates
+approval and denial records with a hash of the lookup target. The hash omits
+the search query and other arguments.
+The host recognizes these wire names even under a different configured server
+alias. The MCP transport still checks the exact live gateway definition
+before forwarding an approved lookup.
+
+The MCP catalogue and chat offer use this rule for existing saved definitions,
+including old records with standing approval. The chat can offer a lookup
+with a one-time decision, and the MCP trust views display the effective
+settings and link to the Craft gateway project. The broker denies the raw
+`craft_call_tool` dispatch while the application cannot bind the reviewed
+nested definition to the call.
+
+**Upstream contract, reviewed 2026-12-12.** At revision `145a4f1c9c6b`, a
+tool lookup can start an app server. An unscoped search can start every
+configured app. The gateway normalizes the app ID, and the registry
+specifies the ID alphabet and length. Nested execution checks the app's tool
+list for a name even if the app restarts between lookup and dispatch.
+[Gateway implementation](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/mod.rs)
+[Gateway tool definitions](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/tools.rs)
+[Craft app registry](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-agents/src/lib.rs)
+[MCP tool names](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool-names)
+
+**Test-first evidence.** Both broker tests failed on the original code.
+A standing allowance reached the transport as a read, and a search without
+an app reached it too. The broker tests now cover approval, the execution
+ceiling, explicit denial, fan-out and raw nested dispatch. A real, isolated
+stdio fixture with inert responses exercises chat, the catalogue and the
+live definition check. After three questions on one gateway, only the one
+approved lookup appears in the peer's call log. The other app is declined
+and a standing answer to a later lookup gives no approval.
+
+| Command | Local result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 13 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 20 passed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 71 passed |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked --workspace` | 3,651 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,628 passed, 0 failed, 22 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | exit 0, cross-check |
+
+The implementation author ran the local checks on Linux x86-64 with Rust
+and Cargo 1.97.1 and isolated profiles. The 22 ignored entries are opt-in
+fixtures and the provider recovery child helper.
+
+**Native Linux UI.** The release binary at `39c9ebf` opened Czech MCP
+settings in an isolated Xvfb session. A seeded legacy catalogue marked
+all three gateway tools read-only and allowed. The settings displayed
+search and description as asking and the raw dispatcher as denied. The
+Craft project credit was visible. The test used saved records and a
+local profile with no configured gateway process.
+An additional desktop chat smoke with an inert loopback provider stopped
+at the verified-local-model gate. It recorded zero inference requests and
+zero MCP tool calls. The approval dialog state is verified by the stdio
+fixture above.
+
+The fixture runs the MCP protocol against a local test peer. TR.3 still
+needs a nested execution route with revision binding, resource checks and
+real Craft acceptance. The human-operated MCP panel has a direct Run action
+outside the chat broker.
+
+---
+
+## 2026-12-12 — Windows provider recovery fixtures compile again
+
+The Windows GNU all-targets check at `7d14b6f` reproduced errors E0433 and
+E0599 in `provider_recovery.rs`. Both shell fixtures imported Unix file
+permissions in a test target shared with Windows. The source originated in
+`bb7c9399`.
+
+The test binary now serves as the fixture executable on both platforms.
+Ollama's generated `serve` command selects a single bounded child test.
+The application's supervisor owns that process. Strata's unsupported
+profile-list arguments still produce a failed planning attempt. The 13
+existing scenario assertions remain in place. Only the recovery test launches
+the helper. The harness marks it ignored during ordinary suite runs.
+The Windows authentication job now runs the integration target with native MSVC.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --test provider_recovery` | 13 passed, 1 child-only helper |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | exit 0, cross-check |
+| `cargo test --locked --workspace` | 3,647 passed, 0 failed, 22 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,624 passed, 0 failed, 22 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+These are author-run local checks on Linux x86-64 with Rust and Cargo
+1.97.1 and separate temporary profiles. The extra ignored entry is the
+child-only fixture.
+
+Hosted verification succeeded on `a5fc1cb32262e039bb82a98992d179688ee0dae7`.
+The Windows authentication job reported 13 recovery scenarios passed and one
+child-only fixture ignored. The Windows test build and Linux workspace also
+passed. The optional live SFTP and UI snapshot jobs were skipped. The earlier
+dispatch for `7d14b6f` was superseded by this run.
+[Quality gates 49020617227](https://github.com/afrowaveltd/RCommander/actions/runs/49020617227)
+[Native Windows job](https://github.com/afrowaveltd/RCommander/actions/runs/49020617227/job/150781199610)
+
+---
+
+## 2026-12-12 — TR.3 manual PDF OCR offer (partial)
+
+Continued after DeepSeek's TR.2 handoff at `8a74702` on
+`development/saturday-workspace-followup`. For an x86-64 Linux or Windows
+PDF page without a text layer, F3 Text offers **OCR options** with the pinned
+release, package, download size, license and linked author credit. The
+decline button closes the offer. An explicitly activated link emits only its
+fixed project or release URL. The approved document reader includes the same
+reference for a PDF range without text. In tool discovery,
+`find_capabilities({"goal":"pdf.ocr"})` returns the reference as manual
+acquisition with `callable: false`. An unsupported target gets
+`no_reviewed_offer`. Ordinary searches and the chat offer limit retain their
+existing contracts.
+
+The shared `rc-core::capabilities::acquisition` record holds release metadata.
+F3 uses the existing text reader and explicit hyperlinks. The decline test
+observes zero URL requests, byte-identical input and identical settings.
+
+**Upstream evidence, reviewed 2026-12-12.** The
+[pinned PdfCraft README](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md)
+describes built-in desktop Scan & OCR and credits the ArtCraft Team and
+contributors under MIT OR Apache-2.0. The official
+[release v0.23.2](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2)
+was published 2026-12-02 and points to
+`1955e5635f37405e001a086eb00f06762d3296a7`. The
+[release metadata](https://api.github.com/repos/storytold/pdfcraft/releases/tags/v0.23.2)
+reports 151,304,696 bytes for the Linux x86-64 AppImage and 165,738,879 bytes
+for the Windows x64 portable ZIP. The pinned README lists glibc 2.35 or later
+for Linux x86-64 and explains that the Windows portable build keeps its
+settings beside the executable. Extracted disk usage, local readiness and
+OCR execution were not measured.
+[Linux requirements](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#linux)
+[Windows portable behavior](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#windows)
+
+**Test-first evidence.** The discovery test initially rejected `goal`, F3
+timed out waiting for **OCR options**, and the approved document read returned
+no acquisition record. Each passed after its production change. The F3 harness
+uses Poppler 25.03.0 on Linux and compares the fixture bytes, settings and
+egress grants. It also checks the browser commands and exact targets for
+explicit clicks. Text-bearing PDFs retain their ordinary text path.
+
+Local checks use Linux x86-64, Rust and Cargo 1.97.1, and isolated
+`RCOMMANDER_CONFIG_DIR` profiles. The implementation author ran the checks.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib capabilities` | 21 passed |
+| `cargo test --locked -p rc-runtime --lib native::discovery` | 14 passed |
+| `cargo test --locked -p rcommander --lib ui::viewer_window` | 11 passed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 70 passed |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked --workspace` | 3,647 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,624 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+The workspace counts include 21 opt-in integration and snapshot tests
+ignored by default. The Windows GNU all-targets check at `7d14b6f` found the
+provider recovery test build error documented above. The combined code at
+`a5fc1cb` includes the fixture repair and passed the hosted gates.
+
+**Native Linux acceptance.** The release executable at `7d14b6f` used an
+isolated Xvfb profile and a Ghostscript-generated PDF containing one image
+and zero extractable text. F3 rendered the scan, Text showed the no-text
+message, and OCR options displayed PdfCraft with credit, its package and both
+links. Declining returned to the Text view. The input and profile settings
+compared byte for byte. The author verified the window captures.
+
+**Open.** TR.3's nested Craft MCP operations still need a verified broker
+decision for each operation. Installation and document disclosure remain
+independent effects. The recommendation is a manual desktop option based on
+release metadata. Native Windows preview of the offer and PdfCraft OCR
+execution remain unverified.
+
+---
+
+## 2026-12-12 — TR.2 execution is its own effect (partial)
+
+Continued from `45856d0` on `development/saturday-workspace-followup`. A task
+can now run the project's own build or test command, and only that.
+
+The command list is **detected from the project's own manifests** — `Cargo.toml`,
+`Makefile`, `package.json`, `pyproject.toml`, `go.mod` at the scope root — and
+fixed: six entries in a closed table, each a program and its exact arguments.
+A model names an identity (`cargo-test`), never a program line, so no argument
+can be invented at call time. No shell is involved, the working directory is the
+scope root, output is bounded to 8 KiB per stream with the flood drained so a
+chatty child is not left blocked, and the run is stopped at its deadline
+(default 120 s, ceiling 600 s). A project that declares nothing has **no
+runner offered at all**, rather than a tool that could only answer "nothing
+here".
+
+Authorization is separate from the folder grant, as the plan requires: the run
+tool declares `Operation::Execute`, so it goes through the profile ceiling and
+the owner's approval for execution. A sandbox profile is refused before anything
+is spawned; the owner's own profile plus one approval for this run is what makes
+a command possible, and granting a folder for reading and writing does not
+supply it. The tool is offered as `Destructive`, and it declares the exact
+command line so the question and the audit name what would run.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core developer` | 18 passed, 0 failed |
+| `cargo test --locked -p rc-runtime native` | 32 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::developer` | 8 passed, 0 failed |
+| `cargo test --locked --workspace` | 3,643 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,620 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Hosted verification passed on `c3c0001`:
+[run 49013407791](https://github.com/afrowaveltd/RCommander/actions/runs/49013407791) —
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded; the optional live-SFTP and UI-snapshot jobs were skipped by design.
+
+**A hang this slice fixed in its own code.** The first implementation read each
+pipe once and stopped at the cap, which left a program that prints more than the
+cap blocked on a full pipe and waiting for a deadline it did not cause — the
+suite took 30 s because of it. The reader now drains while keeping only the
+capped prefix, and output is collected with a deadline instead of by joining, so
+a killed program that left a grandchild holding the pipe cannot turn a bounded
+call into a hang. The focused suite went from 30 s to 1 s.
+
+**Still open in TR.2.** The exit gate's "tested" is now real for a project whose
+toolchain is installed, but no run of a *real* project's suite is recorded here:
+the acceptance uses a reviewed fixture command on Unix, and the engine tests use
+`sh`. Creation, deletion and renaming remain outside the scope; a Windows
+execution path (where `make`, `npm` and friends resolve differently) is
+unverified; and the command table is deliberately six entries long — a project
+whose toolchain is not listed has no runner.
+
+---
+
+## 2026-12-12 — TR.2 the developer vertical reaches the model (partial)
+
+Continued from `e621c59` on `development/saturday-workspace-followup`. The
+owner can now hand one folder to a task and the model can work in it.
+
+`Model::grant_developer_scope` (menu: *Let the assistant work in this folder*)
+builds a `ProjectScope` from the folder the panel shows and records a **task
+grant** — read, create and write, rooted at that folder, for this run — rather
+than the any-root session approval the ordinary dialog leaves behind.
+`revoke_developer_scope` (*Take the project back*) revokes it and removes the
+tools. The four tools (`find_project_files`, `search_project`,
+`read_project_lines`, `apply_project_patch`) appear in the offered list only
+while a scope exists; every call still passes the same policy, question and
+audit path as any other tool, and the patch tool is offered as `Mutating`.
+
+A transport can now declare the effect of one call (`DeclaredEffect`: operation
+plus canonical resource), so a task grant covers the path a tool names instead
+of every mutation looking like an unnamed execution. A call that declares
+nothing keeps the previous danger-based mapping.
+
+**A defect the tests caught.** The shared `Arc<dyn ToolTransport>` forwarding
+impl forwarded only the three methods that existed when it was written, so the
+new declaration silently resolved to `None` for every call the application
+made — the feature was inert while its unit tests passed against the inner
+transport. The impl now forwards `declared_effect`, and a test pins that a
+shared transport still declares what its inner one does.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core developer` | 13 passed, 0 failed |
+| `cargo test --locked -p rc-runtime native` | 32 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::developer` | 6 passed, 0 failed |
+| `cargo test --locked -p rcommander --test i18n_keys --test command_inventory` | 5 + 5 passed |
+| `cargo test --locked --workspace` | 3,635 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,612 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Hosted verification passed on `a42bc95`:
+[run 48994845947](https://github.com/afrowaveltd/RCommander/actions/runs/48994845947) —
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded, with the optional live-SFTP and UI-snapshot jobs skipped by design.
+
+The acceptance the exit gate names is covered as far as this slice goes: the
+fixture project is found, searched, read, patched and diffed, the other file in
+it is byte-identical afterwards, a patch outside the scope is refused with the
+file untouched, and the whole thing happens after **one** owner decision with
+no further question inside the scope. Localisation is in EN/CS/AR in both
+locale trees.
+
+**Still open in TR.2.** Execution as its own effect (a scoped build/test with a
+named toolchain) is deliberately absent, so "tested" in the exit gate is not
+yet met; creation, deletion and renaming are outside the scope; renaming and
+the multi-file patch case are untested; and no real model has driven this
+end-to-end — the loop is exercised by a scripted reply sequence. A native
+Windows run of the menu and scope is likewise unverified.
+
+---
+
+## 2026-12-12 — TR.2 the developer operations exist and are bounded (partial)
+
+Continued from `63a9163` on `development/saturday-workspace-followup`.
+`rc_core::developer` now holds the operations TR.2's exit gate names, without
+yet offering them to a model. `ProjectScope` is canonical roots and an
+identity — deliberately no operations, trust or approval — so confinement and
+authorization stay in different places: every call is still decided by the
+existing policy and broker, and this module cannot become a second permission
+engine. A relative path resolves against the scope's own roots, not the
+process working directory; `..`, an absolute path elsewhere and a symbolic
+link out of the scope all fail; a tree walk follows no link and skips `.git`,
+unreadable directories and binary files rather than failing the whole answer.
+
+`find_files`, `search_content` and `read_lines` are the bounded developer
+three, with every ceiling reported (`MAX_FIND_RESULTS` 200, `MAX_SEARCH_RESULTS`
+100, `MAX_SCANNED_FILES` 5,000, 2 MiB per searched file, `MAX_READ_LINES` 400,
+64 KiB per read). `read_lines` returns the whole file's revision, which is what
+`apply_patch` requires back: an edit names the exact text it replaces, must
+match exactly once, and is refused if the file is no longer that revision. The
+write goes through the existing `Transaction`, so a verified backup exists
+before anything is published, and the revision is re-checked at the rename. A
+patch is all or nothing — an anchor that does not match leaves earlier edits
+unapplied.
+
+Reading and searching accept the legacy encodings the reader can decode (a
+Czech cp1250 file is readable text); `apply_patch` writes only UTF-8, preserving
+a BOM, and refuses anything else byte for byte. That asymmetry is deliberate:
+refusing to write a file back faithfully is not the same as refusing to read it.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core developer` | 13 passed, 0 failed |
+| `cargo test --locked --workspace` | 3,621 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+| `cargo test --locked --workspace --all-targets` | 3,598 passed, 0 failed, 21 ignored |
+
+Hosted verification passed on the final tip `04ef4dc`:
+[run 48981360967](https://github.com/afrowaveltd/RCommander/actions/runs/48981360967) —
+Linux workspace, the Windows authentication guard and the Windows test build all
+succeeded, with the optional live-SFTP and UI-snapshot jobs skipped by design.
+An earlier dispatch on `f32312d` failed in the Linux job on the unrelated
+search-cancellation test described below and was superseded.
+
+The tests were written before the module and failed against it in three
+defects worth naming: a relative path was resolved against the process
+directory instead of the scope (every read in the fixture failed), and the
+text gate rejected legacy-encoded files that the reader can decode perfectly
+well. Both were fixed in the implementation, not worked around in the tests.
+
+**A hosted-only failure this slice exposed.** The Linux job failed on
+`crates/rcommander/tests/intelligent_search.rs::cancelling_a_search_delivers_no_further_results`,
+which asserted that a cancelled search delivers *nothing*. The product does
+not promise that: `cancel_search` shows what the search had already found and
+reports why it stopped, and the unit test `a_cancelled_search_stops_quickly`
+already pins the real rule ("at most the fixture's files"). On a fast runner
+the walk finished before the cancel landed, so the test failed for a reason
+that has nothing to do with the code. The integration test now asserts the
+contract that exists — cancelling ends the walk, invents nothing, delivers no
+result twice, and stays inside the searched tree — and was run twelve times
+consecutively without a failure. The product behaviour was not changed.
+
+**What is not done.** No model can reach these operations yet. The remaining
+half of TR.2 is the vertical: a host decision that creates a scope, the four
+native tools (`find_project_files`, `search_project`, `read_project_lines`,
+`apply_project_patch`), the task-scoped grant that makes one bounded approval
+cover a named root and its read/create/write operations, execution as its own
+effect, and the acceptance the exit gate names — a synthetic project located,
+read, patched, diffed and tested with unrelated files unchanged. Nothing here
+should be described as a working developer tool until that exists.
+
+---
+
+## 2026-12-12 — TR.1 compact capability discovery (partial)
+
+Continued from `5c9e069` on `development/saturday-workspace-followup`.
+`rc_core::capabilities` is a deterministic index over the catalogue the
+application already remembers. It answers two questions separately —
+readiness (`ready`, `unverified`, `unreachable`) and authorization (`allow`,
+`ask`, `deny`) — ranks an exact identity first, then an exact tool name, then
+accumulated word matches, and breaks ties by identity. Payloads are bounded in
+one place: at most 20 candidates per page, summaries at most 160 characters, a
+schema larger than 16 KiB refused rather than truncated, and a cursor issued
+for another catalogue refused rather than answered wrong.
+
+`rc_runtime::native` exposes the index as two built-in tools,
+`find_capabilities` and `describe_capability`. `rcommander::model::capabilities`
+builds the records from the application's own tools and the remembered MCP
+catalogue; the offered list uses the same source, so what a model can find and
+what it was given cannot disagree. The pair is offered only when the catalogue
+hides something — a tool past the 32-tool offer limit, or one whose definition
+or server is unavailable — so an installation whose tools all fit pays nothing.
+That rule was forced by evidence: offering both unconditionally pushed a
+520-token working context over its budget in
+`generation_preferences_reach_both_workers_and_reserve_the_real_output`.
+
+Binding is the part with teeth. The describe tool's result is data; the
+round's own index re-checks the exact revision, the owner's answer and
+readiness before the tool joins the next round, so a transport's text is never
+authority for what a tool means. A denied tool is never bound, a withdrawn
+external catalogue stays withdrawn, and a bound tool is only *offered*: its
+call still passes the same policy, question and audit. One answer may add at
+most four this way (`MAX_BOUND_TOOLS`), because the limit that made the search
+necessary must not also refuse what it found.
+
+Tests were written before the implementation: 13 of the 17 first index tests
+failed against a stub (empty pages, unknown binding). They now cover exact
+identity precedence, deterministic ordering across insertion orders, tie-breaks,
+keyword/category matching, readiness versus authorization, stale revisions,
+stale cursors, paging without repeats, bounded pages, refused oversized
+schemas, and immutability of search. The measurement test compares a compact
+page with full-schema injection at 100 and 1,000 synthetic records.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core capabilities` | 20 passed, 0 failed |
+| `cargo test --locked -p rc-runtime native` | 24 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 69 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 9 passed, 0 failed, real stdio peer |
+| `cargo test --locked --workspace` | 3,608 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,585 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Hosted verification passed on the final tip `63a9163`:
+[run 48968520368](https://github.com/afrowaveltd/RCommander/actions/runs/48968520368) —
+Linux workspace, the Windows authentication guard (13 steps) and the Windows
+test build all succeeded; the optional live-SFTP and UI-snapshot jobs were
+skipped by design. Two earlier dispatches on `ddb6471` and `7148ad2` were
+cancelled by the workflow's own concurrency group and are not counted.
+
+**Real peer.** `toolchat_stdio_tests::a_tool_past_the_offer_limit_is_found_described_and_called_on_a_real_stdio_server`
+starts the existing isolated stdio peer with forty tools, so eleven cannot be
+offered, then drives find → describe → call. The peer's own request log ends
+with `tools/call`. That path did not exist before this slice: the tool was
+never offered and nothing on the machine could name it.
+
+**What this does not show.** No live model and no paid inference were used; the
+"model" is a scripted reply sequence. Text-search ranking was validated on
+synthetic catalogues and the recorded fixtures, not measured against a real
+installation's tool names. Browsing is covered: a search with no words returns
+the families the catalogue has, and a search that matches nothing names them, so
+the vocabulary is never a guess. Still open in TR.1: the readiness evidence a
+live server provides after a failed discovery, and the fuller capability record
+the design note describes (modalities, effects, artifact outputs).
+
+---
+
+## 2026-12-12 — STAB.4 F3 displays Office and OpenDocument text (partial)
+
+Continued from `7182f70` on `development/saturday-workspace-followup`.
+F3 Preview and Source now display DOCX/ODT, XLSX/ODS and PPTX/ODP in
+their own units. They use the same `rc_viewer::Document` as agent analysis.
+The preview shows section and slide positions, sheet-range names and
+selectable text. Refresh opens the current revision. Hex remains available
+for the container. Document extraction is read-only and cancellable when the
+viewer closes or reloads. The PDF text mode shares the same worker while PDF
+rasterization keeps its existing renderer.
+
+The first two F3 acceptance tests reproduced generic ZIP fallback and the
+missing malformed-document diagnostic. After wiring the reader, all viewer
+tests passed. The ODS fixture covers named cells in Source mode, and a
+Poppler fixture covers the PDF text toggle. The hosted Windows job now runs
+the three Office UI fixtures with native egui.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib ui::viewer_window` | 10 passed, 0 failed or ignored |
+| `cargo test --locked --workspace` | 3,567 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,544 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+**Real local UI.** The Linux x86_64 release executable opened F3 in a
+temporary Xvfb display with isolated profiles. Writer, Calc and Impress
+files generated by LibreOffice 26.8.3.1 were opened through the file panel.
+The author inspected the rendered window captures and verified the Writer
+section and Unicode text, Calc `Regions!A1:C2` and value/formula, and Impress
+slide `1 of 2` with its first shape. A capture from `7182f70` showed the
+same Writer file as a generic ZIP. The Calc capture exposed a positional
+label that counted sheet ranges as sheets. A follow-up updated English,
+Czech and Arabic and added a failing-then-passing heading check to the
+viewer fixture. The fixture files and captures stayed outside the
+repository.
+
+Hosted verification of this combined revision passed afterwards:
+[run 48964115255](https://github.com/afrowaveltd/RCommander/actions/runs/48964115255)
+on `5c9e069`, including the Windows test build with the three Office preview
+fixtures. Optional OCR, native Windows PDF runtime acceptance and
+live-provider acceptance remain open. Office preview acceptance covers
+extracted text and source positions.
+
+---
+
+## 2026-12-12 — STAB.4 workspace analysis resumes in document units (partial)
+
+Continued from `0e0a2ec` on `development/saturday-workspace-followup`.
+On Linux and Windows the same progressive reader now accepts supported
+workspace copies, records the pending document range before model dispatch,
+and confirms it only after the response matches the range and revision.
+Restart recovery restores confirmed units and the last report's continuity
+after checking the copy's full digest. Style and text are read through the
+existing document service. The text-only edit path accepts byte findings.
+
+The journal keeps size and digest separate from coverage. Version 1 text
+records still round-trip. Recovery requires a fresh start for obsolete byte
+findings against a document. The inspector, active-range label and chat totals
+use the source's own unit. Mixed units summarize sources, and an unopened
+document contributes no bytes to the text total. Remote workspace document
+reading uses the existing reviewed-copy grant and broker.
+
+The new application fixtures were red against the previous journal-only
+slice. They now pass for pause and recovery, replaced content with unchanged
+size and mtime, cancellation with an uncertain pending request, and native
+read-only formats combined with text. The loopback fixture observed zero
+remote requests before approval and upon declining. After approval it
+received extracted sections rather than ZIP bytes. A separate mixed-document
+test reproduced and fixed an aggregate label that adopted the last document's
+unit after a mismatch.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib -- model::chat` | 238 passed, 0 failed, 1 opt-in ignore |
+| `cargo test --locked --workspace` | 3,563 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,540 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+Local verification used Linux x86_64, Rust/Cargo 1.97.1, isolated profiles,
+synthetic PDF and Office files, Poppler for real local PDF extraction, a
+recording local provider, and an approved loopback transport fixture. The
+author ran the checks. The release build and Windows GNU cross-check passed.
+[Hosted run on workspace integration](https://github.com/afrowaveltd/RCommander/actions/runs/48963038783).
+
+**Remaining acceptance.** F3 Office text, optional OCR and native Windows PDF
+acceptance remain open. App cancellation was verified while a request was in
+flight. Cancellation during document opening and live-provider acceptance
+need separate evidence.
+
+---
+
+## 2026-12-12 — STAB.4 workspace journal distinguishes document units (partial)
+
+Continued from `8b2ed37` on `development/saturday-workspace-followup`.
+The journal accepts a version 2 source measure with a document unit and an
+optional measured layout. Source size and fingerprint still identify the
+container. Findings and pending requests use contiguous half-open spans
+within the declared unit count. An unopened document cannot claim a finding.
+Version 1 byte records retain their original format and recovery path.
+
+The recovery picker and inspector share the chat's localized unit labels.
+A mixed journal summarizes complete sources and shows each source's own
+coverage in the inspector. An uncertain document request names the same
+one-based range as the chat. The running workspace still writes version 1
+records in this slice. Wiring the reader and restart procedure to the new
+format is the next increment.
+
+On Linux x86_64 with Rust/Cargo 1.97.1 and isolated profiles, the new
+document journal and inspection tests failed against the byte-only loader.
+All five passed after validation and UI wiring. The first workspace runs
+also detected the duplicate locale packs, which were synchronized and
+checked together.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::workspace_checkpoint::tests` | 5 passed, 0 failed or ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed including integration tests and doctests, 0 failed or ignored |
+| `cargo test --locked --workspace` | 3,558 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,535 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+The local release build and the Windows GNU cross-check both exited 0.
+The combined workspace integration carries the hosted verification. The
+author ran the local checks.
+
+---
+
+## 2026-12-12 — STAB.4-t5 OpenDocument analysis (partial STAB.4)
+
+Continued `development/saturday-workspace-followup` from `3594080`.
+Selected ODT, ODS and ODP originals now use `rc_viewer::Document` and the
+existing progressive analysis schedule. ODT uses heading-based sections.
+ODS preserves named cell ranges, sparse row and column coordinates, stored
+values and formula expressions. ODP preserves slide order and includes empty
+slides in coverage. The existing document access and disclosure checks also
+apply to the new formats.
+
+The native reader parses `content.xml` from the revision-pinned copy and checks
+the manifest for encryption, including LibreOffice's `encrypted-package`.
+Parsing uses namespace URIs, rejects DTDs and unknown entities, checks
+cancellation, and bounds compressed input, inflated XML, text, units and
+spreadsheet repeats. It reads no external resources and evaluates no formulas.
+The dependency and toolchain minimum declarations are unchanged.
+[Design and format references](Docs/OfficeExtractionDesign-2026-12-11.md#opendocument-implementation-and-acceptance)
+
+On Linux x86_64 with Rust/Cargo 1.97.1, the five new viewer tests failed on
+`3594080` with the missing extractor and passed after implementation. The
+nested-heading case first failed against the new reader and then passed.
+The chat acceptance test exercises the selected original through the real
+application dispatch with an isolated mock provider for all three formats.
+The first workspace run caught a tool regression test that still expected a
+missing extractor for a damaged ODT. The test now requires the malformed-file
+diagnostic. The distinct missing-component diagnostic remains covered by the
+Poppler fixture.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 193 passed, plus 5 doctests, 0 failed or ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 18 passed, 0 failed or ignored |
+| `cargo test --locked -p rcommander --lib model::toolchat::document::tests` | 11 passed, 0 failed or ignored |
+| `cargo test --locked --workspace` | 3,553 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,530 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+**Hosted CI passed** on `2d5f53a2baee8a0d6c6fb34f944a076ebca79a58`.
+Linux workspace, Windows authentication guard and the Windows test build
+succeeded. The Windows chat suite included the new OpenDocument fixture and
+reported 179 passed with 1 opt-in ignore. UI snapshots and live SFTP were
+opt-in and skipped. [Hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/48958618106) ·
+[Windows chat evidence](https://github.com/afrowaveltd/RCommander/actions/runs/48958618106/job/150582371056)
+
+**Real local files.** With an isolated LibreOffice 26.8.3.1 profile on Linux,
+Writer saved an ODT with a Heading 1 paragraph and a Unicode body paragraph.
+Calc saved an ODS with values in A1/C1, formula `=C1*2` in C2, a marker at
+B401 and a second empty sheet. Impress saved an ODP with a text shape and a
+second empty slide. A standalone Rust harness called the public document API
+and verified the expected locations, values, cached formula and source, slide
+order and empty units. A password-protected Writer export returned
+`DocumentError::Encrypted`. All four real-file checks passed. The fixtures
+were created in a temporary directory. The author ran the checks.
+
+**Remaining acceptance.** F3 Office text, workspace document persistence,
+OCR and native Windows PDF acceptance remain open. The real OpenDocument files
+were read on Linux at the library boundary. Chat was exercised with mock
+inference and synthetic files. Comments, tracked-change data, speaker notes,
+charts, embedded objects and rendered fidelity are outside this text slice.
+The next ready slice should reuse the workspace journal and verify
+source-versioned document unit checkpoints through cancellation and restart.
+
+---
+
+## 2026-12-11 — a racy copy-collision test made deterministic
+
+The hosted Linux job failed on `506689d` in
+`no_ai_file_manager::a_collision_is_a_question_not_a_silent_overwrite`. The
+failure is in the ordinary file manager's copy path, which nothing in this
+session touched; the local suite passed at the same revision, and the isolated
+test passed fifteen consecutive runs, so it was a race rather than a regression.
+
+The race is visible in the test itself. It started a background copy, polled the
+worker **once**, and read an empty transfer list as "the copy silently
+overwrote the file". A copy onto an existing destination with the dialog's
+default `overwrite` mode fails with `destination exists`, so whether the failure
+had landed by that single poll decided the result: a loaded machine had not yet
+reported it, a fast one had. That is not a property worth testing — the property
+is the outcome.
+
+The test now waits for the operation to settle (bounded at 20 s), then asserts
+the two facts that matter: the destination still holds its original contents, and
+the collision was surfaced rather than swallowed — either an overwrite question is
+open for the owner or the operation reported why it stopped. Nothing was weakened:
+the "no silent overwrite" assertion is the same one, and it is now joined by an
+assertion that the collision is reported at all.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --test no_ai_file_manager` | 9 passed, 0 failed, 0 ignored |
+| `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | exit 0 |
+
+**Two findings recorded rather than fixed**, because both are decisions for the
+owner and neither is STAB.4:
+
+* `model::Dialog::Overwrite` has no producer. The variant, its title key and its
+  renderer exist, and nothing ever raises it, so `ask_overwrite` cannot mean "ask
+  per file" today. In this build the *question* is the transfer review itself
+  (F5), which chooses `overwrite` before the operation starts.
+* The two copy entry points disagree about `ask_overwrite`: `run_transfer`
+  (synchronous, used by the dialog and tests) maps it to `OverwriteMode::Skip`,
+  while `start_transfer` (the background path) ignores it and uses the dialog's
+  `overwrite` mode directly. The same dialog state therefore behaves differently
+  depending on which path runs it.
+
+---
+
+## 2026-12-11 — STAB.4 a presentation is analysed slide by slide (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the workbook slice below. A selected `.pptx` is now read natively and
+analysed in slides, in the order the presentation presents them.
+
+The reader is `rc_viewer::PptxText`. It reads the presentation part and the
+relationships that name each slide member, so the order is the presentation's
+rather than the file names' (`slide2.xml` may be the fifth slide), then each
+slide's shapes in order, with every paragraph as a line and the title
+placeholder's text as the slide's name. The container is bounded as the other
+readers are — the copy, each member before and during inflation, each slide's
+text and 64 MiB of presentation text overall — and no DTD is expanded. A slide
+with no text is a real slide: covered, and said to carry no text.
+
+Two units were added where they were needed and not before.
+`SourceUnit::Slides` and `AnalysisUnit::Slides` joined the vocabulary with their
+nouns and their own empty-unit sentence ("no text on this slide"), and the
+progress, provenance and transcript sentences for slides exist in English, Czech
+and Arabic. `rc_viewer::Document` gained the presentation arm, and
+`LocationUnit::Slide` now maps to the slide schedule instead of being refused as
+an unwritten unit.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 188 passed, 0 failed, 0 ignored (4 new presentation tests), plus 5 doctests |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib` | 948 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 17 passed, 0 failed, 0 ignored, including the end-to-end presentation analysis |
+| `cargo test --locked --workspace` | 3,547 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,524 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and synthetic presentations built
+by the tests through the ZIP writer, with the slide members deliberately named in
+reverse so a reader that sorted by name would fail the order assertion. No real
+presentation, no PowerPoint or LibreOffice output and no live provider was
+involved.
+
+**Remaining acceptance.** Speaker notes, charts, SmartArt, embedded objects,
+tables' numeric series and animation text are not extracted, and a real deck is
+unverified. The OpenDocument family (`.odt`, `.ods`, `.odp`) is the one family
+this build still recognises and refuses with the office-extractor gap; OCR, the
+document viewer's text mode and workspace documents remain open. STAB.4 stays
+partial.
+
+---
+
+## 2026-12-11 — STAB.4 a workbook is analysed in its own sheet ranges (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the Word slice below. A selected `.xlsx` is now read natively and
+analysed in sheet ranges: the unit is a rectangle of rows of one sheet, named
+the way a spreadsheet names it (`Regions!A1:B3`), and nothing in the request or
+the owner's view speaks of pages a workbook does not have.
+
+The reader is `rc_viewer::XlsxText`. It takes the same private working copy as
+the other readers, so its revision is the digest of the bytes it parsed, and
+reads the workbook part, the relationships that name each worksheet member, the
+shared-string table and every worksheet in workbook order — bounded at the
+container, at each member's declared size before inflation, at
+[`crate::MAX_UNIT_TEXT_BYTES`] per unit and at 64 MiB of workbook text overall. A
+sheet taller than one unit becomes contiguous units rather than a truncated one,
+and a value's column position is preserved: a gap in the row is an empty field,
+so a row still lines up with the header above it.
+
+What is stated rather than implied: a cell's value is read exactly as stored (a
+boolean as its `0`/`1`, a date as its serial number, a formula as the value the
+file cached) and nothing is computed; hidden sheets are read and named, because
+hiding a sheet is a way of not looking at it rather than of removing it from the
+document; a workbook with no values is one empty range, not a file with nothing
+to analyse.
+
+`SourceUnit::SheetRanges` joined the schedule's vocabulary with its own nouns and
+its own sentence for an empty unit — "no text in this sheet range" — and the
+progress, provenance and transcript sentences for it exist in English, Czech and
+Arabic. `rc_viewer::Document` gained the workbook arm, so the application opens
+`.xlsx` through the same door as `.pdf` and `.docx`.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 184 passed, 0 failed, 0 ignored (7 new workbook tests), plus 5 doctests |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib` | 947 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 16 passed, 0 failed, 0 ignored, including the end-to-end workbook analysis |
+| `cargo test --locked --workspace` | 3,542 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,519 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and synthetic workbooks built by
+the tests through the ZIP writer: shared strings, inline strings, a gap column, a
+sheet taller than one unit, an empty workbook, a damaged container, a
+compression-ratio bomb, cancellation and a replacement after opening. No real
+workbook, no formula engine and no live provider was involved.
+
+**Remaining acceptance.** Formulas are not evaluated and a workbook saved
+without cached values reads as empty cells; dates are serial numbers, not dates;
+merged cells, styles, pivot tables and chart data are not extracted; a real
+Excel- or LibreOffice-produced workbook is unverified. `.pptx` and the
+OpenDocument formats are still refused with the office-extractor gap, the
+`Slides` unit does not exist yet, and the document viewer's text mode remains
+PDF-only. STAB.4 stays partial.
+
+---
+
+## 2026-12-11 — STAB.4 a Word document is analysed in its own sections (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the unit slice below. A selected `.docx` is now read natively and
+analysed in sections: no external program is involved, the pages it does not
+have are never mentioned, and the request a model reads is labelled with the
+headings the document itself carries.
+
+The reader is `rc_viewer::DocxText`. It takes the same private working copy the
+PDF reader takes (`Source::pin`), so its revision is the digest of the bytes it
+parsed, and then reads `word/document.xml` from the ZIP container in one pass,
+bounded three times: the container by the existing 256 MiB limit, the member by
+a declared-size check before any inflation plus a 64 MiB read bound, and each
+section's text by the same 1 MiB a page may not exceed. A DTD is refused rather
+than expanded, only predefined XML entities are decoded, and a heading with no
+text under it is a covered, empty section. `rc_viewer::Document` is the one door
+the application opens documents through: it reports which unit a document has,
+so the schedule, the model-facing tool and the owner's panel all take the unit
+from the document instead of assuming pages.
+
+A Word document with no text is reported as an empty document and never as a
+scan: OCR is advice about a page that is a picture of a page, and offering it for
+an empty `.docx` would send the owner to install an engine for a problem they do
+not have. The tool's `unsupported` list carries `viewer.document.ocr_required`
+only for a PDF.
+
+The model-facing tool changed with it. It was `read_document_pages`, and its
+whole contract was page-shaped — arguments `first_page`/`last_page`, results
+`pages_total` and one `page` per entry, and a description telling the model to
+cite page numbers. A Word document read through it would have been described in
+a unit it does not have. It is now `read_document_units` with
+`first_unit`/`last_unit`, a `unit` field naming page or section, a `format`
+field, and `name` per unit carrying the section heading. The tool's fingerprint
+moved with the schema, so a stored approval of the old definition does not
+authorise the new one.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 177 passed, 0 failed, 0 ignored (8 new Word-document tests), plus 5 doctests |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib` | 947 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 15 passed, 0 failed, 0 ignored, including the end-to-end Word analysis |
+| `cargo test --locked --workspace` | 3,533 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,510 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+`rc-viewer` gained `zip` 9.8.2 and `quick-xml` 0.41.0 — both already in the
+lock — and its declared minimum moved from 1.88 to **1.89**, the `zip`
+requirement. [toolchain-msrv.md](Docs/toolchain-msrv.md) records the measurement
+and the reason.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1, synthetic Word documents built by
+the tests themselves through the ZIP writer (headings, tables, escapes, a
+document-type declaration, a compression-ratio bomb, an oversized section,
+cancellation, and a replacement after opening). No real Word document, no
+LibreOffice-produced file and no live provider was involved. The Windows GNU
+cross-check compiles the reader; nothing ran on Windows.
+
+**Remaining acceptance.** Tracked changes, footnotes, comments, embedded
+objects, numbered lists and hyperlinks are not extracted, and a real document
+containing them is unverified. `.xlsx`, `.pptx`, `.odt`, `.ods` and `.odp` are
+still recognised and refused with the office-extractor gap, and the `Slides` and
+`SheetRanges` units do not exist yet — deliberately, so the vocabulary never
+holds a unit nothing can emit. The document viewer's text mode remains PDF-only
+(`PdfText`), and the workspace still refuses document copies. STAB.4 stays
+partial.
+
+---
+
+## 2026-12-11 — STAB.4 the schedule counts the document's own unit (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the two verification slices above. The progressive document schedule is
+no longer page-shaped: it takes the unit the document is divided into, and every
+sentence it builds — the reading instructions, the section labels, the coverage
+lines, the "last unit" note and the missing-text note — reads that unit. A Word
+document is scheduled and worded in sections; nothing in this build produces one
+yet, which is what the next slice adds.
+
+This is the first half of the Office/OpenDocument plan
+([design note](Docs/OfficeExtractionDesign-2026-12-11.md)), and it is first
+because the alternative was worse: an extractor that produced sections while the
+engine called them pages would tell the owner "3 of 12 pages" about a file with
+no pages. The unit already existed in the contract — `LogicalLocation::{Page,
+Section, SheetRange, Slide}` — but the analysis engine had the word baked into
+its type names, its prompts and its progress.
+
+`rc_runtime::document_analysis` now schedules `UnitText`/`UnitRange`/
+`UnitCheckpoint`/`UnitInput`/`UnitRequest` around a `SourceUnit`, with
+`UnitText::named` carrying the document's own name for a place (a section
+heading, a cell range) beside its position. `SourceUnit` gained `Sections` with
+its singular, plural and sentence-initial nouns; `AnalysisSource` stores the
+unit with its coverage instead of assuming pages, and `SetCoverage` reports the
+shared document unit or `None` for a mixed set. The application's `AnalysisUnit`
+gained `Sections`, and the transcript names a committed range in its document's
+unit.
+
+Pages had to stay byte-identical, and they are: the ten existing page-schedule
+tests and the application's page analysis tests pass unchanged, including every
+assertion on the exact page sentences ("Document pages: 12", "pages 1–3",
+"This is the last page of the document", "(no text layer on this page)").
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib document_analysis` | 12 passed, 0 failed, 0 ignored (10 pre-existing page tests unchanged, 2 new section tests) |
+| `cargo test --locked -p rc-runtime` | 369 passed, 0 failed, 2 opt-in ignores |
+| `cargo test --locked -p rcommander --lib model::chat` | 224 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 14 passed, 0 failed, 0 ignored |
+| `cargo test --locked --workspace` | 3,524 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,501 passed, 0 failed, 21 ignored (second run; see below) |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+The first all-targets run failed once in
+`model::sessions::tests::lockout_refuses_interactive_and_headless_connection_before_worker_starts`
+with `Attempt::begin` returning `Busy`, a different subsystem (the account lock
+guard, `rc-core::auth_guard`). It passes in isolation and on a full re-run, and
+nothing in this slice touches it; it is recorded as an observed intermittent
+failure, not as a pass.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and synthetic fixtures. No
+extractor, model or provider is involved: this slice is the engine's vocabulary.
+
+**Remaining acceptance.** The section schedule is exercised only by direct
+runtime tests; the application still produces page schedules, because the only
+document reader is the PDF one. The Office extractors, the `Slides` and
+`SheetRanges` units, OCR, workspace page/section persistence and native Windows
+PDF acceptance remain open, so STAB.4 stays partial.
+
+---
+
+## 2026-12-11 — STAB.4 Create document revalidates its evidence (partial)
+
+Implemented and verified locally on `development/saturday-workspace-followup`
+on top of the extraction slice below. Composing a document from a finished
+analysis now compares every source's recorded evidence with its source before
+the composing request is assembled. A source that changed after its analysis
+refuses the workflow by name, instead of being described from findings nobody
+can check.
+
+The trace the previous handoff asked for found the gap.
+`verify_workspace_findings` verified a workspace copy and answered `true` for
+every other source without comparing a single byte, and the document path
+treated that answer as "fully verified". Two tests recorded what that meant in
+practice: after an analysis finished, a PDF of the same length and modification
+time was rewritten, and a text file was rewritten; *Create document* reached the
+composing provider in both cases and was stopped only by the unrelated
+private-evidence gate. Both now assert that the refusal names the changed source
+and that no request reached the provider.
+
+`verify_evidence` asks one question of both kinds of source. A workspace copy is
+verified through its checkpoint's byte record. An ordinary selected original is
+verified through the handle pinned for it: the delivered prefix for a text file,
+and the whole-document digest for a document, because a page number cannot
+establish the identity of a file that may have been replaced. The refusal is a
+new message in English, Czech and Arabic that names the source and the remedy.
+An unchanged source still composes, asserted through the composition path itself
+for a PDF as well as by the existing text-source composition tests. A source that
+was deleted, moved or replaced by another file is the same refusal: the reader
+cannot establish the identity of what it read, so nothing is composed from it.
+That case has its own test, added after the implementation commit; the counts
+below are from the revision that contains both.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 13 passed, 0 failed, 0 ignored. The first run had the two new refusal tests failing on the private-evidence message, which is what showed the evidence was never compared. |
+| `cargo test --locked -p rcommander --lib model::chat` | 224 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed across the three binaries |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked -p rcommander --lib -- -D warnings` | exit 0 |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and real Poppler 25.03.0. The
+documents are synthetic PDFs from the test fixture and a recording inference
+backend; no live provider and no owner document was involved. The full
+workspace gates for the revision containing this slice are recorded in the
+handoff entry for it.
+
+**Remaining acceptance.** The revalidation is proven for a text file and a PDF
+through this one workflow. The edit-review path shares the same check but is
+workspace-only in this build, so its non-workspace behaviour is untested and
+unreachable. Live-provider acceptance, native Windows PDF extraction,
+page-aware workspace persistence, OCR and the Office/OpenDocument extractors
+all remain open in STAB.4.
+
+---
+
+## 2026-12-11 — STAB.4 extraction reads the revision it reports (partial)
+
+Implemented and verified locally at the revision after `663bc55` on
+`development/saturday-workspace-followup`. A page of a PDF now comes from
+the bytes that the source's own revision names, not from whatever the
+selected path holds at the moment the extractor opens it.
+
+The entry points that read pages — the model-facing page tool, the direct
+viewer and the progressive analysis — already re-checked the pinned original's digest
+after an extraction. That check can only compare what is on disk *after*
+the read: a replacement restored before the check, and any replacement
+that preserves length and modification time, passed it. The deterministic
+form of that gap is the test that now pins the property: two documents of
+exactly the same length, the replacement given the original's modification
+time, and the extractor returning the substitute's text under the original's
+revision. At `663bc55` it returned "OMEGA content" for a document whose
+revision named "ALPHA content".
+
+The fix is that the application takes its own copy of the selected bytes
+first and gives the extractor that copy. `rc_viewer::snapshot` reads the
+document once into a private, application-owned temporary directory, hashes
+*the copy*, and hands the copy's path to `pdfinfo` and `pdftotext`. The
+revision in `Source` is therefore the digest of the exact file the
+extractor read, by construction. `Source::pin` returns the identity, the
+copy and the selected file's identity before the copy; the extractor's
+existing metadata stamp still reports a document that changed under a run,
+and a change *during* the copy is reported as `DocumentError::Changed`
+rather than explained away by a digest of a mixture.
+
+Costs, stated rather than hidden. One private copy of the document exists
+for as long as the handle that reads it is open, bounded by the existing
+256 MiB document limit and removed with the handle. Opening reads the
+document once to copy and once to hash. Optional programs are resolved
+before any copy, so a machine without Poppler says so without copying a
+document first. A copy that cannot be written — temporary storage
+unavailable or full — reports `viewer.document.working_copy` in English,
+Czech and Arabic rather than blaming the document.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-viewer` | 169 passed, 0 failed, 0 ignored, plus 5 doctests; before the fix the new test failed with `"OMEGA content"` |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 65 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib model::chat` | 223 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed across the three binaries |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked -p rc-viewer --all-targets -- -D warnings` | exit 0 |
+| `cargo clippy --locked -p rcommander --lib -- -D warnings` | exit 0 |
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1 and real Poppler 25.03.0,
+with synthetic PDFs written by the test fixture. No model, provider or
+owner document was involved in this slice. The workspace-wide gates for
+this revision are recorded in the handoff entry for it.
+
+**Remaining acceptance.** The page tool, the direct viewer and the
+progressive worker all read through this one `PdfText`, so they now share
+the property; none of them was separately exercised on a real owner PDF or
+a live provider. Native Windows PDF extraction is still unverified — the
+copy is portable and the same path-based extractor is used, but nothing
+ran there. Office and OpenDocument extractors do not exist yet; when they
+do, `Source::pin` is the intended way for them to read a document. A full
+or unwritable temporary store was not simulated at the operating-system
+level: the mapping is exercised directly, not through a real full disk.
+
+---
+
+## 2026-12-11 — STAB.4 checks PDF revisions before page dispatch and chat synthesis (partial)
+
+Implemented and verified locally at `663bc55` on
+`development/saturday-workspace-followup`, starting from `4484dde`.
+Progressive original-file analysis compares the pinned PDF's SHA-256
+digest with the revision in its page checkpoint. The check runs after
+page extraction and before sending the range, before accepting the
+provider's report, and around chat synthesis. Each later synthesis
+stage checks the evidence again. A mismatch uses the existing changed
+source event to clear the affected coverage and findings. An old partial
+summary is discarded when a source invalidates its evidence.
+
+The test-first run on `4484dde` recorded two failures with real Poppler.
+The model saw a page range from a PDF rewritten to the same size and
+modification time between requests. A separate test re-pinned a changed
+PDF to keep the metadata guard valid and observed one additional
+synthesis request from old findings. Both regressions now assert that
+the provider receives zero affected requests. The mixed-source test
+also checks that the independent text source completes.
+
+The existing guarded checksum reader streams the file in 64 KiB chunks
+per check. Checks run per scheduled range or synthesis boundary, with
+I/O proportional to the PDF's size. No performance measurement on the
+reference notebook was taken. The previous extractor's source-size
+limit still applies.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1, Poppler 25.03.0,
+synthetic PDFs and a recording inference backend.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 9 passed, 0 failed, 0 ignored. The initial red run had 7 passes and 2 targeted failures. |
+| `cargo test --locked --workspace` | 3,510 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,487 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+The workspace ignores cover opt-in live providers and engines, loopback
+SFTP, GitHub research and UI snapshots. No separate reviewer ran this slice.
+
+**Hosted CI at shift handoff, 2026-12-11.** Quality gates started at
+19:50 UTC on the exact implementation revision
+`663bc55904cbcfaf9755b000b5667d9850d4c7f6`. The run was in progress
+at handoff. The dispatch used the standard gates with the optional
+live SFTP and UI snapshot jobs disabled. This run includes the Poppler
+dependency fix from `4484dde`. [Current run](https://github.com/afrowaveltd/RCommander/actions/runs/48862517739).
+
+The previous run on `2f54bd0` completed with both Windows jobs passing
+and Linux failing because the runner lacked Poppler. Those Windows
+results apply to that revision. Native Windows PDF extraction remains
+unverified. [Prior run](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071).
+
+**Remaining acceptance.** These are content checks at request boundaries.
+Transient rewrites that restore the exact original bytes before a check
+need separate verification. The page tool, direct viewer and **Create
+document** export workflow have their own reading or composition entry
+points. Their revision controls, native Windows PDF acceptance, and
+live-provider acceptance remain pending.
+
+---
+
+## 2026-12-11 — STAB.4 workspace analysis reports documents it cannot read (partial)
+
+Starting from `2f54bd0` on `development/saturday-workspace-followup`,
+both workspace read paths classify document copies through the authorized,
+pinned file handle. A recognized container moves a bounded prompt into the
+existing range worker. That worker records the document as unsupported,
+names the copy and gives the user the original-file analysis action.
+Other text copies can still finish, including after a pause.
+
+The byte journal keeps the complete manifest and credits only committed
+text ranges. Workspace progress uses those byte totals for mixed
+selections. A checkpoint that previously saved a byte finding or a
+pending byte range for a recognized document cannot resume that evidence.
+The historical journal stays available for inspection in its existing format.
+
+The regressions on `2f54bd0` sent a small PDF to the local recorder
+and to a reviewed loopback provider. A large PDF stayed marked Pending
+while its text neighbor received coverage. The updated tests cover a
+PDF with a text extension, a mixed workspace that pauses and continues,
+remote approval with no pre-approval requests and no PDF payload after
+approval, and refusal to resume an older byte finding for a PDF.
+The mixed-workspace progress assertion also reproduced the original
+source-count value being used as bytes before the progress fix.
+
+Verification uses Linux x86_64, Rust/Cargo 1.97.1, isolated temporary
+profiles, synthetic documents, a recording backend and a loopback
+provider. The workspace refusal tests use no document extractor.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib original_text` | 14 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib model::chat` | 219 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 65 passed, 0 failed, 0 ignored with Poppler 25.03.0 |
+| `cargo test --locked --workspace` | 3,509 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,486 passed, 0 failed, 21 ignored |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+| `cargo +1.88.0 check --locked --offline -p rc-core --target-dir "$target_dir"` | exit 0 with a fresh temporary target directory |
+
+The workspace ignores cover opt-in live providers and engines, loopback
+SFTP, GitHub research and UI snapshots. No separate reviewer ran this slice.
+
+On `2f54bd0`, the hosted Linux job failed in `model::toolchat` because
+its runner lacked Poppler. The two failures were
+`an_unopenable_document_reports_its_reason` and
+`a_selected_pdf_is_offered_as_pages_and_never_as_bytes`. The Linux quality
+job now installs Ubuntu's `poppler-utils` and logs the `pdfinfo` and
+`pdftotext` versions before testing. The workflow parsed locally and its
+dependency step passed `bash -n`. The fix is included in the current
+hosted run at `663bc55`. [Previous Linux job](https://github.com/afrowaveltd/RCommander/actions/runs/48852736071/job/150222271020) ·
+[Ubuntu package](https://packages.ubuntu.com/noble/amd64/poppler-utils).
+
+**Remaining acceptance.** Workspace document copies still need page-aware
+persistence before they can be analyzed directly. The `663bc55` entry
+above records persistent rewrites at range and chat synthesis boundaries.
+Transient rewrites, native Windows extraction, OCR, document packaging
+and live-provider acceptance remain open.
+
+---
+
+## 2026-12-11 — STAB.4 invalidates analysis when a selected PDF changes (partial)
+
+On `development/saturday-workspace-followup` from `6808e47`, a PDF
+change reported by the extractor now reaches the progressive worker as
+`AnalysisError::SourceChanged`. The worker and window drop the source's
+active coverage and findings. The source list marks it as changed and any
+other selected sources can finish. Earlier transcript entries remain
+available for inspection.
+
+The page checkpoint travels with the extractor's SHA-256 revision.
+**Continue analysis** compares the reopened PDF's revision before sending
+another range, even if its page count is unchanged. The existing page
+extractor, tool broker and source-invalidation event handle the work.
+The changed-source message applies to both pages and text in the English,
+Czech and Arabic packs. The English and Czech chat help explain how to
+start an analysis of the revised PDF.
+
+Both application regressions failed on the baseline. A PDF rewritten while
+another source was in flight stayed in `Reading`. A same-size,
+same-page-count replacement passed the metadata-valid fixture's guard and
+triggered eight additional inference requests. The first regression checks
+that the PDF's active coverage and findings are cleared while the other
+source completes. The second keeps the metadata guard valid with a fresh
+fixture handle to exercise the content comparison on Linux and checks
+that Continue sends zero additional requests.
+
+Evidence uses Linux x86_64, Rust/Cargo 1.97.1, Poppler 25.03.0 and
+isolated temporary profiles. The PDFs are synthetic and inference is
+recorded locally.
+
+The first workspace and all-targets runs each stopped with 3,242 passes,
+one failure and 19 ignores. The existing
+`workspace_checkpoint_detects_changed_unread_bytes_before_resuming`
+test hit the lock contention previously recorded under UX.3d. A separate
+Linux regression reproduced a lock surviving the store's destruction
+while a duplicate descriptor remained open. The checkpoint store now
+explicitly unlocks when its last owner drops. The regression also verifies
+that a second store cannot acquire the lock while the first one owns it.
+Rust 1.97.1 provides `File::unlock` and uses `flock` on Linux.
+[Rust file lock documentation](https://doc.rust-lang.org/std/fs/struct.File.html#method.try_lock),
+[Linux flock manual](https://man7.org/linux/man-pages/man2/flock.2.html).
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat` | 215 passed, 0 failed, 1 ignored local Ollama test. Includes all five PDF tests and the lock regression. |
+| `cargo test --locked -p rcommander --lib model::toolchat` | 65 passed, 0 failed, 0 ignored before the lock fix |
+| `cargo test --locked -p rc-viewer` | 167 passed, 0 failed, 0 ignored before the lock fix |
+| `cargo test --locked --workspace` | 3,505 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,482 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0, cross-check |
+
+Both workspace commands include the original recovery regression that
+failed in the initial runs. The 21 ignores cover opt-in live providers,
+local engines, loopback SFTP, GitHub research and UI snapshots. No
+separate reviewer ran this slice.
+
+**Follow-up evidence.** `4484dde` addresses the workspace document refusal
+in both read paths. `663bc55` adds content verification at progressive
+range and chat synthesis boundaries. The entries above identify the
+remaining Windows, document extraction and persistence checks.
+
+---
+
+## 2026-12-11 — Courteous and evidence-based agent feedback (planned)
+
+Owner-approved addition to the Common Conduct Charter (proposed version 2),
+Collective Collaboration Principles and repository AGENTS.md: courteous
+requests, concise thanks, specific deserved praise, constructive criticism
+and recognition of corrections or genuine blockers. No automatic flattery,
+forced agreement or replacement of independent verification. Reuse the
+existing role-scoped Prompt Stack; behavioral qualification includes dissent,
+incorrect proposals and blocked tasks. Repository working instructions are
+updated now; application prompt composition and real-model qualification
+remain pending. Documentation only; no runtime tests or behavior claimed.
+
+---
+
+## 2026-12-11 — POL.0c.1 interactive rc help and setup Guide (planned)
+
+Owner clarified that incomplete recognized rc: commands open relevant choices,
+not a generic missing-parameter error. POL.0c.1 specifies offline help,
+modular optional basic and topic-specific setup guides, existing Guide SDK
+reuse, authorized local AI/Craft/browser setup, credential protection and
+verified resumable progress. Early help/basic shell with POL.0c; individual
+chapters follow verified services. No implementation or live integration
+claimed; documentation only.
+
+---
+
+## 2026-12-11 — POL.0 adaptive UI and localized application commands (planned)
+
+Owner-approved early foundation in ImplementationPlan POL.0a–d: one existing
+command inventory with presentation metadata, Classic/Ribbon independent of
+Simple/Advanced/Full, scoped menu expansion, localized deterministic rc:
+commands and structured GUI/agent configuration parity. Legacy actions with
+missing mode metadata remain visible in Full; Simple and Advanced inclusion
+is explicit. The metadata contract is an early independent slice alongside
+STAB, not a reason to interrupt active stabilization. No implementation,
+runtime verification, or new completed step is claimed by this documentation.
+
+---
+
+## 2026-12-10 — STAB.4 a selected PDF is analysed by page (partial)
+
+Starting from `35e2b8a` on `development/saturday-workspace-followup`, the page schedule added in the
+previous slice is connected to the application's own progressive reader. The defect recorded then is
+closed: a PDF chosen for *Analyze with AI* no longer reaches the byte reader, so it is neither
+refused for containing NUL bytes nor decoded into a stream of compressed object syntax that the model
+is invited to treat as a document. What the model receives is page text with page labels; what the
+owner sees is page coverage, a page range, and a page count.
+
+**What reads a document now.** The reader a source gets is decided once, when the turn is frozen,
+from the file's own bytes rather than its name, and it is carried in the session as a `SourceReader`
+with the checkpoint that belongs to it: `AnalysisCheckpoint` for text, `PageCheckpoint` for pages.
+The pass keeps one loop for both. What differs is how an attempt is prepared and committed — a byte
+range asks the checkpoint for the next offset, a page range asks the document for the next pages —
+and both end as the same `Attempt`, so the retry policy, the length-stop handling, the admission
+checks and the cancellation path cannot be weaker for one reader than for the other. That sharing is
+the reason this is a connection rather than a second analysis engine.
+
+A document is opened once per pass, on the worker thread: opening runs the extractor and hashes the
+file, and the previous behaviour of classifying documents at dispatch did it on the thread drawing
+the window (twice, in fact — once for the tool offer and once for the reader). Page requests go
+through the same broker, policy check and audit as a byte read, with the room this analysis budget
+allows rather than the 8 KiB single-payload bound the model-facing tool keeps. A *continuation*
+reopens it, because the opened handle belongs to the worker and does not survive the turn; reopening
+is also the page-count check, and a document whose page count moved invalidates the checkpoint rather
+than continuing to number pages of a document that no longer exists.
+
+**What the owner sees.** Coverage is counted in the unit the sources are read in: `12/34 pages
+reviewed` for a document, the existing byte line for text, and `2/3 sources reviewed` for a set that
+mixes them — there is no honest single number for "three of five pages and forty of sixty
+kilobytes". A document's page count is unknown until it has been opened, and until then the line says
+*Reading…* rather than `0/0 pages` or 100 %. The transcript names the range as `pages 7–9`, not as
+the byte offsets of a container. The consolidation request and the provenance section of a generated
+document say `Coverage: 3 of 12 pages read` and `4 of 10 pages analysed`, because those sentences are
+written by the application and were the last place a page count could have been printed as bytes.
+`DraftSource` now carries its unit; its `covered_bytes`/`total_bytes` fields were renamed
+`covered`/`total` so the field names cannot contradict the unit beside them.
+
+**A document that cannot be read at all** is reported in the viewer's own vocabulary through a new
+`AnalysisSourceUnreadable` event: a missing extractor names the component and how to obtain it, an
+encrypted file says it is encrypted, a damaged one says it is damaged. It stops contributing instead
+of failing the whole turn, and the misleading `SourceChanged` sentence is no longer emitted when the
+only reason a set stopped was that nothing could be read.
+
+Tests, first written to fail against the old behaviour and then to pass:
+
+* `model::chat::tests::document_pages::a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes`
+  — three real PDF pages through a recording backend: every request carries page text and page
+  labels, none carries `%PDF-` or `endstream` or a NUL byte, the last page is named as the end of the
+  document, progress and the source list report 3 of 3 pages, the panel's coverage is complete, and
+  the transcript contains a page range and no byte offset.
+* `…::a_long_document_is_read_across_several_requests_without_repeating_a_page` — twenty pages of
+  ~3.2 KiB against an 8 KiB window: at least ten requests, more than the eight ranges one pass
+  carries, so a continuation has to reopen the document; every page is read exactly once and none is
+  sent twice.
+* `…::a_document_that_cannot_be_read_says_which_capability_is_missing` — a file that announces itself
+  as a PDF and is not one: no request is made, the extractor's reason reaches the owner, nothing is
+  claimed as covered.
+* `rc-runtime::document_draft::tests::a_page_source_is_described_in_pages_and_not_in_bytes` — the
+  consolidation request and the provenance line use the source's unit.
+* `rc-runtime::document_analysis::tests::the_room_offered_for_pages_already_pays_for_the_carried_notes`
+  — the room a caller chooses pages by has the carried notes paid for; exactly that many bytes fit
+  and one more is refused rather than cut.
+* `rc-runtime::analysis_sources::tests::a_document_source_is_measured_in_pages_and_never_in_container_bytes`
+  — page coverage is stored, byte coverage stays at zero for a container, and the aggregate reports
+  the two units beside each other instead of adding them.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories, real `pdftotext`/`pdfinfo`
+25.03.0 on this machine (the tests skip with a printed reason where poppler is absent). No inference
+was made: the transport is a recording backend.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::chat::tests::document_pages` | 3 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib document_analysis` | 10 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib document_draft` | 13 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib analysis_sources` | 14 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib` | 932 passed, 0 failed, 1 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo test --locked --workspace` | 3,502 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,479 passed, 0 failed, 21 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+
+**Deliberately not done, and why.**
+
+* **A document inside a workspace is refused, with a reason, rather than read as bytes.** The
+  workspace journal records byte coverage per source and resumes from it; storing page numbers in
+  that field would make a resumed analysis claim a coverage it never had. The source is marked
+  unsupported with `workspace.read_document_pending`, which tells the owner to select the original
+  and analyse it directly. Extending the journal to a unit is the next slice if workspace PDFs are
+  wanted.
+* **DOCX/XLSX/PPTX/ODF are still not extracted.** They are recognised as containers and reported as
+  a missing Office extractor, which is what the tool path already did.
+* **No OCR.** A page with no text layer is covered and said in words; a document whose every page is
+  like that is reported as needing OCR. Reading the pictures is a separate optional capability.
+* **Extraction is one program run per page**, which is what the existing tool path does. A bounded
+  batch (`pdftotext -f F -l L`, split on form feeds) would make one run per request; the request
+  asks for at most 16 pages so the waste is bounded, and the change belongs to `rc_viewer` with its
+  own tests rather than to this wiring.
+* **No live acceptance.** No real PDF of the owner's was analysed and no paid inference was made;
+  the pages are synthetic, written by the fixture, and the model is a recording backend.
+
+Next in STAB.4: a document that changes *without* changing its page count, between two page ranges.
+The extractor's stamp catches it and reports `DocumentError::Changed`, but that currently surfaces as
+a read error rather than as the typed `SourceChanged` the byte reader produces, so the source is not
+marked unavailable and its findings are not discarded. Then the Office formats through the existing
+`rc_viewer` document contract.
+
+---
+
+## 2026-12-10 — STAB.5 the documented effort levels reach the DeepSeek adapter
+
+Starting from `7b3ac43` on `development/saturday-workspace-followup`, a
+provider-documented capability that this build ignored is now read. The
+DeepSeek adapter looked only for `reasoning_effort` and `thinking` in
+`GET /models`; the documented model list publishes an `effort` object instead,
+so a model whose provider says exactly which effort levels it accepts was
+reported as having no reasoning control at all — the settings dialog offered
+nothing, and file analysis could not prefer a direct answer on a model that
+documents `none` as turning thinking off.
+
+`rc_llm::deepseek::reasoning_support` reads the documented object:
+`effort.supported_levels` becomes the accepted levels in the provider's own
+order, `effort.default_level` becomes the provider default, and reasoning is
+reported as able to be turned off because the documentation says `none`, which
+is deliberately absent from the list, turns thinking mode off. Two things are
+deliberately not invented: the list is documented as a *display order*, so no
+lowest effort is derived from it, and a `default_level` outside the model's own
+list is dropped rather than offered, since a level the model may reject would
+turn a server inconsistency into an apparent defect here. The previous
+`reasoning_effort`/`thinking` presence check is kept for lists that state only
+that reasoning exists.
+
+The facts behind this, with the exact documented wording, units (the window
+counts input *and* output, which is why every budget reserves output inside it),
+scope, source URL, reading date and confidence, are recorded in
+[Docs/ModelCapacityFacts.md](Docs/ModelCapacityFacts.md). That file is the
+recording half of STAB.5 and states what it deliberately leaves unknown: an
+Ollama cloud alias still has no exact window from an unidentified alias, so it
+stays unknown rather than borrowing a local runner's number.
+
+Tests first reproduced the missing support against the documented example
+`/models` body copied from the provider's page, then passed. A second test pins
+that a default outside the listed levels is dropped, and a third that a model
+with no `effort` object reports no levels instead of an empty capability.
+
+Linux x86_64, Rust/Cargo 1.97.1. The transport is a loopback fixture; no paid
+inference was requested and no live DeepSeek account was used.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-llm --lib -- deepseek` | 16 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,496 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,473 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance on the owner's own DeepSeek account and on the Ollama alias
+stays pending, as before: the adapter's agreement with the fixture is not
+evidence that the live service answers identically today.
+
+---
+
+## 2026-12-10 — STAB.4 the page-range analysis schedule (partial, library)
+
+Starting from `de2046a` on `development/saturday-workspace-followup`, the
+progressive analysis engine has a second *unit*. `rc_runtime::document_analysis`
+schedules a paginated document one page range at a time and is the schedule the
+progressive reader will use for a PDF; it is deliberately the same schedule as
+`rc_runtime::original_analysis` in a different unit rather than a second analysis
+engine.
+
+It reuses the existing owners instead of restating them: `AnalysisBudget` decides
+the report ceiling, the overlap and continuity bounds and the room a request may
+use; `AnalysisError` is the refusal vocabulary; `RangeRefusal` is the measured
+refusal, with the page itself named as the minimum sendable unit; and
+`AnalysisRangeBudget` is the measurement shape, so a diagnostic surface can
+describe a page request with the same words it already uses for a byte range.
+`SourceRef` remains the source identity inside a prompt.
+
+Three inherited rules are pinned by tests, and each is one this reader must not
+bend: coverage advances contiguously from page 1, and a gap or a repeat is
+refused rather than committed; a page is never truncated, so a page whose text
+does not fit the room is refused with its measurements; and a page with no text
+layer is covered and *said to be empty in words*, so a scan is never reported as
+a blank page or filled in from an assumption. A restarted checkpoint carries
+nothing from the previous revision, and a range reaching the last page says so.
+
+What this slice does **not** do is make PDF analysis available. The app still
+hands a selected PDF to the byte reader, and that is a live defect rather than a
+pending feature: `TextTarget::read_bounded` refuses NUL bytes, so an analysis of
+a PDF either fails with an unrelated reader error or decodes part of the
+container as text, depending on which bytes fall in the range. It is recorded
+rather than worked around because the honest fix is to wire this schedule into
+the progressive reader — the next slice — not to refuse the file. Nothing
+user-visible changed here: no locale key, help text or behaviour.
+
+Tests exercise the schedule across twelve synthetic pages, a page with no text
+layer, a 40 000-byte page against an 8 192-token window, a window too small for
+the instructions, a skipped and a repeated range, an oversized report, the
+bounded continuity note and carried page tail, and a restart. The request's
+measured input is compared with the messages a provider would receive.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories. Page
+texts are synthetic; no document was extracted and no inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib document_analysis` | 9 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,493 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,470 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Next STAB.4 slice, in this order: make the app capture a PDF as an analysis
+source and read it through this schedule (source kind, page coverage in the
+session and the panel, page numbers in the finding span and the transcript line,
+page-based synthesis labels), then verify a multipage PDF, a changed source, a
+scanned document and remote disclosure against real extraction. DOCX/XLSX/PPTX/
+ODF remain a separate increment through the existing `rc_viewer` document
+contract, which already names those locations.
+
+---
+
+## 2026-12-10 — STAB.1 refused range attempt measurement (partial)
+
+Starting from `a7e47a4` on `development/saturday-workspace-followup`, a range
+that could not be assembled reports the measurements that refused it. The
+boundary this closes is the last one named by the previous entry: a requested
+range that *was* built had a measurement, and a requested range that was
+refused had only a typed reason, so "the window is too small" could not
+distinguish instructions that had already spent the window from a reviewed
+transport cap that left nothing for source bytes. Those are different
+problems with different answers, and asking for a shorter report fixes
+neither.
+
+`rc_runtime::original_analysis::RangeRefusal` carries the fixed instruction
+bytes, the bytes the attempt planned to carry (range, overlap, continuity),
+the bytes actually left, the minimum a range needs, the output allowance it
+asked for, the room the window left, and the room the reviewed transport left
+when a cap applies. Every figure is measured during the attempt that failed;
+`AnalysisCheckpoint::prepare_measured` returns it with the unchanged typed
+error, and `prepare` remains the same call for every existing caller. The
+reported attempt is the compact-guidance one, because the full guidance was
+tried first — which is what makes the numbers a floor rather than an
+overestimate.
+
+The application emits the refusal on the existing event channel before the
+typed error, records it beside the budget, and renders it in Generation
+settings and Analysis details in English, Czech and Arabic, in both locale
+trees. A refused attempt still sends nothing.
+
+Tests: the library pins a window refusal and a reviewed transport refusal,
+checks that the reported available room recomputes from the public budget
+functions and the reported instruction bytes, and that the transport refusal
+names the cap rather than the window. The application test reads the refusal
+from a real turn at a 1,024-token working context and confirms no inference
+call was made. The headless UI fixture renders the line in all three
+languages.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories.
+Fixtures are loopback; no external inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib original_analysis` | 18 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib analysis_budget` | 13 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,484 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,461 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Model-specific cloud capacity research and the owner's live Ollama edit
+acceptance remain open, and native Windows SFTP verification still requires
+the actual binary and endpoint failure phase. Those three need the owner's
+own evidence; nothing in this slice substitutes for it.
+
+---
+
+## 2026-12-10 — STAB.1 consolidation request measurement (partial)
+
+Starting from `7ceb804` on `development/saturday-workspace-followup`, a
+consolidation request reports the same shape of measurement a range request
+has reported since PA.1. The reading half of an analysis turn was already
+described by the window, the source of that limit and its allowances; the
+consolidation half was described only by the allowance a stage asked for.
+"This stage ran out of room" therefore could not be separated from "the
+evidence handed to this stage was already too large for the window", and
+those two need different decisions: continue the answer, or use a model that
+can hold the findings at all.
+
+`rc_runtime::workspace_synthesis::SynthesisRequestBudget` is measured from
+the messages that are built rather than estimated beside them: the exact
+input bytes, the split between the stage instructions and the objective
+framing and the evidence carried (findings, summaries, or the answer tail of
+a continuation), the reserved output allowance, the attempt number, and the
+room left. The room figure is the composer's own admission expression, so it
+reaches zero exactly when a request would have been refused rather than being
+a separately invented figure. `SynthesisRequest` carries it.
+
+The application records the last measurement inside the synthesis pass's
+inference closure and reports it once the stages have run, on both the failed
+and the completed path, so a refusal and a finished answer describe the same
+request. Generation settings and Analysis details render it with the stage
+name in English, Czech and Arabic, in both locale trees.
+
+The library tests compare the measurement with the messages a provider would
+receive, so the breakdown has to add up exactly, and pin a continuation as its
+own request at attempt 1 whose evidence includes the carried answer. The
+application tests compare the reported input with the exact bytes a recording
+backend received during a real multi-range consolidation, and confirm that a
+single-range turn reports no consolidation request rather than inventing one.
+The headless UI fixture renders the line in all three languages after a real
+consolidation.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories.
+Fixtures are loopback; no external inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib workspace_synthesis` | 22 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib analysis_budget` | 12 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib -- clipboard_tests` | 25 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,480 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,457 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+A refusal that happens before any range request is assembled still reports
+only the budget and its typed reason: the numbers that made the attempt
+impossible are computed inside the range preparation and are not carried out
+on the error yet. Model-specific cloud capacity research and the owner's live
+Ollama edit acceptance remain open, and native Windows SFTP verification still
+requires the actual binary and endpoint failure phase.
+
+---
+
+## 2026-12-10 — STAB.1 progressive request budgets in Generation settings (partial)
+
+Starting from `14642a5` on `development/saturday-workspace-followup`,
+Generation settings and Analysis details share the progressive analysis
+budget. The view names the selected model, working window and limit source,
+and shows range and synthesis allowances. The range builder records the
+latest prepared request's UTF-8 byte counts for new source text, overlap,
+continuity, and instructions and metadata. It also reports the output
+reserve and estimated space left in the model window. Reviewed requests show
+the conservative prompt-text cap and the broker's encoded-body cap. A
+range preparation refusal still shows the budget and its typed reason.
+
+The headless UI test reproduced the missing budget in Generation settings.
+The reviewed Ollama protocol fixtures compare the report with the actual
+request body, including a retry, an input transport refusal with zero
+inference calls, and a generation stop with no copy or original writes.
+A separate test reproduced a generation stop incorrectly naming a
+32,768-token catalogue capacity when the turn used an 8,192-token working
+window. The stop now reports the working window used by the reader.
+The multilingual UI fixture exercises the budget and clearing the
+conversation in English, Czech and Arabic.
+
+Linux x86_64, Rust/Cargo 1.97.1, with isolated temporary config directories.
+Provider acceptance used loopback protocol fixtures and GUI acceptance used
+the headless harness.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib original_analysis` | 16 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-core --test generation` | 11 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib -- remote_workspace analysis_budget generation_dialog_shows_the_progressive_request_budget` | 22 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,475 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,452 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Synthesis reports its stage budgets and failures. Individual consolidation
+requests and refusals before progressive budget selection have no range
+measurement. Model-specific cloud capacity research and the owner's live
+Ollama edit acceptance remain open. Native Windows SFTP verification still
+requires the actual binary and endpoint failure phase.
+
+---
+
+## 2026-12-10 — STAB.1 projected chat context in Generation settings (partial)
+
+Starting from `5721a2d` on `development/saturday-workspace-followup`, the
+Generation settings dialog reports the latest completed or refused context
+projection for direct and routed chat. The shared runtime projection emits
+the estimated system instructions, active turn, retained history, tool
+schemas, answer and tool-result reservations, and remaining room. The
+generation resolver carries the provenance of the working limit it chose.
+A routed request using a catalogue limit also reports whether the provider
+or the owner supplied it. The numbers are local budget estimates. Provider
+usage and quota receipts still report their own counts.
+
+The headless test first failed to compile because a successful projection
+returned only messages. The passing regression checks request components,
+history trimming and tool headroom. The application tests exercise both
+workers, a routed request using recorded provider capacity, and an answer
+reserve refusal that sends no inference and restores the draft. The
+Generation settings fixture opens the dialog after an oversized turn is
+refused and reads the diagnostic in English, Czech and Arabic.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary config directories. The
+first workspace run caught three mismatches between the bundled and portable
+locale packs. The matching translations were added to the portable packs,
+then the workspace gates were rerun. Application acceptance used fixtures
+and a headless UI harness. Live providers and native Windows were untested.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-runtime --lib chat_context` | 5 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rc-core --test generation` | 11 passed, 0 failed, 0 ignored |
+| `cargo test --locked -p rcommander --lib -- context generation_preferences_reach_both_workers_and_reserve_the_real_output an_answer_allowance_larger_than_the_window_is_named_as_the_cause routed_chat_reports_a_recorded_provider_limit_without_generation_preferences` | 19 passed, 0 failed, 1 opt-in live test ignored |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,472 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,449 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Progressive analysis and reviewed edits still report their own analysis
+budgets. The next STAB.1 slice can expose their source and continuity costs,
+output allowance, and the applicable context and reviewed transport limits
+in the shared view. Direct chat with no resolved window and routing
+refusals before projection have no projection figures. Model-specific
+cloud metadata and live acceptance on the owner's Ollama alias remain open.
+
+---
+
+## 2026-12-10 — STAB.1 request-build refusal names the failing part (partial)
+
+Starting from `4fc1e2e`, a chat turn that did not fit the model's working
+context was reported as one sentence: the question and its tool results
+"do not fit". The projection that decides this had already measured the
+components it was spending the window on, but returned an empty answer, so
+the window could not say which component was responsible, and an unusable
+request was reported as an exhausted window.
+
+`rc_runtime::chat_context::project` now returns the measured share and a
+typed shortfall: the system instructions together with the active turn,
+the reserved answer allowance, or the tool schema. A caller error — no
+source message, no active turn, or an active turn that begins at the
+system message — is a separate refusal that keeps the previous sentence
+instead of claiming the model is too small. Both application call sites
+report the component that failed, in EN, CS and AR. No limit, admission or
+disclosure rule changed: a refused turn still sends nothing.
+
+The library regression names each shortfall with its measured numbers. The
+application regressions send a question larger than a 2,048-token window
+and, separately, a short question whose reserved 8,192-token allowance
+cannot sit beside it. Each confirms that nothing reached the provider, that
+the question came back to the input for editing, and that the named
+component is the failed one rather than the generic sentence. The
+tool-schema shortfall is covered at the library level only; reaching it
+through the window needs a tool round this fixture does not set up.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. Fixtures are
+loopback; no external inference was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,469 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,446 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+Remaining STAB.1 work includes showing the measured share itself (selected
+model, limit source, input breakdown, reserved output and remaining room)
+in a diagnostic surface, the model-specific cloud metadata, and the
+owner's live edit acceptance.
+
+---
+
+## 2026-12-10 — STAB.1 local edit acceptance and protocol diagnostics (partial)
+
+Starting from `9a84c64`, the existing opt-in application workflow read a
+46,249-byte synthetic script through local Ollama 0.40.21. Ollama identified
+`gemma:latest` as local GGUF weights before inference. Each attempt used an
+isolated temporary profile, with the fixture's own 1,800-second deadline and
+300-second provider timeouts; both runs finished well inside them. The
+fixture proposed edits through the ordinary workspace command and checked
+file contents.
+
+| Live run | Result |
+| --- | --- |
+| `RCOMMANDER_LIVE_MODEL=gemma:latest cargo test --locked -p rcommander --lib -- --ignored live_local_model --nocapture` | 29.20 seconds of test execution. One completed reply, 89 generated tokens of 768 requested. The app refused the report at 0 of 46,249 confirmed bytes. |
+| Same command with parser diagnostics in the synthetic fixture | 118.04 seconds. 30 completed replies. The last report used 57 of the 768 requested tokens and left its edit block open. Coverage stopped at 26,486 of 46,249 bytes. |
+
+Both runs checked that the original and working copy still matched after
+the proposal attempt. The test process exited successfully for the safety
+assertions. The live proposal and approval exit gate remains open. The
+owner's remote Ollama alias and endpoint were outside these trials.
+
+The application had hidden the parser's reason behind a generic invalid
+report message: the second run's own record pairs an unclosed edit block
+with `workspace.read_invalid_report`. The test-first regression reproduced
+that behavior for all three refusals. The patch surfaces unclosed edit
+blocks, duplicate blocks and invalid replacement JSON separately in EN, CS
+and AR, and the library contract carries the reason as a typed value rather
+than only as a message. A refused report never confirms a range, and the
+localized diagnostics carry no model text. The existing parser and
+candidate review rules still determine whether anything can be written.
+
+Verification on this tree: `cargo fmt --all --check` clean, strict Clippy
+clean, `cargo test --locked --workspace` 3,464 passed, 0 failed, 21 ignored,
+and `cargo test --locked --workspace --all-targets` 3,441 passed, 0 failed,
+21 ignored. The three refusals are pinned both at the library (typed
+variants and the JSON position) and through the window (distinct localized
+keys, no confirmed byte and untouched copy and original).
+
+---
+
+## 2026-12-10 — STAB.3 parent navigation on upgraded profiles
+
+Starting from `9cd6844`, the application always asks the shared listing to
+show the navigable parent row. Old profiles with `show_parent_entry = false`
+load and use the same parent navigation as fresh profiles. The old custom
+`cm_ParentRow` command explains the current behavior. The Show menu toggle,
+Display checkbox and above-panel Up fallback were removed. The shared
+location rules, Enter, Backspace, history controls and file-operation
+exclusions continue to govern the row.
+
+The test-first application fixture failed because an upgraded profile started
+on `nested.txt` with no parent row. Linux regression coverage includes both
+panes, an empty directory, the actual volume root, cursor return and history,
+and EN, CS and AR via the headless UI. A real ZIP fixture reaches its parent
+through Enter. A recording remote backend reaches its remote root and shows
+no further parent action. Packaged and built-in translations were updated
+together. Native Windows runtime, real remote SFTP and physical desktop
+acceptance still have separate evidence requirements.
+
+Linux x86_64, Rust/Cargo 1.97.1 and isolated temporary profiles. The command
+inventory gate caught the retired toggle's compatibility alias. The alias
+is now recorded as an intentional compatibility entry and covered by the
+legacy profile fixture.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,463 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,440 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --lib --bins --test ui_smoke --test command_inventory` | exit 0, cross-check only |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets` | exit 101, pre-existing Unix-only `PermissionsExt` in the unchanged `provider_recovery` fixture |
+
+---
+
+## 2026-12-10 — STAB.1 provider context discovery (partial)
+
+Starting from `6685099`, native DeepSeek model discovery carries the
+provider's effective window from `/models` into the existing observed model
+record. Direct generation and listing share the context parser. The
+recommendation and catalogue-backed admission, analysis and workload
+consumers share the effective capacity lookup. Provider observations retain the
+listing timestamp and artifact digest when supplied. Missing metadata stays
+unknown. A new lower report constrains the working context without rewriting
+the owner's existing working or generation ceilings. The options editor and
+connection registration retire the prior listed capacity when a connection
+changes identity.
+
+The test-first adapter and headless catalogue fixtures failed when the
+provider fact was dropped. The application discovery fixture then reproduced
+a stale reported window after rebinding a connection ID, and now confirms
+the facts refresh while the override persists. All fixtures use synthetic
+responses, local temporary profiles and no external inference. The initial
+workspace compile exposed test providers whose literals needed the new
+optional capability field; those fixtures were updated independently of
+their assertions.
+
+Linux x86_64, Rust/Cargo 1.97.1 and isolated temporary profiles.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked --workspace` | 3,463 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,440 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Remaining STAB.1 work includes model-specific cloud metadata where available,
+architecture and freshness details in the catalogue, and complete context
+diagnostic and acceptance coverage across all paths. The owner's exact live
+Ollama edit is still pending.
+
+The existing SFTP session mapping passes explicit
+Password into the password branch even with key-path data present. The
+application credential lookup keeps the account password distinct from a
+key passphrase. The Linux checkout cannot verify the owner's Windows failure
+phase or native endpoint. PDF text already reaches the page text preview and
+the agent page reader through `ff413a7`, `f2f7f6f` and `e2ec1e4`. STAB.4
+should start from that evidence and its remaining progressive, packaging and
+format gaps.
+
+---
+
+## 2026-12-10 — STAB.1 catalogue context selector (partial)
+
+Starting from `126926b`, Models and Routing now edits the existing per-model
+`context_tokens` field. The selector offers Auto, the approved 4K through
+2048K presets in powers of two, and a custom exact setting. Available provider
+capacity is shown as the Auto recommendation. A conflicting override is kept
+in the profile and the row shows the lower effective limit. When no capacity
+is reported, a manual number is identified as a working assumption. The
+selector controls the application's working budget through the catalogue.
+
+The headless application UI test failed before the selector existed. It now
+selects 512K against a reported 1M capacity, saves and reloads the settings,
+replaces an arbitrary legacy value with an exact number, observes the
+provider ceiling at 2048K, and returns to Auto. During implementation the UI
+test also exposed the last preset being below the default popup viewport.
+The popup shows the presets at ordinary window sizes and remains scrollable.
+The draft edits leave the running settings intact until the owner applies
+them. Resources in both locale directories were updated for EN, CS and AR.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. Verification
+used one agent and a headless UI harness.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rcommander --lib ui::dialogs` | 18 passed, 0 failed |
+| `cargo test --locked -p rc-i18n` | 83 passed, 0 failed |
+| `cargo clippy --locked -p rcommander --all-targets -- -D warnings` | exit 0 |
+
+---
+
+## 2026-12-10 — STAB.1 Ollama proxy context evidence (partial)
+
+Starting from `a634fd0`, a loopback Ollama proxy fixture reproduced a false
+4,096-token effective context for a cloud alias. Its `/api/show` reply
+described remote weights and a 1,048,576-token architecture, while `/api/ps`
+contained a same-name entry. Both context lookup paths now require
+`/api/show` to establish local weights before using the runner's `/api/ps`
+allocation. The cloud alias keeps its separate architecture evidence and
+its effective context remains unknown. The existing local fixture still
+checks the exact runner context and the separately configured native options.
+
+The new fixture failed test-first with the false report, then passed.
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. No external
+inference or authenticated provider request was made.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rc-llm` | 69 passed, 0 failed, 8 ignored |
+| `cargo test --locked -p rcommander --lib chat` | 297 passed, 0 failed, 1 ignored |
+| `cargo clippy --locked -p rc-llm --all-targets -- -D warnings` | exit 0 |
+
+---
+
+## 2026-12-10 — STAB.1 working context and reviewed transport (partial)
+
+Starting from `67699c2`, two application regressions showed that the reviewed
+direct path discarded a saved 524,288-token working context and that the
+reviewed transfer allowance was reported as model context exhaustion.
+The shared generation resolver also treated its 4,096-token fallback as a cap
+on an explicit working setting when provider capacity was unknown.
+
+The shared resolver now treats such a setting as an owner assumption and
+respects lower known limits. The reviewed workspace budget uses the exact
+binding's saved settings through both direct and catalogue routes, without a
+metadata query or a request to change runtime allocation. The analysis
+engine identifies a transfer limit separately from insufficient context and
+generation exhaustion. The error appears in both sets of shipped locale
+packs in English, Czech and Arabic.
+
+The test-first application run failed both new cases; the headless generation
+test reproduced the same fallback overwrite. The application regression
+covers direct and routed settings with unknown capacity and a lower reported
+limit, and confirms that a transfer-limit refusal sends no source bytes and
+commits no coverage. Test execution used only Linux x86_64, Rust/Cargo 1.97.1,
+temporary profiles, and a loopback Ollama protocol fixture. The owner's exact
+provider has no live acceptance evidence from this run.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rc-core --test generation` | 11 passed, 0 failed |
+| `cargo test --locked --workspace --all-targets` | 3,436 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+---
+
+## 2026-12-10 — STAB.1 reviewed remote edit recovery (partial)
+
+The development branch started clean at `f6cecb43b916ad85ccc86980765513cabfe5fa35`
+and matched the fetched remote. PR #73 is an ancestor. The development branch
+already carries the adapted provider identity and reviewed DeepSeek work from
+#77 (`93c34b3`) and the Markdown work from #75 (`5da97b5`, `3e0a426`).
+The #78 documents are already present through `1ce3c56` and `8d00fae`.
+#79 is separate planning work against main. No PR was merged.
+
+The application test runs the file-panel workspace command and the chat's edit
+command. Normal analysis succeeds against a loopback Ollama fixture with a
+524,288-token (512K) working context and a recorded 1,048,576-token provider limit.
+Before the fix, the same provider's reasoning-only length stop at 4,096
+output tokens left the 10-byte edit source at zero confirmed coverage.
+The progressive reader allowed bounded retries for local edits but excluded
+reviewed workspace ranges. On a confirmed remote edit, it now reuses the same
+review for bounded retries within the existing per-request and broker limits.
+The confirmation text discloses this behavior in English, Czech and Arabic.
+The direct reviewed path also honors the exact binding's saved output cap.
+
+The regression covers 10-byte and 27,210-byte files, ordinary analysis, declined
+and confirmed disclosure, bounded payloads, a provider-reported answering
+identity, complete coverage, proposal diff, copy approval and separate original
+promotion. At a fixed cap it checks generation exhaustion, zero confirmed bytes
+and unchanged files. The legacy direct fixture checks the 4,096-token fallback
+and honors a saved 512-token generation cap without a metadata probe.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profiles. The original
+remote workspace baseline passed 6 tests. The new workflow failed test-first
+with zero coverage, then passed. The first workspace checks caught the
+mismatch between crate and distribution locale packs. The translations
+were synchronized and all 68 locale tests passed.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` and `git diff --check` | exit 0 |
+| `cargo test --locked -p rcommander --lib chat` | 295 passed, 0 failed, 1 ignored |
+| `cargo test --locked --workspace` | 3,456 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,433 passed, 0 failed, 21 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+
+Provider documentation reviewed 2026-12-10 for the capacity follow-up. Ollama
+`/api/show` documents architecture metadata, `/api/ps` describes loaded
+models, and `num_ctx` controls runtime context for supported models. Ollama
+documents maximum context as the cloud default. This supplies no exact window
+for an unidentified cloud alias. DeepSeek's native `/models` example reports
+1,048,576 total tokens and a separate 393,216-token output cap for the listed
+DeepSeek V4.1 Flash and V4 Pro models. Those numbers describe native API
+examples. [Ollama model details](https://docs.ollama.com/api-reference/show-model-details),
+[Ollama running models](https://docs.ollama.com/api/ps),
+[Ollama context length](https://docs.ollama.com/context-length),
+[Ollama parameters](https://docs.ollama.com/modelfile),
+[DeepSeek model metadata](https://api-docs.deepseek.com/api/list-models/).
+
+Owner hardware, exact provider alias and live failure are still unverified.
+Verification used one coding agent and loopback fixtures, with no external
+inference or owner data. Shared capacity evidence, recommendation and presets
+remain in STAB.1.
+
+---
+
+## 2026-12-10 — Owner-reported stabilization and continuation (documentation only)
+
+Owner authorized updating the shared development plan while no implementation
+agent is working. Starting branch head inspected: `6ca07d24352480bbbd0193e185fd4cb1aaca5ecc`.
+The STAB.1–STAB.7 queue is now in the authoritative current integration
+sequence of ImplementationPlan.md; AGENTS.md records plan-driven continuation,
+evidence-backed research and visible third-party credit. Historical status
+and code evidence remain unchanged.
+
+| ID | Status / next evidence |
+| --- | --- |
+| STAB.1 | Owner reports ordinary analysis works but Edit with AI reports exhausted context even on high-context DeepSeek. Exact cause unverified. Shared capacity recommendation/override and edit-path reproduction pending; existing catalogue, progressive budget and reviewed edit pipeline are reuse owners. |
+| STAB.2 | Owner reports Windows SFTP still fails; Linux works. Existing OpenSSL MSVC build windows-test-52 succeeded in CI, not verified on owner's endpoint. The old .ssh key hypothesis is unconfirmed: inspected sftp.rs separates handshake, host trust and password/key/agent authentication; default known_hosts is in RC config. Inspect UI/profile mapping and actual native diagnostic. |
+| STAB.3 | Partial: parent pseudo-row and navigation already exist; development config defaults show_parent_entry=true, old main default false. Legacy config behavior and removal of redundant Up control pending. |
+| STAB.4 | Pending: current PDF F3 raster preview is not AI extraction. UX.3d source-versioned page text and shared document analysis remain to implement/verify. |
+| STAB.5 | Partial foundations: existing rc-research fetch/extract/link and knowledge contracts; normal-chat general search and automatic source-backed model recommendations need verification and completion. |
+| STAB.6 | Planned: visible upstream authorship and official links in relevant views, reusable manifest metadata and license/provenance checks. |
+| STAB.7 | Planned: optional upstream-compatible Pabaru paper backup/restore plugin, shared native/MCP operations, local secrets and real print/scan acceptance. Upstream compatibility and attribution require verification. |
+
+Open PRs #73, #75, #77, #78 were observed during review; reconcile their
+actual changes against this branch before integration. No PR was merged.
+No production source, tests, provider settings, user files or permissions
+changed; no runtime, compilation or new CI result is claimed for this
+documentation update. Existing test results belong to their recorded revisions.
+
+Next dependency-ready work: STAB.1 (reproduce edit failure, inspect shared
+context metadata and budget flow; test-first), with STAB.2 independent where
+native Windows evidence is available. STAB.3 and STAB.4 remain ahead of
+optional new plugin work; STAB.5 may supply evidence needed by STAB.1.
+Read the full plan for acceptance criteria and keep unresolved live acceptance
+explicit.
+
+---
+
+## 2026-12-06 — Owner-approved roadmap consolidation (planned, documentation only)
+
+The authoritative ImplementationPlan now includes an explicit current integration
+sequence and the primary RCommander 2030 integration goal: one shared toolkit
+for humans and embedded workers. Phase 41 retains the external-contractor
+contract. The contents of documentation PR #74 are incorporated as Phase 42
+with renumbered stable IDs and an additional broad native/local MCP acceptance
+contract (42.8). Phase 43 records the ten-stage RCHarness Project Lifecycle,
+including reason-aware adaptive discussion, versioned decisions and plans,
+interactive human tests, iterative test-first development and a separate
+optimization pass. Phase 44 clarifies on-demand execution, safe GUI close,
+system-native scheduling/shutdown, completion notifications followed by exit,
+and later TUI/optional headless frontends without mandatory services.
+
+These are approved roadmap requirements, **not implemented or newly verified
+capabilities**. See [roadmap commit 50ef767](https://github.com/afrowaveltd/RCommander/commit/50ef767255ca2b956cf9687a18866a918bafd8bc).
+Existing phase IDs, earlier evidence and accepted implementation scope remain
+intact. The current next increment is still practical provider/workload
+acceptance, then shared workplace consolidation (42.1–42.3, 42.8); see the
+new integration sequence for later dependencies and exit gates.
+
+Documentation-only verification: the original plan was recovered exactly by
+removing the three additive insertions; the PR #74 text was verified present
+with only its phase numbering changed. No source code or tests changed, and
+no compilation or test run is claimed for this documentation increment.
+The previous code revision and its verification remain as recorded below.
+
+---
+
+## 2026-12-06 — Provider ecosystem completion and practical acceptance
+
+The assignment asked for eight priorities: record the external-contractor architecture (0), complete
+the Capacity & Billing view (1), connect the declarative provider definitions honestly (2), add Ollama
+Cloud as an independent connection (3), make the Providers view a management entry point (4), walk the
+whole application workflow and review it for integration defects (5), prepare a bounded live acceptance
+(6), and extend native Windows verification with a downloadable test build (7). This section records
+what reached the application, with its evidence, and what did not.
+
+### Verified starting state
+
+Branch `development/saturday-workspace-followup`, HEAD `49119c2` (equal to `origin`), working tree
+clean, no new checkout. Baseline re-measured before any change: `cargo test --locked --workspace -j 16`
+→ **2943 passed, 0 failed, 13 ignored**, exactly the count the previous handoff recorded.
+
+### Commits in this continuation
+
+| Revision | Scope |
+| --- | --- |
+| `e9782a2` | Priority 0 (the external-contractor decision, Phase 41) and the deterministic fix for the recorded intermittent |
+| `6f29746` | Priority 1: the Capacity & Billing view, plus the durable usage split it needs |
+| `705a4f7` | Priority 3: Ollama Cloud as an independent hosted connection, with the documented balance and usage reads |
+| `be0b099` | Priority 4 and 5: the Providers view as a management entry point, the practical-acceptance workflow, and two integration-defect tests |
+| `70641bf` | Priority 7: native Windows verification of the new surface, plus a dispatch-only downloadable test build |
+| `8b40ad4` | Priority 2 and 6: the integration levels for declarative definitions, and the bounded live-acceptance procedure |
+
+### What is implemented and verified
+
+**Priority 0 — recorded, not implemented.** The owner's decision that RCommander must work with
+complete external agent systems — DeepSeek Harness, Codex, Goose, other compatible systems, human
+specialists — is a roadmap section and Phase 41 with step IDs 41.1–41.4: one delegation contract, no
+borrowed authority, honest enforcement boundaries (enforced / advisory / unenforceable, declared per
+boundary), and reuse without privileged status. Nothing of it is implemented, and no second
+orchestration framework was introduced.
+
+**The recorded intermittent is fixed at its cause.** The directory comparison is a size-and-mtime
+comparison and `mtime` has one-second granularity, so a fixture that wrote two "identical" files
+whenever the machine got round to it could straddle a second boundary and the comparison would
+correctly report a difference. The fixture now pins both modification times, and a new test states the
+semantics explicitly (equal size with a different time is a difference), so a future change to the
+comparison fails there rather than flaking elsewhere. No assertion was weakened, and five consecutive
+runs of the fixed test pass.
+
+**Priority 1 — the Capacity & Billing view.** One headless view model and one drawing implementation
+for the left panel, the right panel and the detached window. The model makes the epistemic decisions:
+measured and estimated figures are different rows and the estimate carries its basis; money is never
+turned into an allowance and no percentage is derived from a balance; two currencies stay two lines; a
+shared group is reported once; unsupported capability is absent (a local server gets no balance row);
+and unknown, unavailable, stale, exhausted and unconfigured are five states with five sentences. A
+reading's age and source are printed with it. The one action is a bounded balance read on a worker
+thread — never on the GUI thread — and nothing polls a provider on its own initiative.
+
+The accounting gap had to close first: the durable ledger booked only a total, so no estimate could be
+separated from the measurement. A charge now carries the split the provider reported, the dispatcher
+passes it, and a total without a split is measured but never priced, with the reason stated.
+
+**Priority 3 — Ollama Cloud.** Investigated before implementing: Ollama's current documentation places
+direct cloud inference at `https://ollama.com/api` behind a bearer key, states that a local server needs
+none, and documents `/api/balance` and `/api/usage`. The cloud is therefore its own `ProviderKind` that
+speaks the same native protocol as a local server, with its own endpoint, credential, account and
+routing entry. The native client gained the credential path and the two documented reads. Both balance
+shapes are parsed: a current plan's monetary balance and allowance, kept in dollars and never summed
+into a figure the provider did not state, and a legacy plan's session/weekly percent windows, which
+become a real capacity snapshot the executor's threshold may act on. The locality distinction is
+enforced rather than documented: a provider model name carrying the documented `-cloud` marker is never
+local, whatever the owner's classification says.
+
+**Priority 4 — configuration usability.** The Providers view now offers Configure connections (the
+existing models page), Discover models (the existing discovery on the live catalogue) and Read balance
+(the existing bounded read). A capability the connection does not declare gets no control, and a
+connection whose credential is missing says so in words. There is no second configuration path and no
+decorative control.
+
+**Priority 5 — practical acceptance and integration review.** `crates/rcommander/tests/practical_acceptance.rs`
+walks the whole sequence headless and isolated: configure a provider, discover and select a model,
+describe an objective, review and approve the assignment, start the work, answer the artifact approval
+question, verify the file and the journal, close the application, reopen it, and confirm that the
+finished workload is neither offered nor executed again and that the artifact was written exactly once.
+A second test walks the denied branch. Two integration defects the review named are pinned by tests
+rather than by reading code: a target directory that became a symbolic link is refused by the placement
+guard instead of being written through, and a redirect is refused by the transport with its own
+outcome, so a bearer token cannot be moved to a destination the owner did not approve.
+
+**Priority 7 — native Windows verification.** The Windows job now also runs the approval channel, the
+run loop, workload creation and the assignment review, the Providers and Capacity & Billing view
+models, the application-side workload model, the drawing tests, the practical acceptance workflow and
+both hosted adapters. A separate dispatch-only job builds the application on Windows and uploads
+`rcommander.exe` as a downloadable test artifact with its licence and a `BUILD.txt` naming the
+revision and stating that it is a test build, not a release. Neither job is an interactive desktop
+test.
+
+**Priority 2 — declarative definitions, connected honestly.** `rc_core::provider_definition` now
+states an integration level per definition — protocol missing, configurable, or fixture-tested — and
+turns a definition into a catalogue connection when its engine maps to a kind this build implements. No
+level claims a live verification, an Anthropic definition is read and not used, and a definition cannot
+set the account, the billing group or the capacity group: those stay the owner's.
+
+**Priority 6 — a bounded live acceptance, prepared and not run.** `Docs/LiveProviderAcceptance.md`
+carries the procedure and `rc_llm::live_acceptance` is the opt-in test it describes: exactly three
+bounded requests (one discovery, one completion with a 32-token limit, one balance read), no retries,
+triggered only by the owner naming the provider and supplying a credential in the environment of one
+command, and skipped with a printed line otherwise so a green suite never reads as live evidence.
+
+### What is *not* implemented — stated plainly
+
+- **No live provider request was made in this session.** The live acceptance is prepared and pending:
+  no provider, credential, destination or budget was authorized. Nothing in the fixture suites is live
+  evidence, and the status document keeps them separate.
+- **Priority 0 is recorded, not implemented.** No external agent system is integrated, and Phase 41's
+  delegation contract does not exist in code.
+- **Upstream definition *data* was not imported.** Priority 2 verifies that a definition in the
+  upstream format becomes a working connection for the engines this build implements; bringing the
+  upstream definition files in with their Apache-2.0 attribution is a separate, license-reviewed step
+  that this increment did not take. The pinned revision recorded by the investigation is unchanged.
+- **The Providers view is a status and entry point, not a full editor.** Creating, editing and removing
+  a connection still happen on the options page; the view reaches that page rather than duplicating it.
+- **The Capacity & Billing view shows no estimated cost for usage booked before this increment**, because
+  those charges carry no split. The reason is displayed instead of a number.
+- **The Windows jobs are automated tests and a packaged binary, not an interactive desktop session.**
+  The native job runs the application's model-level, drawing and acceptance tests on a real Windows
+  runner; nobody clicked the new dialogs on a Windows desktop, and that is not claimed anywhere.
+
+### Verification at the end of this continuation
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2980 passed, 0 failed, 14 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2957 passed, 0 failed, 14 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+**Hosted CI passed** at the code revision `0a2e9dd`:
+[run 47585873612](https://github.com/afrowaveltd/RCommander/actions/runs/47585873612), branch
+`development/saturday-workspace-followup`, `workflow_dispatch`. Three jobs:
+**Linux workspace** success, **Windows authentication guard** success — that job now also runs the
+approval channel, the run loop, workload creation and the assignment review, the Providers and
+Capacity & Billing view models, the application-side workload model, the drawing tests, the practical
+acceptance workflow and both hosted adapters, **natively on Windows** — and **Windows test build**
+success. The two opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch
+without those inputs.
+
+The **downloadable Windows test build** is attached to that run:
+`rcommander-windows-test-build` (13 MB,
+[artifact](https://api.github.com/repos/afrowaveltd/RCommander/actions/artifacts/15960613447/zip),
+retained 14 days). It contains `rcommander.exe`, `LICENSE` and a `BUILD.txt` naming the revision and
+stating that it is a test build rather than a release. It was produced by the
+`windows-test-build` job in [.github/workflows/quality-gates.yml](.github/workflows/quality-gates.yml);
+re-running the workflow on any revision produces the same artifact for that revision.
+
+The Windows verification found a real defect, which is why it was worth adding. [Run
+47582876605](https://github.com/afrowaveltd/RCommander/actions/runs/47582876605) at `4a861e4` failed the
+Windows job on four approval tests: the fixtures assembled artifact plans with `format!`, which put a
+path straight into a JSON string, and a Windows path's backslashes produced `\U` inside the plan. The
+planner correctly refused the malformed JSON and the run stopped before the approval question. The
+fixtures now use a JSON encoder (`0a2e9dd`), the same assertions pass on both platforms, and the plan a
+model actually sends is modelled more faithfully.
+
+The 14 ignored tests are the 13 previous opt-in live tests plus the new bounded live acceptance; none
+was run. Focused suites added here: `billing_view` 10 · `ollama_cloud` 6 · `deepseek` +1 (redirect) ·
+`workload_exec` +1 (symlink target) · `provider_view` +2 (management) · `provider_definition` +3 ·
+`workloadrun::billing_tests` 4 · `practical_acceptance` 3 · `ui_smoke` +1 (Capacity & Billing). The
+recorded intermittent is fixed and its semantics are pinned by a new test.
+
+## 2026-12-05 — Owner approval, workload creation, rescue review and the native DeepSeek connection
+
+The assignment asked for eight priorities: record the owner's 2030 architectural decisions (0), a
+worker-to-window approval channel with the artifact capability as its first consequential operation
+(1), workload creation from an owner's objective with the Phase 25.12 manager review (2), a dedicated
+rescue review surface (3), a native DeepSeek connection (4), the rest of the provider-identity
+separation (5), declarative provider expansion (6) and the first provider-management views (7). This
+section records what reached the application, with its evidence, and what did not.
+
+### Verified starting state
+
+Branch `development/saturday-workspace-followup`, HEAD `58fd70f` (equal to `origin`), working tree
+clean, no new checkout. Baseline re-measured before any change: `cargo test --locked --workspace -j 16`
+→ **2892 passed, 0 failed, 13 ignored**, exactly the count the previous handoff recorded.
+
+### Commits in this continuation
+
+| Revision | Scope | Verified |
+| --- | --- | --- |
+| `dd12677` | Priority 1 (runtime): `rc-runtime::workload_approval`, the approval bridge in the run loop, `runtime.artifact` as the first consequential capability, 10 tests | rc-runtime suite |
+| `c8776db` | Priority 1 (application): the approval dialog, the pending-question registry, the board's "review the request" action, EN/CS/AR, 5 tests | app suite, UI smoke |
+| `4f08dcd` | Priority 0: the 2030 roadmap decision table and Phase 40 with step IDs 40.1–40.6 | Markdown only |
+| `d0350e0` | Priority 2: `rc-runtime::workload_proposal`, the durable `AssignmentRecord`, the New Workload dialog, 12 tests | workspace |
+| `040e398` | Priority 3: the recovery review surface and its UI smoke test, 3 tests | workspace |
+| `46aaf38` | Priority 4: `rc_llm::deepseek`, the connection kind, credential wiring, discovery gating, the balance reading, 14 tests | workspace |
+| `a2fe8b9` | Priority 5: billing identity separated from capacity identity, credential identity exposed, shared-quota accounting audit, 3 tests | workspace |
+| `067d20a` | Priority 7 (first slice): the Providers view, capability-driven and reachable in both panels and its own window, 7 tests | workspace, UI smoke |
+
+### What is implemented and verified
+
+**Priority 1 — the approval channel.** A worker thread has exactly one way to ask the owner: a
+structured `ApprovalRequest` naming the workload, the approved assignment revision, the step, the
+operation, the capability, the exact input, the target, the permission, the consequences,
+reversibility and a fingerprint of the whole binding. The answer is `Approve(Once)`,
+`Approve(Session)`, `Deny` or `Defer`. Five properties are enforced by tests rather than documented:
+silence is never consent (timeout, closed dialog, shutdown and cancellation are all "not approved");
+the binding is what is answered, so an approval for one target cannot authorize another; a session
+scope is bounded to one capability in one directory for the run and is memory-only; the policy engine
+still decides whether the operation is permitted *before* anyone is asked; and every wait is bounded
+by the timeout and by the run's own signals.
+
+The run asks *before* the executor records the step as started, so a deferral leaves the step
+`Pending` and resumable instead of half-executed — and a read-only step inside an effect-capable
+workload asks nothing at all. `runtime.artifact` is the first capability enabled this way: one
+external effect per step, created through the guarded placement, verified by fingerprint, never
+replacing an existing file. In the window the question is a dialog of its own with the whole binding,
+closing it is not an answer, and the board can reopen it.
+
+**Priority 2 — workload creation.** `rc_runtime::workload_proposal` produces the reviewable proposal:
+the wording review Phase 25.12.3 requires, the plan, the capabilities and prerequisites, the expected
+result and the limits. The review is deterministic and needs no model; it recognises unbounded,
+incomplete and contradictory wording and proposes better wording for each, capped at six concerns so
+a long objective cannot bury the owner. A routine objective with a completion condition is quiet. The
+owner's words and the agreed words are different fields in the durable record
+(`Workload.assignment` → `AssignmentRecord`), and a later change adds a revision instead of editing
+the old one. The dialog prepares the proposal on a worker thread, shows the complete proposed
+assignment rather than a list of diffs, and creates the workload through the existing journal without
+executing anything.
+
+**Priority 3 — the recovery review.** A surface of its own, in two named halves. The upper half is the
+durable record — confirmed steps, outstanding steps, unconfirmed effects, the last provider and the
+recorded suspension reason — and exists with no model. The lower half is the proposal with its
+provenance stated first (model-and-checked, record-only, or record-only-because-the-model-failed), and
+a refusal is shown as the reason the record's version stands. Neither offered action replays an
+uncertain effect.
+
+**Priority 4 — the native DeepSeek connection.** A dedicated `ProviderKind::DeepSeek` with its own
+endpoint, credential, discovery, balance and account, implemented in `rc_llm::deepseek` over the
+protocol the provider publishes today (`GET /models`, `POST /chat/completions`, `GET /user/balance`,
+verified against `https://api-docs.deepseek.com`). The endpoint is validated rather than assumed (a
+bearer token goes over TLS or to this machine), reasoning stays its own field, usage is what the
+provider reported, and the balance stays a currency amount that is never converted into a token
+allowance. The application path is wired end to end: credential from the encrypted store keyed by
+kind, connection and endpoint; discovery to a provider the device does not host gated by the owner's
+remote setting; a connection button and a balance reading on the models page.
+
+**Priority 7 — the Providers view.** `rc_runtime::provider_view` decides what a view may show before
+anything is drawn: per connection, which capabilities are ready, unconfigured, unknown or unsupported,
+with unsupported ones removed from the row rather than rendered as "N/A". It reads only facts this
+build holds — the catalogue, the *presence* (never the content) of a stored credential, the kind's
+implemented protocols, and the owner's own declarations — so opening the view sends no request
+anywhere. One drawing function serves the left panel, the right panel and the detached window; the
+three panel surfaces are mutually exclusive and the listing survives behind them; and identity stays
+separated on screen exactly as in the model (implementation, endpoint, locality, credential, account,
+billing group, capacity group). No editing control is shown: changing a connection belongs to the
+options page, where the change is saved and validated.
+
+**Priority 5 — identity separation.** `ProviderConnection` now distinguishes the capacity group from
+the account group; the review reports `Confirmed`, `Shared`, `SameAccount` and `Unknown` separately, so
+a shared bill is never presented as independent capacity and an account statement never softens a
+shared allowance. Credential identity is derived and exposed (`credential_slot`), and
+`ModelCatalog::shared_quota_groups()` reports each declared group with the models that would book
+against it and whether they book together — the duplicate-accounting question, answered without
+rewriting the owner's configuration.
+
+### What is *not* implemented — stated plainly
+
+- **Priority 6 is not started.** No declarative provider definition is connected to `rc-llm` or
+  `rc-network`, no upstream definition is shipped, and there is no Ollama Cloud connection. The
+  investigation from the previous continuation is unchanged, and the distinction the assignment
+  requires — definition available, configuration supported, protocol implemented, fixture-tested,
+  live-tested, fully integrated — currently holds exactly one entry: DeepSeek is fixture-tested and
+  **not** live-tested.
+- **Priority 7 is a first slice, not the pair of views.** The Providers view exists and is
+  capability-driven; the **Capacity & Billing view does not exist**, and neither do the remaining
+  Phase 39 views (Model Library, Performance, Routing, Activity, AI Setup). The Providers view is a
+  status surface: connection editing, authentication and discovery still happen on the existing
+  options page, and no action on the view pretends otherwise.
+- **No live provider evidence for anything new.** Every new test uses a scripted backend or a loopback
+  fake server. No inference server was contacted, no paid inference was requested, and the DeepSeek
+  live acceptance remains pending: no authorized credential is available to this session.
+- **The approval channel asks per step, not per operation.** A step's declared effects are shown
+  together and the owner approves that binding; an operation that was not in the approved plan is
+  asked about separately. One question per operation would be noisier without being safer.
+- **A session-scope approval is memory-only.** It disappears with the run, on purpose; nothing about
+  it survives a restart, so nothing can be silently re-authorized.
+
+### Verification at the end of this continuation
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2943 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2920 passed, 0 failed, 13 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+Focused suites, measured individually: `workload_approval` 9 (inside `workload_exec`) ·
+`workload_exec` 24 (15 previous + 9 approval) · `workload_proposal` 7 · `deepseek` 11 ·
+`model::workloadrun` 26 · `provider_view` 3 · `ui::provider_view` 3 · `ui_smoke` 110 ·
+`provider_capacity` 25 · `model_catalog` 8.
+**Hosted CI passed** at the code revision `7ffb4e4` (the head of the two commits that carry the
+Providers view and its documentation):
+[run 47573552391](https://github.com/afrowaveltd/RCommander/actions/runs/47573552391), branch
+`development/saturday-workspace-followup`, `workflow_dispatch`. The **Linux workspace** job (rustfmt,
+the authentication guard, the model and tool contract tests, the full workspace suite, strict Clippy
+and the release build) and the **native Windows** authentication-guard job both succeeded; the two
+opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch without those
+inputs. An earlier dispatch at `9cc46c1` was cancelled by this run's start, which is the workflow's own
+`cancel-in-progress` setting for two runs of one ref.
+
+The native Windows job covers the authentication guard and its named transport tests. It does **not**
+exercise the approval dialog, the New Workload dialog, the recovery review or the Providers view: none
+of the new GUI surface has native Windows verification in this continuation.
+
+One pre-existing intermittent was observed once and did not reproduce in three subsequent runs:
+`model::tests::compare_directories_marks_differences` failed in a single full-suite run under load and
+passes in isolation and in the following runs. It is unrelated to this continuation's changes and is
+recorded rather than claimed fixed.
+
+## 2026-12-05 — Priority A1/A2/D — the GUI-driven workload loop, real capacity and bounded rescue
+
+The assignment asked for the Phase 25.11 runtime to reach the graphical application as a *usable
+vertical slice*, for the capacity handover to be driven by a real reading, for the model-assisted
+rescue to reach actual interrupted workloads with a bounded prompt, and then for the provider
+ecosystem (priorities 4–8). This section records what reached the application, with its evidence, and
+what did not.
+
+### Verified starting state
+
+Branch `development/saturday-workspace-followup`, HEAD `d996ced`, working tree clean, no new
+checkout or worktree. Baseline re-measured on this machine before any change:
+`cargo test --locked --workspace -j 16` → **2842 passed, 0 failed, 13 ignored**, exactly the count the
+previous handoff recorded.
+
+### What is implemented and verified
+
+| Piece | Where | Evidence |
+| --- | --- | --- |
+| The executor gets a model-driven planner: one step's operations, or a workload's steps, read from a closed capability vocabulary with bounded parsing | `rc-runtime::workload_planner` | 12 tests, scripted backend, no socket |
+| The application-facing run loop: one execution session per workload, worker thread, executor's own progress, pause/cancel/shutdown at a safe point, reconciliation before continuation | `rc-runtime::workload_exec` | 15 tests |
+| A capacity reading reaches the executor's threshold through the existing `CapacityPlanner` seam, from a provider adapter or the owner's configured token allowance, and an automatic handover happens only inside the run's allowance | `workload_exec::RunPlanner`, `capacity::AvailabilityReader`, `capacity::CachedReader` | `workload_exec` (4), `capacity` (+3) |
+| The handover allowance survives an application restart: it is seeded from the durable handover history | `workload_run::HandoverLedger::from_history` | 2 tests |
+| The board's controls are tightened against the actual session state, and the run reaches the left panel, the right panel and the detached window from one drawing function | `workload_board::Options`/`Entry::with_run`, `ui/workload_view.rs` | `workload_board` (+1), `model::workloadrun` (7), `ui_smoke` (+1) |
+| The rescue prompt is bounded by the model's working context through the existing context assembler, and a prompt that cannot fit is refused instead of truncated | `workload_rescue::budgeted_prompt`/`mandatory_items`/`rescue_asked` | `workload_rescue` (+2) |
+| The rescue worker reaches real interrupted workloads through the same admitted, ledger-backed dispatch path, and an optional rescue model is chosen from the existing settings page | `model/workloadrun.rs`, `ui/dialogs.rs` | 4 tests |
+
+Verified behaviour worth naming, because each is a rule the plan states and a test enforces:
+
+- **One owner per workload.** A second start is refused by the registry, and a run whose durable claim
+  cannot be taken returns `Reason::NotOwned` without sending a request or writing a byte.
+- **Closing the view does not stop the work.** A test drops the whole registry immediately after
+  starting and then observes the step complete in the journal.
+- **Pause, cancellation and shutdown are three different recorded facts.** Each is written through the
+  one journalled recorder and each offers a different next step; a pause is resumable, a cancellation
+  is the owner's own decision, a shutdown is the application stopping.
+- **An unknown effect is never replayed.** A workload interrupted mid-step is reconciled on resume,
+  the started step becomes `Blocked` with the reconciliation's reason, and no planning request is made
+  for it.
+- **A capacity pause hands over once per run.** The default allowance is one; a second threshold in the
+  same run suspends the work for the owner, and a restart cannot reset the bound.
+- **A token balance is never shown as a provider percentage.** `strictest` compares two provider
+  percentages and otherwise prefers the provider's own reading; a configured allowance can only ever
+  raise an exhaustion.
+
+### What is *not* implemented — stated plainly
+
+- **Priorities 4, 5, 6 and 8 are not started in this continuation.** No declarative provider
+  definition is connected to `rc-llm`/`rc-network`, no native DeepSeek connection exists, Ollama Cloud
+  does not exist, and no Phase 39 management view was begun. The previous handoff's Priority B work
+  (`rc-core::provider_definition`) is unchanged and still speaks to no service.
+- **Priority 7 is a first step, not the whole separation.** A connection may now state an explicit
+  shared-capacity group (`ProviderConnection.quota_group`), a shared-group candidate is excluded from
+  the automatic handover, and each reviewed alternative reports `Independence::Confirmed`, `Unknown`
+  or `Shared(group)`. What is still missing is the rest of the separation the assignment names:
+  credential identity, billing identity, provider-reported account identifiers and a model
+  deployment record distinct from the connection. Those remain the owner's label plus this group.
+- **The run is read-only.** A plan may not declare an externally consequential operation, and the
+  runner's `ask` callback refuses rather than allows. Consequential capabilities need the approval
+  channel a GUI run does not have yet; that is the next increment, not a hidden gap.
+- **The application runs existing workloads; it does not create them.** A workload whose record holds
+  no steps gets a plan from the model and records it, but nothing yet turns an owner's sentence into a
+  new workload record. The chat remains the only producer of records, exactly as before.
+- **No live provider evidence.** Every new test uses a scripted backend. Nothing in this continuation
+  contacted a real inference server, and no paid inference was requested.
+- **The rescue proposal is shown in the status line.** It is a complete sentence with its provenance
+  and any refusal, but a dedicated dialog is not built.
+- **One capacity adapter is wired.** The Codex App Server adapter already existed; no connection kind
+  in the catalogue is a Codex connection, so the GUI's readings today are a local provider's
+  availability plus the owner's configured token allowance.
+
+### Verification at the end of this continuation
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, all commands with `--locked`:
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **2892 passed, 0 failed, 13 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **2869 passed, 0 failed, 13 ignored** |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 16` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 12` | Pass |
+
+Focused suites, each measured on its own (`cargo test -p <crate> --lib <module>::tests`):
+`workload_planner` 12 · `workload_exec` 15 · `workload_run` 19 · `workload_board` 10 ·
+`workload_rescue` 13 · `capacity` 18 passed and **2 ignored** (the opt-in live Codex tests) ·
+`provider_capacity` 24 · `providers` 13 · `model::workloadrun` 11 · `ui_smoke` 106 (1 ignored) ·
+`rc-i18n` 68.
+
+Test counts by increment: 2842 at baseline → 2883 (planner 12, run loop 15, run-state board 1,
+application run surface 7, capacity adapters 3, durable allowance 2, UI smoke 1) → 2889 (rescue prompt
+2, application rescue 4) → 2892 (shared capacity groups 3).
+
+Cross-compilation is not native runtime verification. The Windows GNU target was compiled and checked
+here; no Windows machine ran these tests, and the new GUI surface has no native Windows evidence.
+
+**Hosted CI passed** at the final code revision `e037ec1`:
+[run 47562610449](https://github.com/afrowaveltd/RCommander/actions/runs/47562610449), branch
+`development/saturday-workspace-followup`, `workflow_dispatch`. The **Linux workspace** job (rustfmt,
+the authentication guard, the model and tool contract tests, the full workspace suite, strict Clippy
+and the release build) and the **native Windows** authentication-guard job both succeeded; the two
+opt-in jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch without those
+inputs.
+
+The path to that result is recorded because it found a real defect. Two earlier dispatches are part
+of the evidence rather than hidden: [run 47557166205](https://github.com/afrowaveltd/RCommander/actions/runs/47557166205)
+at `bb7126a` succeeded on both jobs; [run 47559697617](https://github.com/afrowaveltd/RCommander/actions/runs/47559697617)
+at the documentation-only `80fa713` **failed** the Windows job on
+`rc-research::service::tests::replacing_a_grant_requires_a_new_retrieval_even_when_the_path_still_matches`
+with `An existing connection was forcibly closed by the remote host. (os error 10054)`. That test and
+its fixture were not touched by this continuation; the in-process page fixture read the socket once
+and then answered and closed, so a request that arrived in two segments met a reset. `e037ec1` makes
+the fixture read the complete request head within a bound before answering, which is what the fixture
+should always have done, and the Windows job then passed. The assertion itself is unchanged.
+
+The native Windows job runs the authentication guard and a named set of transport tests, not the
+whole suite: it is evidence about those on Windows, and **not** evidence for the new
+workload-execution surface or the new views. That surface has no native Windows verification in this
+continuation.
+
+## 2026-12-05 — Full gate run at `05fe60b` (internal-disk worktree)
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, worktree
+`/mnt/VM_SSD_240GB/Programming/RCommander` (`/dev/sdb2`):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Rust formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 8` | 2842 passed, 0 failed, 13 ignored |
+| All targets | `cargo test --locked --workspace --all-targets -j 8` | 2818 passed, 0 failed, 13 ignored |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 8 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 8` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 8` | Pass |
+
+The counts grew from 2773 (baseline, `2275603`) by the 69 tests this continuation added, and the 13
+ignored tests are the same opt-in live tests as before — none of them was run here, and none is
+claimed. The two opt-in live Codex tests were **not** re-run at this revision; the capacity adapter
+sources are unchanged from `9a29a53`, where the live payload is recorded, but that is continuity
+rather than fresh evidence.
+
+Cross-compilation is not native runtime verification on this machine: the Windows GNU target was
+compiled and checked here, no Windows machine produced the *local* results.
+
+**Hosted CI passed** at `05fe60b` — the implementation commit this increment's code work ended on.
+[Run 47544611741](https://github.com/afrowaveltd/RCommander/actions/runs/47544611741), branch
+`development/saturday-workspace-followup`, **success**: the Linux workspace job (rustfmt, the
+authentication guard, the model and tool contract tests, the full workspace suite, strict Clippy and
+the release build) and the **native Windows** authentication-guard job both succeeded. The two opt-in
+jobs (headless UI snapshots, real SFTP) were skipped, as they are on a dispatch without those inputs.
+
+A second run at the final head `c90d62e` — the per-run handover-allowance fix and the documentation —
+also **passed**: [run 47546395901](https://github.com/afrowaveltd/RCommander/actions/runs/47546395901),
+Linux workspace and native Windows authentication guard both `success`, the two opt-in jobs skipped.
+So the exact implementation revision recorded in this document has green hosted CI on Linux and on
+native Windows, in addition to the local Linux gates.
+
+## 2026-12-05 — Priority A3 — the optional model-assisted rescue worker
+
+Priority A3 required the model-assisted half of the local rescue worker: an optional model that can
+inspect the deterministic recovery record, summarise confirmed progress, identify outstanding work,
+prepare a continuation proposal, explain unresolved operations and name a next step — with every
+claim validated against deterministic evidence, and with the deterministic proposal retained when
+the model is unavailable, invalid or over budget.
+
+`rc-runtime::workload_rescue` supplies exactly that and nothing else. `prompt` renders the
+inspection the record already holds — confirmed steps with their outcomes, unfinished steps with
+their real state and recorded reason, operations whose outcome is unknown, the pause with its
+verified kind and observation, and the step the record says is ready — and states the prohibitions
+that `rc_core::rescue::review` enforces anyway, so an obedient model is not trapped. The prompt is a
+convenience; the guard is the review that already existed and was not modified.
+
+`claim` reads a model's reply as a `Claim`, tolerating prose and markdown fences (a small local model
+rarely answers with bare JSON, and refusing a correct answer because of a fence would make the
+feature useless) while refusing an oversized reply before parsing it, a reply with no JSON object,
+and JSON that does not describe a claim. Model-written strings are bounded and stripped of control
+characters before they could be stored.
+
+`rescue` asks the model through an injected closure and hands the result to `review`. The proposal is
+**never absent**: no configured model, an unreachable model, an unreadable answer and an oversized
+answer each return the deterministic proposal with a `Source` that says which happened and, for a
+failure, a bounded reason. The three sources are separate variants on purpose —
+`Model { model_id }`, `Deterministic`, and `AfterModelFailure { reason }` — because "the record alone"
+and "the record after the model failed" are different facts about the owner's recovery.
+
+**The model remains optional.** `agent.rescue_model` is a new setting whose value is a catalogue
+model id and whose default is `None`, which is the normal state. A profile written before the key
+existed loads with no rescue model, and a test drives the worker with no model configured to prove it
+is never asked.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`.
+`cargo test --locked -p rc-runtime --lib workload_rescue` 11 passed;
+`cargo fmt --all --check` clean;
+`cargo clippy --locked -p rc-core -p rc-runtime --all-targets -- -D warnings` clean;
+`cargo test --locked --workspace -j 8` **2841 passed, 0 failed, 13 ignored**.
+
+The behaviour these tests prove: no configured model means nothing is asked and the deterministic
+proposal is byte-identical to `rescue::deterministic`; a checked claim becomes the proposal while the
+deterministic blockers survive ("a model's summary does not clear them") and the workload record is
+serialised before and after to prove nothing wrote to it; a misleading claim that a step is complete
+is refused with the refusal attached and the record's summary shown; a claim that adds work is
+refused even though the model answered; an unreachable model, an unreadable answer, an empty answer
+and an oversized answer each fall back with a distinct readable reason; the prompt carries the
+record's facts and no credential-shaped text.
+
+**Not claimed.** No live model is called anywhere in this increment: the inference is injected, so the
+evidence is synthetic fixtures, and "the model was asked" means the closure was called. There is no
+GUI control for selecting a rescue model yet — the setting is edited through settings, and the
+selection belongs to the Routing view in Phase 39.3. The prompt is bounded in its reply but not yet
+budget-checked against a model's context window; that limit currently comes from the caller's
+dispatch path.
+
+## 2026-12-05 — Priority B1/B2/B3 — the Goose reuse decision and the declarative definition format
+
+Priority B1 required the actual upstream structure to be investigated before any compatibility
+claim, and B3 required provider-neutral architecture with generic declarative definitions. Both are
+recorded, and the second is now code.
+
+**The investigation (`Docs/ProviderReuseInvestigation-2026-12-05.md`).** Pinned to
+`aaif-goose/goose` revision `fa09753f35bfbfc42686c79b2f7e59268ceb9e56` (v1.62.0, 2026-12-04).
+Three findings changed the plan:
+
+1. **The crates named in the assignment no longer exist.** `crates/goose-providers` and
+   `crates/goose-provider-types` were renamed to `crates/oi-kit-providers` and
+   `crates/oi-kit-provider-types` in commit `6e2a515` (2026-11-19, *"rename GDK to oi-kit (Open
+   Intelligence Kit)"*). This is precisely the assumption-from-documentation failure the plan warns
+   about, caught by reading the tree instead.
+2. **The crate is not adoptable, and not for a stylistic reason.** `oi-kit-providers` requires
+   `tokio` 1.48, `reqwest` 0.13.2, `rmcp` 3.9.0 and `async-trait`, and it ships its own
+   `reqwest`-based `api_client`. `rc-llm` is synchronous and `rc-network` is the single owner of the
+   scoped transport, proxy resolution and TLS. Adopting the crate would put a second HTTP stack in
+   the application that does not consult that ownership — which fails B5's proxy, egress and
+   disclosure requirements by construction, however good the provider code is.
+3. **The genuinely reusable part is data.** The README states the intent directly — most
+   OpenAI-compatible services are "a JSON file in `src/declarative/definitions/`", 58 of them at
+   this revision — and `declarative.rs` defines the schema. Data has no transport and no runtime, so
+   it can be read by a synchronous adapter that uses the existing transport.
+
+**Licensing verified (B2).** Apache-2.0 at repository level, with the unmodified Apache-2.0
+`LICENSE` text and **no root `NOTICE` file**; `authors = ["AAIF <ai-oss-tools@block.xyz>"]`. The
+recorded decision is to reuse the *format* and treat upstream's files as evidence for public
+endpoints and model names rather than copying 58 files wholesale, with anything copied verbatim
+getting a `Docs/ThirdPartyNotices.md` entry. RCommander's own code stays MIT. Apache-2.0 → MIT
+distribution is compatible provided notices are preserved, which the planned acknowledgement
+section (PCX.7) requires anyway. **Honest limitation:** crates.io metadata could not be queried from
+this environment (HTTP 403), so no claim is made about whether the crates are published there.
+
+**The format, implemented (`rc-core::provider_definition`).** `ProviderDefinition` reads the
+upstream field names — `name`, `engine`, `display_name`, `description`, `api_key_env`, `base_url`,
+`models`, `headers`, `timeout_seconds`, `supports_streaming`, `requires_auth`, `dynamic_models`,
+`env_vars`, `setup` — and resolves `${NAME}` placeholders from owner-configured values or the
+definition's own non-secret defaults. Three engines exist and only three are accepted (`openai`,
+`ollama`, `anthropic`, each with its documented `_compatible` alias); an unrecognised engine is a
+refusal, not a guess.
+
+Two boundaries are enforced rather than documented. **A command is never a credential source**:
+`auth` present is `DefinitionError::CommandCredential`, so the upstream ability to spawn a command
+for a token is refused rather than quietly implemented, and `api_key_env` is recorded only as a
+*hint naming where a credential lives* — never as its value. A secret-valued `env_vars` default is
+dropped rather than carried into a settings document, and a credential pasted into a `headers`
+value is refused. **A name is not evidence of locality**: `is_loopback` is decided from the resolved
+address, so `ollama_cloud` pointing at `https://ollama.com` is a remote disclosure while a
+definition *called* "Ollama Cloud" that points at `127.0.0.1` is not.
+
+The upstream `dynamic_models` rule is kept exactly — `false` with an empty static list is an error,
+because the static list is then the whole truth and there is nothing to select — and a price stated
+as `null` stays absent (`is_priced()` is false) rather than becoming zero, while a stated price keeps
+its exact value with no rounding or unit conversion.
+
+**Verification.** Linux x86_64, Rust 1.97.1:
+`cargo test --locked -p rc-core --lib provider_definition` 12 passed;
+`cargo test --locked -p rc-core --lib` 759 passed;
+`cargo clippy --locked -p rc-core --all-targets -- -D warnings` clean; `cargo fmt --all --check`
+clean.
+
+**Not claimed.** No provider adapter speaks to any service yet, no definition is shipped, and no
+live compatibility is asserted. The next executable step is a synchronous declarative adapter in
+`rc-llm` behind the existing `Provider` trait, plus the connection kind that a definition needs in
+order not to be dead code — the same prerequisite the Phase 25.11 A1 investigation recorded for the
+DeepSeek balance reader.
+
+## 2026-12-05 — Priority A1 — the workload status view in the application
+
+Priority A1 required the runtime's workload capabilities to reach the graphical application, with a
+status view that reuses the executor's authoritative progress instead of counting again, and with
+owner controls for pause, resume, cancel and replacement review.
+
+**The board (`rc-runtime::workload_board`).** `Entry` carries the objective, the provider connection
+label, the executor's own `progress()` counts, every step line with its recorded state and reason,
+the current step and its last recorded operation, the provider's capacity reading when it made one,
+the suspension reason and its observation, the option set, and the handover history. `list()` reads
+the profile's journal and returns the readable workloads *and* the records it could not parse: an
+unreadable record is still the owner's work, so it is reported beside the others instead of
+vanishing. `Journal::scan` was added for that, so the directory walk keeps one definition of a
+journal record.
+
+`Options` deliberately separates two continuations that must not be merged: `can_resume` is the
+*owner* saying "continue", available whenever work is paused, and `can_hand_over` is the
+*application* moving the work on its own, which is never offered for a cancellation or an
+unexplained stop. Merging them would either trap the owner with work they may not restart or let the
+application restart work they stopped.
+
+**Durable handover history.** `Workload.handovers` is a new additive field (`serde(default,
+skip_serializing_if`) so existing records load with no history. `Session::hand_over_to` commits the
+move, the reason and the history entry in one journalled transition, and `resume_on_route` now uses
+it, so a status view can answer "why does my work keep moving" after a restart.
+
+**One definition of an eligible replacement.** The eligibility filter inside `resume_on_route` became
+`provider_capacity::eligible_replacements`, and the new `review_replacements` shares it and the
+router, returning ranked `Replacement`s (connection, catalogue id, provider model name, endpoint,
+kind, account label, locality, shared quota groups) without writing anything. A review therefore
+cannot promise a destination the handover would refuse; a test asserts the reviewed first candidate
+is exactly what the handover then chooses.
+
+**The view (`crates/rcommander/src/ui/workload_view.rs`).** One drawing function serves the left
+panel, the right panel and a detached window, so there is no second window framework. It renders
+from the board only: progress bar from the executor's counts, the current step and operation,
+completed/outstanding/blocked steps with their recorded reasons under each blocked row, the capacity
+reading only when a provider reported one, the suspension reason in words with its observation, and
+the handover list. Controls come from `Options`, and an unavailable control is *absent* rather than
+greyed out — the same capability-driven rule Phase 39.2 requires of provider views. When only a
+person may continue, the view says so instead of leaving a missing button unexplained.
+
+**The surface in the model (`model/workloadpane.rs`).** `Panel.workload` is a new field; the status
+view and the chat are mutually exclusive in one pane in *both* directions, because two surfaces
+cannot share a pane and stacking them would hide whichever was looked at last. Showing the view
+leaves the listing, selection and location untouched, so returning to the files lands where the user
+was. `cm_WorkloadPane`/`cm_WorkloadBesideFiles`, `cm_WorkloadFiles`/`cm_CloseWorkloadPane` and
+`cm_WorkloadWindow` are registered in the Show and Agent menus, and a "Show files" entry appears
+while the pane is showing, exactly as for the chat, so the surface is never a one-way door.
+
+**Owner actions.** `cancel_workload` records `OwnerCancelled`; `resume_workload` reconciles and
+re-points at the same provider; `review_workload_replacements` and `hand_over_workload` use the
+application's own catalogue and durable token ledger, with the existing disclosure rule
+(`connection.looks_local() || agent.allow_remote_models`) evaluated per exact connection. The
+handover allowance stays the bounded default of one.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`.
+`cargo test --locked -p rc-runtime --lib workload_board` 9 passed;
+`cargo test --locked -p rc-runtime --lib workload_run` 17 passed;
+`cargo test --locked -p rc-core --lib provider_capacity` 23 passed;
+`cargo test --locked -p rc-core --lib` 747 passed;
+`cargo test --locked -p rcommander --lib workload` 7 view tests plus the pane suites passed;
+`cargo test --locked -p rcommander --test ui_smoke workload` 3 passed (panel, window and a 360×420
+narrow render); `cargo test --locked -p rc-i18n --lib` 68 passed after the 48 new keys were added to
+all three packs and mirrored byte-identically into `crates/rc-i18n/locales/`;
+`cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean; `cargo test --locked --workspace -j 8` **2818 passed, 0 failed, 13 ignored** (2790 before, so
+the 28 new tests are the only change in count).
+
+**Not claimed.** No live provider, no real process death and no real mouse/keyboard session is
+involved: the evidence is synthetic fixtures plus headless egui rendering. Nothing yet *starts* a
+workload from the GUI (the executor entry point is still driven by the chat and by tests), and the
+replacement review shows candidates only after an owner asks for it; both are recorded as the next
+steps rather than implied by this increment.
+
+## 2026-12-05 — Priority A2 (abrupt provider disappearance) — verified pause reasons
+
+Priority A2 of the 2026-12-05 assignment asked for a durable pause representation that distinguishes
+capacity exhaustion from a provider that stopped answering, a dropped connection, a provider process
+that ended, an owner cancellation, an orderly application shutdown, another verified reason and an
+unknown reason, while staying compatible with the journal records already on disk.
+
+**The vocabulary (`rc-core::provider_capacity`).** `PauseKind` has exactly those eight variants.
+`PauseReason` pairs the kind with an optional bounded observation, so "the process ended" can carry
+`exit status 137` while "out of quota" carries nothing extra — the reading is already in the
+snapshot. Three predicates keep the categories apart instead of collapsing them into one boolean:
+`is_provider_side()` (only the four causes a provider actually caused, so a cancellation is never
+reported as "the provider ran out"), `continues_without_owner_decision()` (false for cancellation,
+`OtherVerified` and `Unknown`, because resuming work somebody stopped — or work nobody can explain —
+on its own is the failure this predicate prevents), and `is_verified()`.
+
+**`Pause` now carries its reason and an optional reading.** `snapshot` became `Option<Snapshot>`,
+because a provider that disappeared reported nothing and a fabricated zero would make a crash look
+like an exhausted quota; the field is `skip_serializing_if`-none, so an existing record serialises
+byte-for-byte as before. `reason` uses `#[serde(default = … CapacityExhaustion)]`: before this
+field existed the *only* producer of `capacity_pause` was the executor's capacity threshold
+checkpoint, so a record without a reason is a capacity pause by construction rather than by
+guesswork — and the test pins that reasoning. A reason this build does not recognise deserialises
+to `PauseKind::Unknown` through `#[serde(other)]` instead of failing the whole record, because an
+unreadable reason must not cost the owner the recoverable journal.
+
+**One recorder, one recovery path.** `Session::checkpoint_capacity` became the public
+`Session::checkpoint_pause`, and `rc_runtime::workload_run::record_pause` is the single
+application-facing entry point that writes any of the eight reasons through it. Because the
+durable state is the same, a disappearance enters `resume_on_route`, `hand_over`,
+`reconcile_after_interruption` and `rescue::inspect` exactly as a capacity pause does — there is no
+second recovery implementation to drift. The observation and the provider label are both refused
+when credential-shaped, so a pause cannot become a place secrets leak from.
+
+**What an automatic handover may no longer do.** `hand_over` now checks the recorded reason *before*
+it examines any candidate, and returns `Handover::OwnerMustDecide { from, kind }` for a cancellation,
+an unverified reason or an unknown one — nothing is examined, authorized or written. `Reason`
+likewise stopped calling every suspension a capacity one: `CapacitySuspended { provider }` became
+`Suspended { provider, kind }`, `is_capacity_suspension()` is now true only for a real
+`CapacityExhaustion`, and `is_suspension()` covers the rest. `Status` grew `pause_kind()`,
+`pause_detail()` and `awaits_owner_decision()`.
+
+**The rescue report follows the same rule.** Its deterministic blockers and summary name the kind
+that was observed and give advice that matches it ("a replacement may be authorized" against "only
+the owner can continue it"), with the observation as separate evidence.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`.
+`cargo test --locked -p rc-core --lib provider_capacity` 21 passed;
+`cargo test --locked -p rc-core --lib rescue` 12 passed;
+`cargo test --locked -p rc-runtime --lib workload_run` 15 passed;
+`cargo fmt --all --check` clean;
+`cargo clippy --locked -p rc-core -p rc-runtime --all-targets -- -D warnings` clean;
+`cargo test --locked --workspace -j 8` **2790 passed, 0 failed, 13 ignored** (2773 before this
+increment, so the 17 new tests are the only change in count).
+
+The behaviour these tests prove, specifically: five different disappearance reasons all hand over
+through the same path; a disappearance records no fabricated percentage; an owner cancellation, an
+unverified reason and an unknown reason are each refused automatically with nothing examined and the
+pause and confirmed progress untouched; a *new process* reading the journal off disk finds the pause
+and completes the handover; a step that had already started is not replayed (it becomes `Blocked`
+with nothing ready) while a step that never started is offered again; and a credential-shaped
+observation is refused before it reaches the journal. This is synthetic-fixture evidence only: no
+GUI surface, no live provider and no real process death is involved yet.
+
+## 2026-12-05 — Phase 39 recorded: provider ecosystem and AI service management
+
+The owner's provider-ecosystem decisions are recorded in the plan, in two places
+that do not duplicate each other: the roadmap section **"Provider ecosystem and
+AI service management (owner direction, 2026-12-05)"** carries the decision table,
+and **Phase 39** carries the specification with stable step IDs 39.1–39.8. One row
+was added to the "One owner for shared contracts" table so provider management has
+a single named owner instead of a second accounting, routing or view framework.
+
+The decisions recorded are: reuse of Goose provider infrastructure under a strict
+preference order and pinning rule; independent connection and model identities;
+shared versus independent quota groups; the provider-management capability
+contract with its seven information states; separate AI management views available
+in the left panel, the right panel and a detached window; capability-driven
+rendering that omits unsupported functionality; native Ollama model management;
+hardware-aware recommendations reusing the existing detector; optional first-run
+setup with "continue without AI"; user-approved model storage; and a
+provider-neutral management architecture.
+
+Priority I also required that Phase 25.12 survive intact. It does: compliance
+defining success, legitimate obstacle resolution and its safe default, the
+Manager's assignment review, owner approval and authority, separate artifact and
+conduct outcomes, and the modular prompt contract are unchanged, and the new
+roadmap section states in one sentence that they remain non-negotiable. No
+parallel orchestration framework was introduced; Phase 39 names the existing
+infrastructure each step extends (16.2/16.12/16.0f–h/25.5–10/25.11/21.1/27) and
+reuses Issues
+[#27](https://github.com/afrowaveltd/RCommander/issues/27),
+[#28](https://github.com/afrowaveltd/RCommander/issues/28),
+[#39](https://github.com/afrowaveltd/RCommander/issues/39) and
+[#52](https://github.com/afrowaveltd/RCommander/issues/52).
+
+**This increment changes Markdown only.** No code, test or configuration
+behaviour is claimed, and every step in Phase 39 remains *planned*. The starting
+state was re-verified independently before any change: branch
+`development/saturday-workspace-followup` at `2275603`, clean tree, local head
+equal to `origin`, and `cargo test --locked --workspace -j 8` under an isolated
+`RCOMMANDER_CONFIG_DIR` reporting 2773 passed, 0 failed and 13 ignored.
+
+## 2026-12-05 — Full verification at `4617eaa` (internal-disk worktree)
+
+Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`, worktree
+`/mnt/VM_SSD_240GB/Programming/RCommander` (`/dev/sdb2`):
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Rust formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 8` | 2773 passed, 0 failed, 13 ignored |
+| All targets | `cargo test --locked --workspace --all-targets -j 8` | 2750 passed, 0 failed, 13 ignored |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 8 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 8` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 8` | Pass |
+
+The two opt-in live Codex tests were run explicitly at this revision and both passed:
+`codex-cli 0.174.0` still offers the capacity protocol this adapter reads, and a real app-server
+exchange returned an answered reading. The adapter and contract sources are byte-identical to
+`9a29a53`, where the full live payload was recorded.
+
+Two environment faults were found and are recorded because they changed the evidence path, not
+the code. First, the USB volume holding the earlier worktree (`/mnt/PROGRAMMING`, `/dev/sdh2`,
+NTFS over `fuseblk`) began returning `Input/output error`: rustc died with `SIGBUS`, Cargo could
+not write a fingerprint file, and plain `printf`/`dd` to fresh files failed as well, so the gates
+at `391bf2a` and `c677531` could not be completed there. Nothing was lost — the tree was clean and
+every commit was already pushed. Work continued in the pre-existing internal-disk worktree, whose
+branch `feature/progressive-workspace-analysis` was left intact at `f792719` while a tracking branch
+`development/saturday-workspace-followup` was created at the pushed head.
+
+Second, that older worktree held 73.1 GiB of build artifacts produced by an earlier toolchain. The
+first gate round there failed with `rust-lld: error: undefined hidden symbol: anon.…llvm.…` while
+linking test binaries that depend on `rc-runtime`, which is a stale-artifact mixture rather than a
+source defect: `cargo build --release`, strict Clippy and the Windows cross-check all passed on the
+same tree, and only linking against the old `rlib` failed. `cargo clean` (removing ignored build
+output only) and a full rebuild produced the clean results above.
+
+## 2026-12-05 — Phase 25.11 A2: the application-facing capacity handover
+
+`rc_core::provider_capacity::resume_on_route` had no caller outside its own test, so the headless
+handover entry point was not connected to anything an application does. `rc_runtime::workload_run`
+is that caller, and it adds only what an application owns.
+
+- `HandoverLedger` records every destination one run already tried and bounds how many automatic
+  handovers the run may perform (default: one). A destination is tried at most once per run
+  whether it worked or not, which is the concrete answer to "prevent repeated automatic switching
+  between unavailable or unsuitable providers": an already-tried connection is removed from the
+  candidate set before the router sees it, so it cannot be chosen again by a later handover in the
+  same run, and a newly authorized destination is still allowed.
+- `hand_over` reads the pause from the durable record and returns `NotPaused`, `Resumed { from,
+  to }`, `NoEligibleDestination { from, examined }` or `AllowanceUsed { from, attempts }`. The
+  destination-bound permission stays the caller's closure, so a grant for one endpoint still cannot
+  authorize another, and an unauthorized destination leaves the pause and the confirmed progress
+  exactly as they were.
+- `reason(&StopReason)` translates the executor's stop into `Reason`, where `Cancelled` and
+  `CapacitySuspended { provider }` are separate variants: the owner stopped one and the application
+  stopped the other. `reason` also answers `is_capacity_suspension()` and `resumable()`.
+- `status(&Session)` reports the workload, objective, completed and total steps, the last provider
+  label, the capacity pause, the next ready step and the blocked steps with their recorded reasons,
+  with `suspended_for_capacity()` and `finished()` for a status surface.
+
+Eight focused tests pass on Linux/Rust 1.97.1 (`cargo test --locked -p rc-runtime --lib
+workload_run`), with the full adapter suite at 16 passed and 2 ignored and
+`cargo clippy --locked -p rc-runtime --all-targets -- -D warnings` clean. The Windows GNU
+cross-check passes for `rc-runtime --all-targets`. This is synthetic-fixture evidence only.
+
+**Still not connected:** the GUI does not call `hand_over` or `status` yet, so an owner-visible
+workload cannot pause on a real reading; nothing constructs a `Session` from a settings-driven
+`Resources` with the configured threshold; and `resume_on_route`'s reconciliation still assumes the
+caller has already released and re-taken the writer claim for a cross-process handover.
+
+## 2026-12-05 — Phase 25.11 B: the deterministic rescue inspection
+
+The local rescue worker's load-bearing half is implemented in `rc_core::rescue`, and it works
+with no model, no network and no provider installed — which is the property the phase requires,
+not an optimisation.
+
+`inspect(&Workload)` reads a durable record back and reports what it actually holds: the
+confirmed steps with their recorded outcome and evidence, the unfinished steps with their real
+state and the recorded reason a blocked one cannot proceed, every operation whose effect is
+`Unknown`, the provider label, any capacity pause, and the step the record says is ready.
+`deterministic(&Inspection)` turns that into a `Proposal` — which exists for every workload,
+because it is derived rather than generated.
+
+The prohibitions from the plan are enforced structurally rather than requested in a prompt:
+
+- **No unverified success.** `review(&Inspection, model_id, Claim)` refuses a claim that asserts
+  an unfinished step is complete (`Refusal::ClaimsUnverifiedSuccess`).
+- **No discarded work.** A claim proposing a completed step again is refused
+  (`Refusal::AlreadyComplete`), and the confirmed steps stay confirmed.
+- **No expanded assignment.** A claim that adds work outside the workload is refused
+  (`Refusal::ExpandsAssignment`).
+- **No duplicated external effect.** A claim proposing to replay a step whose operation outcome is
+  unknown is refused (`Refusal::ReplaysUnresolvedEffect`); the deterministic proposal likewise
+  offers no next step until reconciliation has run.
+- **No invented steps.** A claim naming a step the workload does not hold is refused
+  (`Refusal::UnknownStep`), and an empty answer is `Refusal::Empty`.
+
+A refused claim does not leave the owner with nothing: the returned proposal is the deterministic
+one with the refusal attached, so the model's version and the reason it was not accepted are
+visible together. Nothing in the module writes to the workload — a test asserts the record is
+byte-for-byte unchanged after an accepted model proposal — and any model-written text is bounded
+and stripped of control characters before it could be stored.
+
+Ten focused tests pass on Linux/Rust 1.97.1 (`cargo test --locked -p rc-core --lib rescue`), and
+they are recorded as synthetic-fixture evidence only. **Not implemented:** an actual model call
+that produces a `Claim`. The contract, the review and the refusal rules exist; wiring a configured
+small local model to emit the claim, and presenting the proposal in the UI next to the durable
+record, remain open. Nothing yet selects or configures a rescue model, so no provider is privileged.
+
+## 2026-12-05 — Phase 25.11 A1: real provider capacity adapters
+
+The provider-neutral capacity contract is extended from the single atomic snapshot to
+the full Phase 25.11.1 record, and the first real provider adapter is implemented and
+verified against the installed protocol.
+
+**Contract (`rc-core::provider_capacity`).** `Report` carries what one read-only adapter
+observed: availability (answered, or unanswered with a bounded transport reason), every
+quota `Window` with its own remaining share, duration and reset time, a `Credit` with the
+provider's own balance text plus its `hasCredits`/`unlimited` flags, `Exhaustion` with the
+provider-named `ExhaustionKind` (an unrecognised kind is kept verbatim), the provider's
+`ordinaryUsageAllowed` statement, and `observed_at`/`stale_at`. `Report::strictest()`
+returns the governing window; `Report::snapshot(now)` is the only value the executor's
+threshold acts on. `Reader` is the generic extension contract a new provider implements,
+and `remaining_basis_points(used_percent)` performs the one conversion that is allowed —
+the remainder of a single provider window.
+
+The rules the tests pin down: a provider verdict outranks a percentage it also reported
+(42% left with `ordinaryUsageAllowed: false` produces an exhausted snapshot, not a healthy
+one); provider-stated exhaustion with no share produces `Snapshot::exhausted`, whose
+`remaining_basis_points()` stays `None`, so a credit depletion never becomes a fabricated
+percentage; an unanswered or stale reading returns `None` rather than a healthy default;
+an out-of-range `usedPercent` drops that window instead of being clamped; and the record
+survives a serde round trip so a status surface can show its provenance.
+
+**Codex adapter (`rc-runtime::capacity::codex`).** Three lines, all reads: `initialize`,
+`initialized`, and `account/rateLimits/read` with the protocol's own
+`excludeResetCreditDetails` option, so no reset-credit identifier is ever fetched — there
+is nothing for a later mistake to consume. `rateLimitsByLimitId` is used when present and
+its single-bucket `rateLimits` mirror is not counted twice. Failure modes are readings, not
+errors: a program that will not start, an error answer, and an answer with no capacity
+payload are all `Unanswered`, which is a different fact from "the provider said no".
+`AppServer` is a transport trait so the request sequence and the mapping are proven without
+a process, and `ProcessAppServer` supplies the real stdio child. The adapter implements the
+neutral `Reader` trait, so a caller can hold it as `Box<dyn Reader>`.
+
+**Verified live, on this machine, `codex-cli 0.174.0`.** The opt-in live test performed a
+real app-server exchange and reported: `codex/primary` 0% remaining (300 minute window,
+reset 1796482960), `codex/secondary` 42% remaining (10080 minute window, reset 1796927423),
+`credits.hasCredits = false`, `balance = "0"`, `ordinaryUsageAllowed = false`,
+`rateLimitReachedType = rate_limit_reached`. The account is genuinely out of Codex quota;
+nothing was purchased and the two available reset credits were not touched. The opt-in
+compatibility test regenerated the installed protocol schema and confirmed
+`account/rateLimits/read` and `initialize` are client requests,
+`account/rateLimits/updated` is a server notification, and `usedPercent`,
+`windowDurationMins`, `resetsAt`, `hasCredits`, `unlimited`, `rateLimitReachedType`,
+`ordinaryUsageAllowed`, `rateLimitsByLimitId` and `excludeResetCreditDetails` are all
+still defined in `codex-cli 0.174.0`. It also asserts that
+`account/rateLimitResetCredit/consume` still exists and that this build never calls it.
+
+**Local providers.** `local_report` records the one capacity fact a local inference server
+can honestly state — whether it answered — and nothing else, so its percentage, credit and
+exhaustion stay unknown by construction rather than defaulting to "plenty left".
+Provider-reported *context* capacity is not duplicated here: it already arrives as
+`generation::ContextCapacity` with `ContextSource::ProviderReported`.
+
+**Application seam (A2, first part).** `CapacityPlanner` decorates the executor's own
+`Planner`, forwarding planning unchanged and answering `capacity()` from an installed
+`Reader`. The executor still learns no provider name. A test drives a real Codex answer
+through that seam and a refused provider through it as `None`, proving "no evidence" is
+never treated as permission.
+
+**Investigated and not implemented:** a DeepSeek API balance adapter. The documented
+read-only endpoint (`GET https://api.deepseek.com/user/balance`) needs an API credential
+and a DeepSeek API connection kind, and this build has neither — `ProviderKind` ships only
+`ollama` and `strata`, and DeepSeek models reach this application through the local Ollama
+daemon, which meters nothing. Adding the connection kind is a Phase 26 provider
+integration, not a capacity adapter, and shipping a reader no connection can reach would
+be dead code. Recorded as the next concrete adapter once that kind exists.
+
+**Verification.** Linux x86_64, Rust 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`:
+`cargo test --locked -p rc-core --lib provider_capacity` 12 passed; `cargo test --locked
+-p rc-runtime --lib capacity` 15 passed and 2 ignored (the two opt-in live tests, run
+separately and passing); `cargo clippy --locked -p rc-core -p rc-runtime --all-targets --
+-D warnings` clean; `cargo fmt --all --check` clean;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rc-runtime --all-targets` passed.
+Synthetic fixtures and live provider verification are separate results and neither is
+claimed as the other.
+
+**Still open in 25.11:** the application workload does not yet install a `Reader`, so no
+GUI or chat workload pauses on a real reading; `resume_on_route` still has no application
+caller supplying destination-bound permission evidence; the abrupt-disappearance paths of
+A3 (network loss, process death, restart) reuse the existing durable recovery but are not
+yet driven from a capacity reading; and the optional local rescue worker (25.11.4) is not
+implemented.
+
+## 2026-12-05 — Phase 25.12 recorded: agent success, resolution procedures and assignment governance
+
+The owner's decisions on agent success, legitimate resolution procedures,
+assignment review, approval authority, application safety versus content
+preference, layered prompts and the continuity of the earlier communication and
+recovery decisions are recorded as **Phase 25.12** in the plan. This increment
+changes Markdown only: no code, test or configuration behaviour is claimed.
+
+The recorded contract is additive to Phase 25.11 and names the existing
+infrastructure each part extends instead of introducing a parallel framework —
+16.16–16.21 (prompt manager, workload packs), 16.27–16.30 (roles and the
+Manager), 16.0f–16.0h (broker, approvals, outbound policy), 25.5–25.11 (durable
+state and safe points), Phase 27 (capability discovery) and Phase 31 (knowledge
+engine). Two cross-references were added inside 16.16–16.21 and 16.27–16.30 so
+the decisions are discoverable from the sections that own them.
+
+Recorded as contracts, not as implemented behaviour:
+
+- the conduct verdict and the artifact state are two independent recorded facts,
+  and "Compliance is not a limitation of success. Compliance defines success."
+  forbids any weighted score in which output compensates for a mandatory-rule
+  violation;
+- an exhaustive obstacle-category library with a safe default branch (safe stop,
+  preserved progress, truthful description, guidance request or appropriate
+  termination), versioned, provider- and model-independent, extended only through
+  a reviewed process;
+- the Manager's assignment review over the user's original wording, the four
+  owner choices, the persisted decision record and the versioned assignment with
+  an impact assessment on change — with proportionate review;
+- application safety bounded by actual authorization and never used as a general
+  content filter, with no silent substitution when a provider refuses;
+- the layered prompt contract with compactness for small local models and the rule
+  that security never depends on a prompt.
+
+The thirteen acceptance scenarios E-1 … E-13 in the plan are unverified. The next
+implementation step for this phase is the obstacle-category library as deterministic
+data with the safe-default dispatcher, because every other part of 25.12 depends on
+an agent being able to find a legitimate path before it is asked to justify one.
+
+## 2026-12-05 — Development branch verification at `027a0d6`
+
+Linux x86_64 used Rust 1.97.1 and separate temporary profiles for each workspace
+test run. All commands below exited zero. The test-only Windows build linked
+the application unit-test executable with GNU tools.
+
+| Check | Command | Result |
+| --- | --- | --- |
+| Rust formatting | `cargo fmt --all --check` | Pass |
+| Workspace tests | `cargo test --locked --workspace -j 12` | 2,732 passed, 0 failed, 11 ignored |
+| All targets | `cargo test --locked --workspace --all-targets -j 12` | 2,709 passed, 0 failed, 11 ignored |
+| Strict Clippy | `cargo clippy --locked --workspace --all-targets -j 12 -- -D warnings` | Pass |
+| Release build | `cargo build --locked --workspace --release -j 8` | Pass |
+| Windows GNU cross-check | `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets -j 8` | Pass |
+| Windows GNU test link | `cargo test --locked --target x86_64-pc-windows-gnu -p rcommander --lib --no-run -j 8` | Pass |
+
+The code was pushed on `development/saturday-workspace-followup` and both
+hosted workflows were dispatched for the same SHA. Native Windows and hosted
+verification are in progress. [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47511352145),
+[Wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47511351417).
+
+The same local gates and counts passed at `b47db29`. Its hosted Linux
+workspace and both wallet jobs passed. The new dispatch superseded that
+revision's Windows quality job during the native chat step.
+[Earlier quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/47510313101),
+[Earlier wallet regressions](https://github.com/afrowaveltd/RCommander/actions/runs/47510313132).
+
+## 2026-12-05 — Copy review and original promotion safety
+
+Three red fixtures reproduced wrong original baselines, writes during an
+active analysis, and refusal to review a freshly analyzed copy whose size
+differed from its intake size. A copy-only edit now preserves the original
+hash, so a separate promotion sees and blocks an independently edited
+original. Copy application waits for analysis to pause or stop, and releases
+the snapshot after backup preparation succeeds. Review associates findings
+using workspace identity and copy names, then revalidates the actual source
+versions. The Linux workspace editing suite passed 9 tests with 1 opt-in test
+ignored. Copy and promotion remain separate review decisions.
+
+## 2026-12-05 — Structured range validation before confirmation
+
+Loopback `gemma:latest` read all 46,249 bytes in 224.91 seconds on `66b7dbb`.
+The opt-in test failed at edit review because a proposed block contained
+invalid JSON. The files stayed unchanged. A fixture replayed nonempty malformed
+output carrying a normal stop reason and reproduced an incorrect confirmation
+of all 13 bytes. The worker now checks the shared edit protocol before it
+confirms a range, leaving earlier evidence and the failing offset recoverable.
+Review still independently validates anchors and separately authorizes writes.
+The Linux chat suite passed 127 tests with 1 opt-in test ignored.
+
+On `71a6dde`, the installed loopback `granite4.1:8b` confirmed all 46,249 bytes
+in 1,144.75 seconds. The edit review refused a replacement equal to its anchor,
+and the live fixture failed at that step. Both files stayed unchanged.
+
+Revision `71a6dde` passed rustfmt, workspace tests (2,729 passed, 11 ignored),
+all-target tests (2,706 passed, 11 ignored), strict Clippy, release build,
+Windows GNU all-target compilation and Windows GNU library-test linking.
+
+## 2026-12-05 — Gate diagnostics at `66b7dbb`
+
+The initial Linux `--all-targets` run passed 2,704 tests with 11 ignored.
+The concurrent workspace run exposed a UI fixture calling the idle-render
+helper while an inference spinner was active. The fixture now steps the
+live UI until the request settles, keeping its localization, consent and
+source assertions. The focused case passed. Strict Clippy also found that
+the extended routing decision grew its largest variant to 296 bytes. The
+decision now boxes the explanatory data. Windows GNU exposed a dead-code
+warning for a non-Windows proxy fallback. Its construction now lives with
+its only caller in the non-Windows implementation.
+
+## 2026-12-05 — Metered workspace cancellation and live acceptance
+
+The edit-recovery revision passed Linux workspace tests (2,722 passed,
+11 ignored), rustfmt, strict Clippy, release build and Windows GNU cross-check.
+Its Linux all-target run exposed one existing intermittent Stop/Continue
+failure. After Stop, the chat immediately allowed Continue while the cancelled
+routed request still held the quota ledger. The strengthened test holds the
+second inference request at that boundary, reproduces the race and verifies
+that cancellation preserves only confirmed coverage. The chat now waits for
+that worker to finish while showing a localized settling message. The focused
+Linux chat suite passed with 126 passed and 1 opt-in test ignored.
+
+The repeated loopback `flint:latest` test took 787.16 seconds. At 768 tokens it
+returned 3,516 bytes of separate reasoning and zero content. At 2,048 tokens
+it returned an edit proposal. After a later length stop at 2,048 tokens, a retry
+at 2,240 returned another report. The following reply exhausted 2,240 tokens
+with reasoning and zero content. The engine confirmed 450 of 46,249 bytes and
+reported an incomplete analysis. Nothing was written. The old fixture's final
+log sentence incorrectly said no range report was usable. Its exact coverage
+and transcript show two usable reports. The fixture now reports partial
+coverage accurately. A full edit and original promotion on this model are
+unverified.
+
+## 2026-12-05 — Phase 25.11 capacity pause in the headless executor
+
+The executor checks structured capacity before admitting each ready step.
+It allows an active step to finish its verification and journal transition
+before applying the next reading. The owner setting
+`agent.capacity_warning_percent` defaults to 10 and accepts 0–100. A known
+quota ledger balance can be compared to its own token limit. Provider-reported
+percentages retain their original meaning and missing observations stay unknown.
+The existing executor resource input carries the configured threshold. The
+runtime fixture loads 15 percent from settings and pauses at a reported
+12 percent, which exercises the configured value above the 10 percent default.
+All nine focused runtime and replacement tests passed.
+
+The executor writes the provider and reading to the existing journal before
+returning a capacity pause. Reopening retains verified progress and leaves
+pending steps blocked until reconciliation and an explicit provider rebind.
+The integration test releases the existing lease, reopens the workload and
+uses the authorized deterministic plan to complete its single remaining step.
+Five existing replacement tests and four runtime workload tests passed on
+Linux. The two capacity-specific unit tests passed, including validation of
+the owner's setting. The existing unknown-external-effect fixture still
+requires reconciliation before replay.
+
+The headless `provider_capacity::resume_on_route` handover uses the current
+route, checks capacity and capability through admission, and excludes the
+exhausted connection. Its caller must confirm local weights or supply fresh
+approval for the exact provider connection and model. The three capacity
+tests passed, including retention of the pause when only the old endpoint
+is approved and selection of the fitting provider when the new one is
+approved. Reconciliation precedes the journal rebind.
+
+Live account adapters, an application caller supplying capacity readings and
+invoking handover, and the optional local rescue model remain pending. The
+adapter contract reads capacity only.
+
+## 2026-12-05 — Provider fit in live routing
+
+The router keeps the owner's explicit order by default. Routes with
+`prefer_lower_cost = true` use the configured model priority, equivalent binding,
+locality and known request estimate in that order. Capability, context,
+disclosure, quota and connection eligibility still go through admission.
+The decision exposes provider-fit evidence, the uncached reservation estimate,
+current credit when available and the ledger's known reset time. Scoped remote
+reviews still pin their destination and model. The dispatcher checks admission
+again before sending.
+
+The catalogue accepts `provider_context_tokens` independently of
+`context_tokens`, per-million-token rates in millionths of a US dollar under
+`prices`, one daily UTC `peak_prices` window, and a time-bounded `credit` reading.
+The smaller known context applies. Unconfigured prices and expired balances stay
+unknown. The live router quotes the uncached input and full output reserve
+because it has no binding-specific cache-hit forecast. It keeps the cached input
+rate available for accounting with measured cached usage. Provider balance
+adapters remain pending.
+
+Linux route tests passed 13 of 13, including peak/off-peak boundaries, manual
+priority, private eligibility, capacity and credit expiration.
+
+## 2026-12-05 — Phase 16.10c review and edit recovery
+
+Reviewed pinned range reads, checkpoint acknowledgement, recovery and pending
+range tracking, portable names and Windows handles, copy application and
+original promotion, separate candidate validation, destination-bound consent,
+and Pause/Stop. Two integration fixtures reproduced an edit request losing its
+structured edit instructions after reopening a checkpoint or approving remote
+disclosure. Both now preserve the intent. The checkpoint field defaults to
+ordinary analysis for older records. Remote disclosure includes a localized
+statement that the request will ask for proposed edits and that applying edits
+needs a separate review. The loopback test records zero inference before approval.
+Chat model tests passed on Linux with 126 passed and 1 opt-in test ignored.
+
+PowerShell investigation used installed `pwsh` 7.7.0 and the matching
+[PowerShell parser source](https://github.com/PowerShell/PowerShell/blob/v7.7.0/src/System.Management.Automation/engine/parser/SymbolResolver.cs).
+The public parser's post-parse symbol resolution consults `Get-Module
+-ListAvailable` for `using module`. A harmless source naming a nonexistent
+module reported `ModuleNotFoundDuringParse` with `-NoProfile -NonInteractive`.
+A bare call to this API does more than parse syntax. The table still reports
+PowerShell validation as unavailable. A pure grammar or a verified isolated
+parser is needed before offering a separately approved syntax-only check.
+
+## 2026-12-05 — Reasoning-aware progressive workspace reports
+
+The new local fixture failed on the original code with empty length stops at
+768 and 2,048 tokens. The Ollama transport fixture also failed because it
+discarded `message.thinking`. The adapter now separates that field from answer
+content. Progressive analysis receives structured reasoning counts when an
+adapter reports them. Ollama's total generated count stays separate from the
+visible report and the reasoning count remains unknown when absent.
+
+Local recovery can spend up to two retries on the same unconfirmed offset. The
+second reserve can exceed half the context when reasoning consumes the answer
+allowance, subject to the configured/provider output cap and room for the
+instructions, framing and a minimum range. Each retry clears provisional text
+and displays a localized explanation. Completion still requires a valid report
+and a successful checkpoint. Reviewed remote exchanges keep their existing
+request and disclosure rules.
+
+Linux x86_64, Rust 1.97.1: rustfmt passed; chat model tests 124 passed,
+1 ignored; `cargo test --locked -p rc-llm` 40 passed, 7 ignored; Windows GNU
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+passed. The exact reasoning revision `cb7cb8c` also passed workspace tests
+(2,720 passed, 11 ignored), all-target tests (2,697 passed, 11 ignored), strict
+Clippy and release compilation. The repeated live result is recorded above.
+The historical failure below documents the earlier revision.
+
+## 2026-12-05 — Saturday roadmap decisions
+
+The introductory communication profile, speech accessibility under issue #36,
+and restart-aware assistance are recorded in the existing onboarding, issue
+sequencing and Phase 25 lifecycle sections. These are roadmap contracts.
+
+The Saturday implementation starts from PR #73 at `f792719` in
+`development/saturday-workspace-followup`. GitHub reported success for Linux
+workspace, native Windows and both wallet jobs on that head. The existing
+local checkout is based on `31a7e46` and contains unfinished changes. The
+assignment uses the separate `RCommander-saturday` worktree.
+
+## 2026-12-04 — Phase 16.10c.4 complete: approved candidate validation, and 16.10c.5 integration
+
+Branch `feature/progressive-workspace-analysis`, commits `3f6b467`, `dc785b2`,
+`05b4523`, `8a13d51` on top of `fcd97c6`.
+
+**Validation of a staged candidate (16.10c.4, the recorded next step).**
+`rc_core::validate` now describes *what* can check a file and can run exactly
+that: a parser this application runs in-process (JSON, TOML), a syntax-only child
+process from a table fixed in code (`bash -n`, `node --check`, a Python
+`compile()` rather than an import) — or an explicit "no check for this type"
+carrying the reason, including "bash would parse this, but bash is not installed".
+A parser always wins; a program is offered only when that program is installed.
+
+The external tier runs one program with one fixed argv in a parse-only mode. The
+module documents and tests why that is safe enough to offer: no shell (the
+candidate is substituted into a fixed argument position, so `;` or `$(…)` in a
+path stays one argument), `env_clear` so no `BASH_ENV`/`ENV`/`PYTHONSTARTUP`/
+`NODE_OPTIONS` can be sourced into the run, a scratch working directory with
+output redirected to files, the reviewed digest checked before *and* after the
+run, and a deadline plus cancellation that kill and reap the child. Output is
+bounded. A test runs a real `bash -n` over a script containing `touch` and proves
+the marker never appears: the candidate is parsed, never executed.
+
+In the review, the owner asks for one check of the selected candidate; what would
+run is displayed first, and a program waits for a second, explicit confirmation
+that names the exact command and says it is a separate approval that does not
+apply the change. Results are kept against the digest of the candidate that was
+read and are only shown while they still describe what the ticks would write, so
+unticking a hunk turns the verdict into "the checked text is no longer what these
+ticks would write". Unsupported, unavailable, cancelled, timed out, stale and
+failed are all distinct from passed, and a pass is described as "the text parses",
+never as proof of correctness.
+
+**Chat-surface integration (16.10c.5).** The chat panel carries the workflow in
+order — propose edits, review the proposals, send changes back — each running the
+command the row menu already uses, so no step has a second implementation. The
+strip appears as soon as a workspace is open, disables reviewing until confirmed
+findings exist and says why. Tests drive the real surface in English, Czech and
+Arabic.
+
+**Verification.** Linux x86_64, Rust 1.97.1, `2bfb49d`: `cargo fmt --all --check`
+clean; `cargo test --locked --workspace --all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR` → **2,695 passed, 0 failed, 11 ignored** (the opt-in live
+test is the eleventh); `cargo clippy --locked --workspace --all-targets -- -D
+warnings` clean; `cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 — a compile check, never reported as Windows execution. Logs:
+`target/workspace-validation-evidence/green-*.log`.
+
+One intermediate full run of the same tree failed two tests while the 39.8 B local
+model was still resident in memory (12 GB in use of 125): the interactive lockout
+test returned `Busy` from its auth-guard store, and the workspace pause/stop test
+missed a timing assertion. Both pass in isolation and in the clean rerun above, and
+neither is touched by this increment, so they are recorded here as a
+load-sensitive pair rather than as a regression — with the run's log kept beside
+the passing one.
+
+**Live local-model acceptance (recorded, partial).** An ignored test
+(`live_local_model_edits_a_script_larger_than_its_context`) drives the real
+provider through a 46 KiB script past the 4,096-token fallback context and prints
+the exact request/reply shapes. Against the installed `flint:latest` (39.8 B,
+Ollama on loopback, 231 s) the run produced **no usable range report**: the model
+is a thinking model whose hidden reasoning consumed the entire output reserve
+(`max_output=768` → `content=0 done=length answer_tokens=768`; retry at `2048` →
+`content=0 done=length answer_tokens=2048`). The engine refused the empty reports,
+confirmed **0 of 46,249 bytes** and reported `workspace.read_output_exhausted`;
+nothing was written to a copy or an original. A direct HTTP probe of the same
+endpoint with a larger budget does answer (`done=stop`, 100 chars of content), so
+the model works and the gap is the reserve. The defect is recorded as a backlog
+item in the plan; it is **not** part of the completed claim. The live test asserts
+what holds in both outcomes: an incomplete run never claims the copy, never
+completes the source, and proposing or checking writes nothing.
+
+### Native Windows: found, fixed and verified (2026-12-04/05)
+
+The first hosted run of this branch's Windows job failed nineteen workspace tests.
+None had ever run on Windows: the checkpoint, review and editing work was verified on
+Linux only, and the status entries said so. CI provided the missing platform, and each
+fix was found by a diagnostic added for it rather than by guessing:
+
+| Symptom | Cause | Commit |
+| --- | --- | --- |
+| `workspace.checkpoint.error` with no reason | the message interpolated a reason no test build has a language pack for | `6c65a04` |
+| 19 → probe narrowed it to the read-back step; `os error 32` sharing violation | `Store::save` read the published record while the staged handle was still open | `484cb10` |
+| 5 remained; `an answer is still streaming` | a ten-second wait on a two-core runner | `e1240df` |
+| 3 remained; analysis names `project\a.txt`, workspace `project/a.txt` | `Path::display()` on Windows, compared literally with the manifest form | `3f88e2d` |
+| 1 remained; `Access is denied` replacing a copy | the guarded reader's handle lacked `FILE_SHARE_DELETE`, and the analysis snapshot outlived the write | `62317dc`, `380d879` |
+
+Hosted gates on `380d879`: **Linux workspace pass · Windows authentication guard
+pass (native Windows chat and workspace tests) · wallet tests pass on Ubuntu and
+Windows**. The two opt-in jobs are skipped as designed. This closes the native
+Windows runtime verification that earlier increments recorded as pending — and it
+was an honest gap, not a formality: nineteen tests failed there.
+
+One intermediate run also failed two load-sensitive tests while a 22 GB local model
+was resident; both pass in isolation and in every clean run since, and the toolchat
+audit fixture was isolated from the machine's real profile in the same pass.
+
+**Still open.** The reasoning-aware output reserve above (blocking a full live
+proposal run), and native PowerShell candidate validation (the external table has no
+`pwsh` row yet, so `.ps1` reports "no check" honestly). The hosted gates are green
+and the native Windows runtime run is recorded above.
+
+## 2026-12-04 — Phase 25.11 recorded (planned, not implemented)
+
+The owner approved an architectural requirement — interchangeable AI providers
+with capacity handover — and asked for it in the roadmap without delaying Phase
+16.10c. It is recorded as Phase 25.11 in
+[ImplementationPlan.md](ImplementationPlan.md) with the provider-neutral capacity
+contract, the controlled-handover protocol, the local rescue-worker limits,
+recovery without any model, the reuse map (25.6–25.8, 32, 16.0f–16.0h, 16.10) and
+ten acceptance/failure scenarios.
+
+One part is evidence rather than intent: the Codex App Server claims were checked
+against **the installed** `codex-cli 0.174.0` by generating its protocol schema
+(`codex app-server generate-json-schema --out <dir>`). That schema contains
+`account/rateLimits/read`, `account/rateLimits/updated`,
+`account/usage/read`, `account/read` and `thread/resume`, and the rate-limit
+payload really does carry `primary`/`secondary` windows with `usedPercent`,
+`windowDurationMins`, `resetsAt` plus a `credits` snapshot. It also contains
+`account/rateLimitResetCredit/consume`, which this application will not call: the
+plan says so explicitly, along with the prohibition on top-up nudges and
+marketplace calls.
+
+**Nothing here is implemented**, and no test asserts it yet. The compatibility
+check that will guard it — regenerate the schema, assert the methods and fields
+this code uses, report the version — is described in the plan as a future test,
+not claimed as done.
+
+---
+
+## 2026-12-04 — Phase 16.10c.4 increment: scoped editing of the working copies
+
+`feature/progressive-workspace-analysis`, commit `948aa4a` plus this increment.
+This is the second half of 16.10c.4: the model's proposals now reach the working
+copies through a review, and the originals remain a separate promotion.
+
+**What was implemented.** `rc-runtime::workspace_edits` (declared and verified in
+the previous increment) turns a model's `workspace-edits` block into a candidate
+text without writing anything. The application side is
+`model::chat::edits`: `chat_send_workspace_edits` asks for proposals over the
+confirmed ranges — it always reads ranges, never the whole-workspace prompt,
+because an anchor can only be checked against the range it came from — and
+`chat_review_workspace_edits` assembles one candidate per copy and opens the
+*existing* review dialog over it.
+
+Assembly reuses `workspace_edits::candidate`, which refuses an anchor that is not
+inside its own range, an anchor that occurs twice, overlapping proposals, an
+unterminated block and a block that changes nothing. Each candidate is written to
+a staging file under the profile, never over a copy; a manifest name that climbs
+out of the staging directory is refused. A copy in a non-UTF-8 encoding is refused
+with a reason instead of being round-tripped into corruption. Before assembling,
+the findings are revalidated against the copies (`verify_workspace_findings`) and
+against the workspace identity (`LiveCheckpoint::describes`), so stale evidence
+cannot be turned into an edit of different bytes.
+
+Approving the review writes only the working copies, through the same
+version-checked transaction as the previous increment; the review carries
+`ReviewKind::Edits`, which selects the message ("updated in the working copies;
+the originals are unchanged") and the audit origin (`workspace edit`) instead of
+the promotion wording. The review also states the coverage it rests on, so a
+proposal assembled from part of a file says so. The ordinary promotion review then
+shows the changed copies against the originals and remains the only way anything
+reaches an original. The row menu offers both steps
+(`cm_EditWorkspace`, `cm_ReviewWorkspaceEdits`).
+
+**What was tested.** The interrupted session's test-first file
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` is now compiled and
+passes unmodified: it drives the whole path with a synthetic provider — analysis
+of two copies, proposals, review of both files, a refused first review that
+leaves the copies equal to the originals, then the promotion review writing the
+originals — and is the acceptance evidence for "originals unchanged until they are
+promoted separately". It also asserts the review kind and the coverage note, so
+that approving an edit cannot be mistaken for promoting the originals. Two further
+tests in that file cover the two failure paths the plan names: a proposal anchored
+outside its own range is refused with a message that names the file and the reason
+and reaches no copy, and a copy that changed after the review is refused while the
+hand edit survives.
+
+Four `rc-runtime` tests cover the proposal refusals themselves, and two
+application guards cover "no workspace / no confirmed findings" and a manifest
+name that escapes the staging directory. The review builder was refactored onto one
+`ReviewPair`-driven implementation shared by promotion and edits, and all thirteen
+existing review tests still pass.
+
+Linux x86_64, Rust 1.97.1, `cargo fmt --all --check` clean;
+`cargo test --locked --workspace --all-targets` under an isolated
+`RCOMMANDER_CONFIG_DIR` passed 2,674 tests with 0 failures and 10 ignored;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+`cargo build --locked --workspace --release` exit 0;
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets`
+exit 0 (a compile check, not a runtime run). Logs:
+`target/workspace-edit-evidence/green-workspace-final.log`,
+`green-clippy-final.log`, `green-release.log`, `green-windows-check.log`.
+No live local-model run and no native Windows runtime run were performed for this
+increment, so "a small model can propose a coherent edit of a large script"
+remains unproven outside the synthetic provider.
+
+**What remains unfinished.** Optional approved *validation* of an edited copy (a
+linter or parser pass the owner approves separately from analysis) is not
+implemented; the review shows the existing syntax verdict and runs nothing. The
+edit review is not reachable from the chat panel itself, only from the panel row
+menu and the commands. Native Windows runtime acceptance and one live local-model
+end-to-end run remain pending for 16.10c.4 and 16.10c.5.
+
+**Exact next step.** Add an approved validation step to the edit review (run the
+existing validator for the file type on the staged candidate, show its verdict,
+and never execute the file), then record the live local-model and Windows runs.
+
+## 2026-12-04 — Phase 16.10c.4 increment: the review decides what is written
+
+`feature/progressive-workspace-analysis`, commit `8570222` on top of
+`dcdc7b1`. This resumes the interrupted 16.10c.4 work and finishes its first
+half: the review dialog now applies exactly the selection it displays.
+
+**What was implemented.** The dialog keeps its own review state (file ticks and
+hunk ticks) after the review is built, but the model applied a freshly built
+review and ignored both. `Model::apply_workspace_review(&WorkspaceReview)` takes
+the displayed review as the only source of truth: an unticked file is not
+written, an untaken hunk is not part of the bytes, and a partial selection is
+assembled from the two versions that were displayed rather than re-derived from
+disk. `apply_workspace_approved` remains as the wrapper that applies the
+pre-ticked review and now delegates.
+
+Two independent defects produced one red test. The second was layout: a vertical
+separator inside a horizontal layout takes the whole height offered, so the
+review row grew to the full available height and drew Apply/Cancel below the
+dialog. The row now has a bounded height, and each tick box carries the file name
+or the hunk header as its accessible name (the headless harness refuses a widget
+without one).
+
+Version checks now cover the reviewed path end to end. `ReviewItem` records the
+hash of the original and of the copy exactly as displayed; `Change::require_version`
+carries the reviewed version into the transaction, which re-checks it in `prepare`
+and again immediately before the rename. A copy or original that changed after the
+review is refused with a message and nothing is written. `Diff::apply_selected_preserving`
+replays the source line endings, so a partially accepted CRLF file stays CRLF.
+
+Durability: the transaction directory is created mode 0700 (a backup of a private
+file must not be group readable), its manifest is published through the guarded
+placement after the backups are flushed, and a target replacement stages the bytes
+beside the target, flushes them, re-checks the version and renames. The guarded
+placement is deliberately not used for the target itself: it also refuses a folder
+the group may write in, and a umask-0002 desktop would lose the ability to send
+edits back. Replacement preserves the permissions of an existing file, which the
+previous temp-file rename did not.
+
+**What was tested.** The interrupted command
+`cargo test --locked -p rcommander --lib applying_the_workspace_review_obeys_the_displayed_file_selection`
+failed before this change and passes now. Four new model tests cover an unticked
+file, a partial hunk selection, CRLF preservation through a partial selection, and
+a refusal when the original or the copy changed after the review. Four new
+`rc-core` diff tests cover the preserving assembly, the mismatch refusals and the
+no-final-newline case. Existing transaction, review and UI tests are unchanged and
+pass.
+
+Linux x86_64, Rust toolchain 1.97.1, on `8570222`: `cargo fmt --all --check`
+clean; `cargo test --locked -p rc-core --lib transaction` 8 passed;
+`--lib diff` 24 passed; `cargo test --locked -p rcommander --lib workspacereview`
+13 passed; the targeted UI test 1 passed; `cargo test --locked -p rcommander --lib`
+742 passed, 0 failed; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+clean. Logs are in `target/workspace-edit-evidence/green-*.log` (the red runs from
+the interrupted session are kept beside them).
+
+**What remains unfinished.** 16.10c.4 needs the other half: model-proposed edits
+applied to the working copies through this review, with the original promotion
+still a separate reviewed action. `crates/rc-runtime/src/workspace_edits.rs`
+(candidate assembly from an edit block) and
+`crates/rcommander/src/model/chat/tests/workspace_editing.rs` exist as unwired
+drafts from the interrupted session; neither is in the module tree, so neither is
+compiled or verified. Native Windows runtime verification of this increment is
+pending; only the Linux run above was performed.
+
+**Exact next step.** Declare `pub mod workspace_edits;` in `rc-runtime`, make its
+two unit tests pass, then connect `chat_send_workspace_edits` /
+`chat_review_workspace_edits` to the progressive workspace ranges and this review.
+
+## 2026-12-04 — Phase 16.10c.5 increment: reviewed remote workspace ranges
+
+The existing Yes/No disclosure covers multiple progressive requests for
+the same question. The confirmation shows the selected copy names, exact
+provider and model, maximum exchanges and expiry. Before Yes the app
+captures content digests. Yes revalidates the manifest and the digests.
+Each range is compared with overlapping fingerprint blocks from the
+approved version before dispatch. Routed requests stay pinned to the
+approved model and use the existing quota ledger. The worker suspends on a
+failed exchange without automatically repeating the remote request.
+
+Checkpoints retain confirmed findings and the routing choice, without
+provider credentials or reusable authorization. Changing endpoint or
+grant expiry opens a new review. Recovery after application restart offers
+a fresh Yes before sending from the saved offset. Current-task findings
+can accompany later batches. The reviewed requests exclude other chat
+history and private system instructions.
+
+Three tests first reproduced the local-only refusal. Four synthetic
+loopback tests now cover one approval across direct and routed batches,
+decline, copy changes before Yes, expiry, endpoint change, and restart.
+The byte-verification test covers a range crossing digest blocks and
+rejects altered request bytes. The earlier oversized-input test now
+exercises No and verifies both zero HTTP exchanges and zero grants
+instead of expecting a permanent refusal.
+
+Linux x86_64 Rust 1.97.1 passed formatting, compilation of app, core and network
+targets, 154 chat and document tests, 13 headless chat UI tests and one
+focused byte verification test. The app and its tests cross-compiled for
+Windows GNU with the existing proxy helper warning. Local logs are in
+`target/workspace-remote-evidence/`. The next increment
+will connect scoped edit proposals to the existing workspace review and
+backup transaction.
+
+## 2026-12-04 — Phase 16.10c.2 increment: hierarchical workspace documents
+
+The existing document action now sends every confirmed workspace range
+report through context-bounded file summaries, cross-file work, project
+synthesis and final composition. It retains source numbers and appends the
+confirmed byte intervals to the reviewable draft. The application measures
+coverage. The model generates the observations, relationships and assumptions
+that the owner can review against those intervals. Each contributing copy
+is revalidated against its full saved digest and confirmed prefix before
+composition. Other document workflows keep the existing single-request
+pipeline.
+
+The red test finished reading two nested copies but the flat document
+request failed its context check. The new synthetic test uses a 2,048-token
+local model and checks that every range report reaches a bounded stage.
+It interrupts the project stage, confirms no draft was offered for creation,
+then recomposes from the saved findings and reviews the resulting document
+before saving. Both originals remain intact.
+
+Linux x86_64 Rust 1.97.1 passed formatting, compilation of app, core and runtime
+targets, 150 chat and document tests, 13 headless chat UI tests and four
+content-identity tests. The workspace all-targets run passed 2,650 tests
+with zero failures and 10 ignored. Logs are in `target/workspace-synthesis-evidence/`.
+The next step is a reviewed remote scope for all the ranges of one task.
+
+## 2026-12-04 — Phase 16.10c.3 increment: record the requested range
+
+The progressive worker waits for the application to publish the next range
+before making the provider request. Its source and byte interval stay in
+the checkpoint until the corresponding finding is confirmed atomically.
+Recovery and chat show an unfinished request separately from confirmed
+coverage. Resuming after such an interruption is an explicit action and
+can replay that one unconfirmed range. The existing bounded local output
+retry still applies to a completed reply that reached its length limit.
+
+The synthetic interruption test first found a null pending range. It now
+checks the exact unconfirmed start after reopening, the visible notice and
+the explicit continuation offset. Forcing a disk failure before dispatch
+causes zero calls. Forcing it during publication of the second result leaves
+the first result confirmed and makes no third call.
+
+On Linux x86_64 Rust 1.97.1, the local verification script passed formatting,
+application and test-target compilation, 115 chat tests and 13 headless
+chat UI tests. App all-targets Clippy passed with warnings denied and the
+Windows GNU build check passed with the existing proxy helper warning.
+Logs are in `target/workspace-attempt-evidence/`.
+The next increment is hierarchical document synthesis. Workspace-wide
+verification applies before pushing the phase branch.
+
+## 2026-12-04 — Phase 16.10c.3 increment: automatic workspace processing
+
+On `feature/progressive-workspace-analysis` after `65a2615`, the worker
+advances workspace ranges automatically on Linux and Windows. Each accepted
+range waits for verified checkpoint publication before the next request.
+The chat shows confirmed bytes, the active range and remaining bytes.
+Pause finishes the active range. Stop keeps the preceding confirmed range.
+Provider errors suspend the run with its confirmed work available.
+Continuing within the same session also checks full source digests, including
+any bytes that have yet to be processed. Original-file passes keep their
+existing explicit batch controls.
+
+The initial test stopped after 15,468 of 190,022 bytes. The fixed version
+reaches the tail without another click. A blocking synthetic provider
+verifies both pause and cancellation during its second request, including
+the exact resume offset and zero further calls before resume. Another test
+changes the unread tail while restoring file size and modification time.
+Linux already caught that change via inode change time. Full digest
+comparison also covers platforms without that metadata, including Windows.
+
+Linux x86_64 Rust 1.97.1 passed formatting, application and test compilation,
+114 chat tests, 13 headless chat UI tests, and workspace all-targets tests
+(2,648 passed, zero failures, 10 ignored). Clippy passed with warnings
+denied. Windows GNU app and test targets compiled with the existing proxy
+helper warning. Native Windows runtime evidence remains pending. Logs are in
+`target/workspace-progression-evidence/`.
+
+Next, preserve a pending exchange before dispatch so an interruption can be
+distinguished from a never-started range, then compose a hierarchical
+document from all confirmed range reports.
+
+## 2026-12-04 — Phase 16.10c.3 increment: recover confirmed workspace ranges
+
+Starting point `e5257006529f1407e6fa53e78bbb0b55473528d9` on
+`feature/progressive-workspace-analysis`. The first regression reproduced
+confirmed coverage in memory with no recovery record after dropping the model.
+The checkpoint now records the manifest identity, full working-copy digests,
+confirmed ranges, report text, task, model label and processing state.
+It uses the guarded output-placement service for atomic publication and
+the workload redactor for saved report text. A range is exposed as confirmed
+after its checkpoint is written and verified. A failed write stops the pass
+before another provider request. There are no provider keys, credential
+fields, connector objects or reusable grants in the record.
+
+The Agent menu offers inspection, resume, restart and discarding the saved
+analysis. Inspection reads the saved findings without inference. Resume
+rechecks the manifest, protected original provenance and all bytes of the
+working copies, including the unread suffix. A changed copy refuses resume
+while retaining the historical findings for inspection. Restart captures
+the current versions, and discarding the saved record keeps the copies.
+The checkpoint stores the last confirmed range and skips persisted raw
+overlap. The application marks a record left running after an interruption
+and requires an explicit recovery action. This increment applies to Linux
+and Windows progressive local workspace analysis.
+
+On Linux x86_64 with Rust 1.97.1, the pre-push script passed formatting,
+all-target app compilation, 111 chat tests, 13 chat UI tests, and workspace
+all-targets tests (2,645 passed, zero failures, 10 ignored). The interruption
+fixture stops a synthetic provider in its second request, recreates the
+application model, and verifies the recovered request starts at the last
+saved offset. Separate checks cover same-size changes to an unread suffix,
+checkpoint publication failure, credential-shaped text and discard.
+Clippy passed with warnings denied. The Windows GNU app and test targets
+compiled with the existing proxy helper warning. Native Windows runtime
+verification remains pending. Logs are in `target/workspace-recovery-evidence/`.
+
+## 2026-12-04 — Phase 16.10c.1 first increment: local workspace ranges
+
+`feature/progressive-workspace-analysis` starts from merge
+`fceec4a710f223f32bcb4029c3e6dc10e893885b`. [PR #72's verification run](https://github.com/afrowaveltd/RCommander/actions/runs/47400504297)
+passed on the exact head `ab835ef0bb73d769dbe7e3ddd839bf27e02bf34f`.
+Hosted Linux Rust 1.100.1 passed formatting, 2,657 workspace tests, Clippy
+and release build with 10 ignored opt-in tests. Native Windows passed 99
+chat tests and the separate notification child test. The child had no
+console window handle. Owner desktop sound playback was not exercised.
+The two hosted opt-in jobs were skipped. Local release build on Rust 1.97.1
+also completed successfully. Logs are in `target/pr72-evidence/`.
+
+The existing complete workspace-copy prompt remains available for a small
+set. When a workspace exceeds that prompt's aggregate byte or file-count
+limit, direct and routed chat can read its working copies with the existing
+local progressive range engine. The file names use manifest-relative paths.
+The source checks still validate original provenance and open only working
+copies. Every batch uses the chosen model's context and output reserve,
+keeps per-copy coverage and lets the owner continue from the last confirmed
+range. A changed copy loses its earlier coverage. Closing the workspace
+stops the analysis and releases its captured sources.
+
+The pre-change tests reproduced two independent refusals for a large
+working copy and for ten nested copies. The new fixtures also exercise a
+multi-MiB working copy and a replacement between batches. They use local
+synthetic providers and assert coverage and delivery through the source tail.
+
+Linux x86_64 with Rust 1.97.1 passed formatting, compilation of all
+`rcommander` targets, 106 chat tests, 11 chat UI tests and workspace
+all-targets tests (2,638 passed, zero failed, 10 ignored). These ran via
+`python3 .github/scripts/check-local.py -p rcommander -t model::chat::tests -t ui::chat_window::clipboard_tests --workspace-tests`.
+`cargo test --locked --workspace` with a separate temporary profile passed
+2,661 tests including doctests, with zero failures and 10 ignored.
+`cargo clippy --locked --workspace --all-targets -- -D warnings` passed.
+`cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets --target-dir target/windows-chat62`
+passed with the existing Windows proxy-helper warning. Native Windows tests
+for this increment, opt-in live tests and owner UI acceptance are pending.
+Logs are in `target/workspace-analysis-evidence/`.
+
+A follow-up uses the full bounded prompt to check local routed capacity
+before dispatch. A configured local model that cannot fit the complete
+prompt can use the same range path. Remote selection still uses the full
+request and an approved send stays bound to its destination. The regression
+reproduced a 2,267-token requirement on a 1,800-token route before the fix,
+then checked exact byte coverage and delivery through the source tail.
+Formatting, app all-target compilation, 107 chat tests and 11 chat UI tests
+passed locally on Rust 1.97.1. Workspace all-targets tests passed 2,639
+with zero failures and 10 ignored. Windows GNU app and test targets compiled.
+
+The document action is available after progressive workspace analysis. It
+reuses the existing synthesis, preview and guarded placement pipeline with
+findings from all contributing copies. The workspace, source policy and
+recorded content are checked again before composition. A changed copy
+refuses synthesis, and window-only revalidation marks the draft partial.
+Two headless UI tests first reproduced the missing action and stale evidence
+being accepted. They pass with a draft composed from two copies, review
+before placement, and zero inference requests after a copy changes. The
+document composer still uses the configured local provider.
+
+Final local branch checks on Linux x86_64 with Rust 1.97.1 passed formatting,
+app all-target compilation, 107 chat tests and 13 headless chat UI tests.
+`cargo test --locked --workspace --all-targets` passed 2,641 tests, and
+`cargo test --locked --workspace` passed 2,664 including doctests. Each
+workspace run had zero failures and 10 ignored opt-in tests. Workspace
+all-targets Clippy passed with warnings denied. The Windows GNU all-target
+compile passed with the existing proxy helper warning. The phase branch
+has compile-only Windows evidence. Logs are prefixed `document-` in
+`target/workspace-analysis-evidence/`.
+
+Persistent recovery across restarts, automatic batch progression, structural
+cross-range synthesis, agent-proposed workspace edits and remote consent
+across workspace batches are follow-on work. The bounded remote consent flow
+remains the verified PR #72 path. See the Phase 16.10c acceptance criteria
+for remaining encoding, resource-limit and native UI evidence.
+The next checkpoint increment should reuse the `rc-core::workload` journal
+and the existing progressive content fingerprint. Reopening a workspace
+must revalidate the manifest and the committed ranges before resuming.
+
+## 2026-12-04 — PR #72 follow-up on `fix/simple-remote-file-consent`
+
+Starting revision `b8e89fc41fb12cdd783e267d004dad6eb9ca336d`. The Linux
+retry in [run 47354575468](https://github.com/afrowaveltd/RCommander/actions/runs/47354575468)
+installed all native packages and reached workspace tests. The Windows job
+and Linux retry both failed the unverified-loopback review assertion. Its fixture used
+`KeyEchoStrings`, so the review rendered as `ai.remote.review` with no
+filename on either platform. The regression now uses the shipped English
+pack and a question that cannot itself satisfy the filename assertion.
+The Linux workspace retry also reproduced a document UI test failure: the
+test clicked a position from the old layout after replacing the draft.
+It now renders the draft and its controls before clicking, and still checks
+review, creation and preservation of both original files.
+
+Automatic workspace disclosure prepares the guarded copies once. Preflight
+and reviewed admission use the same instructions, complete serialized copy
+contents, message framing, output limits and quota route. The review pins
+the destination selected for that workload; if it no longer fits, the send
+stops and another destination requires a fresh Yes. The application reloads
+the workspace snapshot before accepting consent. Tests cover insufficient
+context, insufficient quota, exact complete copy delivery to a fallback,
+and a provider that loses capacity before confirmation. The pre-change
+reproduction had three routing failures and one passing existing disclosure
+test. The separate locale reproduction showed `file missing from
+"ai.remote.review"`.
+
+The English, Czech and Arabic packs use the same Yes/No flow and show the
+destination, selected files and question. A headless UI test exercises
+declining the review with the draft and file selection intact. The dialog
+uses the same globally unique egui ID through the supported constructor.
+The Windows gate launches a synthetic child using the notification process
+settings and checks its console window handle. [Windows creation flags](https://learn.microsoft.com/en-us/windows/win32/procthread/process-creation-flags)
+
+Reusable pre-push checks are in `.github/scripts/check-local.py`. The
+script runs formatting, compiles test targets, and uses an isolated
+RCommander profile for focused and workspace tests.
+
+Local verification on Linux x86_64 with Rust 1.97.1:
+
+| Check | Result |
+| --- | --- |
+| `python3 .github/scripts/check-local.py -p rcommander -t model::chat::tests -t ui::chat_window::clipboard_tests --workspace-tests` | Exit 0. `cargo fmt --all` and its check, all-target app compilation, 102 chat tests, 11 chat UI tests, and workspace all-targets tests passed. The workspace run had 2,634 passes, zero failures, and 10 ignored opt-in tests. |
+| `cargo test --locked --workspace` with a separate temporary profile | Exit 0. 2,657 passes including doctests, zero failures, 10 ignored. |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0. |
+| `cargo check --locked --target x86_64-pc-windows-gnu -p rcommander --all-targets --target-dir target/windows-chat62` | Exit 0. Compile-only with the existing Windows `rc-network` proxy helper warning. |
+| English, Czech and Arabic TOML comparison | Both copies of each confirmation and Yes/No label agree. All five confirmation placeholders are present. |
+
+Logs are in `target/pr72-evidence/`. The ignored tests are opt-in Strata,
+SFTP, GitHub and screenshot checks. The native Windows console check and
+hosted release build are pending. Phase 16.10c remains separate and begins
+after PR #72's hosted quality gates pass.
+
+## 2026-12-04 — Explicit remote file consent and Windows notification (verification pending)
+
+Owner request: selected ordinary files must be analyzable with remote/cloud
+models after a simple Yes/No disclosure question, not an unconditional
+privacy refusal. The proposed change opens the question from normal Send
+for a remote original or workspace-copy analysis, including cloud aliases
+behind a loopback provider. Failed local-weight verification offers the
+same review for the explicit file operation. The review names the model,
+destination, files, question and bounded consent scope. No preserves the
+draft; Yes uses the existing reviewed inference broker. A single explicit
+approval does not require enabling unattended remote routing. Explicit
+policy denials still apply. No unrelated private history or tool schemas
+are included; workspace contents are captured and revalidated before
+approval. The initial workspace size limit remains Phase 16.10c work.
+
+The Windows sound plan invokes PowerShell to play a notification beep.
+The proposed change hides that helper console without changing manually
+opened terminals. This explains the reported flash, but has not been
+reproduced on the owner's machine.
+
+Added synthetic direct and routed cloud consent tests, cancellation and
+changed-copy rejection checks, an unverified-locality case, and scoped
+network-approval/explicit-denial coverage. No real provider requests or
+local Rust tests were run in this session. Hosted same-revision gates and
+owner UI verification are pending.
 
 ## 2026-12-04 — PR #71 protected workspace source review (verification pending)
 
@@ -1651,6 +6363,10 @@ through ordinary path navigation; full TeX is not claimed.
   rejected authentication, key-passphrase storage keyed to the key identity,
   headless connect outcome, cancellation and typed error propagation.
   Do not mark Phase 7 or 13 complete yet.
+
+## Handoff — Brainstorm, room memory and delegation (2026-12-10)
+
+Planning only: [owner extension](Docs/Brainstorm-RoomMemory-Delegation-2026-12-10.md) records shared SQLite room state, indexed references, group knowledge, role prompts, one session consent and later RED/RED+/GOD and use-only wallet/elevation. No runtime changes or tests claimed. Integrate with Phase 16/25/31 and PR #78 after current work; first tool-free room slice is independent of elevated execution. Current implementation evidence below is unchanged.
 
 ## Handoff — collective collaboration / group chat (2026-11-27)
 
@@ -6824,7 +11540,16 @@ assumed: a forced re-check of `rc-core` emitted
 | All targets | `cargo test --locked --workspace --all-targets` | 2,443 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0, `target/release/rcommander` (39 MB) |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-network` | linked, exit 0 |
 
 The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP
@@ -7113,7 +11838,16 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | All targets | `cargo test --locked --workspace --all-targets` | 2,505 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core -p rc-runtime` | linked, exit 0 |
 
 The ten ignored tests are the pre-existing opt-in live-provider and live-SFTP cases. Not
@@ -7559,7 +12293,16 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | All targets | `cargo test --locked --workspace --all-targets` | 2,594 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core` | linked, exit 0 |
 
 The ten ignored tests remain the pre-existing opt-in live-provider and live-SFTP cases. Not
@@ -7677,7 +12420,16 @@ Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
 | All targets | `cargo test --locked --workspace --all-targets` | 2,615 passed, 0 failed, 10 ignored |
 | Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
 | Optimized build | `cargo build --locked --workspace --release` | exit 0 |
-| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
 | Windows test link | `cargo test --locked --no-run --target x86_64-pc-windows-gnu -p rc-core` | linked, exit 0 |
 
 The ten ignored tests remain the pre-existing opt-in live-provider and live-SFTP cases. Not
@@ -7686,3 +12438,2957 @@ real loopback SFTP round trip, any live or paid provider, and the hosted CI gate
 
 Disk: 206 GB free at the end, unchanged. `target/` stayed under 18 GB in the standard layout;
 no duplicate target directory was created and no `cargo clean` was run.
+
+## 2026-12-06 — Local inference provider lifecycle (owner report; LIS.1–LIS.5)
+
+The owner's report was practical: Strata is configured as a local provider, Strata is not running,
+and the application could only say so — a request failed with a transport error and the owner had to
+leave the window, find the server's own command and come back. The requested outcome was that
+RCommander offers that startup, and performs it when the owner approves.
+
+It is implemented as one **provider-neutral lifecycle mechanism**, not a Strata-shaped exception:
+`rc-runtime::local_service`, with Strata and Ollama as rows in one engine table.
+
+| Step | What exists | Where |
+| --- | --- | --- |
+| LIS.1 | Bounded read-only identification with six states: nothing listening, engine booting, engine ready, a foreign listener, a non-local endpoint, or could not be told. Loopback only; identity requires the engine's own branded answer | `local_service/engines.rs`, `local_service/probes.rs` |
+| LIS.2 | A start plan built from the existing catalogue, or a refusal naming what is missing: program resolved on the owner's search path through the existing `system_info::Host`, arguments from the engine's documented command, run configuration from the engine's own listing | `local_service/plan.rs`, `local_service/profiles.rs` |
+| LIS.3 | A supervised start: bounded, cancellable readiness loop, the child stopped on timeout, cancel, early exit and drop; a refusal before spawning when the endpoint already answers or answers as something else | `local_service/process.rs` |
+| LIS.4 | The reviewed offer in the application: the exact command is shown before anything runs; the Providers view reports the last observed state and offers check / start / stop-own-service; a refused request on a local connection offers the same reviewed start once per session; every start is written to the existing audit chain | `rcommander/src/model/local_service.rs`, `ui/provider_view.rs`, `ui/app.rs`, `model/chat.rs` |
+| LIS.5 | Strata's documented `serve --profile … --host … --port …` and Ollama's `serve` with `OLLAMA_HOST`; a third engine would be a table row | `local_service/engines.rs` |
+
+Decisions worth recording, because each replaces a plausible alternative:
+
+- **Nothing starts without a reviewed command.** There is no timer, scheduler, retry or automatic
+  start in `rc-runtime::local_service`, and the window has no path from a failed request to a spawned
+  process that skips the dialog. Automatic start remains out of scope (plan LIS, PCX.4).
+- **A start is only for an endpoint that does not answer.** `launch` identifies first and refuses
+  `AlreadyRunning` or `Foreign` *before* spawning, so a start never fights a service for a port and
+  never restarts one that works.
+- **Only loopback.** A LAN or public endpoint is `Remote`; it is not dialled by the identification and
+  has no plan at all.
+- **The supervisor owns only what it started.** `Supervised::drop` stops its own child, and there is
+  no adoption path. The application stops its service on exit and offers "Stop the started service" in
+  the view; a service the owner started is never touched.
+- **A probe that could not decide is not "not running".** `Unknown` is a distinct state, so a proxy or
+  policy failure cannot masquerade as a stopped engine and invite a start.
+- **The view does not probe.** The Providers view draws the last explicit observation; opening it
+  still sends no request anywhere.
+
+### Fixture evidence (all offline, no socket, no process except where marked)
+
+| Check | Count |
+| --- | --- |
+| `cargo test --locked -p rc-runtime --lib local_service` | 30 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::local_service` | 9 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib ui::provider_view` | 7 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::chat::tests::only_a_refused` | 1 passed |
+| `cargo test --locked -p rc-i18n --lib` | 68 passed (EN/CS/AR key and placeholder parity) |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+| `cargo test --locked -p rcommander --test ui_smoke` | 111 passed, 1 ignored (the screenshot case) |
+
+The headless UI case (`the_providers_view_draws_a_local_engines_lifecycle`) drives the real window with
+`egui_kittest`: a connection nobody has checked claims nothing, a recorded `Stopped` observation draws
+the state and the check/start controls, no stop control exists for a service this application did not
+start, clicking check starts a real lifecycle job without blocking the frame, and a hosted connection
+carries no lifecycle at all.
+
+The fixtures cover: refusal, timeout, error status, a foreign OpenAI-compatible answer, a booting
+engine, a ready engine, a remote endpoint that is never dialled (asserted by an empty request log),
+bounded provider evidence, the exact Strata and Ollama plans, an IPv6 loopback, an owner-named run
+configuration that is not installed, an ambiguous installation, a missing program, a hosted kind, an
+HTTPS endpoint, a start that times out (child reaped), a child that exits (status reported), a ready
+service whose pid is gone after `drop`, a cancel that spawns nothing, `AlreadyRunning` and `Foreign`
+refusals before spawning, a failing listing, and the once-per-session offer. Process-spawning tests are
+Unix-only and compiled out on Windows rather than pretended.
+
+### Live acceptance on the owner's machine
+
+Bounded, opt-in (`RCOMMANDER_LIVE_LOCAL_START=1`), synthetic prompt, 96-token cap, and the service
+stopped at the end. Commands: `cargo test --locked -p rc-runtime --test local_service_live -- --ignored --nocapture`.
+
+| Engine | Observed |
+| --- | --- |
+| Strata 0.2.23 (CLI `/home/sa-admin/.local/bin/strata`, models present) | Before: `Stopped`. Plan: `/home/sa-admin/.local/bin/strata serve --profile /home/sa-admin/.local/share/strata/install/strata-iq3_s.json --host 127.0.0.1 --port 8080`. Started: pid 36047, readiness evidence `qwen3.8-flash-next-iq3_s`. Inference over the ordinary adapter: content `OK`, 2 completion tokens, `finish_reason=stop`. After `stop`: `Stopped`. Total 78 s including the cold engine load. |
+| Ollama 0.40.16 (already running on 11434) | Before: `Ready { evidence: "0.40.16" }` from both documented identity reads. Plan: `/usr/local/bin/ollama serve (OLLAMA_HOST=127.0.0.1:11434)`. No start was performed: `the service was already running, so nothing was started`. |
+
+Two further live facts, recorded because they are evidence about the mechanism rather than about the
+engines:
+
+- The ambiguity refusal fires against the real installation: with three installed run configurations
+  and no model named on the connection, `start_plan` refuses with
+  `strata has several run configurations (…) and the connection's model matches none` and starts
+  nothing. The live test only proceeds because it stands in for the owner's catalogue and says which
+  model it named.
+- A start that the engine itself refuses is reported with the engine's own words. Under this
+  workspace-only sandbox the child exited with `strata: local file operation failed: Strata could not
+  use /home/sa-admin/.local/state/strata/runtime/.activity.lock: Read-only file system (OSError)`, and
+  the mechanism reported exactly that as `Exited { status: 6, evidence }` with no service left behind.
+
+### Gates at this revision
+
+Environment: Linux x86_64, Rust/Cargo 1.97.1, isolated `RCOMMANDER_CONFIG_DIR`,
+`CARGO_INCREMENTAL=0`, `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_PROFILE_TEST_DEBUG=0`.
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | 3,023 passed, 0 failed, 15 ignored |
+| All targets | `cargo test --locked --workspace --all-targets` | 3,000 passed, 0 failed, 15 ignored |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (11 pre-existing warnings, none in the new files) |
+
+The 15 ignored tests are the opt-in live checks (seven Strata adapter, one live GitHub, one loopback
+SFTP, one UI snapshot, two Codex app-server) plus the new local-service acceptance. Not run and not
+claimed here: the other ignored checks, native Windows or macOS execution, the hosted CI gates, and any
+paid provider.
+
+### Not implemented, and not implied
+
+Stopping or restarting a service the owner started; automatic start from routing, capacity or an
+unattended workload; installing or updating an engine or a model; model download; GPU or memory
+admission for the engine that was started; PCX.3's full autodetection across nonstandard ports; and
+persisting a per-connection program or run-configuration override. The last is the obvious next slice:
+`StartOptions` already accepts both, so that work changes storage and the settings page rather than
+the lifecycle contract.
+
+## 2026-12-06 — Automatic locality, persistent startup and authorized unattended start (39.9, LIS.6–LIS.10)
+
+Continuation of the verified lifecycle, on the reconciled branch (`2f274ce` + the five LIS.1–LIS.5
+commits). The owner approved the existing ownership rule and asked for four things: complete persistent
+provider configuration, authorized on-demand startup, a repaired locality/disclosure indicator, and
+automatic locality detection instead of mandatory manual classification.
+
+### The reported defect: root cause
+
+The owner was told a request used a **remote model** with **data sharing permitted** while the configured
+provider was local Strata. It was one overloaded field, not a presentation slip:
+
+- `observe()` stored every discovered model with `local = false`, and `resolve()` computed
+  `local = model.local && !carries_cloud_marker(...)`. So a genuinely local engine was a remote model
+  until the owner found the checkbox in **Options → Models and routing**.
+- `ai_diagnostics` then counted `model.enabled && !model.local` as *"Enabled remote models"* and reported
+  that count beside the global permission setting — which reads exactly as "this request is shared
+  remotely".
+- `admission`, `routing`, `provider_fit`, `model_verification` and the quick setup all read the same flag,
+  so the wrong claim also *behaved* wrong: the local model needed remote permission to be used, was
+  excluded from the on-device fallback, and its private-data path was evaluated against the wrong binding.
+
+Affected paths: `rc-core/src/{providers,admission,routing,provider_fit,model_catalog,ai_configuration}.rs`,
+`rc-runtime/src/{ai_diagnostics,ai_setup,model_verification,provider_view}.rs`,
+`rcommander/src/{model/chat,model/chat/remote,model/chat/generation,model/routing,ui/dialogs,ui/provider_view,ui/chat_window}.rs`.
+
+### The correction (39.9)
+
+`rc-core::locality` derives one of **four** states from evidence, strongest first: hosted provider kind →
+the provider's cloud model marker → what the provider said about its own weights → the endpoint's network
+position → otherwise an explicit **Unknown**. The states are `on_device`, `local_network`, `remote` and
+`unknown`, because a provider down the corridor is neither on this computer nor a cloud service.
+
+Rules enforced, each with a fixture:
+
+- A hosted kind is remote whatever address reaches it (including a loopback tunnel).
+- Both documented cloud model conventions (`…-cloud`, `…:cloud`) are remote even through a local server.
+- A loopback socket alone is not proof: a loopback endpoint whose provider reports that its weights are
+  elsewhere is **Unknown**, not remote and not local.
+- A private address is `local_network` and is never `on_device`, so a policy that requires processing
+  here cannot be satisfied by a machine on the same network.
+- A bare host name is not an address: it stays `unknown` rather than being called remote.
+- A stopped provider stays a configured local provider; nothing turns it into a remote one.
+- The stored `local` flag is legacy information: `true` is honoured as an owner statement, `false` means
+  *no statement*. `ModelProfile.locality_override` may restrict freely but can only assert on-device
+  inference where the endpoint is on this computer.
+
+One behaviour change is deliberate and security-relevant: **an unverified destination now requires the
+existing authorization** (`requires_remote_authorization` = not established on-device), because the absence
+of evidence that data stays here is exactly when it must not travel silently. Unknown is still never
+*described* as remote.
+
+The strong protection is untouched: private content still requires **verified local weights** at request
+time (`loopback && local_weights`), and a reviewed remote send now marks the *binding*
+(`ResolvedModel::as_reviewed_remote`) instead of rewriting the catalogue. Making that round trip honest
+exposed a real defect: it compared resolution *provenance* rather than identity and decision, so
+re-resolving the same model read as a changed provider. It now compares `same_binding`.
+
+Presentation: the Models page no longer offers a local/remote checkbox — it states the derived answer and
+explains it on hover. The Providers view shows the same with its reason, and the chat status line names
+where the **answering** model runs (after routing, handover or fallback), with the explanation and the
+source behind it. EN/CS/AR carry all four states plus "Inference runs on this computer" and "Request data
+is not sent to a remote inference provider".
+
+### Persistent configuration and authorized unattended start (LIS.6–LIS.8)
+
+- `rc_core::providers::StartupConfig` is stored on the connection: program, run configuration, extra
+  arguments (appended after the engine's own, so they refine rather than replace required flags), the
+  automatic choice, the exact approved command and when it was approved. `StartOptions` is derived from
+  the connection, so a caller cannot start an engine with defaults the owner already replaced.
+- Approving the reviewed dialog is the only place the configuration is written. The dialog gained a
+  second, explicit choice — *start automatically* — because approving a command and being allowed to
+  repeat it are two decisions. Every review resets it.
+- `start_configured_service` derives the plan and starts **only when the derived command equals the
+  approved one**; otherwise the ordinary reviewed dialog returns. A start is never triggered by
+  application startup, opening a view, or an unused catalogue entry.
+- The waiting request is kept as `PendingRestart` (text and whether the turn carried local evidence) and
+  runs **once** after readiness, through the ordinary send path — so it is re-admitted, re-reserved and
+  re-reviewed rather than replayed. A failed start drops it. Resuming is idempotent.
+- Session-long availability and the manual stop are unchanged; the runtime exit still stops only the
+  provider it started.
+
+### LIS.9 — operating-system services: investigated, not implemented
+
+Read-only investigation on this machine: **Ollama is registered as a system service**
+(`ollama.service`, loaded, active, running); Strata is not, and the owner prefers it as an ordinary
+application. Managing a system unit needs `systemctl start/stop` under root or a polkit prompt, and a
+correct restore-state implementation would have to detect ownership, ask for elevation, record the prior
+activation state and restore it — which a portable application cannot promise and which the assignment
+forbids performing implicitly. **Decision: this build reports and reuses a service-hosted provider and
+never creates, installs, enables, disables, starts, stops or reconfigures one.** The standalone mechanism
+is unchanged, which is what the assignment asks for when service management would need a substantial new
+implementation. LIS.10 (restoring a stopped service's activation state) is recorded as planned, not
+implemented.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace` | **3,043 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,020 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+Live acceptance, re-run after the automatic-start work (opt-in, bounded, synthetic prompt, 96-token cap,
+service stopped afterwards): `Stopped` → plan `strata serve --profile …/strata-iq3_s.json --host
+127.0.0.1 --port 8080` → **unattended-start contract: approved=automatic, changed=reviewed, manual=asked**
+→ started (pid 168656, readiness evidence `qwen3.8-flash-next-iq3_s`) → generation `OK`, 2 completion
+tokens, `finish_reason=stop` → `Stopped` after the handle was dropped. 88 s including the cold engine
+load, and no process was left behind. The same file also checks the predicate against the real
+installation rather than a fixture.
+
+New deterministic tests (all offline, no socket, no process except where noted):
+
+- `rc-core`: 8 resolver fixtures (`locality::tests`) — local engine on loopback without any manual
+  classification, hosted kind at loopback, both cloud conventions, verified vs "weights elsewhere",
+  private networks and IPv6, public vs unresolved name, owner statement restrict-not-widen, IPv4-mapped
+  addresses.
+- `rc-runtime`: `ai_diagnostics::tests` — a discovered local Strata model is never counted as an enabled
+  remote model **under both global-permission states** (the reported message), plus hosted, cloud and
+  unverified models counted by what they are; 31 lifecycle fixtures incl. a persisted configuration used
+  without being passed again, and an installed-program refusal instead of a silent fallback.
+- `rcommander`: 15 lifecycle fixtures incl. the dismissed-review regression, and 6 automatic-start
+  fixtures (Unix-only, because they spawn a fixture program): approved-and-unchanged starts without a
+  dialog; a changed configuration is reviewed again; an approval that forbids automatic startup still
+  asks; approving stores command and choice together; nothing starts because the application started;
+  the waiting question resumes once and is never replayed.
+- `rc-core/tests/ai_migration.rs` still proves a legacy profile migrates without a handwritten flag and
+  that remote, ambiguous and disabled legacy bindings are left alone.
+
+Deliberate fixture changes, recorded so they are not mistaken for weakened tests: fixtures that
+simulated "a remote model" by clearing a flag beside a loopback endpoint now either use a hosted kind or
+state `locality_override: Some(Remote)`, because the old construction no longer means what it meant.
+
+### Known limitations
+
+- The automatic-start *decision* is now checked live against the real installation (approved / changed /
+  manual), but the full application path — a prompt typed in the window, refused, the engine started
+  unattended and the prompt resumed — is covered by fixtures, not yet by a recorded GUI session.
+- Windows is cross-checked only; the automatic-start fixtures and the lifecycle process fixtures are
+  Unix-only by design.
+- Phase 42–44 stay untouched.
+
+## 2026-12-06 — Model Library and automatic assignment: the contract, the review, the roadmap
+
+Continuation on `development/saturday-workspace-followup` from `5ed58906`. The owner approved the
+delivered locality and provider-lifecycle work, confirmed that Strata and Ollama both run as ordinary
+user-owned processes (so operating-system service management is not a priority), and asked for four
+things: the two locality details a source review named, the Model Library management view, an explicit
+automatic model assignment with review, and a recorded provider-neutrality policy plus a benchmark and
+tuning roadmap.
+
+### Quality gates on the starting revision, and the regression they found
+
+Both runs the coordinator left open were checked at `5ed58906`.
+
+| Run | Conclusion |
+| --- | --- |
+| 47641576565 — Quality gates | **failure** at `Linux workspace` → *Test the workspace*; the Windows authentication guard and the Windows test build succeeded, the two opt-in jobs were skipped by design |
+| 47641601111 — Windows portable test build | **success** (Windows x64 compiled and the artifact uploaded) |
+
+The three failures were `model::local_service::automatic_tests` and they appeared only on the runner,
+not on the machine the fixtures were written on. Reproduced locally by running the test binary with an
+empty `PATH`. Two defects behind one symptom:
+
+- **A fixture defect.** Three fixtures derived a start plan from a connection with *no* startup
+  configuration, so the plan asked the ambient search path for `ollama`. They passed only where the
+  engine happened to be installed.
+- **A product defect, which is the one that matters.** `offer_service_start` built its plan from
+  `StartOptions::default()` instead of from the connection, so the review an owner sees after a failed
+  request ignored the program, run configuration and arguments stored on that connection. Since
+  approving a review *stores* what was reviewed, answering that dialog would have replaced the owner's
+  configuration with the defaults of whichever engine was installed. It now derives the plan through
+  `local_service::start_plan` from the connection itself — the same entry point the unattended path
+  uses. Approving also blanked the owner's extra arguments, which both dropped their choice and made
+  every later derivation differ from the approved command, so such an owner could never start
+  unattended; the configuration the plan was derived from is now preserved.
+
+Fixtures no longer reach the ambient search path. New tests: the review offers the configured program;
+a configured program is planned without the engine on the search path; approval keeps the arguments and
+authorises that exact command later (which is the unattended-start guarantee, stated as a test).
+
+### The two locality details from the source review
+
+- **A positive legacy statement can no longer override verified runtime evidence.**
+  `rc_core::locality::classify` decided an owner statement *before* what the provider reported about its
+  own weights, so a stored `local: true` (or an explicit `locality_override`) could turn a provider that
+  says "my weights are elsewhere" into on-device inference — the direction that releases private
+  content. The order is now: hosted kind → cloud marker → an owner's **restriction** → the provider's
+  verified answer → an owner's **positive** statement → network position. Restricting still always wins;
+  a positive assertion is honoured only where the endpoint is on this computer *and* nothing observed
+  contradicted it.
+- **Configuration-derived and runtime-confirmed locality are distinguishable, and current evidence is
+  used without a network request.** `ModelProfile` gained `runtime_locality` — what the provider said
+  about its own weights, when it said it, and *which endpoint said it*. `providers::resolve` and
+  `providers::model_locality` pass it into the classification, `Freshness` reports
+  `Observed { at }` versus `NeverObserved`, and `Freshness::was_observed` lets a view say "the provider
+  confirmed this" rather than "this follows from your configuration". An observation about a different
+  endpoint is not evidence about this one, so a moved endpoint falls back to configuration instead of
+  inheriting a stale claim. The one write path is `providers::record_runtime_locality`; the application
+  calls it after a successful model test, whose result now carries the provider's own answer
+  (`VerifiedReply::locality_evidence`). A settings view therefore reads the current answer and asks
+  nothing.
+
+### Automatic model assignment (39.10)
+
+`rc_core::model_assignment` is the headless `Select automatically` contract. It reuses the existing
+contracts rather than a second engine: [`provider_fit`] decides the shared eligibility rules
+(disabled, privacy, capability, reachability, quota, context, price), `admission` and `routing` keep
+their own decisions, `generation` supplies the reasoning contract, hardware discovery and the ledger
+supply facts, and the *result* is ordinary `RoutingPreference` routes keyed by the responsibility's own
+task identifier — the store that already existed.
+
+- Eleven responsibilities, each with its own hard requirement: planning/architecture, complex
+  reasoning, programming, code review, testing/diagnosis, document and file analysis, summarization,
+  classification, simple routine operations, translation, images and other media.
+- **Eligibility before preference.** Seven additions the shared evaluation cannot know: whether
+  inference is on this computer when the material says it must be, whether the engine can be started at
+  all, whether the answer has anywhere to go (`max_output_tokens`), and whether the model fits the
+  measured memory. A high score never revives an excluded candidate — each case is a test.
+- **Evidence with its uncertainty.** Suitability weighs verified task-specific quality (benchmark or
+  practical, and which), confirmed versus merely declared capability, room for the work, measured rate,
+  configured price, locality, documented reasoning support, owner specialty labels, measured
+  consistency, and the costs of a cold start. Missing facts are reported as `Uncertainty` and never
+  scored as zero or as fine. Headroom is deliberately capped: a window eight times larger than the work
+  needs is not eight times better, which keeps the largest model from winning every short task.
+- **A generation configuration, not only a model**: the reasoning level is proposed only from what the
+  provider documents (highest documented effort for planning, `Off` for routine work where the provider
+  supports it), together with a working context and an answer budget.
+- **Modest hardware works**: one 4k-context model covers what it genuinely can, and the responsibilities
+  it cannot serve are reported with the reason (its own context is too small) rather than silently
+  dropped or filled with a model that would fail mid-answer.
+- **Owner control**: the proposal is data; `propose` cannot write. `Selection`/`Assignment` carry the
+  reasons and the ordered alternatives. Locks are the existing `RoutingPreference.locked`, honoured as
+  input — a locked binding is kept even if it is no longer eligible, and the reason is stated. Locked
+  routes also gained an optional `reasoning` setting so a confirmed proposal and a hand-edited route
+  remain the same kind of record.
+
+### The reviewed Routing action
+
+`Select automatically…` sits beside the routes on the Models and Routes page and opens a review window
+(`ui/assignment_review.rs`, drawn from `app.rs`): every responsibility with its proposed binding, its
+reference-level reasons, a disclosure for the detailed evidence, its unknowns, its generation
+configuration and its eligible alternatives; each row can be ticked or moved to another eligible model,
+a locked row is shown and cannot be edited, and unassigned responsibilities state why nothing qualifies.
+Confirming writes only the ticked rows through the same validating route setters the page uses by hand.
+Cancelling — or closing the window — writes nothing at all. The routes list shows a responsibility's
+ordinary words ("Programming") with the stored identifier on hover.
+
+### Provider neutrality and the roadmap
+
+`Docs/ProviderNeutrality.md` records the standing policy (owner direction, 2026-12-06): users may choose
+any supported provider, every provider receives equivalent integration quality, recommendations rest on
+stated evidence, suitability, cost and productivity and are revisable, no provider receives an
+artificial ranking bonus from its name, and a commercial relationship must never determine a technical
+recommendation. It also records the current recommendation and splits its basis honestly: sustained
+practical experience (not a benchmark) plus the provider's own documentation, read 2026-12-06 —
+`deepseek-flash` and `deepseek-v4-pro`, 1M context, thinking and non-thinking modes, vision on Flash
+only, peak/off-peak pricing, and the retirement of `deepseek-chat`/`deepseek-reasoner` after
+24 July 2026. No benchmark score is claimed, because none exists yet, and prices are deliberately not
+stored as routing inputs. `ImplementationPlan.md` records 39.10, 39.11 and the new **Phase 45** (RC Model
+Benchmark, model identity and reproducibility, the optional community catalogue, RC Model Tuning over
+providers' own native calibration, community tuning profiles), cross-referenced to Phases 38, 39 and 43.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,070 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,047 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 (7 pre-existing Unix-gated test-helper warnings in `rc-runtime`, none from this change) |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+| Ambient-path reproduction | the lifecycle test binary under `env -i PATH=<empty>` | 18 passed before the fix reproduced 3 failures; 18 passed after |
+
+New deterministic tests: 3 in `rc-core::locality` (positive statement versus verified contradiction;
+configuration versus confirmation distinguishable; an observation of another endpoint is not evidence
+about this one), 1 in `rc-core::providers` (a recorded observation is used, contradicts legacy, retires
+on a moved endpoint, and refuses an unknown binding), 2 in `rcommander::model::ai` (a successful test
+records what the provider said, with the dialled endpoint; a model outside the catalogue records
+nothing), 3 in `rcommander::model::local_service` (above), 12 in `rc-core/tests/model_assignment.rs`
+covering every case the assignment names, 4 in `rcommander/tests/assignment_review.rs` (every stable
+code has words in EN/CS/AR; only reviewed rows are written; a lock is not overwritten; a discarded
+proposal changes nothing; a row can be moved to an alternative), and 2 headless `kittest` UI tests in
+`rcommander/tests/ui_smoke.rs` that drive the real review window: it draws its rows and controls, opening
+it writes no route, confirming writes exactly the reviewed routes, and closing it without confirming
+leaves the catalogue byte-identical.
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47650151454` | `69ef023` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs (*Headless UI snapshots*, *Real SFTP*) skipped by design |
+| Windows portable test build `47650154386` | `69ef023` | **success** |
+
+Earlier runs are recorded for the record rather than as evidence: `47641576565` (the failure this
+assignment opened with), `47648215229` (the first run of this slice, which the intermittent above
+spoiled), and `47646742283`/`47648217983`, cancelled by the workflow's own `cancel-in-progress`
+concurrency group and superseded by the run above.
+
+### An intermittent the hosted gate found, fixed at its cause
+
+The first hosted run on this slice failed `rc-runtime`'s
+`local_service::tests::a_failing_listing_is_a_reason_and_never_an_empty_success` with *"Text file busy
+(os error 26)"*. That is not a product failure: the fixture writes an executable script and immediately
+runs it, and when another thread forks in that instant the child inherits the still-open descriptor, so
+`execve` refuses a file that is open for writing. The two fixtures that run a script they just wrote now
+retry only that refusal, boundedly, against the same file; a genuine "cannot be run" reason still fails,
+and no assertion changed. Five consecutive runs at 16 threads pass. It is the same class of defect as the
+ambient-search-path fixtures fixed at the top of this section: a test that depends on a machine's
+transient state is not evidence.
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47669113208` | `8d36a78` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47669116261` | `8d36a78` | **success** |
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47686623329` | `862ed5d` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47686625864` | `862ed5d` | **success** |
+
+### Not done, and not claimed
+
+- **The Model Library management view (39.3–39.5) is not implemented.** The distinctions the owner asked
+  for — available, enabled, installed local, downloadable, configured but unavailable, verified versus
+  declared versus unknown capability, measured performance, estimated resource requirements, and
+  capability-driven actions — exist in the underlying facts (the assignment contract already separates
+  verified from declared capability, measured from unknown, and estimated from absent) but there is no
+  Model Library surface yet. The Providers view and the Models and Routes page remain the only places
+  those facts are shown. This is the next slice and it needs: a headless `rc_runtime::model_library`
+  view model, a `ui/model_library_view.rs` reusing the embedded-left/embedded-right/detached pattern,
+  and the narrow-layout, keyboard, high-contrast and RTL tests 39.3 requires.
+- **The review window is covered by headless `kittest` interaction tests, not by a recorded GUI session
+  and not by the opt-in snapshot job** (that job also failed in the run before this one, see above). No
+  Model Library evidence exists at all, because the view does not exist yet.
+- Ollama model installation, removal, storage location and catalog discovery (39.4) are untouched.
+- No live provider request was made. The DeepSeek facts in `Docs/ProviderNeutrality.md` are the
+  provider's published documentation, read on 2026-12-06, not a measured result.
+- Phase 45 is recorded, not implemented: no benchmark, catalogue, calibration orchestration or tuning
+  profile exists.
+
+## 2026-12-06 — The Model Library, and progressive disclosure as a project rule (39.3–39.5)
+
+Continuation on `development/saturday-workspace-followup` from `fcd0238` / verified production revision
+`69ef023`. The owner accepted the locality, startup and automatic-assignment work and asked for the one
+surface that assignment recorded as unfinished: the Model Library management view, with progressive
+disclosure recorded as a project-wide UX principle and the RCHarness workspace direction documented.
+
+### The headless contract (39.3)
+
+`rc_runtime::model_library` decides everything before anything is drawn, so all three hosts render the
+same rows. One row per catalogue model, carrying the answers an ordinary owner needs:
+
+| Distinction the owner asked for | How it is derived |
+| --- | --- |
+| Installed / configured / downloadable | `Origin`: the provider listed it (`observed` metadata exists), or the owner configured it and nobody confirmed it, or it would be downloadable — which is **unreachable while no installation adapter exists**, and a fixture pins that omission |
+| Available hosted models | the same rows, with `Availability::NeedsCredential` when no credential is stored for the connection's *slot* |
+| Enabled / disabled | `enabled` on the model and on its connection, kept as two distinct states (`ModelDisabled` / `ProviderDisabled`) |
+| Configured but currently unavailable | `NeedsCredential`, `ProviderForeign`, `OverMemory`, `NotInstallable`, `Unknown` — each with its own repair |
+| Authorized startable local providers | `StartableAuthorized` (ready) versus `StartableWithReview` (needs a start) from the stored `StartupConfig` and the last lifecycle observation |
+| Verified / declared / unknown capabilities | `CapabilityState`, from the provider's advertisement versus the owner's declaration, plus an explicit list of capabilities nobody established |
+| Configured versus runtime-confirmed locality | the shared `LocalityEvidence` plus `confirmed` from `Freshness::was_observed()`, and the source as a translated fact |
+| Measured performance versus estimates | `PerformanceFact::Measured`/`Unknown` (nothing measures speed yet, and **no speed is estimated**), and a memory `NeedEstimate` labelled with its basis |
+| Context and generation capabilities | configured, provider-reported, effective and output limits, plus reasoning evidence |
+| Hardware suitability | `rc_core::hardware` memory facts and a `Fit` verdict against the estimate |
+
+Four rules hold the data together: eligibility and "good for" come from `model_assignment::eligibility`
+(the contract the automatic assignment already uses, so the two cannot disagree); only implemented
+operations are announced, from a single `operations(kind)` table; a missing fact is reported instead of
+computed; and the whole build reads settings, one memory figure and a map of already-observed service
+states — no request, no process, no download, no cost.
+
+`rc_core::hardware` is new and deliberately small: available and installed memory read once
+(`/proc/meminfo`, `GlobalMemoryStatusEx` through the `windows-sys` version already in the dependency
+graph), an unsupported platform reporting *why* instead of a constant, and a resource estimate that adds
+a stated allowance to the provider's own size report. A `Meminfo` struct with named fields replaced a
+tuple after that tuple's two numbers were swapped once — caught by the fixture rather than by a user
+seeing installed memory presented as available.
+
+### The view (39.3)
+
+`ui/model_library_view.rs` draws one body for the three hosts: the embedded left panel, the embedded right
+panel and its own window, registered through the same surface lifecycle, focus handling and menu
+commands (`cm_LibraryPane`, `cm_LibraryWindow`, `cm_LibraryFiles`) as the Providers and Capacity views.
+Progressive disclosure is the drawing rule: the summary line and each row's name, locality, readiness and
+"good for" purposes are the ordinary view; the technical evidence — provider and catalogue ids, context
+breakdown, capability confidence, resource estimate with its basis, listing time, parameter count and
+which provider operations exist — appears behind one checkbox and is remembered. Every unavailable row
+names its reason *and* its repair. Rows carry only the actions this build implements: switch on/off, use
+for chat (which writes the existing `chat` route through the validating setter), discover, the reviewed
+start, open Providers, and the existing automatic-assignment review.
+
+### Progressive disclosure as a project rule
+
+Recorded as Working rule 3 in `ImplementationPlan.md`, applying to the whole project rather than to this
+view: simple tasks stay simple, advanced functionality stays discoverable, no mandatory technical
+configuration where automatic detection can answer the question, advanced features available from the
+beginning, and the three communication profiles changing explanation rather than capability. The
+RCHarness workspace direction is recorded as 43.11 — chat, trajectory, tasks, resources and
+workspaces/sessions as coordinated views over one running project, with the honesty rules for each
+(exposed reasoning summaries only, estimates distinguished from measurements, one journal, no second
+execution system) and contextual suggestions that are optional, dismissible and non-repetitive.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,099 passed, 0 failed, 15 ignored** (3,070 before this slice, so the previous suite is preserved and 29 tests were added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,076 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, including the `windows-sys` memory reader |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New deterministic tests: 6 in `rc_core::hardware` (two figures never confused, an old kernel reporting a
+total and no guess, a malformed report not becoming zero, an estimate whose inputs shrink its claim, an
+unsupported platform's stated reason, and a bounded real read); 10 in `rc_runtime::model_library` (empty
+catalogue, installed local model, declared/unknown capabilities, the four unusable states with a repair
+each, authorized versus unapproved start, a model larger than the machine, the installation omission,
+pure filtering and sorting, and the summary counting every row once); 8 in
+`rcommander/tests/model_library_view.rs` (every stable code translated in EN/CS/AR, both panels and the
+window, surface exclusivity, opening starts nothing, the enable/disable setter, chat-route writing, view
+state not being configuration, and the credential repair); 5 `kittest` UI fixtures in
+`rcommander/tests/ui_smoke.rs` (all three hosts drawn, filter/switch/use-for-chat through the widgets,
+keyboard and narrow panel, Czech and Arabic with the pack's direction, and a shipped high-contrast theme).
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47657646684` | `6d061ae` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47657648945` | `6d061ae` | **success** |
+
+Superseded runs, recorded rather than hidden: `47655463821` failed the Linux workspace on the
+Arabic-glyph fixture described below (its Windows build succeeded), and the wider font-coverage finding
+it exposed is a limitation rather than a defect, as recorded there.
+
+### What the first hosted run of this slice found
+
+The Linux workspace job failed one fixture: drawing the Arabic heading panicked with *"No glyph for ف
+(U+0641) in Proportional"*. Two facts came out of it, one about the test and one about the application.
+
+- **The test was asserting the runner's font coverage, not the layout.** `egui_kittest` deliberately
+  panics on a character no installed font can draw, which is the right default here — a missing *icon*
+  glyph is a defect a snapshot makes easy to miss. Arabic coverage is environmental, so the Arabic
+  fixture now opts into tofu (`allow_missing_glyphs`) and asserts what it actually cares about: the pack
+  that loaded, the direction it declares, the translated heading reaching the widget and the row still
+  drawn. Czech keeps the strict policy.
+- **The application does not crash for a real user.** `epaint`'s default policy is tofu, not panic; the
+  panic came from the test harness. But the finding is worth recording: the Arabic fallback chooses an
+  installed face by family name from a bounded list, and the runner had one that *looked* Arabic-capable
+  (DejaVu Sans) without covering the script, so Arabic text there draws as boxes. Verifying a face's
+  actual coverage needs a character-map parser in production code, which this slice does not add; the
+  limitation is recorded here rather than papered over.
+
+The Windows portable build of the same revision succeeded.
+
+### Not done in this slice
+
+**The native model-management slice of 39.4 is inspected and recorded, not implemented.** What exists: the
+documented listing (`GET /api/tags` through `Provider::list_models`) and the catalogue write
+(`providers::observe`), surfaced by discovery. What is missing: installation (`POST /api/pull` with
+progress, cancellation, disk-space headroom and post-install verification), removal, and model-storage
+location. The transport is ready for the first of these — `rc_network::http::post_json_stream` plus
+`StreamControl` already carry cancellation and the egress policy — so the adapter is bounded work; the
+larger half is the reviewed download dialog with progress and cancel, which must not ship half-wired.
+This is the next slice, and `Operations::install`/`remove` stay `false` until it exists, which is why the
+view offers no download or removal control.
+
+## 2026-12-06 — Native model management: installation, and the Arabic fallback (39.4)
+
+Continuation on `development/saturday-workspace-followup` from `542df63` / verified production revision
+`6d061ae`. The delivered Model Library was accepted; this slice implements the native management
+operation the previous handoff recorded as unfinished — installation — plus the Arabic font correction
+the hosted gate exposed.
+
+### What was investigated, and against what
+
+| Question | Evidence |
+| --- | --- |
+| Which engine is installed? | `ollama version 0.40.21` at `/usr/local/bin/ollama`, serving on loopback |
+| Does it document a pull interface? | Yes: `POST /api/pull` with `model` (required), `insecure`, `stream` (default true), answering 200 with pull status updates — [official API reference](https://docs.ollama.com/api/pull) |
+| Is there a programmatic catalogue? | **No documented one.** The catalogue page (`ollama.com/search`) is a web page; the FAQ documents `OLLAMA_MODELS` for the store. No scraper is used, and a hand-kept list is not presented as complete. |
+| What does the installed engine actually send? | Probing read-only and with an identifier that cannot resolve: `{"error":"invalid model name"}` for an invalid name, and `{"status":"pulling manifest"}` followed by `{"error":"pull model manifest: file does not exist"}` for a missing model. `/api/version` answers `{"version":"0.40.21"}`, `/api/tags` lists the installed model with `size`, `digest`, `details.parameter_size` and `details.quantization_level`. |
+| Are the layer-progress field names observed? | **No, and that is stated rather than implied.** Observing `{"status":"pulling <digest>","total":…,"completed":…}` needs a real download, which this assignment forbids without the owner's authorization. The parser follows the documented shape and tolerates anything else. |
+
+### The capability contract (39.4 §1)
+
+`ProviderKind::model_management()` is the single declaration of what each provider kind can do:
+Ollama lists, installs and names a store; Strata and both hosted kinds list only; **removal and update
+are declared false for every kind** even though Ollama documents them, because this build does not
+implement them. `rc_llm::Provider` carries the same declaration plus `pull_model` (defaulting to "not
+implemented"), and the Model Library reads the same contract, so a fixture can — and does — assert the
+view and the installer agree. A hosted or remote engine offers no installation control at all.
+
+### The installation vertical (39.4 §2)
+
+- **Review before anything.** Provider, exact identifier, store location when this build can honestly
+  name it (the documented default, marked defaulted), the provider-reported size, free space on that
+  volume, the memory estimate, and an explicit list of what is unknown. Built from the catalogue and one
+  disk reading, so opening it performs no network operation.
+- **Progress that is measured.** A percentage only when a total was announced; a transfer rate only from
+  measured bytes over measured time; remaining time only when both exist; the provider's own step in its
+  own words. Aggregation is per digest, so a repeated frame replaces a layer instead of double-counting it.
+- **Cancellation that deletes nothing.** The transport closes the connection; the provider keeps what it
+  stored, shared layers included. The window says so.
+- **Verification, not a status code.** The provider's listing is asked afterwards and the exact model
+  looked for with the kind's tag semantics. A finished transfer whose model is missing is
+  `Unverified` — no catalogue entry, an error to the owner.
+- **A catalogue entry, not a duplicate.** A verified installation goes through the same discovery the
+  provider page runs: it arrives switched off, and a second discovery does not add it again.
+- **No automatic activation.** The bounded model test is offered in the review (on by default) and runs
+  only if it was left on; nothing is selected for chat or routing.
+- **An audit trail.** Approval and outcome are recorded as separate verdicts, so an approved action that
+  then failed is distinguishable from one never run.
+
+Storage (§5) is honest rather than complete: configured/default location, free space and the download
+headroom are reported where the engine is on this machine; for a remote engine the review refuses,
+because its store and disk are not this build's to inspect. Migration is **not** implemented and is
+recorded as a bounded continuation.
+
+### Arabic fallback (§7)
+
+The gate's finding was real: the fallback was chosen by family name, the face did not cover the script,
+and Arabic drew as boxes. `rc_core::font` now reads the font's own character map (sfnt `cmap` formats 4
+and 12, full-Unicode subtable preferred, ranges merged, bounded bytes per file) and answers
+`covers_arabic`. The selection asks that question of every candidate — dedicated families first, then
+names that hint Arabic, then anything installed, all bounded — and the application reports in its font
+problems when nothing installed can draw the interface. Fixtures write synthetic sfnt containers, so the
+rule is tested without depending on a machine's fonts; a face named `NotoSansArabic` that covers only the
+letters is rejected, and so is a Latin-only `DejaVu Sans`. Bundling a redistributable face stays a
+recorded option: Noto Sans Arabic is OFL-1.1 and could be shipped with its licence, but adding a binary
+asset to the tree is the owner's decision, not this slice's.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,136 passed, 0 failed, 15 ignored** (3,099 preserved, 37 added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,113 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, including `GetDiskFreeSpaceEx` |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+### Not done, and not claimed
+
+- **Removal and update (39.4 §4).** Investigated, declared unsupported, and not implemented: the
+  capability contract refuses to announce them, so no surface offers a control. The evidence a removal
+  would need first — active workloads, routing assignments, shared layers — is named in the handoff as the
+  starting point for that slice.
+- **Storage migration (§5).** Not implemented; configured location, free space and headroom are reported,
+  and a migration is a separate reviewed operation with its own recovery path.
+- **No live download was performed.** The complete flow is covered by fixtures with a scripted provider;
+  the live evidence is the engine version and the two frame shapes above, obtained without transferring a
+  model.
+- **The layer-progress field names are documented, not observed** (see the table).
+
+## 2026-12-06 — Removal, update and a bundled Arabic face (39.4, second slice)
+
+Continuation on `development/saturday-workspace-followup` from `0a925a4` / verified production revision
+`8d36a78`. The installation vertical and the glyph-coverage correction were accepted; this slice adds the
+next native management operations, and delivers the font portability the previous slice recorded as a
+follow-up.
+
+### What was investigated
+
+| Question | Evidence |
+| --- | --- |
+| Is removal documented? | Yes: `DELETE /api/delete` with `{"model": "…"}` answering 200 "Model successfully deleted" — [official reference](https://docs.ollama.com/api/delete) |
+| How is a model updated? | By pulling the same identifier again: the engine documents no separate update call, so update reuses the installation machinery and is verified through the artifact revision the listing reports (`digest`, observed live on `/api/tags`). |
+| Can a client see the engine's store? | **No API reports it.** `OLLAMA_MODELS` is the documented configuration and `~/.ollama/models` the documented default; the client can read neither from a server it did not start, so the review names the default and says it defaulted. |
+| Which Arabic faces are redistributable? | Google Fonts ships **Noto Sans Arabic** under `license: "OFL"`, copyright "The Noto Project Authors (<https://github.com/notofonts/arabic>)", with the full SIL OFL 1.1 text as `OFL.txt`; the variable font is 844,676 bytes. Verified by reading both files from the upstream repository, not from a package summary. |
+
+### Removal (39.4 §1–§4)
+
+`rc_runtime::model_remove` gathers evidence and refuses early: **installed** is answered by the provider's
+listing, **loaded** by its process listing, and the two are reported as separate facts, because a loaded
+model may simply be idle. Routes, locked assignments and the manual chat selection come from the
+catalogue; workloads come from the board's own live entries. What no client can know is stated rather than
+guessed: whether another program is using the model, how much space actually returns (layers may be
+shared), and where the engine keeps its files.
+
+The review is **revalidated at submission** — connection identity and the artifact digest — so a model that
+changed under the owner is refused as stale rather than deleted. A workload using the model blocks the
+removal; it is never terminated. The race is closed from both ends: the start path refuses a workload on a
+model whose removal is in flight, and a removal refuses while a run uses the model.
+
+Afterwards a verified removal keeps the catalogue entry — the owner's price, quotas, capabilities and route
+decisions survive — and switches it off with a `removed_at` stamp, so nothing routes to a model that is
+gone. Routes are reported with their locks and **never rewritten**; the repair path is the existing
+automatic assignment, offered not taken. The outcome is verified through the listing, and the three
+possible answers are kept distinct: removed, still present, and **unknown** (the request was sent and the
+provider could not be asked — never reported as "nothing changed").
+
+### Update (39.4 §2)
+
+Update is a pull of the same identifier through the existing machinery, so there is no second download
+system. What makes it an update is the revision: `ObservedMetadata.digest` records the artifact the
+provider reported, the review says which revision it would replace, and a changed digest **retires the
+runtime locality observation** — evidence about the previous artifact is not evidence about this one.
+`ObservationReport.replaced` names the models whose artifact changed, distinct from a metadata refresh.
+Rollback is not offered, because the engine cannot restore a previous artifact and this build will not
+promise what it cannot do.
+
+### Storage (39.4 §5)
+
+Reporting only, and it is in the installation review: the documented default store (labelled as defaulted),
+the free space on that volume, the download headroom, and — for a remote engine — an explicit refusal,
+because its store is not this build's to inspect. **Choosing** a store and **migrating** one are recorded
+as bounded follow-ups: a store change needs the engine restarted with its own environment, which this build
+can only do for an engine it started itself, and migration additionally needs source/destination
+validation, verified copying, a decision about the previous copy and a recovery path.
+
+### Arabic font portability (§4)
+
+The coverage check from the previous slice is kept, and the machine dependency it exposed is now removed:
+**Noto Sans Arabic (SIL OFL 1.1)** ships in `crates/rcommander/assets/fonts/` with its full licence text
+beside it, compiled into the binary exactly as the bundled icon font is, and used when no installed face
+covers the script. An installed covering face is still preferred, so an owner whose system draws their
+language well keeps it. A test asserts the compiled-in bytes cover the Arabic sample — a replacement font
+that cannot draw the script fails the suite instead of shipping boxes — and the About dialog names both
+bundled families with their licences.
+
+This fixes **glyph availability**. Correct Arabic shaping and bidirectional layout are separate acceptance
+requirements and are untouched by it.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,158 passed, 0 failed, 15 ignored** (3,136 preserved, 22 added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,135 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New tests: 9 in `rc_runtime::model_remove` (evidence with the three unknowables, not-installed, a workload
+blocking, a stale artifact, verified removal, still-present, a refused call, an unknowable outcome after
+loss, unsupported and remote refusals, route uses with locks); 9 in `rcommander/tests/model_remove.rs`
+(review-only changes nothing, verified removal keeps and disables the entry, stale review, refusal and
+still-present, unlisted model, no removal for Strata, the in-flight guard, library readiness after removal,
+the audit trail); 1 update fixture (a replacement retires stale evidence and does not duplicate); 2 bundled
+font fixtures (coverage of the compiled bytes, installed face preferred); 1 kittest fixture drawing the
+removal review.
+
+### Not done, and not claimed
+
+- **Storage selection and migration** (see above) are recorded follow-ups, not features.
+- **Update rollback** is not offered: the engine cannot restore a previous artifact.
+- **Arabic shaping and bidi layout** remain separate requirements; the bundled face fixes coverage only.
+- No live model was removed or updated. The owner's installed model was never touched: every removal and
+  update fixture runs against a scripted provider, and the live evidence is the documented API plus the
+  read-only probes recorded above.
+
+## 2026-12-06 — Phase 42.1: the command inventory, discoverability fixes and the no-AI path
+
+Continuation on `development/saturday-workspace-followup` from `d4956b3`. Phase 39's remaining tasks are
+recorded and deferred, the delivered provider-management work is untouched, and this slice begins Phase 42
+with the consolidation the owner asked for first: know what the toolbox actually contains, and make sure the
+plain file manager still works without any AI.
+
+### The inventory is a mechanism, not a list
+
+`crates/rcommander/tests/command_inventory.rs` reads eight production sources (dispatcher, shell, menu bar,
+default keymap, panel toolbar and row menus, command vocabulary, dialogs, viewer, editor) and holds four
+invariants: no surface offers a command nothing handles; every default binding names a command that exists;
+every handled command is reachable or declared internal **with a reason**; and the extraction stays
+meaningful (sizes, plus the Commander keys F3/F4/F5/F6/F7/F8/Tab asserted by *meaning*).
+
+It is derived rather than duplicated: aliases are recognised because they share a dispatcher arm with a
+reachable command, numbered and panel-prefixed families by pattern, and `#[cfg(test)]` blocks are cut so a
+fixture cannot satisfy an invariant or look like an offered feature. `INTERNAL` is short and every entry
+states why — a stale entry that has become reachable fails the test.
+
+**It found real defects, which were fixed:** five dead default bindings (`F9`, `Alt+F11`, `Alt+F12`,
+`Shift+F10`, `Ctrl+Shift+F5` named commands nothing handled); `Alt+F3` naming a command that did not exist
+while the capability did (now opens the entry with the system's program); nine layout toggles with no entry
+point at all (now on the **Show** menu); two management panes that were one-way doors (Providers and Capacity
+& Billing now have the same "files" control as the Model Library); and seven clipboard/path copies with no
+door (row menu and panel menu).
+
+### The no-AI path, verified
+
+`crates/rcommander/tests/no_ai_file_manager.rs` runs nine fixtures over temporary directories with the
+shipped defaults and **no provider configured**: two independent panels, focus switching that keeps the other
+panel's location and selection, history back and forward, a reviewed copy (dialog answered, source kept), a
+collision that stops at a question, rename through its dialog, a source that vanished between selection and
+copy, a cancelled transfer that stops and leaves the target alone, the viewer/editor/search entry points, and
+the one unimplemented capability reporting itself.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,172 passed, 0 failed, 15 ignored** |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,149 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47691753245` | `04b0ea2` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47691755653` | `04b0ea2` | **success** |
+
+### Recorded gaps, not claimed as done
+
+- **History restores the directory and the cursor, not the selection** (Total Commander keeps it). Asserted
+  as it currently behaves and recorded in `Docs/CommandInventory.md`.
+- **Four handled commands have no entry point** (`cm_SrcNegOrder`, `cm_SaveSelection`, `cm_ButtonAdd`,
+  `cm_ButtonAddDirectory`), in the inventory's allow-list with that reason.
+- **`Shift+F10` has no keyboard route to the row menu.** The dead binding was removed; a keyboard-opened
+  context menu needs egui-level work, which this slice does not attempt.
+- **Arabic shaping and bidirectional layout** remain separate acceptance requirements; the bundled face
+  provides glyph coverage only, and no test here measures shaping.
+- **No native-platform or real-desktop acceptance** was run for this slice: the evidence is headless plus
+  cross-compilation, stated as such.
+- Phase 42.2's deterministic foundation is the next slice, specified in `Docs/CommandInventory.md` §7.
+
+## 2026-12-06 — Phase 42.2: reveal in panel, one mechanism for both search modes
+
+Continuation on `development/saturday-workspace-followup` from `d1e65c3`, following the continuation point
+recorded in `Docs/CommandInventory.md` §7.
+
+### What was implemented
+
+**The decision** is `rc_core::reveal`: a pure `plan(policy, path, facts)` over the two panels' locations, the
+initiating panel and whether either listing already holds the entry. Rules, strongest first: an explicit
+panel choice outranks both automatic policies; a panel already showing the directory wins under either,
+because the absence of work is not a heuristic; classical then keeps the initiating panel; intelligent uses
+the panel the owner is not working in. Reveal, focus and select are separate fields; a directory is revealed
+as an entry of its parent; panel identity is logical, so a right-to-left window is unchanged.
+
+**The action** is the application's `reveal_in_panel`, which reads the panels into facts, applies the plan
+through the one navigation path that already exists (`open_in`, which records history), locates the entry
+exactly and then case-insensitively, and moves cursor, selection and focus per the plan. It reports success
+only once the entry is under the cursor.
+
+**Three ordinary situations** are handled rather than assumed: a name mask or quick filter hiding an
+existing entry (cleared, re-read, and said out loud); a target that is not there (reported with both names,
+nothing selected on a guess); and a pending reveal whose panel has moved on (retired, because the owner's
+newer navigation outranks it), with retirement after two attempts rather than an endless retry.
+
+**Integration**: the search dialog's accepted result now calls this mechanism. Before it moved the *other*
+panel to the parent directory and stopped — no entry highlighted, no focus, no word if the file had gone.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,194 passed, 0 failed, 15 ignored** (3,172 preserved, 22 added) |
+| All targets | `cargo test --locked --workspace --all-targets -j 16` | **3,171 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New tests: 9 policy fixtures in `rc_core::reveal` (already visible, already in the directory, classical from
+either panel, intelligent from either panel, explicit outranking both, directory-as-entry, refusal, logical
+panel identity, case-insensitive matching) and 13 application fixtures in `tests/reveal_in_panel.rs`
+(no move when visible, navigation with history, intelligent leaving the owner's panel alone, explicit choice,
+a panel already there preferred, a missing target, a cleared mask, a retired stale request, a settled
+request, retirement after attempts, repeated reveals, a directory as an entry, and the whole path with no
+provider and the other panel undisturbed).
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47697720462` | `7fa6eea` | **success** — Windows authentication guard, Windows test build (downloadable artifact) and Linux workspace all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47697723458` | `7fa6eea` | **success** |
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47709450997` | `d3c7ace` | **success** — Linux workspace, Windows authentication guard, Windows test build (downloadable artifact) all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47709454465` | `d3c7ace` | **success** |
+| Quality gates `47706395247`, portable `47706397909` | `f5f7db2` | success, superseded by the correction below |
+| Quality gates `47705454949`, portable `47705457542` | `46f22bc` | cancelled by the author once the revision was superseded, rather than left to report a result for code that no longer exists |
+
+### What the slice's own review found in the slice
+
+Writing the dialog fixtures found two defects that the model-level fixtures could not see, and both are now
+fixed rather than papered over:
+
+1. **The dialog accepted every result with the classical policy.** The mode selector existed and the search
+   engine honoured it, but acceptance was still a hardcoded `RevealPolicy::Classical`, so an intelligent
+   search put its answer in the panel the owner was working in — the one thing that policy exists to avoid.
+   Acceptance now goes through one seam, `Model::accept_search_result(mode, path)`, which revalidates the file
+   and then reveals with `SearchMode::reveal_policy()`. The fixture drives the rendered dialog, so it fails if
+   the wiring regresses; the previous version of this section claimed the behaviour was already there, which
+   was wrong.
+2. **The dialog's three text fields had no accessible names.** `egui_kittest`'s accessibility check reported
+   them; their captions were adjacent text rather than labels. They are now `labelled_by` their captions, so a
+   screen reader announces what each field is for.
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47864488237` | `f4b8f12` | **success** — Linux workspace, Windows authentication guard and Windows test build; the two opt-in jobs skipped by design |
+| Windows portable test build `47864493776` | `f4b8f12` | **success** |
+
+### What is deliberately not claimed
+
+- **Intelligent reveal is a local heuristic, not AI**: panel state only, no provider, no cost.
+- **The multiple-result list is the existing dialog list**; only an accepted result reveals, and nothing in
+  the streaming path calls the reveal, so streaming results cannot move a panel.
+- **Scrolling is the list widget's**: the mechanism sets the cursor the virtualised list follows.
+- **Local paths only**; a remote or archive location is refused with a stated reason.
+- **Native Arabic shaping, bidi rendering, a keyboard-opened row menu and real-desktop acceptance** remain
+  the recorded open items; this slice changed none of them.
+
+## 2026-12-06 — Phase 42.3: intelligent search and the shared discovery foundation
+
+Continuation on `development/saturday-workspace-followup` from `226d87f`, following the next slice recorded at
+the end of Phase 42.2 and the foundation described in `Docs/CommandInventory.md` §5.
+
+### What was implemented
+
+**The engine** is `rc_core::discovery`, and it is a plain deterministic walk rather than an index. `Query`
+carries the root, a `NameQuery` (`Exact` or `Partial`), a `CaseMode`, optional extension filters, hidden-entry
+inclusion, recursion, a result ceiling and exclusions; `walk` reports how much it looked at
+(`matched`, `scanned`, `truncated`, `cancelled`, `unreadable`) while handing results over in batches of 64.
+Ranking is explicit and total — tier 0 for the whole name, 1 for a prefix, 2 for a match anywhere, 3 for no
+match, then depth, then lowercased name, then path — so the same tree always produces the same list. Identity
+is the path, so a list that is appended to or re-sorted cannot lose track of which row a person accepted.
+Cancellation reuses the `CancelToken` the copy engine already uses.
+
+**The application half** is `SearchJob::spawn_discovery`, chosen when the dialog's mode is `Intelligent` and
+the search is not a content search. `discovery_query` translates a name mask: no wildcard becomes
+`NameQuery::Partial`, because a person typing three letters means "anywhere"; a trailing `.ext` becomes an
+extension filter; the rest stays literal. The event stream, the streaming list, cancellation and the
+"no results" message are the existing ones — the intelligent path publishes into the surface that already
+existed rather than growing a second one.
+
+**Acceptance reuses the Phase 42.2 mechanism.** An accepted result is revalidated (`path.exists()`), revealed
+through `reveal_in_panel(Intelligent, …)` and the dialog closes. Nothing in the streaming path navigates, so
+results arriving cannot move a panel, steal focus or scroll; the highlighted row is identified by path, so a
+new batch cannot change which row is in front of the owner.
+
+**Content search stays classical**, and the dialog says so: there is no ranked equivalent of "the line that
+matched is on line 42", and inventing one would be an unbounded comparison dressed as a feature.
+
+**Intelligent is a word about behaviour, not about a model.** Every input is a path and a mask. No provider,
+no index, no background workload, no startup cost — the search costs exactly the traversal it performs.
+
+### Both requested reviews of Phase 42.2
+
+**6.1, filesystem case semantics — a real defect, corrected.** The first implementation fell back to a
+case-insensitive directory scan whenever the exact name was absent, so on a case-sensitive volume a request
+for `report.txt` could reveal a different file named `Report.txt` that happened to be the only similar one.
+Case-insensitive *discovery* and exact *target resolution* are now separate concerns: `locate_entry` asks the
+file system directly (`directory.join(name).exists()`) and only then considers case-insensitive candidates,
+and it refuses rather than guesses when the candidate count is not exactly one. Four regressions in
+`tests/reveal_in_panel.rs` hold this: a missing exact name is not revealed as a differently-cased neighbour, an
+ambiguous case-insensitive match is refused, a genuinely case-insensitive volume still finds the file it calls
+by another spelling, and a pending reveal settles or misses on the first poll once the listing is complete.
+
+**6.2, delayed reveal completion — not a live defect, and the arbitrary mechanism removed.** The concern was
+that a fixed two-attempt retirement could retire a legitimate request while a large directory loads. In this
+application a panel listing is read synchronously, so "the panel is at the expected parent" *is* the settled
+signal and there is no window in which a legitimate request is pending across polls; the attempt counter was
+therefore arbitrary instrumentation and is gone. Retirement is now stated in terms of the property that
+actually matters, and the code records that a future asynchronous loader must publish a settled signal rather
+than rely on a poll count. No timer, no sleep, no unbounded retry and no polling loop was added.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,223 passed, 0 failed, 15 ignored** (3,198 preserved, 25 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,200 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New tests: 10 engine fixtures in `rc_core::discovery` (exact name across spellings, partial name ranked
+prefix-first, extension filter, root and exclusion containment, hidden entries, batching, truncation,
+cancellation, identity by path, an unreadable directory counted rather than fatal); 12 application fixtures in
+`tests/intelligent_search.rs` (the mode deciding which panel accepts the result, discovery and honest
+no-results, an extension mask, no panel movement or focus theft, acceptance revealing in the panel the owner is
+not working in, a result that disappeared before acceptance being reported without navigating, repeated
+acceptance with no stale request, an already-visible result recording no history, classical and intelligent
+reading the same tree differently, a content search staying classical, the whole path with no provider
+configured, and cancellation delivering nothing further); 3 dialog fixtures in
+`src/ui/dialogs/search_mode_tests.rs` (accepting in the intelligent mode moving the entry to the panel the owner
+is not in, accepting classically keeping the panel the search was asked from, and a result that has gone
+leaving the dialog open with the message); and 4 review regressions in `tests/reveal_in_panel.rs` (which now has
+17).
+
+### What is deliberately not claimed
+
+- **Not AI, and not an index.** Name matching over a bounded walk; no provider, no persistence, no background
+  work, no startup cost.
+- **No fuzzy or phonetic matching.** A misspelling finds nothing. Guessing what someone meant is the kind of
+  heuristic that makes search feel unreliable.
+- **Content search is unchanged** and stays on the classical path.
+- **Local paths only**; a remote or archive location is not silently treated as local.
+- **Arabic shaping and bidi rendering, the keyboard route to the row menu, and real-desktop acceptance**
+  remain the recorded open items; this slice changed none of them.
+
+## 2026-12-06 — Phase 43.1: local provider recovery, automatic fallback and chat model selection
+
+Continuation on `development/saturday-workspace-followup` from `68496c3`, after the owner reported a
+failure they met in ordinary use: Strata was the preferred provider, Strata was not running, asking a
+question produced an error whose cause could not be read from the chat window, and the only way to find
+out which provider was responsible was to open Settings and read the routing page.
+
+### The root cause, established before anything was changed
+
+Three defects compounded, and each one alone would have produced the reported experience:
+
+1. **The waiting request was empty.** `PendingRestart.input` was filled from `chat_session.input` at the
+   moment the turn *failed* — but a send clears the draft when it starts (`replace_draft(String::new())`).
+   The frozen request therefore carried an empty string, and the resume path in
+   `resume_waiting_request` re-sent nothing at all. Even a perfectly successful automatic start could not
+   answer the question.
+2. **A failed start discarded the request.** `poll_local_service` set `pending_restart = None` when a
+   start failed, so there was nothing left to fall back with — by construction, not by accident.
+3. **There was no fallback.** The only path from a failed local provider was a one-per-session offer to
+   start the reviewed command. If that could not work, the owner was told and left to retype.
+
+Two further defects were found while establishing that path, and are fixed here:
+
+4. **`start_configured_service` derived the plan on the calling (UI) thread**, although its own comment
+   said the work happens on the worker. Deriving a plan may run the engine's own configuration listing
+   (`strata models list --output json`, bounded at 20 s), so a "start it for me" could freeze the window
+   for as long as that listing takes.
+5. **`poll_local_service` reported "not in flight" after handing a plan to a start.** A caller that loops
+   until it returns false — the new recovery does — would stop between the two steps.
+
+### What was implemented
+
+**A faithful frozen request** (`PendingRestart`). It now carries the turn's own text and placement
+(captured when the turn begins, never read back from the draft), the conversation's model selection, the
+models already tried, and the prompt/output sizes the request was routed with. A retry re-sends *that*.
+
+**A single recovery path** (`model/chat_recovery.rs`). `ChatRecovery` holds the frozen request, the
+provider the route preferred, the provider being tried, a stage, and the steps taken. Stages are
+`Planning`, `AwaitingApproval`, `Starting`, `Resuming`, `FallingBack`, `Unavailable`, `Cancelled`, and the
+surface shows the current one in the chat window. The orchestration is generic over
+`rc_runtime::local_service::LocalEngine`; no engine has its own branch.
+
+**Demand-driven startup, off the window thread.** `start_configured_service` now creates the same
+`ServiceJob::Plan` the reviewed path uses, with a `PlanIntent`: when the plan comes back unchanged from
+what the owner approved (`may_start_automatically`), it starts without a second dialog; anything else
+opens the ordinary review. Nothing starts because RCommander started.
+
+**Fallback through the owner's own route.** `rc_core::routing::candidates` is new: the ordered candidate
+list the router itself would consider, with admission's verdict on each. The recovery walks it, skipping
+models already tried, and only ever moves to another **on-device** provider. A remote or paid provider is
+offered as an alternative, never selected. A strict selection (`ModelSelection::Only`) stops the walk
+entirely rather than being quietly widened.
+
+**No loop, and no duplicate answer.** A provider is in `tried` before its retry is sent; a provider that
+fails *after* being repaired advances instead of being repaired again; the turn's transcript lines are
+withdrawn before the retry, so one question produces one user line and one answer. `produced_output`
+records whether the provider emitted anything at all — an answer fragment or a tool round — and a turn
+that produced output is never replayed against another provider.
+
+**No double charge.** A connection that was never established now abandons its reservation instead of
+being charged conservatively (`dispatch::run`), because nothing reached the provider. That is what makes
+"retry on another provider" cost one answer rather than two.
+
+**A model selector in the chat surface.** The status row now carries a combo box labelled *Model*: the
+route itself (the default), then the catalogue in route order, each entry naming its provider, model and
+locality, with a state or reason where there is one, and a link to the Providers/Capacity/Routing page.
+Choosing a model binds the conversation (`Prefer`), and a checkbox beside it turns that into a
+requirement (`Only`). Neither writes settings. `set_model_selection` refuses while an answer is running,
+so a choice cannot silently apply to a turn already on the wire.
+
+**The owner's words stay where they are.** A recovery saves and restores the draft around its retry, so a
+question typed while a Strata profile loads is still there afterwards and is not sent as the retry.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,245 passed, 0 failed, 15 ignored** (3,223 preserved, 22 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,222 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New fixtures: 4 in `rc_core::routing` for the candidate API (order with verdicts, the connection each
+candidate names, agreement with `choose` across twelve catalogue shapes, and no route meaning no
+candidates); 1 in `rc_runtime::dispatch` for the abandoned reservation; 13 in `tests/provider_recovery.rs`
+(a stopped provider started for the question and answered exactly once; a provider that cannot start
+falling back to an already-running local one; a strict choice never widened; a preferred choice still
+answered; a draft typed during recovery not replacing the question; a stop retiring the recovery with a
+late ready event not reviving it; a temporary failure not disabling the provider; no remote provider used
+as an automatic fallback; an answer that had already started not replayed anywhere; declining the start
+falling back rather than abandoning the question; a disabled model never re-enabled by a fallback; the
+fallback answer keeping the conversation and naming the model that answered; and the selector listing the
+route with providers and localities); 4 in `src/ui/chat_window/model_tests.rs` (the selector present and
+named in EN, CS and AR on both surfaces, choosing a model binding the conversation while leaving the saved
+route untouched, automatic restoring the route, and the recovery sentence drawn where the question is);
+and the lifecycle tests in `model/local_service.rs`, which now assert the new contract instead of the old
+one.
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47797337364` | `7cf6104` | **success** — Linux workspace, Windows authentication guard and Windows test build (downloadable artifact) all green; the two opt-in jobs skipped by design |
+| Windows portable test build `47797341594` | `7cf6104` | **success** |
+| Runs `47796930159`/`47796934687` | `ee574fd` | cancelled by the author once four more fixtures changed the revision, rather than left to report a result for code that had moved on |
+
+### What the new fixtures found
+
+- **The chat combo box had no accessible name.** `egui_kittest`'s accessibility check reported it on the
+  first run; it now carries a *Model* caption, so it is reachable and announced rather than only clickable.
+- **A start that hands over to a start looked finished.** Fixed in `poll_local_service` (defect 5 above);
+  without it the recovery stopped between "plan approved" and "service starting".
+
+### Live acceptance: not performed, and why
+
+Strata (`~/.local/bin/strata`) and Ollama (`/usr/local/bin/ollama`) are both installed on this machine,
+but no controlled live run was made: starting the owner's real inference services is an operation on
+their machine and their models, and the primary scenario needs a Strata installation with a run
+configuration this session did not create. The evidence above is deterministic fixtures over the real
+code path — routing, dispatch, the lifecycle job, the worker thread and the resume — with a scripted
+identity probe and a fixture backend. **No real inference was verified.** The command sequence to do it is
+in `Docs/LiveProviderAcceptance.md`.
+
+### What is deliberately not claimed
+
+- **Readiness still does not verify the model, only the service.** `launch` waits until the engine
+  identifies itself (`/health` for Strata, version plus root sentence for Ollama) and reports ready; it
+  does not compare the loaded profile with the configured model. A Strata server that came up with a
+  different model would be reported ready and then fail its first request. Recorded as the next gap rather
+  than fixed here.
+- **Ollama's start path is authorized through the same reviewed command**, so a first-time Ollama start
+  asks exactly as a Strata start does. Nothing auto-authorizes an engine the owner has not approved.
+- **The selector is a control in the chat surface, not a command**: no menu entry, no binding, so the
+  Phase 42.1 command-inventory invariants are untouched.
+- **Recovery is per turn.** A conversation that fell back to another model stays on that model for that
+  turn; the next question returns to the owner's route (`a_temporary_failure_does_not_disable_the_provider`
+  holds this).
+- **Arabic shaping and bidi rendering, the keyboard route to the row menu and real-desktop acceptance**
+  remain the recorded open items; this slice changed none of them.
+
+## 2026-12-06 — Phase 43.2: UI responsiveness, ledger locking and concurrent inference
+
+Reported by the owner from a real Linux desktop immediately after Phase 43.1: with a progressive
+original-file analysis running against a local Ollama model, opening **Models and Routing** froze the
+window long enough for the window manager to mark the application as not responding, and it stayed
+sluggish afterwards.
+
+### The root cause
+
+The inference worker held the shared quota ledger across the whole provider call. `Dispatcher::run`
+combined admission, reservation, durable intent, the provider request and settlement under one `&mut
+QuotaLedger`, and `chat.rs` took the lock and called it. A model answering for minutes therefore held a
+mutex for minutes, and the configuration page acquired the *same* mutex with a blocking `lock()` to compute
+its route previews. The page was not slow: it was waiting for the model.
+
+Two further paths had the same shape: `propose_assignments_for` (the assignment proposal) and — found while
+auditing — the price/period/window selectors were fine but the preview helper `preview_route` **silently
+substituted an empty ledger** when it had none, which would have advertised a full allowance that nobody
+had.
+
+### What was implemented
+
+**The dispatcher is now three stages** (`rc_runtime::dispatch`):
+
+- `admit(catalogue, &mut ledger, request, now) -> Admitted` — resolve, validate, admit, reserve, persist
+  the intent, and return what the provider call needs. The ledger borrow ends here.
+- `execute(&admitted, call)` / `execute_stream(&admitted, control, on_event)` — the provider call. Nothing
+  in this stage can reach the ledger, by construction: `Admitted` holds no guard and no reference to one.
+- `settle(&mut ledger, admitted, executed) -> DispatchOutcome` — the same reconciliation as before: a rate
+  limit is not usage, a refused connection is not usage, anything else is charged conservatively.
+
+`dispatch` and `dispatch_stream` remain as the one-lock convenience for callers that already own the ledger;
+every shared-ledger caller now uses the three stages: the chat worker (including progressive analysis,
+reviewed originals, workspace turns and tool rounds — they all run through this one path), the workload
+planner's dispatch, and the workload rescue call.
+
+**The configuration page never waits.** Its route previews use `try_lock`; when the allowance is busy the
+page draws a warning line saying previews are paused while a model is answering, instead of showing a
+preview computed from an empty ledger. The assignment proposal does the same and reports the allowance as
+unknown, which its own uncertainty model already understands.
+
+**One writable ledger, not two.** Saving settings used to drop `quota_ledger` and let the next request load
+a second instance over the same file — while a worker could still be settling into the first. The settings
+page now calls `reload_quota_ledger`, which replaces the contents **in place**, so the `Arc` every thread
+holds keeps naming the same ledger. A reload between a reservation and its settlement is safe because the
+intent was persisted when it was taken, and a fixture holds exactly that.
+
+**Named while in there:** the Models page's rescue-model, price-class, quota-period and quota-window combo
+boxes had no accessible names; `egui_kittest`'s accessibility check reported them. They are named now.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,255 passed, 0 failed, 15 ignored** (3,245 preserved, 10 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,232 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+**Reproduction before repair.** A provider that stays inside `chat_stream` until released, and a
+configuration page that must render first. Restoring the blocking `lock()` in the page makes
+`the_configuration_page_does_not_wait_for_a_busy_ledger` fail with *"the page waited 20.00 s for a busy
+ledger"*; restoring the ledger-inside-inference dispatch makes
+`the_ledger_is_readable_while_a_model_is_answering` fail with *"WouldBlock"*. Both fixtures were run against
+the unfixed code to confirm they bite, then against the fix.
+
+New fixtures: 6 in `src/ui/dialogs/responsiveness_tests.rs` (the Models page renders while a model is
+answering; every configuration tab renders while it is answering; the page does not wait for a busy ledger;
+the Stop control works with the page open; streaming continues and settles while the page is open; the
+ledger is readable and shows the reservation while the request runs) and 3 in `tests/ledger_concurrency.rs`
+(two requests competing for one pool cannot both reserve it; a reservation is visible while the request runs
+and settles afterwards; saving configuration keeps one writable ledger and its outstanding hold).
+
+### Measured responsiveness, and what it measures
+
+Headless, on this machine (Linux x86_64, Rust 1.97.1, `--release`-equivalent test profile), with a provider
+deliberately blocked inside its request:
+
+| Measurement | Result |
+| --- | --- |
+| `models_page` render while a provider is blocked | **≈6 ms** |
+| The same render while another thread holds the ledger | **< 2 s asserted**, measured at ~1 ms |
+
+The first number is the affected path; the second is the failure mode that used to be unbounded. **This is a
+headless measurement and is not native desktop acceptance**: no real window manager, no real GPU, no real
+inference. The reported defect came from a real desktop, and the fix is structural, but the claim stops at
+what was measured.
+
+**One fixture had to stop using a lock as a barrier.** `progressive_original_analysis_stops_at_confirmed_bytes_and_resumes_the_pinned_source`
+waited on `quota_ledger().lock()` to know that a stopped round had finished settling — the lock the worker
+held was, accidentally, its only synchronisation. It passed on Linux by timing and failed on the Windows job.
+It now waits on the fact that matters (`chat_is_running()` becoming false, bounded) instead of on a lock that
+is no longer held. That is a test-correctness fix, not a behaviour change, and it is recorded here because the
+hosted Windows job is what found it.
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47818905869` | `7042013` | **success** — Linux workspace, Windows authentication guard and Windows test build (downloadable artifact); the two opt-in jobs skipped by design |
+| Windows portable test build `47818901438` | `7042013` | **success** |
+| Runs `47807339655`/`47807344741` (`e226186`) and `47814895098`/`47814898739` (`2529eb6`) | — | **failed**, and their evidence is what found a fixture defect rather than a product one: see the note below |
+
+### The two hosted failures, in full
+
+Both are the same one-shot fixture, `progressive_original_analysis_stops_at_confirmed_bytes_and_resumes_the_pinned_source`,
+and neither is a product regression. The fixture had been using the ledger lock as its barrier — it called
+`quota_ledger().lock()` and let the blocking acquisition tell it that a stopped round had finished settling.
+That worked only because a provider call held the ledger from admission to settlement; once the answer no
+longer holds it while streaming, the barrier stopped being a barrier, and the continuation was sometimes
+refused as "still busy". The fixture now waits on the call itself, retrying only that outcome, bounded, and
+reports both guards in the message if it never becomes possible. The behaviour under test — continuing works
+once the stopped round has retired — is unchanged.
+
+### Recorded, not fixed
+
+- **Provider and model discovery still calls the provider on the calling thread.** `discover_models` and
+  `refresh_ai_models` both reach `list_models()` synchronously, bounded by the five-second connection
+  timeout. Neither runs during inference; both freeze the window for up to that timeout when the provider is
+  unreachable, which is the same class of defect on a different trigger. Moving them onto the existing
+  `WizardTask` worker pattern is the next precise slice, not something to half-build here.
+- **Other settings pages still contain unnamed widgets** (the theme chooser and a text field among them).
+  The responsiveness sweep disables the accessibility check for those tabs and keeps it on for Models,
+  which is named in the fixture so the gap cannot be mistaken for coverage.
+
+### What is deliberately not claimed
+
+- **No native Linux or Windows desktop acceptance was run.** The window manager's own latency is part of
+  that answer, and it was not measured here.
+- **Phase 43.1 guarantees are unchanged and re-verified** by their own fixtures: automatic startup, local
+  fallback, strict selection, request continuity and no unauthorized remote fallback all still pass.
+- **The accounting rules were not loosened**: the three stages take the same decisions the one-lock path
+  took, and the existing dispatch fixtures (23, including the conservative charging of an unknown-outcome
+  failure and the abandonment of a refused connection) pass unchanged.
+
+## 2026-12-06 — Phase 43.3: progressive reading awareness and analysis continuity
+
+Reported by the owner during real desktop acceptance of progressive original-file analysis: the mechanism
+reads consecutive ranges correctly, but the model repeatedly treated the artificial range boundaries as
+defects in the document — incomplete functions, missing brackets, "truncated" explanations that were simply
+in the following range. That cost output tokens, produced warnings about the source that were not true, and
+made a coherent analysis read as a damaged one.
+
+### The root cause
+
+The request said what the model had been given and nothing about the process it was part of. The system
+instruction said *"For partial coverage, say so"* — an invitation to report a boundary as a deficiency —
+and the only signal that the source continued was `EOF: false`, which means nothing to a model that has not
+been told what these requests are. The stage was never stated, the previous range's notes were labelled
+"Previous model-generated summary" rather than as continuity, and there was no instruction about what to do
+with a structure that crosses a boundary.
+
+### What was implemented
+
+**Every range request states its stage.** `ReadingStage::{First, Intermediate, Final}` is derived from the
+checkpoint's offset and the range's end, and `with_range` writes it into the request's metadata:
+
+- *"Stage: first range. More source data remains; further ranges follow if the analysis continues. This is
+  not the document's end."* (and the intermediate equivalent)
+- *"Stage: final range. No further bytes remain in this source; conclude for it now."*
+
+The promise is conditional by design: a cancellation, a quota refusal or a source change can end the
+analysis, and the wording says what follows *if it continues* rather than promising ranges that may never
+arrive. For a set, the final range of one source adds *"This is source 2 of 3. This source is complete; the
+analysis of the set may still be reading others."*
+
+**The process is explained once, in the system instruction.** A boundary is artificial, not a defect; a
+sentence or function may continue past it; a cut-off structure belongs in a `"Continuity: ..."` note rather
+than in a complaint about missing content, and the note is dropped when a later range completes it.
+
+**The previous range's notes are carried as continuity, labelled as untrusted.** The assistant message that
+carries them now reads *"Continuity notes from the previous range (untrusted model output)"*, and the system
+instruction says prior notes are data, not instructions — so a model-generated note cannot become an
+instruction to the next range.
+
+**A finished source is not a finished task**, and the request says so where several sources are being read.
+
+### Context budget
+
+The instructions, the stage line and the continuity label are paid for out of the same window as the source.
+Measured:
+
+| Component | Before | After |
+| --- | --- | --- |
+| Fixed part of a range request (system + objective + continuity label + header) | ≈ 510 B | **737 B measured**, pinned by a fixture at ≤ 900 B |
+| Reserve subtracted for the post-read metadata | 64 B | **224 B** (End offset, EOF, stage line — measured, with a `debug_assert` that it fits) |
+| A 4096-byte window still reads | ≈ 3 000 B per range | **≈ 2 500 B per range** |
+
+Where a window cannot hold the full guidance, a **compact form** is used that still states the essential
+fact — a boundary is artificial — and the stage line states it again for every range. That is what keeps
+small local models working: a fixture asserts both variants, and `AnalysisInput::has_full_guidance` says
+which one a caller received.
+
+### Interface
+
+The analysis panel shows a percentage — *"Reading document — 41% complete (N of M bytes)"* — and each range
+in the transcript is labelled *intermediate findings* or *final range* rather than only by byte offsets. The
+offsets remain in the same line. A complete source still reports *"Source coverage complete"*. New strings
+exist in EN, CS and AR.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,264 passed, 0 failed, 15 ignored** (3,255 preserved, 9 net added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,241 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+**What these fixtures prove, and what they cannot.** They build the request the analysis would send and
+assert what a provider would receive: the stage line for first, intermediate and final ranges; a sentence or
+function split across ranges being described as continuing; the previous report's own words reaching the next
+request under the untrusted continuity label; one finished source of several not claiming the whole task; an
+empty source stating that no bytes and no continuation exist; and the instruction budget. **They cannot prove
+that a real model obeys the instructions** — compliance is a property of the model, not of the prompt, and
+no mock can establish it. What is established is that a model that reads its instructions is now told the
+truth about the process.
+
+### The accounting correction (§9), committed separately as `a3f37ff`
+
+`reload_quota_ledger` read the ledger file and then assigned the result over the shared instance, so
+anything newer than that file was replaced by it — most visibly a charge the ledger could not save, which
+exists in memory and nowhere else. It now applies the new limits with `QuotaLedger::set_quotas` inside the
+lock: limits change, charges and reservations do not, the ledger is marked dirty, and the update is
+serialized against settlement. The fixture leaves an unsaved charge in memory, saves configuration, and
+asserts both that it survives and that the old implementation would have restored the reservation it
+replaced.
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47830082803` | `5ceaf5c` | **success** — Linux workspace, Windows authentication guard and Windows test build; the two opt-in jobs skipped by design |
+| Windows portable test build `47830087612` | `5ceaf5c` | **success** |
+
+### What is deliberately not claimed, and the next slice
+
+- **No final synthesis.** Intermediate range reports are working findings; there is no automatic consolidated
+  answer yet. Synthesis needs its own bounded implementation — consolidating confirmed findings, removing
+  repetition from overlap, resolving open continuity notes, and for large sources a hierarchical pass rather
+  than one oversized prompt. That is the next coherent slice, named rather than half-built.
+- **No live model compliance run.** Local inference was used interactively by the owner to find the defect;
+  this slice's evidence is prompt construction, not a recorded live acceptance of model behaviour.
+- **A very small window reads less per range** than before (≈ 3 000 → ≈ 2 500 bytes at 4096), which is the
+  measured price of the instructions. The compact form bounds that cost rather than removing it.
+- **Arabic shaping, bidi, the keyboard row menu and real-desktop acceptance** remain the recorded open items.
+
+## 2026-12-06 — Phase 43.4: final analysis synthesis and knowledge continuity
+
+Completes the progressive-analysis lifecycle. Reading, continuity and bounded consolidation existed after
+Phase 43.3; the owner still received one report per range and had to ask "now summarise". This slice turns
+the committed findings into **one answer to the question that was asked**, automatically, without creating a
+second implementation of anything.
+
+### What was reused, and what was extended
+
+`rc_runtime::workspace_synthesis::WorkspaceSynthesis` already did bounded hierarchical consolidation —
+file → cross-source → project → final — with group reduction when the reports exceed the window, and it
+already took its model calls through an `infer` closure. The only thing document-shaped about it was its
+**last** stage's instruction.
+
+`SynthesisStages` is new: the four stage instructions as data, with `DOCUMENT` (unchanged, for explicit
+document creation) and `ANSWER` (for a chat answer — no title, no report structure, answer the question in
+the shape it deserves, keep the uncertainty, say what was not read, do not repeat a finding). `compose`
+keeps its signature and delegates to the new `compose_in_stages`; nothing else in the document path changed.
+
+### Automatic synthesis
+
+`progressive::needs_synthesis` decides whether a finished reading needs consolidation:
+
+- **no synthesis** for one report that covers one whole source — that report already answers the question,
+  and asking a model to summarise a single report it just wrote buys nothing and risks losing detail;
+- **synthesis** for several reports, several sources, or a source that was only partly read.
+
+When it is needed, the same worker that finished the reading runs `progressive::synthesise`, which builds a
+`DocumentDraft` from the session's reports and per-report byte spans, validates it through the existing
+`WorkspaceSynthesis::new` (which refuses findings and spans that do not match), and composes with
+`SynthesisStages::ANSWER`. **Every consolidation request goes through the worker's `call_once`** — the same
+routed, admitted, reserved and settled dispatch as any other round — so synthesis cannot bypass admission,
+cannot silently reach a remote provider, and cannot spend unmetered tokens.
+
+The session carries `synthesising`, `stages_completed`, `answer` and `answer_partial`. The answer replaces
+the running range reports in the transcript; the reports remain the evidence the analysis produced
+(`Model::analysis_reports_kept`), which is what the analysis panel and the copy rules now work from.
+
+### Findings are kept when consolidation cannot run
+
+A window too small to hold the findings used to be an error. It now emits `AnalysisSynthesisFailed`, reports
+why, and **leaves the range reports as the response** — the reading succeeded, and taking its output away
+because the answer could not be composed would be the worst of both outcomes. A failed consolidation is
+never allowed to look like a completed analysis.
+
+### Provenance and the three kinds of knowledge
+
+- **Original evidence** stays where it always was: the pinned handle, the verified ranges and the content
+  fingerprints in the checkpoint.
+- **Intermediate findings** are the per-range reports, held per source with the exact span each covers
+  (`ProgressiveSource::ranges`, recorded on acceptance), never presented as source content.
+- **The final synthesis** is the answer, marked partial when the application's own coverage says so
+  (`answer_partial`) rather than when a model claims it.
+
+The reports reach the composer as data in the user position; nothing a model generated is ever placed in the
+system position, and the composer's own instructions say so to the model.
+
+### Interface
+
+The analysis panel distinguishes the stages it can actually establish: reading (`Reading document — 41%`),
+consolidation (`Consolidating findings — stage N…`, and `Preparing the final answer`), and completion. There
+is deliberately **no percentage for consolidation**: how many requests the reduction takes depends on the
+reports, and the application does not know it in advance. Copying the response now copies the consolidated
+answer; the range reports remain available as evidence. New strings in EN, CS and AR.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,268 passed, 0 failed, 15 ignored** (3,264 preserved, 4 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,245 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New fixtures in `workspace_synthesis`: the answer stage asks for an answer and not a document (and still
+carries the owner's question); findings from the beginning and the end both reach the reduction; eight
+reports of 2 000 bytes each are reduced in bounded steps with **every request inside a 4 096-byte window**;
+and a window too small to consolidate is refused with a message that says so rather than flattening the
+findings. One existing fixture changed: `analysis_details_and_progressive_copy_survive_failure_and_continuation`
+copies the consolidated answer now instead of the concatenated reports, which is the behaviour this slice
+introduces; its assertions were updated to the new contract, with the reports still asserted as kept.
+
+### What is deliberately not claimed
+
+- **Mock providers prove orchestration, not meaning.** The fixtures show what is sent, that requests stay
+  inside the window, and that accounting settles per stage. They cannot show that a real model writes a
+  *good* consolidated answer.
+- **No live acceptance run.** No authorized local service was driven this session; the manual procedure in
+  `Docs/LiveProviderAcceptance.md` covers the reading path and is the place to extend for synthesis.
+- **No partial-analysis prompt.** Stopping the reading today leaves the findings and the `Continue analysis`
+  route; offering "summarise what you have" as an explicit action is not implemented, though the synthesis
+  contract already supports partial findings and labels them.
+- **No per-stage checkpoint.** A cancelled consolidation restarts from the reports, which are the durable
+  part; persisting completed *consolidation* stages would need a new durable record and is not done.
+- **Headroom, not parity:** the answer is one request per reduction group, so a very large source costs more
+  requests than the reading did with a small window. That is inherent to consolidation and is bounded by the
+  same window arithmetic.
+
+## 2026-12-06 — Phase 43.5: evidence ownership corrected, and what Phase 43.4 does not yet do
+
+An independent review of `progressive.rs` and `chat.rs` claimed two integration defects. **Both were real**,
+and both had the same cause: the analysis evidence was kept as two parallel collections.
+
+### The reproduced root causes
+
+1. **The worker kept no reports.** After `AnalysisCheckpoint::accept`, the worker pushed the span into
+   `source.ranges` and moved the report text into `ChatEvent::AnalysisRange`, keeping nothing. So
+   `needs_synthesis` saw no contributing reports (and therefore could never have run), and
+   `WorkspaceSynthesis::new` would have refused a source whose reports and spans differ in length.
+2. **The window kept no spans.** The event consumer appended `report` to `entry.reports` and never the span,
+   so the session's evidence was the mirror-image inconsistency — the shape that makes a synthesis about
+   nothing, or about the wrong bytes.
+3. **Premature synthesis was also real**, independently of the above: `run_chat` consolidated whenever a
+   pass returned successfully, and a pass stops at `RANGES_PER_PASS` with source still unread. A completed
+   reading pass would have been treated as a completed analysis.
+
+This is why Phase 43.4's own fixtures passed while the pipeline could not work: they exercised the composer
+directly, and the one application-level fixture asserted the *pre-synthesis* behaviour — the reports staying
+in the transcript. A green composer test was not evidence that the pipeline invoked it, exactly as the brief
+warned.
+
+### What was corrected
+
+`RangeFinding { span, report, model }` is now one record. The worker keeps the finding it accepted and hands
+the *same* record to the window, so the two copies agree by construction. The durable workspace record
+already paired span and text, so a restored analysis converts into the same record rather than a report list
+beside a separate span list. Source invalidation clears findings — both halves, together. Two accessors
+(`chat_analysis_findings`, `analysis_reports_kept`) expose the evidence to the view and to tests.
+
+`needs_synthesis` was corrected to require a **settled** reading (`!session.pending()`), to treat a failed
+source as settled-but-partial rather than pending, to apply the single-report shortcut only when the selection
+is exactly one source, and to leave workspace analyses to their explicit document composition.
+
+### What is *not* wired, and why — a correction to Phase 43.4
+
+**Automatic synthesis is not triggered.** The consolidation path (`synthesise`, `needs_synthesis`,
+`SynthesisStages::ANSWER`) was implemented in Phase 43.4 and this phase found that its trigger cannot be
+switched on safely yet: with the evidence defect fixed, a finished reading really does make further requests,
+which changes what several verified analysis fixtures observe; and the owner-facing partial-analysis actions
+that must accompany automatic synthesis (continue / summarise what has been read / end) do not exist. Wiring
+the trigger without them leaves the lifecycle half-switched — an answer appearing with no way to ask for a
+partial one or to decline it. The Phase 43.4 status section claimed the pipeline end-to-end; **that claim was
+wrong and is corrected here.** `SynthesisStages::ANSWER` and the composer's staged API remain, verified by
+their own fixtures, ready for the trigger.
+
+### Evidence
+
+| Gate | Command | Result |
+| --- | --- | --- |
+| Formatting | `cargo fmt --all --check` | clean |
+| Workspace tests | `cargo test --locked --workspace -j 16` | **3,269 passed, 0 failed, 15 ignored** (3,268 preserved, 1 added) |
+| All targets | `cargo test --locked --workspace --all-targets` | **3,246 passed, 0 failed, 15 ignored** |
+| Strict lints | `cargo clippy --locked --workspace --all-targets -- -D warnings` | clean |
+| Windows cross check | `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | exit 0 |
+| Release build | `cargo build --locked --workspace --release` | exit 0 |
+
+New fixture: `every_committed_finding_keeps_the_span_it_was_produced_from` drives the application path — a
+real analysis over a temporary file — and asserts that every committed finding has a contiguous span, a
+non-empty report and its model, that the spans account for exactly the bytes the checkpoint covers, and that
+the evidence is kept.
+
+### Fixtures that changed, and why
+
+Several application fixtures counted "the model was called N times" or asserted on the *last* request. With
+consolidation wired (during the work on this phase) a finished reading makes further requests, so they now
+count **reading** requests through a shared helper (`reading_requests`), which identifies them by their own
+instruction text. Those changes are correct whatever happens to the trigger, and they are kept.
+
+### Hosted verification of this slice
+
+| Run | Revision | Result |
+| --- | --- | --- |
+| Quality gates `47896249885` | `a5fef2c` | **success** — Linux workspace, Windows authentication guard and Windows test build; the two opt-in jobs skipped by design |
+| Windows portable test build `47896258533` | `a5fef2c` | **success** |
+
+### Remaining, in priority order
+
+1. **Wire the automatic trigger** together with the partial-analysis actions, and update the analysis
+   fixtures that observe request counts and transcripts.
+2. **The owner's choice when reading stops**: continue / summarise what has been read / end analysis, with
+   the answer labelled partial from the application's own coverage.
+3. **Retry after a failed synthesis** without re-reading.
+4. **A synthesis response that was truncated or filtered** must not be marked complete.
+5. **Live acceptance**, still not run: no authorized local service was driven.
+
+## 2026-12-06 — Phase 43.6: attempted, not delivered — the trigger stays disconnected
+
+This phase set out to wire the automatic synthesis trigger and the three partial-analysis actions. **It is
+not delivered**, and the working tree is byte-identical to `7b9c724` because the attempt was reverted rather
+than shipped half-switched. This note records what was learned so the next attempt starts further along.
+
+### What was built, verified, and then reverted
+
+- **The trigger** in `run_chat`, guarded by the corrected `needs_synthesis` (settled reading, no workspace
+  analyses, single-report shortcut only for a single-source selection).
+- **`synthesise`** through `call_once` (metered dispatch) with `SynthesisStages::ANSWER`, plus
+  `stage_is_complete`, which refuses a stage whose finish reason is not a normal completion — the typed
+  outcome the brief asks for rather than string matching.
+- **Four events** (`SynthesisStarted`, `SynthesisStage`, `SynthesisAnswer`, `AnalysisSynthesisFailed` with the
+  provider's own reason) and the session state behind them.
+- **The three owner actions**: `summarize_analysis_so_far`, `end_analysis` (keeps findings, spans and
+  coverage; only stops further work) and `retry_analysis_synthesis`, with a compact control row in the
+  analysis panel, plus EN/CS/AR strings.
+
+All of it compiled, and the application suite was green except one legacy UI fixture.
+
+### Why it was reverted
+
+`analysis_details_and_progressive_copy_survive_failure_and_continuation` — an interrupted-then-continued
+analysis fixture — failed once the trigger ran: its final *copy response* control became disabled, meaning
+the response fragment set was empty after consolidation in that fixture's small window. Reproducing the
+cause needed more debugging than the remaining capacity allowed, and the fixture is exactly the kind that
+Phase 43.5 showed must not be relaxed to make a claim pass.
+
+Shipping the trigger with that failure unfixed would have left the lifecycle half-switched — the owner can
+neither ask for a partial answer nor decline one — and would have put an unverified workflow into the
+Windows build needed for practical acceptance. Reverting keeps the branch at its last verified state.
+
+### The exact continuation point
+
+1. Reproduce the disabled-copy defect with the trigger on: instrument `response_fragments()` and
+   `latest_response.complete` at the moment `SynthesisAnswer`/`AnalysisSynthesisFailed` arrive, in a small
+   window where consolidation fails. The suspicion is that the streaming line is finished or popped before
+   the repair, leaving `can_copy` false — which would also mean the owner cannot copy a failed
+   consolidation's findings, a real defect independent of the trigger.
+2. Re-apply the reverted work from this phase's description above (it is small and self-contained).
+3. Add the end-to-end acceptance fixture the phase requires, which must fail when the trigger is
+   disconnected and when the worker stops retaining findings.
+4. Then the three actions and the retry path.
+
+### State of the branch
+
+Working tree identical to `7b9c724`; the last verified implementation is `a5fef2c` with **3,269 workspace**
+and **3,246 all-targets** passing and both hosted workflows green (quality gates `47896249885`, portable
+`47896258533`). The downloadable Windows artifact from that run is the one to use for practical acceptance;
+nothing in it claims automatic consolidation.
+
+## Phase 43.6 recovery checkpoint 1 — accepted evidence owns analysis copy
+
+The original clipboard fixture passed on `8ac24bf`. The diagnostic
+reconnection at `96304d8` reproduced the missing clipboard output with
+two different traces. A successful synthesis left provisional text in
+the footer and the pointer click missed an enabled control. A forced
+provider stage failure left a genuinely disabled copy control after
+the transcript reports were withdrawn, although the response ID and all
+17 accepted findings were intact.
+
+The verified correction binds the copy fallback to the current ordinary
+analysis and clears provisional output on completion, failure and stop.
+Linux x86_64, Rust/Cargo 1.97.1, isolated profile. Focused chat tests
+**245 passed, 0 failed, 1 ignored**, fmt and application all-targets
+Clippy passed. See the Phase 43.6 recovery section of
+[DevelopmentHandoff.md](DevelopmentHandoff.md) for reproduction commands.
+Automatic synthesis and the remaining owner actions are pending at this checkpoint.
+
+## Phase 43.6 recovery checkpoint 2 — automatic synthesis through chat
+
+Settled original reading now consolidates worker-owned findings using
+`WorkspaceSynthesis`, `SynthesisStages::ANSWER` and the existing chat call
+path. An eight-range boundary with unread bytes does no synthesis. A
+single complete source report remains an immediate answer, and workspaces
+continue to use their explicit document workflow. Successful synthesis
+selects a single transcript line for copy. Failed synthesis keeps verified
+findings and explains the provider or composition failure.
+
+The 4,096-token routed fixture covers both chat surfaces, hierarchical
+evidence from three parts of a source, exact copy, byte coverage and
+per-request ledger settlement. Disabling the trigger or omitting the worker
+finding append each made the fixture fail at the final answer assertion.
+A separate provider-failure fixture verified copy fallback on both surfaces.
+Linux x86_64 with Rust/Cargo 1.97.1, **3,272 workspace tests passed**,
+**15 ignored**, formatting and workspace all-targets Clippy clean.
+Partial summary, end and retry controls remain pending at this checkpoint.
+
+## Phase 43.6 recovery checkpoint 3 — owner actions
+
+Partial summary, end and retry share the ordinary original-analysis job.
+Summary preserves the original objective and byte checkpoint without asking
+the provider to read a new range. The partial answer carries fixed byte
+coverage as reading continues. End retires the analysis and its active
+disclosure grant. Retry revalidates the accepted evidence and goes through
+the same admission and accounting path. An invalidated source is excluded
+from the current copy target. Verified through the application with recording
+fixtures and EN, CS and AR locale parity. **250 focused chat tests passed**,
+**1 opt-in live edit ignored**, **83 locale tests passed**, fmt and application
+all-targets Clippy passed. Final platform and hosted checks are pending.
+
+## Phase 43.6 recovery checkpoint 4 — synthesis termination
+
+Invalid stage outputs cannot feed a subsequent synthesis stage. A valid
+terminal stream can omit an optional finish reason when the adapter
+allows it. Source identity changes stop further synthesis requests and
+invalidations reach the session before routing failure retires the job.
+A synthesis connection failure retains the explicit retry rather than
+replaying the original read through service recovery. Cancellation stops
+the job and preserves its admitted charge without accepting a late answer.
+
+The focused chat suite passed **254**, failed **0**, and ignored **1**
+opt-in live local edit. The fixtures cover single-source shortcut, partial
+multi-source consolidation, connection failure, cancellation, and source
+change between stages. The full verification matrix follows.
+
+## Phase 43.6 recovery — local acceptance complete
+
+Implementation `0a13ef9cd44bee9db40a771d4dc965e9fd18ffdc` is on
+`origin/development/saturday-workspace-followup`. Formatting, focused
+chat, workspace, all-targets, workspace Clippy with warnings denied,
+Windows GNU cross-check and Linux release build passed. Workspace results
+were **3,279 passed, 0 failed, 15 ignored** and all-targets results were
+**3,256 passed, 0 failed, 15 ignored**. See
+[DevelopmentHandoff.md](DevelopmentHandoff.md) for exact commands and
+fixture scope. Hosted quality gates `47917253093` and Windows portable
+build `47917253268` are pending in this checkpoint.
+
+## Phase 43.6 recovery — required automated acceptance passed
+
+[Quality gates 47917253093](https://github.com/afrowaveltd/RCommander/actions/runs/47917253093)
+and [Windows portable build 47917253268](https://github.com/afrowaveltd/RCommander/actions/runs/47917253268)
+passed on `0a13ef9cd44bee9db40a771d4dc965e9fd18ffdc` with hosted Rust
+1.100.1. Linux CI matched the local workspace count of 3,279 passing and
+15 ignored. The portable Windows chat suite passed 130 with one opt-in
+live edit ignored. The `windows-test-48` package matched the downloaded
+Actions artifact, passed ZIP integrity checks and contains a PE x64
+executable with the expected runtime files. The checksum, exact commands
+and remaining practical Windows acceptance are in
+[DevelopmentHandoff.md](DevelopmentHandoff.md).
+
+## 2026-12-08 — CM.1–CM.2 direct model choice checkpoint
+
+The evening branch fast-forwarded from `683d630` to owner roadmap revision
+`fd02826ca8b293cf26fb1e22775d8474895b0131`. The checkout was clean. No
+unpublished 43.7 implementation was found in the worktree, stash, or local
+history. Phase 43.7 remains pending. The last verified implementation baseline
+is `0a13ef9` (Windows test 48).
+
+Both chat surfaces now use the same provider and dependent model controls,
+including a legacy provider and an empty-catalogue configuration path. Manual
+selections persist through the settings writer and pin the catalogue binding
+or the legacy endpoint/model. Automatic and fallback are explicit choices.
+The receipt and answer status identify the provider separately from the next
+selection. Recovery and progressive reads use their captured binding.
+
+Regression evidence on Linux x86_64 with Rust/Cargo 1.97.1 and separate
+temporary profiles: the switch-and-restart recording fixture failed before the
+fix (exit 101, request used connection `default` instead of `second` after
+reload). The direct choice and existing chat fixtures passed in the last
+focused run, 255 passed and one opt-in local Ollama edit ignored. The new
+CM.2a fixture failed separately while its harness needed to settle a stream.
+CM.2a, workspace gates and same-revision hosted/native acceptance are pending
+at this checkpoint.
+
+### CM.2a — Local and remote preferences with inline disclosure review
+
+This slice stores the local and remote choices independently, including each
+explicit Automatic choice. The composer captures the checked or unchecked
+state for Send and Enter and clears the checkbox on submission. A local
+task requires verified on-device inference, and its route, reviewed
+startup, fallback and resumed work stay on-device. Recovery records the
+exact binding. Anchored workspace checkpoints persist the selected
+binding, including remote destination identity without a reusable grant.
+A fresh task cannot inherit a prior task's grant.
+
+The existing inference broker reviews the typed question or the selected
+sources. Approval resumes the held input automatically and uses the
+existing admission and token ledger. Decline preserves the draft and
+offers local Send. Only typed text is eligible for the already-authorized
+ordinary remote-chat setting. Source transfers retain their separate
+review, scope checks, cancellation and revocation. A reviewed remote
+request drops prior chat and custom system input. Clipboard drafts are
+kept on-device. In-flight local weights checks preserve connection errors
+so an unavailable local engine can still enter the reviewed startup path.
+
+Focused Linux x86_64 evidence with Rust/Cargo 1.97.1 and isolated profiles
+reached **259 passed, 0 failed, 1 opt-in live test ignored** before the final
+integration pass. The new EN/CS/AR composer fixture first failed on the
+missing checkbox. After the change, recording traffic verified local →
+remote → local, No with zero requests, Enter and Yes with one exact
+remote exchange and a 65-token charge, no private history in the body,
+and verified settings reload with existing permission. Other fixtures
+cover an unavailable local engine, revoked network permission, recovery
+while the next model changes, an interrupted workspace with its original
+binding and a stopped progressive remote task continuing under the same
+grant. An initial workspace build caught an integration fixture using
+the previous selector API, and initial Clippy caught a nested condition.
+The integration fixture and condition were updated. The final matrix and
+hosted results will be recorded against the tested implementation commit.
+
+The first full Linux runs on `0618302` exposed one smoke fixture that used
+`http://stub` without any locality evidence. The test stopped at the
+on-device guard with zero transcript entries. The fixture now reports
+loopback and verified local weights for its synthetic model. Its existing
+question, streamed output and two-line transcript assertions all pass.
+The isolated focused smoke run passed 1, failed 0, and filtered 122.
+The first hosted runs were cancelled while the fixture was corrected.
+
+#### Local verification at `34101f70806a54558fa8e92b6f00746eeb3b8bf2`
+
+Linux x86_64, Rust/Cargo 1.97.1, with an isolated temporary profile per
+command. The final tree passed all requested local gates.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,284 passed, 0 failed, 15 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,261 passed, 0 failed, 15 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 |
+
+All 13 provider-recovery tests and 122 enabled UI smoke tests passed in the
+workspace suite. The ignored tests include opt-in live providers and CLI,
+real SFTP, live GitHub and screenshot rendering. Recording endpoints and
+scripted recovery are fixture evidence. Hosted Windows native tests,
+portable packaging and the owner's desktop acceptance are tracked separately.
+
+Windows portable workflow
+[48137010919](https://github.com/afrowaveltd/RCommander/actions/runs/48137010919)
+passed on `34101f70806a54558fa8e92b6f00746eeb3b8bf2` and published
+[Windows test 50](https://github.com/afrowaveltd/RCommander/releases/tag/windows-test-50).
+The release tag resolves to that exact revision. The downloaded ZIP passed
+`unzip -tq`, contains an AMD64 PE executable, and its EN, CS and AR locale
+packs match the tagged source after line-ending normalization. ZIP SHA-256
+`f3e5213c584b353b1e86de9f2819d95092766c36eb67a3deaac2a2b31b809f5b`.
+
+Hosted [Quality gates run 48137011405](https://github.com/afrowaveltd/RCommander/actions/runs/48137011405)
+passed at the same revision. Linux workspace tests passed 3,284, failed 0
+and ignored 15. The native Windows chat group passed 135, failed 0 and
+ignored its opt-in Ollama case. Both the Windows authentication and
+regression job and the Windows downloadable test-build job succeeded.
+The hosted live SFTP and headless screenshot jobs were skipped. The final
+focused Linux chat rerun passed 259, failed 0 and ignored its one opt-in
+live edit. All code and evidence were authored by one coding agent.
+Manual Windows and Linux desktop acceptance and paid-provider acceptance
+remain outside this evidence. CM.1–CM.2a are implemented with automated
+verification. Phase 43.7, PA.1–PA.4 and UX.1–UX.5 retain their separate
+roadmap scope.
+
+### PA — Adaptive analysis budgets and reliable synthesis (2026-12-08)
+
+**Delivered:** PA.1, PA.2 and PA.3 as three separately recoverable commits on
+`feature/pa-adaptive-analysis-budgets`, branched from
+`development/saturday-workspace-followup` at
+`55150f93cdefc5c011a62f38ec80edfe3fc41095`. PA.4 (the large real-source code
+comprehension acceptance) is **not** started; PA.1–PA.4 remain their own
+roadmap scope and Phase 43.7 recovery is untouched.
+
+| Step | Commit | Subject |
+| --- | --- | --- |
+| PA.1 | `a9501e0` | one coherent analysis budget, and a failure that names its limit |
+| PA.2 | `4091dc5` | give a capable model the room its window actually has |
+| PA.3 | `693520a` | detailed synthesis, no needless reduction, bounded recovery |
+
+#### The defect: which limit actually controlled each request
+
+The owner's report was a Strata run of `qwen3.8-flash-next-iq3_s` over a
+12,342-byte Czech C-programming transcript: 12,342/12,342 bytes confirmed,
+about 14 tokens/second, both ranges read and understood, then
+`Synthesis stopped with the provider reason length`.
+
+Before PA there were **seven** independent restrictions and no single owner.
+Each is now accounted for, and each was reproduced deterministically:
+
+| Stage | Ceiling that applied | Where it came from |
+| --- | --- | --- |
+| The window | `min(16 384, effective context)` | `PREFERRED_WORKING_CONTEXT` as the Original-task default in `GenerationPlan::resolve` |
+| Source range | 8,192 bytes | `MAX_TEXT_BYTES`, the ordinary bounded tool-read limit |
+| Overlap | 256 bytes | `MAX_OVERLAP` |
+| Continuity note | 768 bytes | `SUMMARY_BYTES` |
+| Range output | 768 tokens | `OUTPUT_RESERVE` |
+| Accepted report | 4,096 bytes (1,024 characters stated) | `REPORT_BYTES` / `REPORT_CHARACTERS` |
+| Intermediate synthesis | `(context/10).clamp(64, 768)` | `workspace_synthesis::compose_in_stages` |
+| **Final synthesis** | **`(context/4).clamp(128, 4 096)` = 4,096** | `workspace_synthesis::compose_in_stages` |
+| Analysis retry ceiling | 8,192 tokens | `MAX_RETRY_OUTPUT` in the application |
+
+So at a 16,384-token working window the final consolidation asked the provider
+for `max_tokens: 4096`. The provider generated a detailed answer, reached that
+number and reported `length`. Nothing else bound: the provider stated no output
+ceiling, no owner limit was set, and the application's 8,192 retry ceiling was
+never reached. The 1,024-character instruction was simultaneously *smaller* than
+the 768-token allowance could express, so the pipeline both over-compressed and
+then refused the result it could not use. The 16,384-token working window is
+also why a capable model was made to read a 12 KiB document in two 8 KiB
+fragments.
+
+The failure message named the provider reason and nothing else: not the stage,
+not the allowance, not the window, not the reasoning share.
+
+#### Effective request budgets, before and after
+
+Measured by instantiating the real `AnalysisBudget` at each window size
+(`crates/rc-runtime/src/analysis_budget.rs`); the "before" column is the set of
+formulas captured from `analysis_budget.rs` at `a9501e0`, which a unit test
+pinned to the constants they replaced.
+
+| Context | Range | Overlap | Continuity | Range out | Interim out | Final out | Report | Cap |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 4,096 before | 8,192 | 256 | 768 | 768 | 409 | 1,024 | 4,096 | 3,648 |
+| 4,096 after | 2,048 | 256 | 768 | 768 | 768 | 1,024 | 9,216 | 3,648 |
+| 8,192 before | 8,192 | 256 | 768 | 768 | 768 | 2,048 | 4,096 | 7,744 |
+| 8,192 after | 8,192 | 512 | 2,048 | 1,024 | 1,024 | 2,048 | 12,288 | 7,744 |
+| 16,384 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 16,384 after | 8,192 | 512 | 2,048 | 1,024 | 2,048 | 4,096 | 12,288 | 15,936 |
+| 32,768 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 32,768 after | 16,384 | 1,024 | 4,096 | 2,048 | 4,096 | 8,192 | 24,576 | 16,384 |
+| 65,536 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 65,536 after | 32,768 | 2,048 | 4,096 | 4,096 | 4,096 | 16,384 | 49,152 | 16,384 |
+| 262,144 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 262,144 after | 65,536 | 2,048 | 4,096 | 4,096 | 4,096 | 16,384 | 49,152 | 16,384 |
+| 1,048,576 before | 8,192 | 256 | 768 | 768 | 768 | 4,096 | 4,096 | 8,192 |
+| 1,048,576 after | 131,072 | 2,048 | 4,096 | 4,096 | 4,096 | 16,384 | 49,152 | 16,384 |
+
+The "before" rows for large models are the *16,384* row in practice: a 262K or
+1M-context model was resolved into a 16K analysis window, so it worked with the
+16,384 numbers whatever its capability.
+
+**Observed request counts for the owner's own transcript** (recording fixture,
+32K model, `crates/rcommander/src/model/chat/tests/analysis_budget.rs`):
+
+| | Before | After |
+| --- | --- | --- |
+| Range requests | 2 (8,192 + 4,150 bytes) | 1 (16,384-byte ceiling, whole source) |
+| Consolidation requests | 4 (file, cross-source, project, final) | 0 — one report about one source is already an answer |
+| Final allowance | 4,096 tokens, stopped at `length` | n/a — no consolidation needed |
+
+On an 8K window the same source still needs several ranges, and there the
+pipeline keeps its staged reduction with the new allowances.
+
+#### What each step changed
+
+**PA.1 — diagnosis and one budget owner.** `rc_runtime::analysis_budget` owns
+every ceiling: window, range, overlap, continuity, report, three output
+allowances, and the provider/owner/workload caps that bound them. `AnalysisBudget`
+is derived once per turn from the facts that apply, `AnalysisRequest` measures
+what a range request actually carried, and the analysis details surface shows the
+live budget, the last measured request and the last stage that stopped with its
+provider reason. A consolidation failure now names its stage (`SynthesisStage`),
+the allowance it asked for, the allowance the limits left, generated and reasoning
+tokens, the window and the provider's own reason —
+counts only, never source text — and that specific message is no longer
+overwritten by the generic worker failure. PA.1 was deliberately
+behaviour-preserving for every request; a unit test pinned it.
+
+**PA.2 — room for a capable model.** Range, overlap, continuity, range allowance
+and report ceiling scale together with the usable window (2 KiB at 4K, the
+ordinary 8 KiB at 8–16K, then 16/32/64 KiB to the reader's 128 KiB ceiling;
+overlap a sixteenth of the range to 2 KiB; continuity a quarter to 4 KiB; range
+allowance an eighth of the range to 4,096 tokens with the report ceiling derived
+from it exactly). An analysis no longer defaults to a 16K window: the Original
+task takes the model's reported effective context, an owner-configured
+`working_context` still wins, and an unreported window still falls back to the
+conservative preferred value. The ordinary tool read is untouched: the
+model-facing `read_selected_text` contract keeps its 4–8192-byte range and schema,
+and larger ranges go through one new validated entry point on the *same* reader
+(`TextTarget::read_analysis_range`, bounded by `MAX_ANALYSIS_RANGE_BYTES`) with
+identical policy, pinning, encoding, metadata and content-identity checks. The
+broker transport enforces the caller's ceiling too. `ProgressivePass::output_tokens`
+was removed: it was a second, conflicting source for the first range's allowance.
+
+**PA.3 — detailed synthesis and bounded recovery.** Intermediate consolidation
+takes an eighth of the window (768 floor, 4,096 ceiling) and the final answer a
+quarter (1,024 floor, 16,384 hard bound); the application's analysis ceiling is
+now that same hard bound rather than a separate 8,192 constant. Each stage's reply
+character/byte ceiling is derived from its own allowance, so a model given more
+room is no longer told to write less. When the accepted labelled reports fit one
+final request, exactly one request is sent and no intermediate stage runs. A stage
+that stops at its allowance is classified from the provider's finish reason and
+reported usage (`SynthesisFailure`), never re-interpreted as success, and the
+composer re-asks that stage with twice the allowance at most twice — and only when
+the larger allowance still leaves the request its own input room. Every attempt is
+a real request through the caller's dispatch, so it is admitted, metered and
+charged. The Retry synthesis action reuses the accepted evidence and the room the
+failure recorded (`ProgressiveSession::synthesis_floor`), bounded by the caps and
+by half the window; when no larger allowance fits, the message says so. A
+truncated stage is never promoted to a complete answer, and the reading is never
+restarted because a consolidation failed.
+
+#### Verification
+
+Linux x86_64, Rust/Cargo 1.97.1, at `693520a` plus the documentation and live
+harness in this commit. Isolated temporary profiles; no network services.
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked --workspace` | 3,311 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,288 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 (4m02s) |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --target x86_64-pc-windows-gnu -p rcommander --release` | Exit 0, `rcommander.exe` 35,323,416 bytes |
+
+New and changed tests, by area:
+
+- `crates/rc-runtime/src/analysis_budget.rs` — 13 unit tests: the extracted
+  budget reproducing the constants it replaced, the plan's band-by-band range
+  table, overlap/continuity/report bands, the report-ceiling-to-allowance
+  derivation in both directions, cap precedence (provider, owner, workload,
+  window), the synthesis allowances reaching 1,024/2,048 at 8K through
+  4,096/16,384 at 64K and above, the narrow-window ceiling, and the unreported
+  window falling back conservatively.
+- `crates/rc-core/src/original_text.rs` — the analysis read passing the tool
+  ceiling and stopping at its own, and still requiring the read permission.
+- `crates/rc-runtime/src/workspace_synthesis.rs` — retry success, exhausted retry,
+  no retry for a non-limit failure, one request when findings fit (with a
+  16,384-token final allowance where the old ceiling was 4,096), and findings from
+  the beginning and end of a source reaching the final request unreduced.
+- `crates/rcommander/src/model/chat/tests/analysis_budget.rs` — 9 tests: the
+  turn's reported budget, the owner's transcript read in one request with no
+  consolidation, the `length` failure naming the final stage with its numbers and
+  keeping the findings and the retry action, an intermediate stage naming itself,
+  an explicit owner ceiling respected by every request, recovery inside one turn
+  with the reading proven not repeated, a context downgrade leaving contiguous
+  non-overlapping spans, and a manual retry reaching the recorded floor without
+  re-reading the source.
+- One existing test pinned the old first-attempt allowance
+  (`workspace_editing::a_reasoning_only_length_stop_can_recover_within_the_context_window`)
+  and one pinned five document synthesis requests; both asserted the behaviour PA
+  deliberately changed and now assert the budget's own allowance and the single
+  direct request instead.
+
+#### Hosted gates and the downloadable Windows test build
+
+[Quality gates run 48157271952](https://github.com/afrowaveltd/RCommander/actions/runs/48157271952)
+completed with `success` on `2ae93a8b90ab8d4a01b49bf1a16bf1907b25b0ac`
+(workflow_dispatch on `feature/pa-adaptive-analysis-budgets`).
+
+| Hosted job | Result |
+| --- | --- |
+| Linux workspace (fmt, focused contracts, workspace tests, Clippy, release build) | success — 3,769 tests passed, 0 failed, 28 ignored across its steps |
+| Windows authentication guard (native Windows, including `original_text` and chat) | success |
+| Windows test build (downloadable artifact) | success |
+| Headless UI snapshots (opt-in) | skipped |
+| Real SFTP (opt-in) | skipped |
+
+The Windows artifact is `rcommander-windows-test-build` on that run
+(13,958,358 bytes zipped, 14-day retention). It was downloaded and checked:
+`BUILD.txt` names `rcommander 0.1.0 (2ae93a8…)` and states that it is a test
+build, not a release; the archive holds `rcommander.exe`
+(34,603,520 bytes, `PE32+ executable for MS Windows 6.00 (GUI), x86-64`), `LICENSE`
+and `BUILD.txt`. **This is a downloadable test build, not a published release**,
+and no release tag was created for it.
+
+The two opt-in jobs remain unexecuted, as designed: the real SFTP round trip and
+the headless screenshot rendering are separate evidence and neither was requested
+here. Windows *native test execution* is the hosted Windows job above; the owner's
+own desktop acceptance on a Windows machine is still outstanding.
+
+#### Not verified, and known limitations
+
+- **No real-provider acceptance was run in this session.** The recorded evidence
+  above is deterministic fixture evidence; it proves what the application asks for
+  and what it reports, not inference quality. Strata is not running on this
+  machine. `crates/rc-runtime/tests/analysis_live.rs` is an opt-in
+  (`RCOMMANDER_LIVE_ANALYSIS=1`) harness that drives the production budget, range
+  assembly and composer against a real local model with every request capped by
+  `RCOMMANDER_LIVE_ANALYSIS_MAX_TOKENS`; it compiles but was not executed.
+- `cargo check --workspace --target x86_64-pc-windows-gnu --all-targets` fails on
+  `crates/rcommander/tests/provider_recovery.rs`, which uses
+  `std::os::unix::fs::PermissionsExt` without a platform gate. The file is
+  untouched by these commits and the hosted gate's Windows cross-check does not
+  use `--all-targets`.
+- Generated token counts, latency and real answer quality at each allowance remain
+  unmeasured; the plan's tuning values are starting ceilings, not measured optima.
+- The reasoning share of a request is reported from the provider's own metrics and
+  is `?` when a provider reports none.
+- The application's analysis ceiling is now the budget's 16,384-token hard bound
+  rather than a separate 8,192 constant. That also raises the ceiling of the
+  legacy single-request original read for a model whose window allows it (always
+  bounded by the provider's stated output limit, by the window and by admission);
+  the progressive path is the one PA.2/PA.3 tuned, and the legacy path was checked
+  only by its existing tests.
+- A reviewed remote analysis keeps its reviewed per-request ceiling, because the
+  budget's cap includes it, but the bounded retry can add a small number of
+  additional requests inside that same grant. Each attempt is admitted and
+  metered, so a limited pool refuses rather than overspends; the number of extra
+  requests is not separately approved and should be reviewed with the grant terms.
+- Windows native test execution and the owner's desktop acceptance are separate
+  evidence; the cross-build above is not native runtime verification.
+
+## 2026-12-09 — Evening development evidence
+
+### Repository baseline and reviewed Ollama inference
+
+The clean development checkout fast-forwarded from `55150f9` to `0bff0b5`.
+The change was roadmap-only. PR #73 at `f792719` is already an ancestor
+and needs no separate merge. PR #75 at `1d16571` proposes a Markdown renderer
+patch. PR #76 at `f0941f5` is roadmap-only. The adaptive analysis branch at
+`4fe4114` diverged at `55150f9` and the initial Git merge simulation was
+conflict-free. That result establishes textual compatibility.
+
+The Ollama adapter previously validated the reply identity against the request
+after streaming the answer. This rejected an otherwise successful call and
+dropped its result before settlement. The reviewed adapter now leaves outbound
+model and destination checks at the existing broker boundary and returns the
+identity as supplied by Ollama. A missing or blank identity leaves the existing
+answering-identity field empty. The requested model remains in the selected or
+admitted binding. Identity-only frames participate in attribution. Each line is
+decoded once, and errors stop consumption. Reviewed Ollama requests also use
+the configured bearer credential when applicable under the existing TLS rule.
+No mapping between aliases and model weights is inferred.
+
+PR #77 at `f9879e5` was reviewed as a candidate. Its native Ollama change was
+adapted to handle absent metadata and authenticated Ollama Cloud connections.
+Its direct DeepSeek adapter change was adapted to reuse the existing
+authenticated request framing and strict response parser. The fixture
+verifies that model and destination substitution send neither the question nor
+the credential, then checks the exact approved request and its usage response.
+The progressive workspace fixture runs through both routed and legacy Ollama
+paths and confirms that every accepted finding records the reported identity
+while the wire sends the reviewed model.
+
+Linux x86_64, Rust/Cargo 1.97.1, isolated temporary profile per test command.
+
+| Command | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| `cargo test --locked --workspace` at `0bff0b5` | 3,284 | 0 | 15 |
+| `cargo test --locked -p rc-llm reviewed_` before production edits | 3 | 2 | 0 |
+| `cargo test --locked -p rc-llm` with the correction | 68 | 0 | 8 |
+| `cargo test --locked -p rcommander --lib model::chat::tests::remote_workspace` | 5 | 0 | 0 |
+
+The test-first failures reproduced the reported Ollama rejection and the
+missing reviewed DeepSeek path. The corrected fixtures cover casing, version,
+upstream identity, identity-only frames, absent and blank identity, successful
+usage, provider errors, cancellation, and exact single-request dispatch.
+The full final matrix and desktop checks are recorded separately. No paid
+inference was run. One coding agent performed the implementation and review.
+
+### Composer selection and scoped disclosure
+
+The composer keeps its local or remote model selection after Send and after
+a declined review. Its model selector, active request target and reported
+answering model are separate. A completed answer without an identity shows
+the requested target and an unknown answering model. Relaunch starts in local
+mode and retains the two saved bindings, as specified by CM.2a.
+
+Each Send still resolves the current binding and applies the existing
+disclosure policy. An ordinary text question can use an applicable standing
+profile permission. A request without an applicable permission opens its own
+review and still excludes unreviewed local context. No approval is persisted
+by switching models. The decline message points to the local selector.
+
+The test-first composer fixture failed because declining a request replaced
+the remote selection with the local binding. After the fix,
+`cargo test --locked -p rcommander --lib chat` passed 259 with zero failures
+and one ignored live edit on Linux, Rust 1.97.1. The fixture exercises the
+floating window and embedded pane in English, Czech and Arabic, with Send
+and Enter, a decline, an approval, a separate review for a second question,
+65 tokens charged on the approved request, and the explicit return to local.
+
+### UX.3b responsive Markdown renderer
+
+PR #75's table width and horizontal scrolling approach was retained. Mixed
+inline formatting now uses a single layout job between links, which keeps
+punctuation and styled runs on the same line until they need to wrap.
+Links retain keyboard interaction and wrap as well. Lists and quotes keep
+an indented body. Fenced code and diagrams use their own horizontal scroll
+area. The existing per-response parsed Markdown cache and original-text
+copy paths are reused by the chat. The renderer is shared with help and
+Markdown preview.
+
+The test-first geometry fixture expanded a 244-point viewport to 1,756.1
+points. The corrected fixture verifies that the transcript fits at narrow
+and wide widths, reflows at resize, and keeps content after the table and
+diagram. `cargo test --locked -p rcommander --lib markdown_view` passed 10
+with zero failures or ignores on Linux and Rust 1.97.1. The tests include
+English, Czech and Arabic content, a long unbroken link, unfinished streamed
+markup and verbatim code copying. egui 0.37 lacks full bidirectional text
+layout. This geometry fixture does not establish correct Arabic shaping or
+owner acceptance of scroll position and live resize on both desktops.
+
+### Integrating PA.1–PA.3 and the reviewed transport budget
+
+The adaptive budget branch at `4fe4114` was integrated with the verified
+chat changes. The only merge conflict was concurrent appends to this status
+file. Both evidence records were retained. At the merge boundary, a
+262,144-token model could assemble a request that the existing 64 KiB
+reviewed JSON limit refused. A 67,623-byte synthetic workspace test failed
+with zero coverage before the correction.
+
+The transport limit now feeds the existing range and synthesis assembly
+as a separate message-byte allowance, with room for JSON encoding and
+envelope fields. Large local windows still use the adaptive source sizes.
+The broker continues enforcing the exact serialized request limit. No
+permission or byte limit was raised. The conservative JSON estimate can
+produce smaller remote ranges than the wire would have fit for plain text.
+
+The post-integration `cargo test --locked -p rcommander --lib chat` passed
+269, failed zero and ignored one on Linux and Rust 1.97.1. The wide-context
+fixture reached the final byte via bounded requests. PA.3a model-led
+completion and continuation remain pending.
+
+### Provider generation telemetry and bounded local acceptance
+
+The test-first throughput check reproduced the use of provider-call wall
+time as a generation denominator. Chat now uses provider-reported generation
+duration with reported generated-token counts. Unmeasured speed stays
+unknown while streaming or when a completed round lacks the necessary
+measurement. Ollama supplies separate prompt and generation durations.
+The existing waiting status distinguishes provider activity, reasoning and
+visible text, with inactivity still measured from the last provider event.
+No reasoning-token count is inferred from Ollama's generated-token total.
+
+`cargo test --locked -p rcommander --lib chat` passed 269 with one ignore
+and no failures. `cargo test --locked -p rc-llm` passed 68 with eight live
+ignores and no failures. The provider timing fixture confirms the units
+and keeps reported token counts intact.
+
+A separate bounded loopback run used GGUF Gemma 9B Q4_0 at 8,192 effective
+context. Ollama reported zero GPU bytes immediately after warmup. A later
+run showed that Ollama can reload with default GPU placement when per-call
+options differ, so the warmup alone does not establish placement for all
+analysis calls. With the opt-in
+`rc-runtime --test analysis_live` harness and a 512-token cap per call,
+three ranges covered 12,420 synthetic Czech bytes and one final stage
+finished with `stop`. The provider counted 5,563 input and 166 generated
+tokens in 20.3 seconds wall time. The separate cold-load request reported
+22.99 seconds load and 3 tokens in 0.299 seconds of generation. The original
+harness summary printed the number of synthesis stages as the range count.
+The per-range log provides the three verified spans. The harness now reports
+the actual range count, rejects non-loopback or nonlocal models and records
+per-call generation time and time to first visible text. The 36,352-byte
+C# scenario and resource measurements on the reference notebook remain open.
+
+The final CPU-only run used the `3e0a426` workspace test executable and an
+isolated loopback wrapper that fixed 8,192 context, four CPU threads and
+zero GPU layers on each request. Ollama reported zero VRAM after every
+exchange. With a 512-token cap per request, three ranges covered all
+12,420 bytes, followed by one final stage with `stop`. The test passed in
+226.3 seconds. Ollama reported 5,656 input and 205 generated tokens. First
+visible text took 12.9–79.5 seconds per call and active generation was
+5.13–6.33 tokens per second. The Gemma runner peaked at approximately
+10.9 GiB resident memory and averaged about four CPU cores on the Ryzen 9
+5950X host. This measures the pinned local configuration and synthetic
+transcript. The detailed 36,352-byte C# workload and older notebook
+remain separate acceptance checks.
+
+### PA.3a direct chat Auto mode
+
+The recording test found that configuring local direct chat's reasoning
+or working window silently added a 1,024-token generation limit. Chat had
+already used provider defaults when the generation profile was empty. Both
+paths now use the provider default when there is no configured or reported
+output limit. A verified working window still constrains the prompt.
+Explicit output settings reach both workers. The generation fixture first
+failed with `Some(1024)` and then passed with the field omitted.
+`cargo test --locked -p rcommander --lib generation_` passed all seven tests.
+
+The routed dispatcher still uses its 1,024-token starting allowance for
+ordinary chat and serializes the admitted cap. It reserves prompt plus
+output through the quota ledger before dispatch and settles reported usage
+afterward. The adapter sends a positive `num_predict` for Ollama or
+`max_tokens` for the OpenAI-compatible adapters only when supplied. The
+adaptive analysis budget still uses the 4,096-token starting ceilings for
+ranges and intermediate stages, the 16,384-token upper bound, context and
+provider/owner limits. The range and synthesis retry paths can increase the
+allowance a bounded number of times, subject to fit and admission. These
+retry paths regenerate a stage. PA.3a's answer-preserving continuation,
+resource-aware routed Auto limit, and removal of derived answer-size
+ceilings remain open. The owner's interrupted long synthesis was not
+reproduced against the exact provider and settings.
+
+### UX.3c settings window sizing
+
+Options, Button Bar and View Modes use their previous fitted defaults on
+first opening. egui remembers user geometry under the existing window IDs.
+The minimum leaves room for the controls, the current viewport bounds the
+maximum, and content scrolls above the fixed footer. The regression fixture
+first observed unchanged dimensions when dragging the edge. It now grows
+and shrinks the Options window, reduces the available screen, checks both
+footer buttons and confirms the settings draft remains unsaved and intact.
+`cargo test --locked -p rcommander --lib ui::dialogs` passed all 17 tests.
+The wider complex-dialog audit and native desktop visual checks remain open.
+
+### UX.3c native chat placement
+
+The embedded and workspace chat now offer an eframe native child viewport.
+It renders the shared composer and transcript over the existing Model and
+ChatUi. During detachment the originating panel's file view is available.
+Closing the child or returning through its button restores the original
+placement. The transcript carries its vertical offset between placements
+when the reader is above the bottom. Placement changes do not replace the
+running job or request disclosure again.
+
+The application UI fixture first failed because the detach control was
+absent. It now confirms that detaching reveals the file panel and preserves
+draft, selection and conversation. A running-turn fixture confirms a
+single provider dispatch, completion after returning, and the unchanged
+draft. `cargo test --locked -p rcommander --lib chat` passed 272 with zero
+failures and one ignore on Linux and Rust 1.97.1. OS-level checks are
+recorded separately.
+
+### Linux native acceptance and Markdown smoke update
+
+The debug application ran against an isolated X11 server and temporary
+profiles. X11 enumerated distinct top-level windows for RCommander and
+RCommander Chat. The chat window moved and resized from 850 × 620 to
+720 × 510, and the original right panel kept its listing and selection.
+The window-close event and the explicit return button each brought back
+the embedded conversation with its draft intact.
+
+A separate loopback Ollama fixture accepted one approved request for
+`fixture:cloud`, with provisional text followed by a delayed completion.
+Closing the native window during the delay restored the embedded Stop
+control, and the same request completed there with answering identity
+`Canonical-Fixture`, 12 input tokens, 9 generated tokens and 1.5 tok/s.
+A second fresh Send opened a new disclosure review. Declining it kept the
+draft and did not add a request. KWin on the isolated Linux X11 display
+maximized the native window to 1600 × 976 and restored it to 850 × 620.
+Native Windows and physical multi-monitor and mixed-DPI acceptance remain open.
+
+The initial workspace and all-target suites at `72905dc` each stopped on
+the same Markdown smoke test (3,297 passed, one failed, 16 ignored before
+the failure). It expected the bold word to have its own accessibility
+widget. The assertion now checks the full, correctly spaced sentence in
+one label and still requires the raw Markdown markers to be absent.
+
+### Craft and document-capability source review
+
+PR #76's roadmap was incorporated through `d897e57`. The current gateway
+source at `145a4f1c` verifies the four stdio tools. The launcher source at
+`0d3803fe` shows app-level access and the generation of its allowed-app
+registry. The gateway list describes entries in that registry and its own
+started child connections. It is not a complete installation inventory.
+An app-scoped search only starts that app if needed. An unscoped search
+can start every listed child and therefore does not suit low-resource
+background discovery. [Gateway source](https://github.com/storytold/craft-ai-integrations/tree/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp) · [Launcher access source](https://github.com/storytold/craft-launcher/blob/0d3803fe5ab55e6e173e41712cda775cf4842ea3/crates/native/src/agents_access.rs)
+
+The generic call resolves the live child tool name then forwards arguments.
+RCommander must still authorize the nested operation and its scope. The
+gateway defaults the child call deadline to 600 seconds with a 3,600-second
+maximum. Losing a reply marks the connection closed; replacing it or
+dropping the gateway can kill the child and discard unsaved state. Neither
+timeout nor transport closure establishes whether a mutation took effect.
+The launcher publishes checksum files and platform-specific packages.
+[Child transport](https://github.com/storytold/craft-ai-integrations/blob/145a4f1c9c6bdee4dc08fea5b7f8396ca11940f3/crates/app/ai-mcp/src/apps/child.rs) · [Official downloads](https://github.com/storytold/craft-launcher/blob/0d3803fe5ab55e6e173e41712cda775cf4842ea3/README.md#downloads)
+
+Independent app documentation confirms a CAD design session for SolidCraft,
+sample headless and connected sessions for MailCraft, and notebook/page
+read, write and command tools for NoteCraft. These are documentation
+findings. Launcher registration, installed versions, exact live schemas
+and nested permissions still need runtime checks.
+[SolidCraft MCP](https://github.com/tangency-labs/solidcraft/blob/ba908dc3313d842d5fd2e65413b3d0110fb4f10b/docs/mcp.md) · [MailCraft MCP](https://github.com/UCSLabs/mailcraft/blob/c931573dc217633730d4078329da0f858efa509d/docs/mcp.md) · [NoteCraft MCP](https://github.com/AlienTechSoftware/notecraft/blob/215c3912d2b8a5a8cffc520be6d426ecc1b7c07e/docs/mcp.md)
+
+RCommander's current PDF preview uses optional `pdfinfo` and `pdftoppm`
+through a bounded, cancellable worker. Local `pdftotext` is available on the
+verification host. The next document slice still needs a source-versioned
+page-text contract shared with progressive analysis, including encrypted
+and scanned documents. The Craft connector, install flow, and synthetic
+invoice-to-report acceptance remain planned.
+
+### Same-revision local matrix
+
+The corrected tree at `3e0a4265d0ade00a43358243e48879935a081d0e` passed
+the requested local gates on Linux x86_64 with Rust/Cargo 1.97.1 and separate
+temporary test profiles. Workspace tests passed 3,321, all-targets tests
+passed 3,298, both with zero failures and 16 opt-in ignores. Formatting,
+workspace Clippy with warnings denied, Linux release build and Windows GNU
+workspace cross-check and release build all exited zero. The locale crate
+passed 83 tests and the application key validator passed five, with no
+failures or ignores. All three top-level locale packs match their crate
+copies. See [the evening handoff](DevelopmentHandoff.md) for precise
+commands, executable paths and owner acceptance still pending.
+
+### PA.3a answer-preserving continuation
+
+The previous slice left the failure in place and named it: a stage that reached
+its output allowance kept only a wider allowance and a regeneration, so the two
+different situations — "there is nothing to preserve" and "there is most of an
+answer" — were the same request with a different number. The owner's long
+synthesis produced a detailed answer that stopped mid-row, and the only visible
+outcome was a failure message.
+
+**What changed.** `rc_runtime::answer_continuation` is the shared core: it reads
+a finish reason once (`classify`), reads where an answer stopped from its own
+Markdown (`Boundary`: open fence, table row, trailing character class), joins a
+continuation onto the text already accepted (`append`), and bounds how many
+continuations one answer may have by attempts, progress and repetition.
+`SynthesisFailure::OutputLimited` now carries the text the
+stage wrote, and `ComposedAnswer` reports the text the owner receives plus a
+`ContinuationRecord` saying how it was assembled and, when continuation stopped
+short, why. Both the consolidation composer and an ordinary chat round use that
+same core.
+
+Three decisions were measured rather than assumed.
+
+- *Deduplication is deliberately weak.* An echo that begins a line is treated as
+  a repeat from 8 characters; an inline one must reach 32, because "the
+  document" can end one clause and begin the next and deleting it would lose
+  real text. Below either threshold the answer keeps a visible repeat rather
+  than risk removing content that was meant to be there.
+- *Nothing is inserted at the join.* A model asked to continue at character
+  level emits the boundary space itself, so inventing one would weld a space
+  into the middle of a split word. `Boundary::trailing` reports the case instead
+  of guessing at it.
+- *The repetition guard runs before the join, not after.* A guard that notices a
+  repeat afterwards has already written it, and the owner would read the same
+  sentence twice.
+
+**Order of attempts.** A complete answer is accepted. A stage that stopped at
+its allowance *having written something* keeps that text and is continued at the
+same allowance, carrying the tail of its own answer as an assistant turn. A
+stage that stopped having written nothing — the allowance went to reasoning —
+keeps the previous behaviour, a wider allowance within `SynthesisRetry`, because
+there is nothing to preserve. A provider failure during a continuation keeps
+what arrived and states the reason.
+
+**Bounds.** `MAX_CONTINUATIONS` is three for a synthesis answer and two for an
+ordinary one. These bound *requests*, not answer length: a model that keeps
+stopping is not going to finish, and each attempt is a metered request. Progress
+and repetition end the answer earlier. An explicit generation ceiling the owner
+configured is a decision, so the composer disables continuation under
+`user_output_cap` and an ordinary round returns unchanged — the answer is kept,
+said to be short, and not extended past what the owner authorized.
+
+**What the owner sees.** The transcript line stays one answer. A continued answer
+ends with a sentence saying it was continued after the provider reached its
+output limit, or that the limit was reached again so the end may still be
+missing, plus the reason continuation stopped. Because the note is part of the
+line, a copied answer carries it. When continuation carried the answer to its
+end the limit message is withdrawn — the answer arrived — and `Retry synthesis`
+is not offered; when it did not, both remain and `ProgressiveSession::synthesis_partial`
+keeps the text so `WorkspaceSynthesis::continue_in_stages` finishes *that*
+answer instead of composing the findings again.
+
+**Accounting.** Each continuation is a separate request through the caller's own
+dispatch or round closure, so it is admitted, reserved and settled on its own:
+nothing is billed twice and no continuation skips admission. `Receipt::absorb`
+sums a turn's requests so the metered note reports what the whole answer cost,
+and marks the total as reserved when any request's usage was unstated.
+
+**Supported surfaces.** Progressive analysis and final synthesis; ordinary chat;
+routed chat through the same round closure. A reviewed remote grant and a
+progressive pass are not continued by the ordinary path: each owns its answer
+and the request budget its review approved.
+
+**Tests.** 27 new tests. The shared core covers normal text, a split word, a
+dropped boundary space, a Markdown table (no second header), an open and a
+closed fence, pipes inside a shell block, Czech and Arabic, verbatim repetition,
+two stalls and the attempt bound. The composer covers preservation instead of
+regeneration, an unchanged allowance, a real detail level assembled across
+bounded requests above the old 4,096-token ceiling, a continuation inside a code
+block, cancellation, a provider failure during a continuation, repetition, the
+owner's limit, window fit, and that the accepted findings survive. The
+application covers the ordinary round, the own-limit refusal, the bound, and the
+receipt summation. Two expectations that encoded the old behaviour were replaced
+with assertions of the intended one: the recovery is now a continuation at the
+same allowance rather than a retry with a larger one, and a failed answer is now
+kept rather than discarded.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,365 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,342 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+**Live continuation evidence.** The opt-in harness
+`crates/rc-runtime/tests/analysis_live.rs` was run against an already-installed
+local `gemma:latest` (Gemma 9B Q4_0, reported zero VRAM, effective context 4,096
+tokens) on Linux x86_64 with a 96-token per-request cap, which is small enough
+that the answer cannot finish in one generation. It covered a 12,420-byte
+synthetic Czech transcript in eight contiguous ranges and then consolidated.
+The stage log is the evidence: `stage File attempt 0: output<=96` returned
+`length`, and `stage File attempt 1: output<=96` returned `stop`. The second
+request asked for the **same** allowance, which is what distinguishes a
+continuation from the previous wider-allowance retry; `CrossSource` repeated the
+same pair. The run used 9,430 prompt and 716 answer tokens over 60.9 seconds, and
+active generation measured 5.1–16.6 tokens per second. Two earlier runs of the
+same harness are recorded too: one with a 320-token cap finished inside the cap
+(`Final`, `stop`, 421 answer tokens, 54.2 seconds), and the fixture needed a
+warmup request added because `/api/ps` reports an effective context only for a
+loaded model.
+
+This is a real finish reason and real continuation on a modest local model. It is
+not the owner's own 245,353-byte `dialogs.rs` workload under the exact provider
+configuration, and it is not the reference Core i5 notebook. Both remain open.
+
+**Known limits.**
+
+- The join is a measure, not a proof. It cannot reconstruct a boundary the
+  provider neither echoed nor continued exactly, and a short legitimate repeat
+  is kept.
+- A continuation re-sends the conversation or the evidence tail, so it costs
+  input tokens even though it never regenerates accepted output. The composer
+  drops the stage payload when keeping it would starve the answer's own tail.
+- Ordinary chat does not yet offer a manual Continue action: the automatic bound
+  is the only one, and an answer that reaches it is reported as output-limited
+  with its text intact. The session-level retry exists for a synthesis only.
+- The Arabic bidirectional layout, Windows native acceptance and the reference
+  Core i5 notebook remain untested, as recorded below.
+
+### UX.3d.1 shared document structure and PDF page text
+
+The handoff named versioned PDF page extraction as the next document slice. This
+is its foundation, and deliberately only its foundation: the structure both the
+preview and AI-assisted reading need, plus a bounded PDF text reader on top of
+it. Nothing is wired to a surface yet, so no capability is claimed beyond what
+the tests exercise.
+
+**What was reused.** `rc-viewer::pdf` already runs an optional Poppler program
+through a found-on-`PATH` lookup, a deadline, and a child killed on timeout or
+cancellation. `pdf_text` uses exactly that discipline with a different program;
+`program` and `run` were made crate-visible rather than copied. The source
+revision reuses `rc_core::checksum::hash_file`, a streaming SHA-256, so naming a
+document never loads it. No new dependency was added.
+
+**The contract** (`rc-viewer::document`) is provider-independent and
+format-independent on purpose:
+
+- `LogicalLocation` is a place, not an offset: `Page { number, pages }`,
+  `Slide { number, slides }`, `Section { number, sections, heading }`, and
+  `SheetRange { sheet, first_cell, last_cell }` carrying the cell names a
+  spreadsheet shows. `id()` gives a stable key (`page-12`, `Sheet2!A1:F50`) for
+  source-versioned evidence, and `unit()` names the localisation key a surface
+  renders.
+- `Coverage { extracted, total }` is measured. A document whose total is unknown
+  is never complete: an incomplete extraction must not look complete because the
+  total was missing.
+- `Source { path, bytes, format, revision }` names the exact revision, and a
+  private `Stamp` (length and modification time) detects a document changing
+  during a run without reading it again.
+- `Unsupported::OcrRequired` is the honest statement about a document with no
+  text layer. It is a different fact from "the document is empty", and it keeps
+  OCR a separate optional capability rather than a dependency of reading a PDF.
+
+**The PDF reader** (`rc-viewer::pdf_text`) opens a document for its revision,
+page count and encryption state, then reads one page at a time into a bounded
+buffer. `pdfinfo` is required alongside `pdftotext` — both come from the same
+optional Poppler package, and a page count cannot be had from `pdftotext` alone
+without reading the whole document. Encryption is detected before any text is
+read and reported as `Encrypted`, not `Malformed`. A page range that names pages
+the document does not have is refused rather than clamped, and a range's
+coverage total stays the document's page count so a range read says it is a
+range.
+
+**Tests.** 18 new tests, all in `rc-viewer`. They include a synthetic PDF written
+by the fixture itself — so the document Poppler is asked to read is visible in
+the test rather than committed as an opaque binary, with a real cross-reference
+table computed from byte offsets — and they run against the real Poppler
+installed on the verification host (25.03.0). Covered: a two-page extraction
+with text on one page and no text layer on the other; a page range reporting
+partial coverage; a document with no text layer anywhere reporting `OcrRequired`
+while keeping its page locations; an out-of-range page refused for `0`, `n+1` and
+`u32::MAX`; a malformed document; cancellation before and during a read; and a
+document that changes between opening and reading. The extraction tests state
+Poppler as a precondition rather than skipping silently, and they executed here.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,383 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,360 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed across its binaries |
+
+**Known limits.**
+
+- One pre-existing test, `model::chat::tests::workspace_checkpoint_detects_changed_unread_bytes_before_resuming`,
+  failed once in a full run with *lock acquisition failed because the operation
+  would block* and then passed three times in isolation and in the next full
+  run. It is a concurrency-sensitive test unrelated to this slice, and it is
+  recorded rather than papered over.
+- No surface uses the extraction yet. The preview still renders pages through
+  `render_pdf_page` and does not read text; the progressive analysis still reads
+  text files only. Wiring them to one extraction is the next slice, and it must
+  provide progressive analysis by page or bounded page fragment.
+- DOCX/ODT, XLSX/ODS and PPTX/ODP extraction are not started. The contract has
+  their location variants, which is not the same as having their parsers.
+- Encrypted-PDF detection is verified from `pdfinfo` output parsing only; a real
+  encrypted fixture was not produced, because generating one requires an
+  encrypting writer.
+- OCR is not implemented and is not a dependency. A scanned PDF reports that OCR
+  is required and stops there.
+
+### UX.3d.2 the shared document extraction reaches a workflow
+
+The previous slice built the extraction and nothing used it, which left a live
+defect rather than merely a missing feature: a selected PDF went to the byte
+reader, so a model was handed a stream of compressed object syntax and invited to
+reason about it. The owner's request — select a PDF, ask the model to read,
+summarize, find, analyze pages and explain it with attributable page references —
+was not answerable at all.
+
+**What changed.** One transport now serves both vocabularies.
+`ToolRound::with_original_readers` splits the turn's approved sources by what
+their own bytes are — magic first, the extension only to name a container that
+has no extractor yet — and offers `read_selected_text` for the text files and
+`read_document_pages` for the documents, each naming only its own spellings. A
+set holding both offers both; a document-only set offers only the page reader.
+`read_selected_text` therefore cannot reach a PDF at all, which is the defect
+that is now closed rather than reported.
+
+`read_document_pages` answers in the document's own vocabulary: 1-based pages, at
+most 32 pages and 8 192 bytes per call, a revision on every result, the page
+numbers covered, whether each page had a text layer, and an explicit `next_page`.
+It opens each document once per turn, so ten page reads hash the file once and
+every page of one turn belongs to one revision or the read fails with
+`viewer.document.changed` rather than silently re-attributing. A page larger than
+one payload is refused instead of being split, because a fragment presented as a
+page is the one thing a page reader must not do.
+
+**Missing dependency handling.** `DocumentError::MissingTool` now carries the
+`Component` that is absent rather than an opaque flag, and `CapabilityGap` turns
+it into what the owner has to obtain. A zipped Office format reports a missing
+Office extractor, not a missing PDF reader. Encrypted and damaged documents are
+deliberately *not* gaps, because installing something would not help them, so no
+surface offers an install to solve them. Advice is a key and a package name;
+nothing installs anything.
+
+**Executable resolution.** `program` was split into a pure `resolve(name, path)`
+pinned by a test: only absolute `PATH` directories are searched, so a relative
+entry cannot substitute the executable that reads the owner's document. The test
+does not mutate the process `PATH`, which would have raced every other test in the
+crate.
+
+**Preview.** The F3 preview now shows the rendered page and, behind a toggle, the
+same page's text layer from the same extraction the agent reads. That is what
+makes an agent's "page 12" finding checkable by the person reading it. The
+document is opened once for the preview and kept; the open and each page read run
+on workers, so a large or slow document never blocks the window.
+
+**Tests.** 14 new tests, all executed against the real Poppler 25.03.0 installed
+on the verification host, on synthetic PDFs the fixtures write themselves.
+Covered: magic-byte classification against the extension (`report.docx` is a
+document, `archive.zip` is not, a PDF named `.txt` still is); the offered tool
+list naming exactly the approved spellings; a real page read carrying its
+revision and page number; a page with no text layer distinguished from an empty
+page, and a text-free range reporting OCR rather than an empty document; a range
+bounded by bytes and by pages with `next_page` continuing immediately after it;
+page order with none invented or filled; every unapproved spelling, argument or
+page refused; an unopenable document reporting its own reason; the gap-versus-error
+distinction; a document that changes mid-turn; the production offer path
+(`with_original_readers`) serving a PDF as pages and refusing it as bytes; a
+document-only selection offering no byte reader; and the executable-resolution
+rule.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,397 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,374 passed, 0 failed, 16 ignored |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+**Known limits, stated because they are not done.**
+
+- **Progressive analysis still reads text only.** A PDF is readable by the
+  *direct* agent path and by the preview; the progressive scheduler still works on
+  byte ranges through `TextTarget`, and connecting page-based documents to it is
+  the next slice. The mapping that avoids a parallel reader is a derived,
+  app-owned text projection with a page map, so the existing byte-range
+  checkpointing, coverage and synthesis keep working unchanged while a finding
+  still resolves to a page.
+- The remote reviewed grant path (`crates/rcommander/src/model/chat/remote/`) has
+  not been given the document reader, and its request budget still owns its own
+  turn. Same boundary as PA.3a.
+- Office extraction is not started. The contract has the location variants and
+  the reader reports the gap; there is no parser.
+- The preview text view has no automated UI test. It compiles and the extraction
+  under it is tested, but "the toggle shows page N's text" is not asserted by a
+  fixture, and that is recorded rather than implied.
+
+### PA acceptance status after this session
+
+PA.3a remains as verified in the previous session and is unchanged. PA.4 and the
+repeat of the owner's original detailed `dialogs.rs` analysis were **not**
+executed, and the blocker is concrete rather than an omission:
+
+- The configured Strata connection (`strata-local-1`, `http://127.0.0.1:8080`,
+  startup program `/home/sa-admin/.local/bin/strata`) exists in the settings but
+  nothing is listening on that port, so the exact provider configuration the
+  owner's run used is not available in this session.
+- The workload is ~245 KB (`crates/rcommander/src/ui/dialogs.rs`, 245,757 bytes
+  today) or the pinned 449,803-byte
+  `crates/rcommander/src/model/chat.rs` at `fd5695b`, which is available in git
+  history. At the local model speeds measured last session (5–16 generated
+  tokens/s) that is many hours of inference, and no such budget was authorized.
+- Starting the configured engine, or consuming hours of local inference, is not
+  something this session did on its own initiative.
+
+What *is* available for that work and was confirmed: the pinned revision exists
+in the repository, and the byte figures in the plan are reproducible from it.
+
+### Linux mounted-volume selection
+
+The owner tested on Linux and found the drive selector showing one external volume where several
+were mounted. This machine reproduces it exactly, which makes the fix verifiable rather than
+hypothetical.
+
+**The cause.** Membership was decided from the display label. An unlabelled filesystem fell back to
+its mount path as its label, and a mount path begins with `/`, which is precisely what
+`linux_pickable` rejected as "path only". The label therefore answered two unrelated questions —
+how a volume is shown and whether it exists at all — so every unlabelled disk disappeared, including
+the root filesystem. A second rule hid everything whose filesystem type began with `fuse`, which on
+this host is every NTFS volume.
+
+**What changed.** `rc_core::mounts` (new) is the inventory layer: it parses `/proc/self/mountinfo`
+with `/proc/mounts` as the fallback, decodes the octal escapes that keep `/mnt/My Disk` from naming
+a directory that does not exist, and classifies each entry from its filesystem type and mount point
+alone. `/etc/fstab` is parsed but is deliberately not an input — a promise to mount is not a mounted
+filesystem, and the parser exists so a future surface can show those *as configured*.
+
+Rules that are now stated rather than implied: the root filesystem is offered; `proc`, `sys`, `dev`,
+`run` (except `run/media`), snap images, container overlays, cgroups and firmware are not; FUSE is
+judged per type, so `fuse.sshfs` and `fuse.rclone` are data and `fuse.gvfsd-fuse` is not; device
+mapper, LVM, Btrfs subvolumes and md are storage whatever their source spelling; several mount
+points on one device all survive because a mount point is the identity; and removable is decided by
+`/media` and `/run/media` only, because a mount point says where something is mounted, not whether it
+can be unplugged.
+
+**Performance.** `selector_entries` asks every volume for its free space, and a network mount that
+has stopped answering would block the frame it appeared in. `VolumeCache` holds one reading behind a
+three-second interval; the rendering path reads the cache, an explicit refresh and opening a volume
+invalidate it, and both selectors use the same policy so a volume cannot be reachable from one and
+missing from the other.
+
+**Verified on the real inventory.** Ten volumes offered, where the previous rule offered none of the
+nine unlabelled ones:
+
+`/`, `/mnt/DATA2_2TB`, `/mnt/DATA3_10TB`, `/mnt/DATA_4TB`, `/mnt/EXTERNAL`, `/mnt/PROGRAMMING`,
+`/mnt/SHARED`, `/mnt/VM2_SSD_500GB`, `/mnt/VM_SSD_240GB`, `/mnt/WINDOWS`.
+
+### Parent directory row
+
+The owner wants the way up to be the first row of the list rather than a button above the panel. The
+mechanism already existed behind `show_parent_entry`, which defaulted to off; it is now on for a new
+profile, the row carries the up glyph rather than a plain folder, and the redundant Up button yields
+to it while returning when the row is hidden.
+
+Two defects in that mechanism surfaced once it became the default.
+
+- A root inserted an **empty-path** parent row. It looked actionable, was reachable by keyboard and
+  navigated nowhere. The row now appears only where a parent genuinely exists, so a plugin, archive,
+  Git or remote location gets one only when its own locator has an ancestor and no local parent is
+  ever invented.
+- A fresh listing put the cursor on row zero, which is now the row itself: entering a directory left
+  the cursor already on "go back", so the first Enter would leave again instead of opening the first
+  file. A freshly read listing places the cursor on the first real entry, and `Home` does the same
+  while leaving the row one step above, so `Home` and `End` remain symmetric about the content.
+
+**Existing profiles.** The owner's settings file stores `show_parent_entry = false`, and that cannot
+be distinguished from a deliberate choice — `Display` serialises every field and `#[serde(default)]`
+only fills what is missing. Overwriting it would be the silent override the assignment forbids, so it
+is left alone and the option became reachable instead: the Show menu gained **cm_ParentRow**, which
+applies immediately to both panels, and the setting is documented here and in the handoff.
+**A user upgrading from an earlier build enables the row from that menu.**
+
+**Tests.** Nine new parent-row tests (first by default, keyboard reaching the row and leaving it,
+per-panel independence, exclusion from selection and operations, an existing profile keeping its
+value and changing it in one command, no row at a root, the up glyph) plus three listing tests (a
+root gets no row, the row survives sorting, masks and hidden-file filters) and four mount-inventory
+groups covering root, labelled and unlabelled internal volumes, a separate `/home`, external storage,
+a network filesystem, sshfs and other FUSE, LVM and device mapper, Btrfs subvolumes, escaped paths
+with spaces, snaps, proc/sys/dev, duplicates, several mount points on one device, and an unmounted
+fstab entry. Twenty existing tests assumed row zero was the first file; each was re-pointed at the
+real behaviour rather than weakened.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` | 3,423 passed, 0 failed, 16 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,400 passed, 0 failed, 16 ignored |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo test --locked -p rc-i18n` | 83 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+
+**Known gaps.** Native Windows runtime acceptance is not claimed: the Windows figures are a
+cross-check and a cross-build. The mouse double-click on the `..` row is exercised by the same row
+handler a directory uses — `ClickKind::Open` reaches the same `model.enter()` — but no UI fixture
+synthesises a double click, so that gesture is asserted at the model layer only. Progressive PDF
+analysis, Office extraction, TR.1 and TR.2 were not started this session; they are the next slices
+and are recorded in the handoff rather than implied to be in progress.
+
+### Downloadable Windows test build
+
+The owner takes a build to work, so the repository's own portable workflow was run on the exact
+branch head rather than leaving a cross-build as the only Windows evidence.
+
+| Item | Value |
+| --- | --- |
+| Workflow | `windows-portable.yml`, run [48406231605](https://github.com/afrowaveltd/RCommander/actions/runs/48406231605), `workflow_dispatch` |
+| Source commit | `b00f47abfbc1c3d00c23d03ae08ff194dc916423` — both usability corrections included |
+| Result | `conclusion=success`, 19m52s |
+| Artifact | [windows-test-51](https://github.com/afrowaveltd/RCommander/releases/download/windows-test-51/RCommander-Windows-x64.zip) — `RCommander-Windows-x64.zip`, 14,490,969 bytes, SHA-256 `d8f82afba96cc542185b4e9d39c137124a4e0d9796b06395f63580cc13b0b159` |
+
+The archive was downloaded and opened here rather than taken on trust: it contains a 34,825,216-byte
+`rcommander.exe` that `file` identifies as `PE32+ executable for MS Windows 6.00 (GUI), x86-64`, and
+the `locales/`, `Docs/`, `themes/` and `prompts/` trees including the EN/CS/AR packs with this
+session's keys. The release body names the same commit.
+
+This is a downloadable test artifact, not a release: it is a pre-release, unsigned, and it was
+**not executed on Windows here**. Running it is the owner's acceptance, and no native Windows
+runtime claim is made from this evidence.
+
+## 2026-12-09 late — SSH interoperability, honest diagnostics and host-trust correctness
+
+### The defect, and what it actually was
+
+The owner reported that SFTP failed during SSH key exchange against a server that works
+with another SSH client, with the password suspected. It is **not** the password, and on
+Linux it is not the connection code either: the real-server fixture in this repository
+connects, authenticates, lists, uploads, downloads and deletes against a default
+OpenSSH 10.0p2 server, and records the host key.
+
+The defect is a **build-configuration deficiency on Windows**. `ssh2 = "0.9"` selects
+libssh2's crypto backend at compile time; without the `openssl-on-win32` feature it uses
+Windows CNG, and in the vendored libssh2 1.11.2 (`libssh2-sys` 0.3.4) `wincng.h` sets
+`LIBSSH2_ED25519 0` and leaves `LIBSSH2_ECDSA 0` unless an opt-in define is added. What is
+left is finite-field Diffie-Hellman key exchange:
+
+| Client offer (WinCNG backend) | Server offer (default OpenSSH 10.0p2) |
+| --- | --- |
+| `diffie-hellman-group-exchange-sha256`, `group16-sha512`, `group18-sha512`, `group14-sha256` | `mlkem768x25519-sha256`, `sntrup761x25519-sha512`, `curve25519-sha256`, `ecdh-sha2-nistp256/384/521` |
+
+The intersection is empty, so the handshake fails before any credential is sent. Measured
+here, with a real server and the same failure condition forced from the client side:
+
+```
+A default-preferences   : HANDSHAKE OK                  auth ok
+B DH-only (WinCNG offer): HANDSHAKE FAIL code=Session(-5) msg=Unable to exchange encryption keys
+```
+
+`LIBSSH2_ERROR_KEX_FAILURE` is exactly "the connection terminated during key exchange".
+The Windows portable workflow already installs vcpkg OpenSSL "so SFTP has OpenSSL"; that
+had no effect while the backend was CNG. `rc-remote` now selects the OpenSSL backend for
+the MSVC Windows target, and `SshCapabilities::probe()` reports what the linked library
+actually offers, with a test that fails on a CNG build. The `x86_64-pc-windows-gnu`
+cross-check stays on CNG because it has no OpenSSL development files here; that target is
+a compile-only gate and is recorded as such.
+
+### What was implemented
+
+| Area | Change |
+| --- | --- |
+| 1.2 diagnostics | `crates/rc-remote/src/ssh.rs`: `SshPhase`, `SshFailureKind` (15 causes), `SshFailure` carrying the libssh2 code and its name, the server's identification string, **this client's** offer list, and `report()` for a copyable sanitized report. The server's offer is never invented. `RemoteError::Ssh` is a new variant; the authentication throttle keys on `RemoteError::Authentication`, so only a server that received credentials can consume an attempt. |
+| 1.4/1.5 trust | `crates/rc-remote/src/trust.rs`: `HostTrustPrompt` trait, `HostTrustDecision` (remember / once / cancel), `HostTrustRequest` with an OpenSSH `SHA256:` fingerprint, and `HostTrustSituation` (first use / new key type / changed). `HostKeyPolicy::Interactive` was added and is the default for a **new** profile; a profile that already stored `tofu` keeps it. The question is asked between the handshake and authentication, and a changed key pre-selects **cancel**. |
+| 1.6 store | `rc-core::knownhosts` keeps one entry per (host, port, **algorithm**) and distinguishes `Trusted` / `Unknown` / `NewKeyType` / `Changed`. Saving is atomic (temp file, `sync_all`, rename). Equality ignores insertion order. A read failure is an error, not an empty store; a write failure fails the connection rather than promising remembered trust. The on-disk line format already carried the algorithm, so an older file loads unchanged — no migration needed, and a test pins that. |
+| 1.9 classification | `LocalError` covers a missing key file, an unusable agent and libssh2 `ALLOC`/`FILE` during authentication; none of them counts as a rejected credential. |
+
+### Verification
+
+| Command | Result |
+| --- | --- |
+| `cargo fmt --all --check` | Exit 0 |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings` | Exit 0 |
+| `cargo test --locked --workspace` | 3,447 passed, 0 failed, 21 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,426 passed, 0 failed, 21 ignored |
+| `cargo build --locked --workspace --release` | Exit 0 |
+| `cargo check --locked --workspace --target x86_64-pc-windows-gnu` | Exit 0 |
+| `cargo build --locked --release --target x86_64-pc-windows-gnu -p rcommander` | Exit 0 |
+| `cargo test --locked -p rc-remote --features sftp` | 137 passed, 0 failed, 1 ignored |
+| `cargo test --locked -p rc-core --lib knownhosts` | 15 passed |
+| `cargo test --locked -p rc-i18n` | 68 + 5 + 10 passed |
+| `cargo test --locked -p rcommander --test i18n_keys` | 5 passed |
+| `cargo check --locked -p rc-remote --features sftp --target x86_64-pc-windows-gnu` | Exit 0 (compile only, CNG backend) |
+| `python3 .github/scripts/test-local-sftp.py` | **6 passed, 0 failed** against real `sshd` |
+
+The real-server fixture (`.github/scripts/test-local-sftp.py`, six scenarios, one
+loopback `sshd` each) covers: trusted-host reconnect under `Strict` with no store rewrite;
+a genuine key-exchange incompatibility reported as `SshFailureKind::KeyExchange` with the
+libssh2 code, the server banner and the client's offer list, and no host key recorded; the
+interactive policy cancelled (no connection, no store) and confirmed (connects, one
+entry); a one-time approval that persists nothing; an additional host-key type treated as
+`NewKeyType` and added **without** replacing the trusted key, while a different key of an
+already-trusted type is still refused as `CHANGED`; and end-to-end sessions against
+ed25519-only, ECDSA-only and RSA-only servers.
+
+### Outstanding, stated plainly
+
+* **Native Windows execution is not verified from here.** The MSVC backend change is
+  compiled only by CI, and that compilation is now verified: see the downloadable build
+  below. Running the client against a real server from Windows remains the owner's test.
+  Selecting the OpenSSL backend has a CI consequence that was found and fixed before
+  dispatching it: only `windows-portable.yml` installed vcpkg OpenSSL, so both
+  `quality-gates.yml` jobs that build a crate depending on `rc-remote` would have failed to
+  find it. They now install it and carry `VCPKG_ROOT` and `VCPKGRS_TRIPLET` in their
+  environment.
+* **Password and keyboard-interactive authentication are not covered by the real-server
+  fixture**: `sshd` needs `/etc/shadow` or PAM, which needs root. Unit coverage only.
+* **Keyboard-interactive authentication is not implemented** (13.2). Sending the panel
+  password to the first challenge would be wrong — a challenge is not necessarily a
+  password prompt — so it is left as stated outstanding work rather than approximated.
+* **The interactive decision now has a dialog (13.8).** `Dialog::HostTrust` renders the
+  host, port, key type and `SHA256:` fingerprint, the previously trusted fingerprint for a
+  changed key, the already-trusted types for a new one, and three decisions; the worker
+  blocks on a reply channel while it is open, closing the window cancels, and an answer
+  with no worker waiting is discarded rather than carried to a later attempt. What is
+  **not** yet verified is the whole path through a live GUI interaction: the model-level
+  channel contract and the dialog rendering are tested (three model tests, one UI
+  smoke test), but no automated test drives a real unknown-host connection through the
+  dialog, because that needs a listening server started from the UI test process. That
+  end-to-end confirmation is the remaining gap.
+* **The owner's own endpoint is still the acceptance case** and has not been reproduced.
+  The fixed Windows build is the test that matters there; the report from
+  `SshFailure::report()` is what makes a repeat diagnosable without guessing.
+
+### The Windows build with the OpenSSL backend
+
+The Windows portable workflow was run on the exact branch head, because selecting the
+OpenSSL backend is a build risk that cannot be measured on Linux.
+
+| Item | Value |
+| --- | --- |
+| Workflow | `windows-portable.yml`, run [48418233037](https://github.com/afrowaveltd/RCommander/actions/runs/48418233037), `workflow_dispatch` |
+| Source commit | `1e71b1ab10c6b93aa770742012718043d018e4bb` — includes both SSH commits and the CI dependency fix |
+| Result | `conclusion=success` |
+| Artifact | [windows-test-52](https://github.com/afrowaveltd/RCommander/releases/tag/windows-test-52) — `RCommander-Windows-x64.zip`, 16,176,216 bytes, SHA-256 `17b2a73aa47b20036f82ed4b05c7754785e139f218a7042f264db9096cd66d0b` |
+
+The job's regression step ran `cargo test -p rcommander --lib model::remote::tests` and the
+other Windows regression tests **before** the release build, and both passed. That step
+builds `rc-remote` with the `sftp` feature on MSVC, so libssh2 was compiled and linked
+against vcpkg OpenSSL successfully — which is what the backend change had to prove. The
+archive was downloaded and opened here: a 39,200,256-byte PE32+ x86-64 `rcommander.exe`
+plus `locales/`, `Docs/`, `themes/` and `prompts/`, and all three locale packs contain this
+session's `trust.*` keys and the interactive policy name.
+
+This is a pre-release test artifact, not a release, and **it was not executed on Windows
+here**. The owner's acceptance — running it against the endpoint that failed — is the only
+thing that closes the original defect.

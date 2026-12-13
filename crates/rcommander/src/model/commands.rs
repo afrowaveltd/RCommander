@@ -203,6 +203,12 @@ impl Model {
                 Ok(()) => CommandOutcome::Ok,
                 Err(e) => CommandOutcome::Failed(e.to_string()),
             },
+            // Older custom shortcuts may still refer to the former toggle.
+            "cm_parentrow" => {
+                let note = self.t("cmd.parent_row.permanent");
+                self.report(note);
+                CommandOutcome::Ok
+            }
             "cm_rereadsource" => {
                 self.refresh_active();
                 CommandOutcome::Ok
@@ -354,6 +360,12 @@ impl Model {
             "cm_delete" => self.open_delete_dialog(self.settings.behavior.use_trash),
             "cm_deletepermanent" => self.open_delete_dialog(false),
             "cm_list" | "cm_listinternalonly" => self.open_viewer(),
+            // Commander's Alt+F3 shows the file with the system's own program. Enter already does that for
+            // a plain file; this gives it the key the convention expects, on the focused panel's entry.
+            "cm_listexternal" | "cm_openexternal" => match self.active().current() {
+                Some(entry) => CommandOutcome::OpenExternally(entry.path.clone()),
+                None => CommandOutcome::None,
+            },
             "cm_edit" => self.open_editor(false),
             "cm_editnewfile" | "cm_editnew" => self.open_editor(true),
             "cm_printfile" => {
@@ -627,6 +639,65 @@ impl Model {
             "cm_srcchat" | "cm_leftchat" => self.toggle_panel_chat(crate::model::Side::Left),
             "cm_trgchat" | "cm_rightchat" => self.toggle_panel_chat(crate::model::Side::Right),
             "cm_chatpane" | "cm_chatbesidefiles" => self.open_chat_beside_files(),
+            // The workload status surface (Priority A1). The panel commands reuse the same
+            // beside-the-files rule as the chat, and the window is independent of both panels.
+            "cm_workloadpane" | "cm_workloadbesidefiles" => self.open_workload_beside_files(),
+            "cm_workloadfiles" | "cm_closeworkloadpane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_workload(side)
+                        && matches!(self.set_panel_workload(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
+            "cm_workloadwindow" => self.open_workload_window(),
+            // The Model Library (Phase 39.3-39.5): the same three hosts as every other management view.
+            "cm_librarypane" | "cm_librarybesidefiles" => self.open_library_beside_files(),
+            "cm_librarywindow" => self.open_library_window(),
+            "cm_libraryfiles" | "cm_closelibrarypane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_library(side)
+                        && matches!(self.set_panel_library(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
+            // The provider management view (priority 7).
+            "cm_providerspane" | "cm_providersbesidefiles" => self.open_providers_beside_files(),
+            "cm_providerswindow" => self.open_providers_window(),
+            // The Capacity & Billing view (priority 1 of this assignment).
+            "cm_billingpane" | "cm_billingbesidefiles" => self.open_billing_beside_files(),
+            "cm_billingwindow" => self.open_billing_window(),
+            "cm_billingfiles" | "cm_closebillingpane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_billing(side)
+                        && matches!(self.set_panel_billing(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
+            "cm_providersfiles" | "cm_closeproviderspane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_providers(side)
+                        && matches!(self.set_panel_providers(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
+            // Creating a workload from the owner's own words (priority 2).
+            "cm_newworkload" => self.open_new_workload(),
             "cm_chatfiles" | "cm_closechatpane" => {
                 let focus = self.focus;
                 let mut outcome = self.set_panel_chat(focus, false);
@@ -647,7 +718,9 @@ impl Model {
                 if !self.routing_enabled() && self.ai_models.models.is_empty() {
                     let _ = self.refresh_ai_models();
                 }
-                self.show_chat_panel = true;
+                if self.detached_chat_origin.is_none() {
+                    self.show_chat_panel = true;
+                }
                 CommandOutcome::Ok
             }
             // The keyboard's own row over a conversation (Phase 14.9). These live in the model so
@@ -675,6 +748,9 @@ impl Model {
             // "Process with agent": the file-to-agent handoff (Phase 16.10a).
             "cm_analyzewithagent" => self.analyze_original(),
             "cm_processwithagent" | "cm_agentworkspace" => self.process_with_agent(),
+            // The project a task may work in (TR.2): one explicit grant, one revoke.
+            "cm_agentproject" => self.request_developer_scope(),
+            "cm_revokeagentproject" => self.revoke_developer_scope(),
             "cm_discardworkspace" => self.discard_workspace(),
             "cm_reviewworkspace" | "cm_applyworkspace" => {
                 if self.agent_workspace.is_none() {
@@ -691,7 +767,24 @@ impl Model {
                     CommandOutcome::Ok
                 }
             }
+            // Scoped editing of the working copies (Phase 16.10c.4). The proposal is reviewed
+            // like any other change and only the copies are written; the originals stay a
+            // separate, separately reviewed promotion.
+            "cm_editworkspace" | "cm_sendworkspaceedits" => self.chat_send_workspace_edits(None),
+            "cm_reviewworkspaceedits" => self.chat_review_workspace_edits(),
             "cm_openworkspace" => self.open_workspace_directory(),
+            "cm_recoverworkspace" => match self.workspace_recoveries() {
+                Ok(entries) => {
+                    self.open_dialog(Dialog::WorkspaceRecovery(
+                        super::dialogs::WorkspaceRecoveryState {
+                            entries,
+                            ..Default::default()
+                        },
+                    ));
+                    CommandOutcome::Ok
+                }
+                Err(message) => CommandOutcome::Failed(message),
+            },
             "cm_themetoggle" => self.toggle_theme(),
             "cm_themenext" => self.cycle_theme(1),
             "cm_themeprevious" => self.cycle_theme(-1),

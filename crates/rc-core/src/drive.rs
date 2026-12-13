@@ -143,104 +143,109 @@ pub fn volumes() -> Vec<Volume> {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let mut out: Vec<Volume> = Vec::new();
-        let mut seen: Vec<PathBuf> = Vec::new();
-        let push = |root: PathBuf,
-                    label: String,
-                    kind: VolumeKind,
-                    seen: &mut Vec<PathBuf>,
-                    out: &mut Vec<Volume>| {
-            let key = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-            if seen.contains(&key) {
-                return;
-            }
-            seen.push(key);
-            out.push(Volume::new(root, label, kind));
-        };
-
-        push(
-            PathBuf::from("/"),
-            "/".to_string(),
-            VolumeKind::Fixed,
-            &mut seen,
-            &mut out,
-        );
-
-        if let Ok(mounts) = std::fs::read_to_string("/proc/mounts") {
-            for line in mounts.lines() {
-                let mut it = line.split_whitespace();
-                let (dev, mount, fstype) = match (it.next(), it.next(), it.next()) {
-                    (Some(a), Some(b), Some(c)) => (a, b, c),
-                    _ => continue,
-                };
-                if !mount.starts_with('/') {
-                    continue;
-                }
-                let kind = match fstype {
-                    "nfs" | "nfs4" | "cifs" | "smbfs" | "smb3" | "fuse.sshfs" => {
-                        VolumeKind::Network
-                    }
-                    "iso9660" | "udf" => VolumeKind::Optical,
-                    "squashfs" | "overlay" | "tmpfs" | "devtmpfs" | "ramfs" | "autofs" | "proc"
-                    | "sysfs" | "efivarfs" => VolumeKind::Virtual,
-                    t if t.starts_with("fuse") => VolumeKind::Virtual,
-                    _ => {
-                        if mount.starts_with("/media/")
-                            || mount.starts_with("/run/media/")
-                            || mount.starts_with("/mnt/")
-                        {
-                            VolumeKind::Removable
-                        } else {
-                            VolumeKind::Fixed
-                        }
-                    }
-                };
-                if !dev.starts_with('/') && kind == VolumeKind::Fixed {
-                    continue;
-                }
-                let label = if kind == VolumeKind::Fixed && mount == "/" {
-                    "/".to_string()
-                } else {
-                    let label = volume_label(dev, Path::new(mount));
-                    if label.is_empty() {
-                        mount.trim_end_matches('/').to_string()
-                    } else {
-                        label
-                    }
-                };
-                push(PathBuf::from(mount), label, kind, &mut seen, &mut out);
-            }
-        }
-
-        // Android external storage volumes.
-        for candidate in ["/storage/emulated/0", "/sdcard", "/storage"] {
-            let p = PathBuf::from(candidate);
-            if p.is_dir() && !seen.contains(&p) {
-                push(
-                    p.clone(),
-                    candidate.to_string(),
-                    VolumeKind::Removable,
-                    &mut seen,
-                    &mut out,
-                );
-            }
-        }
-
-        out.sort_by(|a, b| {
-            let rank = |k: VolumeKind| match k {
-                VolumeKind::Fixed => 0,
-                VolumeKind::Removable => 1,
-                VolumeKind::Optical => 2,
-                VolumeKind::Network => 3,
-                VolumeKind::Virtual => 4,
-                VolumeKind::Unknown => 5,
-            };
-            rank(a.kind)
-                .cmp(&rank(b.kind))
-                .then_with(|| a.root.cmp(&b.root))
-        });
-        out
+        linux_inventory()
+            .into_iter()
+            .map(|(volume, _selectable)| volume)
+            .collect()
     }
+}
+
+/// The Linux mount inventory, each entry paired with whether the selector may offer it.
+///
+/// One function produces both answers so the volume the panel opens and the volume the selector
+/// lists can never disagree about which mount they mean: the bug this replaces decided membership
+/// from the display label, which is why an unlabelled disk was in the inventory and absent from the
+/// list. Membership now comes from [`crate::mounts::MountEntry::selectable`] — filesystem type and
+/// mount point — and the label is only ever shown.
+///
+/// `parts` is the same computation over an explicit inventory, so the fixtures can assert the
+/// selector without depending on the machine running the test.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+pub(crate) fn inventory_of(
+    entries: &[crate::mounts::MountEntry],
+    label_for: impl Fn(&crate::mounts::MountEntry) -> String,
+) -> Vec<(Volume, bool)> {
+    let mut out: Vec<(Volume, bool)> = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    fn push(
+        out: &mut Vec<(Volume, bool)>,
+        volume: Volume,
+        selectable: bool,
+        seen: &mut Vec<PathBuf>,
+    ) {
+        // A mount point is the identity. Two lines naming the same place describe one place; two
+        // places on one device are two places, and collapsing them would hide a real mount.
+        let key = std::fs::canonicalize(&volume.root).unwrap_or_else(|_| volume.root.clone());
+        if seen.contains(&key) {
+            return;
+        }
+        seen.push(key);
+        out.push((volume, selectable));
+    }
+    for entry in entries {
+        push(
+            &mut out,
+            Volume::new(entry.mount.clone(), label_for(entry), entry.kind()),
+            entry.selectable(),
+            &mut seen,
+        );
+    }
+    // The root filesystem is not always in the inventory a container publishes, and a file manager
+    // with no root would be unable to navigate anywhere.
+    if !out.iter().any(|(volume, _)| volume.root == Path::new("/")) {
+        push(
+            &mut out,
+            Volume::new("/", String::new(), VolumeKind::Fixed),
+            true,
+            &mut seen,
+        );
+    }
+    out.sort_by(|(a, _), (b, _)| {
+        let rank = |kind: VolumeKind| match kind {
+            VolumeKind::Fixed => 0,
+            VolumeKind::Removable => 1,
+            VolumeKind::Optical => 2,
+            VolumeKind::Network => 3,
+            VolumeKind::Virtual => 4,
+            VolumeKind::Unknown => 5,
+        };
+        rank(a.kind)
+            .cmp(&rank(b.kind))
+            .then_with(|| a.root.cmp(&b.root))
+    });
+    out
+}
+
+/// The kernel's current mount inventory, preferring the richer format.
+#[cfg(any(target_os = "linux", target_os = "android", test))]
+fn mounted_now() -> Vec<crate::mounts::MountEntry> {
+    std::fs::read_to_string("/proc/self/mountinfo")
+        .map(|text| crate::mounts::parse_mountinfo(&text))
+        .ok()
+        .filter(|entries| !entries.is_empty())
+        .or_else(|| {
+            std::fs::read_to_string("/proc/mounts")
+                .ok()
+                .map(|text| crate::mounts::parse_mounts(&text))
+        })
+        .unwrap_or_default()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn linux_inventory() -> Vec<(Volume, bool)> {
+    let entries = mounted_now();
+    let mut inventory = inventory_of(&entries, |entry| volume_label(&entry.source, &entry.mount));
+    // Android external storage is reported by the platform rather than by the mount table.
+    for candidate in ["/storage/emulated/0", "/sdcard"] {
+        let path = PathBuf::from(candidate);
+        if path.is_dir() && !inventory.iter().any(|(volume, _)| volume.root == path) {
+            inventory.push((
+                Volume::new(path, candidate.to_string(), VolumeKind::Removable),
+                true,
+            ));
+        }
+    }
+    inventory
 }
 
 #[cfg(windows)]
@@ -358,67 +363,106 @@ fn win_volume_label(root: &Path) -> String {
     String::from_utf16_lossy(&name[..len]).trim().to_string()
 }
 
-/// Linux's short drive list excludes system mounts and path-only labels.
-/// The complete mount inventory remains available for path resolution.
-#[cfg(any(target_os = "linux", test))]
-fn linux_pickable(volume: &Volume) -> bool {
-    if volume.kind == VolumeKind::Virtual || volume.root == Path::new("/") {
-        return false;
+/// The list shown in the panel's volume selector.
+///
+/// On Linux this is the mount inventory minus the machine's plumbing, decided from the filesystem
+/// type and the mount point — never from the label, which is why an unlabelled data disk is now
+/// offered. On Windows every non-virtual drive letter is offered, as before.
+pub fn pickable_volumes() -> Vec<Volume> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        linux_inventory()
+            .into_iter()
+            .filter(|(_, selectable)| *selectable)
+            .map(|(volume, _)| volume)
+            .collect()
     }
-    if volume.display_name().trim_start().starts_with('/') {
-        return false;
+    #[cfg(target_os = "windows")]
+    {
+        volumes()
+            .into_iter()
+            .filter(|volume| volume.kind != VolumeKind::Virtual)
+            .collect()
     }
-    if volume.root.starts_with("/run") && !volume.root.starts_with("/run/media") {
-        return false;
-    }
-    !["/snap", "/var/snap", "/boot", "/proc", "/sys", "/dev"]
-        .iter()
-        .any(|prefix| volume.root.starts_with(*prefix))
 }
 
-/// The list shown in the panel's volume selector.
-/// On Linux both drive menus use the same labelled-volume shortlist.
-/// Unlabelled mounts and the root remain accessible via ordinary paths.
-pub fn pickable_volumes() -> Vec<Volume> {
-    volumes()
-        .into_iter()
-        .filter(|volume| {
-            if volume.kind == VolumeKind::Virtual {
-                return false;
-            }
-            #[cfg(target_os = "linux")]
-            {
-                linux_pickable(volume)
-            }
-            #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-            {
-                let root = volume.root.as_os_str().to_string_lossy();
-                if volume.kind == VolumeKind::Fixed && volume.root == Path::new("/") {
-                    return false;
-                }
-                for prefix in ["/snap/", "/var/snap/", "/boot/", "/proc", "/sys", "/dev"] {
-                    if root.starts_with(prefix) {
-                        return false;
-                    }
-                }
-            }
-            #[cfg(not(target_os = "linux"))]
-            true
-        })
-        .collect()
+/// How long a selector reading is reused before it is measured again.
+///
+/// The selector's entries carry free space, and asking a network mount for its free space can block
+/// until that mount answers or times out. Measuring once every few seconds instead of once per
+/// rendered frame is what keeps one unreachable share from stalling the window; the interval is
+/// short enough that plugging in a disk is noticed without pressing anything.
+pub const SELECTOR_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// A selector reading and when it was taken.
+///
+/// Kept as a value rather than a global so the refresh policy can be tested without waiting for a
+/// clock: the caller decides when to measure.
+#[derive(Debug, Default)]
+pub struct VolumeCache {
+    entries: Option<(Vec<(Volume, String)>, std::time::Instant)>,
+}
+
+impl VolumeCache {
+    /// The entries, measured now if this cache is empty or stale.
+    pub fn get(&mut self, now: std::time::Instant) -> &[(Volume, String)] {
+        let stale = self
+            .entries
+            .as_ref()
+            .is_none_or(|(_, measured)| now.duration_since(*measured) >= SELECTOR_TTL);
+        if stale {
+            self.entries = Some((selector_entries(), now));
+        }
+        self.entries
+            .as_ref()
+            .map(|(entries, _)| entries.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// The entries already measured, without measuring anything.
+    ///
+    /// A rendering path uses this: it must never block, and showing the previous reading for one
+    /// more frame is invisible, while showing nothing while a share times out is not.
+    pub fn peek(&self) -> &[(Volume, String)] {
+        self.entries
+            .as_ref()
+            .map(|(entries, _)| entries.as_slice())
+            .unwrap_or_default()
+    }
+
+    /// Forget the reading, so the next [`Self::get`] measures again.
+    pub fn invalidate(&mut self) {
+        self.entries = None;
+    }
+
+    /// True when a reading exists and is younger than [`SELECTOR_TTL`].
+    pub fn is_fresh(&self, now: std::time::Instant) -> bool {
+        self.entries
+            .as_ref()
+            .is_some_and(|(_, measured)| now.duration_since(*measured) < SELECTOR_TTL)
+    }
 }
 
 /// The volume a path belongs to, for the selector's current value.
 pub fn volume_of(path: &Path) -> Option<Volume> {
+    best_match(&volumes(), path)
+}
+
+/// The volume whose root contains `path`, choosing the longest applicable root.
+///
+/// A nested mount is a different volume from the one it sits inside, so `/mnt/DATA` must win over
+/// `/` for a path beneath it. Comparing the *components* rather than the string prefix also keeps
+/// `/mnt/data2` from being read as part of `/mnt/data`, which a byte-prefix test would allow.
+pub fn best_match(volumes: &[Volume], path: &Path) -> Option<Volume> {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    volumes()
-        .into_iter()
+    volumes
+        .iter()
         .filter(|volume| {
             let root = std::fs::canonicalize(&volume.root).unwrap_or_else(|_| volume.root.clone());
             canonical.starts_with(&root)
         })
-        // The longest matching root wins (`/mnt/data` over `/`).
-        .max_by_key(|volume| volume.root.as_os_str().len())
+        .max_by_key(|volume| volume.root.components().count())
+        .cloned()
 }
 
 /// The selector entries with their free space, removable media first.
@@ -635,121 +679,241 @@ mod tests {
 mod selector_tests {
     use super::*;
 
-    #[test]
-    fn the_selector_hides_virtual_and_system_volumes() {
-        let pickable = pickable_volumes();
-        assert!(
-            pickable.iter().all(|v| v.kind != VolumeKind::Virtual),
-            "virtual volumes are not selectable: {pickable:?}"
+    /// A plausible Linux desktop mount table, written out so the selector can be asserted without
+    /// depending on the machine running the test.
+    ///
+    /// Every entry here is unlabelled on purpose: the defect the owner reported was that the
+    /// selector hid precisely those, and a fixture with labels would not have caught it.
+    fn inventory() -> Vec<(Volume, bool)> {
+        let entries = crate::mounts::parse_mountinfo(
+            "\
+20 1 8:2 / / rw - ext4 /dev/sda2 rw
+21 20 0:5 / /proc rw - proc proc rw
+22 20 0:6 / /sys rw - sysfs sysfs rw
+23 20 0:7 / /dev rw - devtmpfs udev rw
+24 20 8:3 / /home rw - ext4 /dev/sda3 rw
+25 20 8:17 / /mnt/DATA rw - xfs /dev/sdb1 rw
+26 20 8:33 / /mnt/VM2_SSD_500GB rw - btrfs /dev/nvme0n1p1 rw
+27 20 253:2 / /media/user/Backup rw - ext4 /dev/mapper/vg-backup rw
+28 20 0:41 / /run/media/user/USB\\040STICK rw - vfat /dev/sdc1 rw
+29 20 0:60 / /mnt/remote rw - nfs4 fileserver:/export rw
+30 20 0:61 / /home/user/server rw - fuse.sshfs sshfs rw
+31 20 0:70 / /snap/core/1 ro - squashfs /dev/loop0 ro
+32 20 0:80 / /boot/efi rw - vfat /dev/sda1 rw
+33 20 8:17 / /mnt/DATA/subvol rw - btrfs /dev/sdb1 rw
+",
         );
-        #[cfg(not(target_os = "windows"))]
-        assert!(
-            pickable.iter().all(|v| v.root != Path::new("/")),
-            "the Linux root is the system volume"
-        );
-        // Everything hidden from the picker stays in the complete mount inventory.
-        assert!(volumes().len() >= pickable.len());
+        // A fixture label function: the point of the test is that membership does not depend on it.
+        inventory_of(&entries, |_entry| String::new())
     }
 
+    fn offered() -> Vec<Volume> {
+        inventory()
+            .into_iter()
+            .filter(|(_, selectable)| *selectable)
+            .map(|(volume, _)| volume)
+            .collect()
+    }
+
+    /// The owner's report, as an assertion: valid unlabelled storage stays visible.
     #[test]
-    fn linux_drive_picker_hides_system_and_path_only_labels() {
-        let candidates = [
-            Volume::new("/", "/", VolumeKind::Fixed),
-            Volume::new("/dev", "/dev", VolumeKind::Virtual),
-            Volume::new("/proc", "/proc", VolumeKind::Virtual),
-            Volume::new("/snap/core/1", "/snap/core/1", VolumeKind::Virtual),
-            Volume::new("/boot/efi", "EFI", VolumeKind::Fixed),
-            Volume::new("/run/user/1000", "/run/user/1000", VolumeKind::Unknown),
-            Volume::new("/mnt/unlabelled", "/mnt/unlabelled", VolumeKind::Removable),
-            Volume::new("/mnt/programming", "PROGRAMMING", VolumeKind::Fixed),
-            Volume::new("/media/ssd", "SSD_240GB", VolumeKind::Removable),
-            Volume::new("/run/media/user/DATA", "DATA", VolumeKind::Removable),
-        ];
-        let visible: Vec<_> = candidates
+    fn unlabelled_mounted_storage_is_offered() {
+        let offered: Vec<String> = offered()
             .iter()
-            .filter(|v| linux_pickable(v))
-            .map(|v| v.label.as_str())
+            .map(|volume| volume.root.display().to_string())
             .collect();
-        assert_eq!(visible, vec!["PROGRAMMING", "SSD_240GB", "DATA"]);
+        for expected in [
+            "/",
+            "/home",
+            "/mnt/DATA",
+            "/mnt/DATA/subvol",
+            "/mnt/VM2_SSD_500GB",
+            "/media/user/Backup",
+            "/run/media/user/USB STICK",
+            "/mnt/remote",
+            "/home/user/server",
+        ] {
+            assert!(
+                offered.iter().any(|root| root == expected),
+                "{expected} must be offered; offered {offered:?}"
+            );
+        }
     }
 
+    /// The root filesystem is a volume the owner asked to see.
     #[test]
-    fn a_volume_label_is_descriptive_and_never_empty_in_the_selector() {
-        for volume in pickable_volumes() {
+    fn the_root_filesystem_is_offered() {
+        assert!(
+            offered().iter().any(|volume| volume.root == Path::new("/")),
+            "the system volume belongs in the selector"
+        );
+    }
+
+    /// The machine's plumbing is not offered, and saying so is half of "keep it concise".
+    #[test]
+    fn system_and_package_mounts_are_not_offered() {
+        let offered: Vec<String> = offered()
+            .iter()
+            .map(|volume| volume.root.display().to_string())
+            .collect();
+        for hidden in ["/proc", "/sys", "/dev", "/snap/core/1", "/boot/efi"] {
+            assert!(
+                !offered.iter().any(|root| root == hidden),
+                "{hidden} must not be offered; offered {offered:?}"
+            );
+        }
+    }
+
+    /// Every offered volume reads as something identifiable, label or not.
+    #[test]
+    fn every_offered_volume_is_identifiable() {
+        for volume in offered() {
             let text = selector_label(&volume);
             assert!(!text.is_empty(), "a volume always shows something");
+            // The actual destination is always visible, which is what makes the row actionable.
+            assert!(
+                text.contains(&volume.root.display().to_string()),
+                "{text} must name {}",
+                volume.root.display()
+            );
         }
-        // A hand-made volume with a real label reads the way the panel owner asked for.
-        let labelled = Volume::new(
-            if cfg!(windows) { "C:\\" } else { "/mnt/data" },
-            "DATA",
-            VolumeKind::Fixed,
-        );
+        // A real label is preferred and shown beside the mount point.
+        let labelled = Volume::new("/mnt/data", "DATA", VolumeKind::Fixed);
         let text = selector_label(&labelled);
         assert!(text.contains("DATA"), "{text}");
-        #[cfg(windows)]
-        assert!(text.starts_with("C:"), "letter first on Windows: {text}");
         #[cfg(not(windows))]
-        assert!(text.contains("/mnt/data"), "mount shown on Linux: {text}");
+        assert!(text.contains("/mnt/data"), "{text}");
     }
 
+    /// A label that happens to be the path is treated as no label rather than shown twice.
     #[test]
-    fn the_volume_of_a_path_is_the_longest_matching_root() {
-        let volumes = volumes();
-        if volumes.is_empty() {
-            return;
+    fn a_path_shaped_label_is_not_mistaken_for_a_name() {
+        let volume = Volume::new(
+            "/mnt/VM2_SSD_500GB",
+            "/mnt/VM2_SSD_500GB",
+            VolumeKind::Fixed,
+        );
+        assert_eq!(selector_label(&volume), "/mnt/VM2_SSD_500GB");
+        assert_eq!(volume.display_name(), "/mnt/VM2_SSD_500GB");
+    }
+
+    /// One device mounted at two places is two places, and neither is collapsed away.
+    #[test]
+    fn nested_and_repeated_mounts_of_one_device_both_survive() {
+        let offered: Vec<String> = offered()
+            .iter()
+            .map(|volume| volume.root.display().to_string())
+            .collect();
+        assert!(offered.iter().any(|root| root == "/mnt/DATA"));
+        assert!(offered.iter().any(|root| root == "/mnt/DATA/subvol"));
+    }
+
+    /// The longest applicable mount point decides the current volume, not a string prefix.
+    #[test]
+    fn the_current_volume_is_the_longest_matching_mount() {
+        let volumes = vec![
+            Volume::new("/", "", VolumeKind::Fixed),
+            Volume::new("/mnt/data", "", VolumeKind::Removable),
+            Volume::new("/mnt/data2", "", VolumeKind::Removable),
+        ];
+        let found = best_match(&volumes, Path::new("/mnt/data2/reports/q1.pdf"))
+            .expect("a path under a mount belongs to it");
+        assert_eq!(found.root, Path::new("/mnt/data2"));
+        // A sibling whose name merely begins the same way is a different volume.
+        let sibling = best_match(&volumes, Path::new("/mnt/data/reports"))
+            .expect("a path under a mount belongs to it");
+        assert_eq!(sibling.root, Path::new("/mnt/data"));
+        // Anything else belongs to the root.
+        let root = best_match(&volumes, Path::new("/etc/hosts")).expect("the root is a volume");
+        assert_eq!(root.root, Path::new("/"));
+        assert!(best_match(&[], Path::new("/etc/hosts")).is_none());
+    }
+
+    /// The shipped inventory and the shipped selector agree, and neither hides the root.
+    #[test]
+    fn the_live_inventory_contains_its_own_selector_list() {
+        let all = volumes();
+        let pickable = pickable_volumes();
+        assert!(all.len() >= pickable.len());
+        assert!(
+            pickable.iter().any(|volume| volume.root == Path::new("/")),
+            "the root is offered: {pickable:?}"
+        );
+        assert!(
+            all.iter().any(|volume| volume.root == Path::new("/")),
+            "the root is in the inventory"
+        );
+        // An unlabelled volume is never a virtual one by accident: `selectable` and `kind` are
+        // decided from different facts and both must hold for the same mount.
+        for volume in &pickable {
+            assert_ne!(volume.kind, VolumeKind::Virtual, "{volume:?}");
         }
-        // A path inside the volume root maps back to that volume.
-        let volume = &volumes[0];
-        let inside = volume.root.join("some-file.txt");
-        let found = volume_of(&inside);
-        assert!(found.is_some(), "every path belongs to a volume");
-        // And an absurd path simply has none rather than panicking.
-        let _ = volume_of(Path::new("/definitely/not/here/at/all"));
     }
 
+    /// Windows keeps its drive letters and its existing selection rule.
+    #[cfg(windows)]
     #[test]
-    fn label_escapes_are_decoded() {
-        #[cfg(not(target_os = "windows"))]
-        {
-            assert_eq!(unescape_label("My\\x20Disk"), "My Disk");
-            assert_eq!(unescape_label("plain"), "plain");
-            assert_eq!(unescape_label(""), "");
+    fn windows_drive_letters_remain_selectable() {
+        let pickable = pickable_volumes();
+        assert!(!pickable.is_empty(), "at least the system drive is offered");
+        for volume in pickable {
+            let root = volume.root.to_string_lossy();
+            assert!(
+                root.len() == 3 && root.ends_with(":\\"),
+                "a drive root: {root}"
+            );
+            assert_ne!(volume.kind, VolumeKind::Virtual);
         }
     }
 }
 
 #[cfg(test)]
-mod selector_entry_tests {
+mod volume_cache_tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
+    /// A cached reading is reused inside the interval and measured again after it.
+    ///
+    /// The point of the cache is that a slow network mount is asked once, not once per frame, and
+    /// that a stale reading is never presented as the current one forever.
     #[test]
-    fn the_selector_entries_carry_free_space_and_put_removable_media_first() {
-        let entries = selector_entries();
-        if entries.is_empty() {
-            return;
+    fn a_reading_is_reused_until_it_is_stale() {
+        let mut cache = VolumeCache::default();
+        assert!(
+            cache.peek().is_empty(),
+            "nothing is shown before the first reading"
+        );
+        let start = Instant::now();
+        let first = cache.get(start).len();
+        assert!(cache.is_fresh(start));
+        // A frame one millisecond later reuses the reading rather than measuring again.
+        let again = cache.get(start + Duration::from_millis(1)).len();
+        assert_eq!(first, again);
+        assert!(cache.is_fresh(start + Duration::from_millis(1)));
+        // Past the interval it is measured again, and the result is at least as complete.
+        let late = start + SELECTOR_TTL + Duration::from_millis(1);
+        assert!(!cache.is_fresh(late));
+        assert!(
+            !cache.get(late).is_empty(),
+            "a fresh reading has at least the root"
+        );
+        // An explicit refresh forgets everything.
+        cache.invalidate();
+        assert!(cache.peek().is_empty());
+        assert!(!cache.is_fresh(late));
+    }
+
+    /// The rendering path can read without measuring, which is what keeps one unreachable share
+    /// from stalling a frame.
+    #[test]
+    fn peeking_never_measures() {
+        let mut cache = VolumeCache::default();
+        for _ in 0..3 {
+            assert!(cache.peek().is_empty());
         }
-        for (volume, label) in &entries {
-            assert!(
-                label.starts_with(&selector_label(volume)),
-                "the label starts with the volume name: {label}"
-            );
-        }
-        // Removable volumes sort before fixed ones.
-        let ranks: Vec<u8> = entries
-            .iter()
-            .map(|(volume, _)| match volume.kind {
-                VolumeKind::Removable => 0,
-                VolumeKind::Optical => 1,
-                VolumeKind::Network => 2,
-                VolumeKind::Fixed => 3,
-                VolumeKind::Virtual => 4,
-                VolumeKind::Unknown => 5,
-            })
-            .collect();
-        let mut sorted = ranks.clone();
-        sorted.sort_unstable();
-        assert_eq!(ranks, sorted, "removable media come first");
+        let now = Instant::now();
+        let measured = cache.get(now).len();
+        assert_eq!(cache.peek().len(), measured);
     }
 }
 

@@ -12,10 +12,13 @@ pub mod ai_diagnostics;
 pub mod ai_wizard;
 /// Re-export of the sound kinds, so the model can name one without importing the whole desktop
 /// module at every call site.
+pub mod developer;
 pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
+pub mod capabilities;
 pub mod chat;
+pub mod chat_recovery;
 pub mod chatpane;
 pub mod checkpoint;
 pub mod columns;
@@ -24,6 +27,8 @@ pub mod dialogs;
 pub mod egress;
 pub mod fonts;
 pub mod git;
+pub mod install;
+pub mod local_service;
 pub mod mcpservers;
 pub mod mcptools;
 pub mod plugins;
@@ -31,12 +36,16 @@ pub mod policy;
 pub mod privacy;
 pub mod prompts;
 pub mod remote;
+pub mod remove;
 pub mod reset;
+pub mod reveal;
 pub mod routing;
 pub mod search;
 pub mod sessions;
 pub mod sources;
 pub mod surfaces;
+pub mod workloadpane;
+pub mod workloadrun;
 pub mod workspacereview;
 use sources::{SourceAction, SourceMenuAction};
 pub use surfaces::{FnKey, Surface};
@@ -62,6 +71,9 @@ use rc_core::sorting::{SortField, SortSpec};
 use rc_core::tabs::TabBar;
 
 pub use dialogs::Dialog;
+pub use dialogs::NewWorkloadState;
+pub use dialogs::WorkloadApprovalState;
+pub use dialogs::WorkloadRescueState;
 pub use git::GitConfigGate;
 pub use reset::{ResetReport, ResetScope};
 
@@ -158,6 +170,23 @@ pub struct Panel {
     /// The listing is untouched while the chat is shown, so switching back restores the directory,
     /// the cursor and the selection exactly.
     pub chat: bool,
+    /// Show the workload status in this panel instead of the file list (Priority A1).
+    ///
+    /// The listing is untouched while the status view is shown, exactly as for the chat, and the
+    /// two surfaces are mutually exclusive because one pane cannot be two things at once.
+    pub workload: bool,
+    /// Show the provider management view in this panel instead of the file list (priority 7).
+    ///
+    /// The listing is untouched while it is shown, exactly as for the chat and the workload status,
+    /// and the three surfaces are mutually exclusive because one pane cannot be three things.
+    pub providers: bool,
+    /// Show the Capacity & Billing view in this panel instead of the file list (priority 1).
+    pub billing: bool,
+    /// Show the Model Library in this panel instead of the file list (Phase 39.3–39.5).
+    ///
+    /// The listing stays loaded behind it, exactly as for the other management views, and the five
+    /// surfaces are mutually exclusive because one pane cannot be five things.
+    pub library: bool,
 }
 
 impl Panel {
@@ -170,11 +199,7 @@ impl Panel {
             natural: settings.display.natural_sort,
             ..SortSpec::default()
         };
-        let read_options = ReadOptions {
-            show_hidden: settings.display.show_hidden,
-            show_parent: settings.display.show_parent_entry,
-            mask: MaskSet::parse_or_all(&mask_spec).unwrap_or_default(),
-        };
+        let read_options = default_read_options(settings);
         let listing = Listing::read(&location, &read_options, sort).unwrap_or_else(|_| {
             Listing::from_entries(location.clone(), Vec::new(), &read_options, sort)
         });
@@ -197,6 +222,10 @@ impl Panel {
             error: None,
             path_edit: None,
             chat: false,
+            workload: false,
+            providers: false,
+            billing: false,
+            library: false,
         }
     }
 
@@ -260,11 +289,7 @@ impl Panel {
     }
 
     pub fn read_options(&self, settings: &Settings) -> ReadOptions {
-        ReadOptions {
-            show_hidden: settings.display.show_hidden,
-            show_parent: settings.display.show_parent_entry,
-            mask: MaskSet::parse_or_all(&self.mask_spec).unwrap_or_default(),
-        }
+        file_list_options(settings, &self.mask_spec)
     }
 
     /// Open a location whose entries come from somewhere other than the file system.
@@ -342,8 +367,19 @@ impl Panel {
     }
 
     /// Jump to the first/last row.
+    /// Move to the top of the list's content.
+    ///
+    /// The `..` row is first in the list but is a navigation action rather than content, so Home
+    /// lands on the first real entry; one step up from there reaches the row, which keeps Home and
+    /// End symmetric about the files the user is actually working with.
     pub fn cursor_home(&mut self) {
-        self.listing.set_cursor(0);
+        let row = self
+            .listing
+            .entries()
+            .iter()
+            .position(|entry| entry.name != "..")
+            .unwrap_or(0);
+        self.listing.set_cursor(row);
     }
 
     pub fn cursor_end(&mut self) {
@@ -508,6 +544,13 @@ pub struct Model {
     pub quit_requested: bool,
     /// Free space of the active panel's volume, refreshed by the view.
     pub free_space: Option<Space>,
+    /// The volume selector's last reading, shared by both panels.
+    ///
+    /// The selector's rows carry free space, and asking a network mount for it can block until the
+    /// mount answers or times out. Measuring once every few seconds instead of once per rendered
+    /// frame is what keeps one unreachable share from stalling the window; asking for a fresh
+    /// reading on an explicit refresh or after a volume is opened keeps it current.
+    pub volumes: rc_core::drive::VolumeCache,
     /// Files marked in the *inactive* panel are the default copy targets.
     pub last_error: Option<String>,
     /// Connected remote panels, indexed by [`Side`].
@@ -524,6 +567,108 @@ pub struct Model {
     pub show_agent_panel: bool,
     /// The agent chat window is open (Phase 16.1).
     pub show_chat_panel: bool,
+    /// Where the conversation will return when its native window closes.
+    pub(crate) detached_chat_origin: Option<chatpane::ChatPlacement>,
+    /// The workload status window is open (Priority A1).
+    ///
+    /// Separate from a panel already showing the status view: the panel and the window are two
+    /// places for the same durable view, and opening one must not close the other.
+    pub show_workload_window: bool,
+    /// The provider management window is open (priority 7).
+    pub show_providers_window: bool,
+    /// The Capacity & Billing window is open (priority 1).
+    pub show_billing_window: bool,
+    /// The Model Library window is open (Phase 39.3–39.5).
+    pub show_library_window: bool,
+    /// The reviewed installation window is open (Phase 39.4).
+    pub show_install_window: bool,
+    /// The installation under review, while its window is open.
+    pub install_draft: Option<crate::model::install::InstallDraft>,
+    /// The removal window is open (Phase 39.4).
+    pub show_remove_window: bool,
+    /// The removal under review, while its window is open.
+    pub removal_draft: Option<crate::model::remove::RemovalDraft>,
+    /// A reveal that has not settled yet (Phase 42.2).
+    pub reveal_pending: Option<crate::model::reveal::PendingReveal>,
+    /// Catalogue models whose removal is in flight.
+    ///
+    /// The other half of the race with admission: a workload cannot start on a model while its removal is
+    /// being submitted, exactly as a removal cannot run while a workload uses it.
+    pub removal_in_flight: std::collections::BTreeSet<String>,
+    /// The installation in flight, if one is running.
+    pub install_job: Option<crate::model::install::InstallJob>,
+    /// Which rows the library shows. View state: it belongs to looking, not to the configuration.
+    pub library_filter: rc_runtime::model_library::Filter,
+    /// How the library orders its rows.
+    pub library_sort: rc_runtime::model_library::Sort,
+    /// Whether the library shows the technical evidence beside each row.
+    ///
+    /// Off by default and remembered: progressive disclosure means the ordinary row stays readable and
+    /// the evidence is one deliberate action away, not that it is hidden.
+    pub library_show_advanced: bool,
+    /// The reviewed automatic assignment, while the owner is looking at one (39.10).
+    ///
+    /// `None` means no review is open. The proposal itself lives here rather than in a settings field,
+    /// because a proposal is not configuration until the owner confirms it.
+    pub assignment_review: Option<crate::ui::assignment_review::AssignmentReview>,
+    /// The automatic-handover allowance each workload has used in this application run.
+    ///
+    /// Kept here rather than created per click, so the bounded allowance means what it says: one
+    /// workload can move once in a session, and a second press cannot walk it through a list of
+    /// providers. The ledger is memory-only by design — the *durable* protection against returning
+    /// to a failed destination is `Workload.handovers`, which survives a restart.
+    pub workload_handovers:
+        std::collections::BTreeMap<String, rc_runtime::workload_run::HandoverLedger>,
+    /// The workload runs this application owns, one per workload (Priority 1).
+    ///
+    /// The registry is the one place that answers "may this workload run now", so a double press, a
+    /// second panel or a detached window cannot start the same work twice. Closing a view does not
+    /// touch it: the worker owns the durable record and its lease, and only an explicit stop does.
+    pub workload_runs: rc_runtime::workload_exec::RunRegistry,
+    /// Approval questions a running workload is waiting for (priority 1).
+    pub workload_approvals: workloadrun::WorkloadApprovals,
+    /// A proposal request running on a worker thread (priority 2).
+    pub proposal_job: Option<workloadrun::ProposalJob>,
+    /// Balances the application has read, with when each was taken (priority 1 of the next
+    /// assignment). Kept on the model so the view can show a reading's age instead of pretending it
+    /// is current.
+    pub balance_readings: Vec<workloadrun::BalanceReadingRow>,
+    /// A balance read running on a worker thread.
+    pub balance_job: Option<workloadrun::BalanceJob>,
+    /// What this session observed about each local engine's lifecycle, by connection id.
+    ///
+    /// Only an explicit check or a start writes here, which is why opening the Providers view sends no
+    /// request anywhere and a state the owner has not asked about stays absent rather than guessed.
+    pub service_states: std::collections::BTreeMap<String, rc_runtime::local_service::ServiceState>,
+    /// The lifecycle job in flight: an identification, a reviewed plan, or a supervised start.
+    pub service_job: Option<local_service::ServiceJob>,
+    /// The local service this application started and supervises (LIS.3).
+    ///
+    /// Dropping it stops the service, so an engine RCommander started is an engine RCommander stops;
+    /// an engine the owner started is not reachable from here at all.
+    pub service_running: Option<rc_runtime::local_service::Supervised>,
+    /// The connection owning [`Self::service_running`], so "started here" is answerable.
+    pub service_owned: Option<String>,
+    /// The connection whose reviewed start is running right now.
+    pub service_starting_connection: Option<String>,
+    /// True when the owner also asked this review to authorize automatic startup.
+    pub service_review_automatic: bool,
+    /// Test seam for the lifecycle's identity reads (see `local_service::service_probe`).
+    ///
+    /// Production leaves this empty and every read goes over the scoped HTTP transport.
+    pub service_probe_override:
+        Option<std::sync::Arc<dyn crate::model::local_service::ProbeFactory + Send + Sync>>,
+    /// A provider recovery in progress, with the turn it is recovering (Phase 43.1).
+    ///
+    /// The request inside it is frozen at the moment of failure, so a service that takes two minutes
+    /// to load cannot deliver a different message than the one that was asked. Only one recovery runs
+    /// at a time: a second failed turn is reported rather than queued behind an unknown wait.
+    pub chat_recovery: Option<chat_recovery::ChatRecovery>,
+    /// Connections this session already offered a start for, so a repeated failure is not nagged.
+    ///
+    /// An offer is made once per connection: the owner who dismissed it has answered, and a dialog on
+    /// every failed message would be a window that keeps asking the same question.
+    pub service_offer_done: std::collections::BTreeSet<String>,
     /// Running search, if any.
     pub search_job: Option<search::SearchJob>,
     /// The background transfer manager window is open.
@@ -552,6 +697,9 @@ pub struct Model {
     pub sessions_dirty: bool,
     /// A connection attempt running on a worker thread.
     pub connect_job: Option<sessions::ConnectJob>,
+    /// Where to send the answer to the host-identity question a connection worker is
+    /// blocked on. `None` when no worker is waiting.
+    pub(crate) pending_trust: Option<std::sync::mpsc::SyncSender<rc_remote::HostTrustDecision>>,
     /// The user's Git configuration, loaded only after approval.
     pub git_config: Option<rc_git::GitConfig>,
     /// Cached model list of the configured provider, for the model picker.
@@ -572,6 +720,13 @@ pub struct Model {
     /// Transport override for tool calls (tests); the real one multiplexes built-in tools and
     /// the MCP client.
     pub chat_tool_transport: Option<std::sync::Arc<dyn rc_runtime::ToolTransport>>,
+    /// The MCP sessions this working context keeps open.
+    ///
+    /// Held here, not in the per-answer transport: a document opened for one message has to still
+    /// be open for the next one. Cleared when the conversation is cleared, and ended explicitly
+    /// from the MCP page.
+    pub(crate) mcp_sessions: toolchat::McpSessions,
+    craft_acquisition: toolchat::CraftAcquisition,
     /// Built-in tool registry override (tests); the real one reads this host.
     pub(crate) native_tools: Option<rc_runtime::native::NativeTools>,
     /// Invalidated whenever a restrictive authorization change makes a worker snapshot stale.
@@ -636,6 +791,11 @@ pub struct Model {
     pub alert: Option<Alert>,
     /// The open "process with agent" workspace (Phase 16.10a).
     pub agent_workspace: Option<AgentWorkspaceState>,
+    /// The project a task may work in, when the owner granted one (TR.2).
+    pub developer_scope: Option<developer::DeveloperScopeState>,
+    /// A reviewed command list for a test, instead of the one the project's manifests declare.
+    #[cfg(test)]
+    pub developer_commands: Option<Vec<rc_core::developer::ProjectCommand>>,
     /// Plugin-provided panel sources (Phase 18.2a). One location variant, many sources.
     pub sources: sources::SourceRegistry,
     /// Every installed plugin, switched on or off, from the last scan.
@@ -776,6 +936,7 @@ impl Model {
             help: None,
             quit_requested: false,
             free_space: None,
+            volumes: rc_core::drive::VolumeCache::default(),
             last_error: None,
             remote_sessions: [None, None],
             quick_view: false,
@@ -784,6 +945,37 @@ impl Model {
             next_job_id: 1,
             show_agent_panel: false,
             show_chat_panel: false,
+            detached_chat_origin: None,
+            show_workload_window: false,
+            show_providers_window: false,
+            show_billing_window: false,
+            show_library_window: false,
+            show_install_window: false,
+            install_draft: None,
+            install_job: None,
+            show_remove_window: false,
+            reveal_pending: None,
+            removal_draft: None,
+            removal_in_flight: std::collections::BTreeSet::new(),
+            library_filter: rc_runtime::model_library::Filter::default(),
+            library_sort: rc_runtime::model_library::Sort::default(),
+            library_show_advanced: false,
+            assignment_review: None,
+            workload_handovers: std::collections::BTreeMap::new(),
+            workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
+            workload_approvals: workloadrun::WorkloadApprovals::default(),
+            proposal_job: None,
+            balance_readings: Vec::new(),
+            balance_job: None,
+            service_states: std::collections::BTreeMap::new(),
+            service_job: None,
+            service_running: None,
+            service_owned: None,
+            service_starting_connection: None,
+            service_review_automatic: false,
+            service_probe_override: None,
+            chat_recovery: None,
+            service_offer_done: std::collections::BTreeSet::new(),
             search_job: None,
             show_transfer_manager: false,
             saved_selection: None,
@@ -797,12 +989,15 @@ impl Model {
             sessions_store: rc_core::sessions::SessionStore::new(),
             sessions_dirty: false,
             connect_job: None,
+            pending_trust: None,
             ai_backend: None,
             quota_ledger: None,
             quota_ledger_error: None,
             mcp_connector_override: None,
             chat_tool_transport: None,
+            mcp_sessions: toolchat::McpSessions::default(),
             native_tools: None,
+            craft_acquisition: Default::default(),
             chat_authorization_invalidated: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),
@@ -845,6 +1040,9 @@ impl Model {
             prompt_editor: prompts::PromptEditor::default(),
             alert: None,
             agent_workspace: None,
+            developer_scope: None,
+            #[cfg(test)]
+            developer_commands: None,
             sources: sources::SourceRegistry::new(),
             plugins_loaded: Vec::new(),
             plugin_strings: std::collections::BTreeMap::new(),
@@ -1141,6 +1339,29 @@ impl Model {
         rc_core::drive::pickable_volumes()
     }
 
+    /// The selector rows for a rendering pass, measuring again only when the reading is stale.
+    ///
+    /// A rendering pass must never block on a filesystem: one unreachable network share would stop
+    /// the window repainting. This measures at most once per interval and otherwise shows the
+    /// previous reading, which is the difference the user cannot see.
+    pub fn volume_selector_entries(&mut self) -> Vec<(rc_core::drive::Volume, String)> {
+        self.volumes.get(std::time::Instant::now()).to_vec()
+    }
+
+    /// The rows already measured, for a pass that must not measure at all.
+    pub fn volume_selector_rows(&self) -> &[(rc_core::drive::Volume, String)] {
+        self.volumes.peek()
+    }
+
+    /// Forget the volume reading, so the next selector opens on fresh facts.
+    ///
+    /// Called when a volume is opened and on an explicit refresh: those are the moments a user has
+    /// just changed something and would notice a stale list.
+    pub fn refresh_volumes(&mut self) {
+        self.volumes.invalidate();
+        self.volumes.get(std::time::Instant::now());
+    }
+
     /// The volume the panel's directory sits on, for the selector's current value.
     pub fn current_volume(&self, side: Side) -> Option<rc_core::drive::Volume> {
         let path = self.panel(side).location().as_path()?;
@@ -1311,6 +1532,13 @@ impl Model {
         rc_core::ai_configuration::uses_routed_chat(&self.settings.agent)
     }
 
+    /// The catalogue chat actually routes over, after the legacy migration and the local-model
+    /// completion step, without altering what the owner saved.
+    pub(crate) fn effective_catalogue(&self) -> rc_core::model_catalog::ModelCatalog {
+        let agent = &self.settings.agent;
+        rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog)
+    }
+
     /// The durable token ledger for this profile, loaded once and shared with workers.
     ///
     /// `Ok(None)` means routing is not enabled. `Err` means the owner enabled routing but the
@@ -1323,6 +1551,45 @@ impl Model {
             return Ok(None);
         }
         self.load_quota_ledger().map(Some)
+    }
+
+    /// Re-read the durable allowance under the current catalogue, keeping the one shared instance.
+    ///
+    /// Saving settings changes the limits, and the ledger was loaded with the old ones — but dropping the
+    /// `Arc` would let a worker that is still settling keep the old instance alive while the window loads
+    /// a second one over the same file. Two writable ledgers for one file is how accounting records are
+    /// lost, so the contents are replaced in place and the identity everyone holds stays the same.
+    ///
+    /// A reload between a worker's reservation and its settlement is safe by construction: the intent was
+    /// persisted when it was taken, so the freshly read ledger still knows about the outstanding hold.
+    pub fn reload_quota_ledger(&mut self) -> Result<(), String> {
+        let Some(shared) = self.quota_ledger.clone() else {
+            // Nothing is loaded yet, so the next request reads the new catalogue itself.
+            self.quota_ledger_error = None;
+            return Ok(());
+        };
+        let directory = self.config_dir();
+        let quotas = self.settings.agent.model_catalog.quotas.clone();
+        // Update the limits *inside* the lock and touch nothing else.
+        //
+        // Reading the file first and assigning the result was a real race: the read happens outside
+        // the lock, so a request settling in between would have its charge replaced by the older
+        // snapshot that was read a moment earlier — losing accounting for work that really happened.
+        // `set_quotas` changes only the limits, keeps every charge and reservation, marks the ledger
+        // dirty, and is serialized against settlement like any other ledger mutation. The charges
+        // themselves live in the ledger, not in the catalogue, so nothing else needs re-reading.
+        {
+            let mut guard = shared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Err(error) = guard.set_quotas(&quotas) {
+                let message = format!("{}: {error}", directory.display());
+                self.quota_ledger_error = Some(message.clone());
+                return Err(message);
+            }
+        }
+        self.quota_ledger_error = None;
+        Ok(())
     }
 
     pub(crate) fn load_quota_ledger(
@@ -1396,10 +1663,14 @@ impl CommandOutcome {
 
 /// Build the read options for a location without a panel (used by helpers).
 pub fn default_read_options(settings: &Settings) -> ReadOptions {
+    file_list_options(settings, &settings.display.file_mask)
+}
+
+fn file_list_options(settings: &Settings, mask: &str) -> ReadOptions {
     ReadOptions {
         show_hidden: settings.display.show_hidden,
-        show_parent: settings.display.show_parent_entry,
-        mask: MaskSet::parse_or_all(&settings.display.file_mask).unwrap_or_default(),
+        show_parent: true,
+        mask: MaskSet::parse_or_all(mask).unwrap_or_default(),
     }
 }
 

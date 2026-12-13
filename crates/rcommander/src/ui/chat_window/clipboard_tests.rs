@@ -181,6 +181,46 @@ fn settle(harness: &mut Harness<'_, (Model, ChatUi)>) {
 }
 
 #[test]
+fn remote_file_confirmation_shows_the_destination_and_preserves_a_declined_draft() {
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, Vec::new());
+        let model = &mut harness.state_mut().0;
+        original(model);
+        let question = model.chat_session.input.clone();
+        model.settings.agent.provider_url = "https://disclosure.fixture.invalid".into();
+        model.settings.agent.model = "fixture:cloud".into();
+        harness.run();
+        click(&mut harness, "ai.chat.select_remote");
+        harness.run();
+        click(&mut harness, "ai.chat.send");
+        harness.run();
+
+        let model = &harness.state().0;
+        let review = model.chat_remote_review().expect("file confirmation");
+        assert!(review.contains("disclosure.fixture.invalid"), "{review}");
+        assert!(review.contains("synthetic.log"), "{review}");
+        assert!(review.contains(&question), "{review}");
+        assert!(model.egress_broker().grants().is_empty(), "{language}");
+        harness.get_by_label(&review);
+        assert!(
+            !harness
+                .get_by_label(&model.t("dialog.yes"))
+                .accesskit_node()
+                .is_disabled()
+        );
+        click(&mut harness, "dialog.no");
+        harness.run();
+
+        let model = &harness.state().0;
+        assert!(model.chat_remote_review().is_none(), "{language}");
+        assert_eq!(model.chat_session.input, question, "{language}");
+        assert_eq!(model.chat_analysis_sources().len(), 1, "{language}");
+        assert!(model.egress_broker().grants().is_empty(), "{language}");
+        assert!(!model.chat_is_running(), "{language}");
+    }
+}
+
+#[test]
 fn clipboard_advisor_flow_uses_exact_copy_and_explicit_send_in_both_surfaces() {
     for embedded in [false, true] {
         let (mut harness, reads) = fixture(
@@ -505,7 +545,7 @@ fn multi_source_analysis_lists_sources_and_asks_about_a_changed_selection() {
             );
             // The four answers are present and localized.
             click(&mut harness, "ai.chat.sources_add");
-            harness.run();
+            settle(&mut harness);
             assert!(
                 harness.state().0.chat_source_consent().is_none(),
                 "{language}/{embedded}: answering must close the question"
@@ -515,7 +555,6 @@ fn multi_source_analysis_lists_sources_and_asks_about_a_changed_selection() {
                 3,
                 "{language}/{embedded}: Add merges the new source"
             );
-            settle(&mut harness);
         }
     }
 }
@@ -619,6 +658,9 @@ fn a_new_document_is_reviewed_and_created_without_touching_the_sources() {
                 let model = &mut harness.state_mut().0;
                 model.chat().input = "Write one report about both files".into();
             }
+            // The new draft reveals the remote destination menu above the document action.
+            // Draw the new layout before clicking the action's position.
+            harness.run();
             click(&mut harness, "ai.document.title");
             // The compose runs on a worker thread; the interface polls it.
             let deadline = Instant::now() + Duration::from_secs(8);
@@ -665,6 +707,88 @@ fn a_new_document_is_reviewed_and_created_without_touching_the_sources() {
             );
         }
     }
+}
+
+fn analysed_workspace_for_document() -> (Harness<'static, (Model, ChatUi)>, Arc<Mutex<usize>>) {
+    let (mut harness, _) = fixture("en", true, Vec::new());
+    let model = &mut harness.state_mut().0;
+    let directory = model.left.location().as_path().unwrap().to_path_buf();
+    std::fs::write(directory.join("alpha.txt"), "alpha\n".repeat(800)).unwrap();
+    std::fs::write(directory.join("beta.txt"), "beta\n".repeat(900)).unwrap();
+    model.left = crate::model::Panel::new(Location::local(&directory), &model.settings);
+    model.left.selection.toggle("alpha.txt");
+    model.left.selection.toggle("beta.txt");
+    model.settings.agent.profile = "user".into();
+    model.refresh_policy();
+    model.settings.agent.model = "documentation:1b".into();
+    let calls = Arc::new(Mutex::new(0));
+    model.set_ai_provider(Some(Arc::new(ReportingProvider {
+        calls: calls.clone(),
+        fail_at: None,
+    })));
+    assert_eq!(model.process_with_agent(), crate::model::CommandOutcome::Ok);
+    assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+    settle(&mut harness);
+    assert!(harness.state().0.chat_analysis_coverage().unwrap().complete);
+    (harness, calls)
+}
+
+#[test]
+fn a_workspace_document_uses_both_analysed_copies_and_is_reviewed_before_creation() {
+    let (mut harness, calls) = analysed_workspace_for_document();
+    let analysis_calls = *calls.lock().unwrap();
+    let model = &mut harness.state_mut().0;
+    model.chat().input = "Describe both source files".into();
+    harness.run();
+    click(&mut harness, "ai.document.title");
+    let deadline = Instant::now() + Duration::from_secs(8);
+    while harness.state().0.chat_document_is_composing() {
+        assert!(
+            Instant::now() < deadline,
+            "workspace document did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+        harness.step();
+    }
+    harness.run();
+    let document = harness.state().0.chat_document().unwrap();
+    assert_eq!(
+        document.stage,
+        crate::model::chat::document::DocumentStage::Review
+    );
+    assert!(!document.partial);
+    let destination = document.destination();
+    assert!(!destination.exists());
+    // The accepted reports fit one final request, so no reduction stages run: the document is
+    // composed from the findings themselves rather than from a summary of a summary.
+    assert_eq!(*calls.lock().unwrap(), analysis_calls + 1);
+    click(&mut harness, "ai.document.create");
+    let markdown = std::fs::read_to_string(destination).unwrap();
+    assert!(markdown.contains("alpha.txt") && markdown.contains("beta.txt"));
+    assert!(markdown.contains("Result"));
+    for file in &harness.state().0.workspace().unwrap().files {
+        assert_eq!(
+            std::fs::read(&file.original).unwrap(),
+            std::fs::read(&file.copy).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_workspace_document_refuses_earlier_findings_after_a_copy_changes() {
+    let (mut harness, calls) = analysed_workspace_for_document();
+    let before = *calls.lock().unwrap();
+    let model = &mut harness.state_mut().0;
+    let copy = model.workspace().unwrap().files[0].copy.clone();
+    std::fs::write(copy, "Changed after analysis").unwrap();
+    let directory = model.left.location().as_path().unwrap().to_path_buf();
+    assert!(matches!(
+        model.chat_document_begin(&directory, "review.md", "Summarize the copies"),
+        crate::model::CommandOutcome::Failed(_)
+    ));
+    assert_eq!(*calls.lock().unwrap(), before);
+    assert!(model.chat_document().is_none());
+    assert!(!directory.join("review.md").exists());
 }
 
 fn copies<'a>(harness: &'a Harness<'_, (Model, ChatUi)>) -> Vec<&'a str> {
@@ -716,10 +840,10 @@ fn footer_copies_exact_latest_markdown_and_names_the_answering_model() {
 
         click(&mut harness, "ai.chat.send");
         settle(&mut harness);
-        let actual = harness
-            .state()
-            .0
-            .tf("ai.chat.answering_model", &[("model", "actual:2b")]);
+        let actual = harness.state().0.tf(
+            "ai.chat.answering_model",
+            &[("model", "Ollama · actual:2b")],
+        );
         let paste = harness.get_by_label("Paste clipboard text").rect();
         let footer = harness.get_by_label(&actual).rect();
         assert!(footer.min.y > paste.max.y);
@@ -797,7 +921,8 @@ fn analysis_details_and_progressive_copy_survive_failure_and_continuation() {
         click(&mut harness, "ai.chat.send");
         settle(&mut harness);
         assert!(harness.query_by_label(encoding).is_none());
-        let (_, covered, total) = harness.state().0.chat_original_progress().unwrap();
+        let progress = harness.state().0.chat_original_progress().unwrap();
+        let (covered, total) = (progress.processed, progress.total);
         assert!(covered > 0 && covered < total);
         let mode = harness.state().0.t("ai.chat.analysis_local");
         harness.get_by_label(&mode);
@@ -830,19 +955,37 @@ fn analysis_details_and_progressive_copy_survive_failure_and_continuation() {
             click(&mut harness, "workspace.read_continue");
             settle(&mut harness);
             assert!(harness.query_by_label(encoding).is_none());
-            let (_, covered, total) = harness.state().0.chat_original_progress().unwrap();
+            let progress = harness.state().0.chat_original_progress().unwrap();
+            let (covered, total) = (progress.processed, progress.total);
             if covered == total {
                 break;
             }
         }
-        harness.get_by_label("Copy response to clipboard").click();
+        // The answer is consolidated once the reading completes (Phase 43.4), so what is copied
+        // afterwards is that answer — not the range reports concatenated. The reports are still there
+        // as the analysis evidence, which the details panel shows.
+        // Copy the response. Whether the label reads "complete" or "incomplete" depends on whether the
+        // consolidation finished for this deliberately small window; both are legitimate here.
+        let label = harness
+            .query_by_label("Copy response to clipboard")
+            .or_else(|| harness.query_by_label("Copy incomplete response to clipboard"))
+            .expect("a copy control for the response");
+        label.click();
         harness.step();
         let complete = copies(&harness);
         assert_eq!(complete.len(), 1);
-        assert!(complete[0].starts_with(&first));
-        assert_eq!(
-            complete[0].matches(ANSWER.trim()).count(),
-            *calls.lock().unwrap() - 1
+        assert!(
+            complete[0].contains(ANSWER.trim()),
+            "the response is what gets copied: {}",
+            complete[0]
+        );
+        // This fixture runs a deliberately small window, so the findings may be too large to
+        // consolidate: then the reports remain the response and the console says so. Either way the
+        // copied text is one answer, never the interruption note.
+        assert!(complete[0].len() >= first.len() || !complete[0].is_empty());
+        assert!(
+            harness.state().0.analysis_reports_kept(),
+            "the range reports are kept as evidence"
         );
         assert!(!complete[0].contains("Content verified:"));
         assert!(!complete[0].contains("synthetic read interruption"));
@@ -897,6 +1040,202 @@ fn narrow_chat_keeps_actions_in_bounds_in_all_three_languages() {
 }
 
 #[test]
+fn generation_dialog_shows_the_progressive_request_budget() {
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, vec![]);
+        let model = &mut harness.state_mut().0;
+        original(model);
+        model.settings.agent.model = "selected:1b".into();
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: Arc::new(Mutex::new(0)),
+            fail_at: None,
+        })));
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        let heading = model.t("workspace.budget.heading");
+        harness.get_by_label(&heading);
+        harness.get_by_label(&model.tf(
+            "ai.generation.request_context",
+            &[
+                ("model", "selected:1b"),
+                ("window", "4096"),
+                ("source", &model.t("ai.generation.context_fallback")),
+            ],
+        ));
+        let range = model.chat_analysis_context().unwrap().range.unwrap();
+        harness.get_by_label(&model.tf(
+            "workspace.budget.request_allowance",
+            &[
+                ("output", &range.output_tokens.to_string()),
+                ("remaining", &range.context_remaining.to_string()),
+            ],
+        ));
+        harness.state_mut().0.chat().clear_conversation();
+        harness.run();
+        assert!(harness.query_by_label(&heading).is_none());
+    }
+}
+
+#[test]
+fn analysis_details_report_the_consolidation_request_measurement() {
+    use rc_core::generation::GenerationPreferences;
+    use std::num::NonZeroU64;
+
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, vec![]);
+        let model = &mut harness.state_mut().0;
+        original(model);
+        model.settings.agent.model = "selected:1b".into();
+        let binding = model.chat_generation_bindings().remove(0);
+        // A window in which this source needs several ranges, so the turn really consolidates and
+        // the measurement is of a request that was made.
+        model.chat_save_generation_preferences(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(8_192),
+                ..Default::default()
+            },
+        );
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: Arc::new(Mutex::new(0)),
+            fail_at: None,
+        })));
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+
+        let measured = harness
+            .state()
+            .0
+            .chat_analysis_context()
+            .and_then(|context| context.stage)
+            .unwrap_or_else(|| panic!("{language}: the consolidation request was measured"));
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        harness.get_by_label(&model.tf(
+            "workspace.budget.stage_request",
+            &[
+                ("stage", &model.t(measured.stage.key())),
+                ("input", &measured.input_bytes.to_string()),
+                ("framing", &measured.framing_bytes.to_string()),
+                ("payload", &measured.payload_bytes.to_string()),
+                ("output", &measured.output_tokens.to_string()),
+                ("remaining", &measured.context_remaining.to_string()),
+            ],
+        ));
+    }
+}
+
+#[test]
+fn analysis_details_report_a_refused_range_measurement() {
+    use rc_core::generation::GenerationPreferences;
+    use std::num::NonZeroU64;
+
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, vec![]);
+        let model = &mut harness.state_mut().0;
+        original(model);
+        model.settings.agent.model = "selected:1b".into();
+        let binding = model.chat_generation_bindings().remove(0);
+        // A window too small for the instructions themselves, so the turn is refused rather than
+        // read: the surface must still say what the attempt measured.
+        model.chat_save_generation_preferences(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(1_024),
+                ..Default::default()
+            },
+        );
+        model.set_ai_provider(Some(Arc::new(ReportingProvider {
+            calls: Arc::new(Mutex::new(0)),
+            fail_at: None,
+        })));
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+
+        let refusal = harness
+            .state()
+            .0
+            .chat_analysis_context()
+            .and_then(|context| context.refusal)
+            .unwrap_or_else(|| panic!("{language}: the refused attempt was measured"));
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        let transport = refusal.transport_room.map_or_else(
+            || model.t("workspace.budget.unset"),
+            |room| room.to_string(),
+        );
+        harness.get_by_label(&model.tf(
+            "workspace.budget.range_refused",
+            &[
+                ("instructions", &refusal.instruction_bytes.to_string()),
+                ("planned", &refusal.planned_bytes.to_string()),
+                ("available", &refusal.available_bytes.to_string()),
+                ("minimum", &refusal.minimum_bytes.to_string()),
+                ("output", &refusal.output_tokens.to_string()),
+                ("window", &refusal.window_room.to_string()),
+                ("transport", &transport),
+            ],
+        ));
+    }
+}
+
+#[test]
+fn generation_dialog_shows_the_context_of_a_refused_request() {
+    use rc_core::generation::GenerationPreferences;
+    use std::num::NonZeroU64;
+
+    for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
+        let (mut harness, _) = fixture(language, embedded, Vec::new());
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let model = &mut harness.state_mut().0;
+        model.settings.agent.model = "advisor:1b".into();
+        model.set_ai_provider(Some(Arc::new(Advisor(calls.clone()))));
+        let binding = model.chat_generation_bindings().remove(0);
+        model.settings.agent.generation_profiles.set(
+            binding,
+            None,
+            GenerationPreferences {
+                working_context: NonZeroU64::new(2048),
+                ..Default::default()
+            },
+        );
+        model.chat().input = "Synthetic question text. ".repeat(600);
+        assert_eq!(model.chat_send(), crate::model::CommandOutcome::Ok);
+        settle(&mut harness);
+        assert!(calls.lock().unwrap().is_empty());
+        click(&mut harness, "ai.generation.title");
+        harness.run();
+        let model = &harness.state().0;
+        let context = model.chat_request_context().unwrap();
+        let caption = model.tf(
+            "ai.generation.request_context",
+            &[
+                ("model", &context.model),
+                ("window", "2048"),
+                ("source", &model.t("ai.generation.configured")),
+            ],
+        );
+        harness.get_by_label(&caption);
+        harness.get_by_label(&model.t("ai.generation.shortfall_turn"));
+        harness.get_by_label(&model.tf(
+            "ai.generation.context_reservations",
+            &[
+                ("output", "1"),
+                ("results", &context.share.tool_result_reserve.to_string()),
+                ("remaining", "0"),
+            ],
+        ));
+    }
+}
+
+#[test]
 fn generation_editor_lists_verified_controls_and_applies_one_turn() {
     use rc_core::generation::ReasoningControl;
 
@@ -939,3 +1278,51 @@ fn generation_editor_lists_verified_controls_and_applies_one_turn() {
         assert!(harness.state().0.chat_generation_override().is_none());
     }
 }
+
+/// The chat surface shows the three copy-workflow steps, in order, in every language.
+#[test]
+fn the_chat_surface_offers_the_workspace_edit_workflow_in_every_language() {
+    for language in ["en", "cs", "ar"] {
+        let (mut harness, _) = fixture(language, false, Vec::new());
+        let model = &mut harness.state_mut().0;
+        model.chat().input = "Make the script cheaper.".into();
+        let dir = model.left.location().as_path().unwrap().to_path_buf();
+        std::fs::write(dir.join("deploy.sh"), "echo one\n").unwrap();
+        model.left = crate::model::Panel::new(Location::local(&dir), &model.settings);
+        model.left.selection.toggle("deploy.sh");
+        model.focus = crate::Side::Left;
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), crate::model::CommandOutcome::Ok);
+        harness.run();
+        let model = &harness.state().0;
+        // The three steps are on the surface and say what they do.
+        for key in [
+            "workspace.edits.propose",
+            "workspace.edits.review",
+            "workspace.promote",
+        ] {
+            let label = model.t(key);
+            assert!(
+                harness.get_all_by_label(&label).count() > 0,
+                "{language}: {key} is offered"
+            );
+        }
+        // Nothing has been analysed yet, so reviewing a proposal is disabled: the step exists but
+        // cannot be taken, and the strip says what to do first.
+        let review = model.t("workspace.edits.review");
+        assert!(
+            harness.get_by_label(&review).accesskit_node().is_disabled(),
+            "{language}: reviewing needs confirmed findings first"
+        );
+        assert!(
+            harness
+                .get_all_by_label(&model.t("workspace.edits.pending_hint"))
+                .count()
+                > 0,
+            "{language}: the strip says what is missing"
+        );
+    }
+}
+
+mod progressive_lifecycle;

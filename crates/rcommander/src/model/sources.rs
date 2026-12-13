@@ -513,8 +513,11 @@ mod tests {
             .iter()
             .map(|entry| entry.name.clone())
             .collect();
-        assert_eq!(entries, vec!["Hello there", "Re: invoice"]);
+        assert_eq!(entries, vec!["..", "Hello there", "Re: invoice"]);
         assert!(model.panel(Side::Left).location().is_plugin());
+        // The first row is the way out of the source, which is the same navigation every other
+        // location gets; the entries below it are the source's own.
+        assert_eq!(model.panel(Side::Left).entries()[0].name, "..");
         // Going deeper works through the same navigation as any other location.
         let deeper = model
             .panel(Side::Left)
@@ -523,7 +526,17 @@ mod tests {
             .expect("into a message");
         assert_eq!(deeper.plugin_parts(), Some(("mailcraft", "inbox/1")));
         assert!(model.open_in(Side::Left, deeper).is_ok());
-        assert_eq!(model.panel(Side::Left).entries().len(), 1);
+        // One message plus the row that leaves `inbox/1` again.
+        assert_eq!(
+            model
+                .panel(Side::Left)
+                .entries()
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["..", "body"],
+            "a plugin location navigates like any other"
+        );
     }
 
     #[test]
@@ -790,7 +803,7 @@ mod tests {
             .expect("the catalogue opens");
         assert_eq!(model.panel(Side::Left).entries().len(), 2);
         // Point at the first photo so the assertion does not depend on a restored cursor.
-        model.panel_mut(Side::Left).set_cursor(0);
+        model.panel_mut(Side::Left).cursor_home();
         let expected = model.panel(Side::Left).entries()[0].path.clone();
         // The source says "preview", so the row lands in the other panel and focus follows it.
         let outcome = model.enter();
@@ -800,7 +813,15 @@ mod tests {
             model.panel(Side::Right).location().plugin_parts(),
             Some(("photocraft", expected.to_string_lossy().as_ref()))
         );
-        assert_eq!(model.panel(Side::Right).entries().len(), 1);
+        assert_eq!(
+            model
+                .panel(Side::Right)
+                .entries()
+                .iter()
+                .filter(|entry| entry.name != "..")
+                .count(),
+            1
+        );
         // The source panel is still where it was, so the pairing can be walked row by row.
         assert_eq!(
             model.panel(Side::Left).location().plugin_parts(),

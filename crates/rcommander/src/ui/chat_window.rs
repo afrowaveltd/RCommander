@@ -22,6 +22,8 @@ mod clipboard;
 #[cfg(test)]
 mod clipboard_tests;
 mod generation;
+#[cfg(test)]
+mod model_tests;
 use clipboard::ClipboardSnapshot;
 
 /// State the view keeps between frames (scroll position, focus, parsed answers).
@@ -31,6 +33,7 @@ pub struct ChatUi {
     pub follow: bool,
     /// Parsed Markdown keyed by a line's stable identity, with the text length it was parsed from.
     parsed: HashMap<u64, (usize, Vec<rc_help::Block>)>,
+    transcript_scroll: Option<TranscriptScroll>,
     /// Where the window sits: collapsed, maximized, pinned.
     pub chrome: crate::ui::workspace_window::Chrome,
     clipboard_feedback: Option<&'static str>,
@@ -40,8 +43,16 @@ pub struct ChatUi {
     reasoning_open: bool,
     generation: generation::GenerationUi,
     dispatch_error: Option<String>,
+    empty_provider: Option<Option<String>>,
     #[cfg(test)]
     clipboard_reader: Option<Box<dyn FnMut() -> ClipboardSnapshot>>,
+}
+
+struct TranscriptScroll {
+    viewport: egui::ViewportId,
+    panel: Option<crate::Side>,
+    offset: f32,
+    at_bottom: bool,
 }
 
 impl ChatUi {
@@ -147,6 +158,43 @@ pub fn show(
     matches!(action, crate::ui::workspace_window::ChromeAction::Close)
 }
 
+/// Run the same chat body in a native eframe viewport.
+pub(crate) fn show_detached(
+    ctx: &Context,
+    model: &mut Model,
+    ui_state: &mut ChatUi,
+    palette: &Palette,
+    origin: crate::model::chatpane::ChatPlacement,
+) {
+    let returned = ctx.show_viewport_immediate(
+        egui::ViewportId::from_hash_of("rcommander-native-chat"),
+        egui::ViewportBuilder::default()
+            .with_title(model.t("ai.chat.detached_title"))
+            .with_inner_size([850.0, 620.0])
+            .with_min_inner_size([340.0, 300.0]),
+        |ui, class| {
+            if class != egui::ViewportClass::Immediate
+                || ui.input(|input| input.viewport().close_requested())
+            {
+                return true;
+            }
+            egui::CentralPanel::default()
+                .show(ui, |ui| {
+                    let returned = ui.button(model.t("ai.chat.reattach")).clicked();
+                    if !returned {
+                        body(ui, model, ui_state, palette, origin.panel());
+                    }
+                    returned
+                })
+                .inner
+        },
+    );
+    if returned {
+        model.return_detached_chat();
+        ctx.request_repaint();
+    }
+}
+
 /// Render the chat inside a panel, next to the file list of the other panel.
 ///
 /// The panel keeps its listing underneath: nothing in the model is reset when the pane is opened,
@@ -194,9 +242,10 @@ fn body(
     palette: &Palette,
     placement: Option<crate::model::Side>,
 ) -> ChatActions {
-    let compact = placement.is_some();
+    let compact = placement.is_some() && model.detached_chat_origin.is_none();
     let actions = ChatActions::default();
     let running = model.chat_is_running();
+    let stopping = model.chat_workspace_is_stopping();
     if ui_state.clipboard_feedback == Some("ai.chat.clipboard.truncated")
         && !model.chat().has_clipboard_draft()
     {
@@ -212,7 +261,9 @@ fn body(
     let label_empty = model.t("ai.chat.empty");
     let label_placeholder = model.t("ai.chat.placeholder");
     let label_prompts = model.t("prompt.pick");
-    let send_hint = if running {
+    let send_hint = if stopping {
+        model.t("workspace.read_stopping")
+    } else if running {
         model.t("ai.chat.running")
     } else {
         model.t("ai.chat.hint")
@@ -222,8 +273,9 @@ fn body(
     let system = model.t("ai.chat.speaker.system");
     let mut send = false;
     let mut stop = false;
+    let mut detach = false;
     let mut clear = false;
-    let mut resume_analysis = false;
+    let mut analysis_action = None;
     let mut paste_clipboard = false;
     let copy_reply = model.t("ai.chat.clipboard.copy_reply");
     let copy_code = model.t("ai.chat.clipboard.copy_code");
@@ -236,10 +288,14 @@ fn body(
     };
 
     row(ui, rtl, |ui| {
+        if !ui.ctx().embed_viewports() && model.detached_chat_origin.is_none() {
+            detach = ui.small_button(model.t("ai.chat.detach")).clicked();
+        }
         if ui.small_button(&label_clear).clicked() {
             clear = true;
         }
         if running
+            && !stopping
             && ui
                 .small_button(RichText::new(&label_stop).color(palette.warning))
                 .clicked()
@@ -247,7 +303,7 @@ fn body(
             stop = true;
         }
         if model.chat_session.read_original {
-            resume_analysis = analysis::controls(ui, model, ui_state, palette, running);
+            analysis_action = analysis::controls(ui, model, ui_state, palette, running);
         } else {
             let label = model.t("ai.chat.context_free");
             let hint = model.t("ai.chat.context_free_hint");
@@ -265,6 +321,11 @@ fn body(
                 .on_hover_text(analysis::privacy_hint(model));
                 analysis::public_action(ui, model, running);
             }
+            // An open workspace is local evidence even before anything has been read, and its
+            // owner needs the propose/review/promote steps on this surface from the start.
+            if model.has_workspace() && !model.chat_session.context_free {
+                analysis_action = analysis::controls(ui, model, ui_state, palette, running);
+            }
         }
     });
     if model.chat_source_consent().is_some() {
@@ -272,23 +333,36 @@ fn body(
     }
     // Document creation is a primary action, so it is not hidden inside the collapsible
     // details panel where a long source list could scroll it out of reach.
-    if model.chat_session.read_original {
-        analysis::remote(ui, model, palette, running);
+    if model.chat_session.read_original
+        || (model.has_workspace() && !model.chat_workspace_is_progressive())
+        || model.chat_remote_review().is_some()
+    {
+        analysis::remote(ui, model, ui_state, palette, running);
+    }
+    if model.chat_session.read_original
+        || (model.chat_workspace_is_progressive() && !model.chat_session.context_free)
+    {
         analysis::document(ui, model, palette, running);
     }
-    if ui_state.analysis_details_open {
+    if ui_state.analysis_details_open
+        && (!model.chat_workspace_is_progressive() || !model.chat_session.context_free)
+    {
         analysis::details(ui, model, palette, running, rtl);
     }
     ui.separator();
 
     let mut wait_status = None;
-    if let Some(wait) = model.chat_waiting() {
+    if stopping {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+        wait_status = Some(model.t("workspace.read_stopping"));
+    } else if let Some(wait) = model.chat_waiting() {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(100));
         let label = model.t(wait.status_key());
         let elapsed = wait.elapsed_label();
         let mut status = format!("{label} · {elapsed}");
-        if !wait.responding
+        if !wait.provider_active()
             && !wait.awaiting_approval
             && wait.loaded != Some(true)
             && let Some(seconds) = wait.estimate
@@ -341,6 +415,10 @@ fn body(
                 .show(ui, |ui| {
                     ui.add(
                         egui::TextEdit::multiline(&mut model.chat().input)
+                            .return_key(egui::KeyboardShortcut::new(
+                                egui::Modifiers::SHIFT,
+                                egui::Key::Enter,
+                            ))
                             .desired_rows(rows as usize)
                             .desired_width(width)
                             .align(if rtl {
@@ -355,7 +433,9 @@ fn body(
             if input.changed() && model.chat().reset_empty_draft_privacy() {
                 ui_state.clipboard_feedback = None;
             }
-            if !running
+            let awaiting_disclosure = model.chat_remote_review().is_some();
+            let can_send = !running && !awaiting_disclosure && ui_state.empty_provider.is_none();
+            if can_send
                 && input.has_focus()
                 && ui.input(|input| input.key_pressed(egui::Key::Enter) && !input.modifiers.shift)
             {
@@ -363,11 +443,21 @@ fn body(
             }
             row(ui, rtl, |ui| {
                 let button = ui.add_enabled(
-                    !running && !model.chat().input.trim().is_empty(),
+                    can_send && !model.chat().input.trim().is_empty(),
                     egui::Button::new(&label_send),
                 );
                 if button.clicked() {
                     send = true;
+                }
+                let label = model.t("ai.chat.select_remote");
+                if ui
+                    .add_enabled(
+                        !awaiting_disclosure,
+                        egui::Checkbox::new(&mut model.chat().remote_model_selected, label),
+                    )
+                    .changed()
+                {
+                    ui_state.empty_provider = None;
                 }
                 if ui
                     .add_enabled(!running, egui::Button::new(&label_prompts))
@@ -380,6 +470,14 @@ fn body(
                 }
                 ui.label(RichText::new(send_hint).small().color(palette.hidden));
             });
+            if model.chat_session.remote_model_selected && !awaiting_disclosure {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(model.t("ai.chat.remote_selection_hint")).small(),
+                    )
+                    .wrap(),
+                );
+            }
             row(ui, rtl, |ui| {
                 paste_clipboard = ui.button(model.t("ai.chat.clipboard.paste")).clicked();
                 let incomplete = model.chat_session.response_is_incomplete();
@@ -413,42 +511,61 @@ fn body(
                 }
             });
             provisional_analysis(ui, model, palette, rtl);
+            craft_offer_panel(ui, model, running);
             reasoning(ui, model, ui_state, palette, rtl);
-            chat_status(ui, model, palette, rtl, wait_status.as_deref());
+            chat_status(ui, model, ui_state, palette, rtl, wait_status.as_deref());
         });
 
     // The transcript takes whatever the bottom panel left, and scrolls on its own.
-    egui::ScrollArea::vertical()
+    let mut transcript = egui::ScrollArea::vertical()
         .auto_shrink([false, false])
-        .stick_to_bottom(true)
-        .show(ui, |ui| {
-            // A read-only borrow: rendering needs the transcript, not the session.
-            let lines = &model.chat_session.lines;
-            if lines.is_empty() {
-                ui_state.invalidate();
-                ui.label(RichText::new(&label_empty).italics().color(palette.hidden));
-            }
-            for line in lines {
-                let speaker = match line.speaker {
-                    Speaker::User => &you,
-                    Speaker::Model => &assistant,
-                    Speaker::System => &system,
-                };
-                transcript_line(
-                    ui,
-                    line,
-                    speaker,
-                    palette,
-                    ui_state,
-                    &copy_reply,
-                    &code_labels,
-                );
-            }
-            if let Some(error) = &ui_state.dispatch_error {
-                ui.add(egui::Label::new(RichText::new(error).color(palette.warning)).wrap());
-            }
-        });
+        .stick_to_bottom(true);
+    let viewport = ui.ctx().viewport_id();
+    if let Some(previous) = &ui_state.transcript_scroll
+        && (previous.viewport != viewport || previous.panel != placement)
+        && !previous.at_bottom
+    {
+        transcript = transcript.vertical_scroll_offset(previous.offset);
+    }
+    let scroll = transcript.show(ui, |ui| {
+        // A read-only borrow: rendering needs the transcript, not the session.
+        let lines = &model.chat_session.lines;
+        if lines.is_empty() {
+            ui_state.invalidate();
+            ui.label(RichText::new(&label_empty).italics().color(palette.hidden));
+        }
+        for line in lines {
+            let speaker = match line.speaker {
+                Speaker::User => &you,
+                Speaker::Model => &assistant,
+                Speaker::System => &system,
+            };
+            transcript_line(
+                ui,
+                line,
+                speaker,
+                palette,
+                ui_state,
+                &copy_reply,
+                &code_labels,
+            );
+        }
+        if let Some(error) = &ui_state.dispatch_error {
+            ui.add(egui::Label::new(RichText::new(error).color(palette.warning)).wrap());
+        }
+    });
+    let offset = scroll.state.clamped_offset().y;
+    ui_state.transcript_scroll = Some(TranscriptScroll {
+        viewport,
+        panel: placement,
+        offset,
+        at_bottom: scroll.content_size.y - scroll.inner_rect.height() - offset <= 2.0,
+    });
 
+    if detach {
+        model.detach_chat(placement);
+        ui.ctx().request_repaint();
+    }
     if clear {
         model.chat_clear();
         ui_state.analysis_details_open = false;
@@ -466,8 +583,8 @@ fn body(
         CommandOutcome::None
     } else if send {
         model.chat_send_from(placement)
-    } else if resume_analysis {
-        model.chat_continue_original()
+    } else if let Some(action) = analysis_action {
+        action.run(model)
     } else {
         CommandOutcome::None
     };
@@ -494,6 +611,64 @@ fn body(
 }
 
 /// Wrap controls in reading order while retaining each widget's keyboard behavior.
+fn craft_offer_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) {
+    use rc_core::capabilities::acquisition::{CRAFT_AUTHOR, CRAFT_LAUNCHER_URL};
+    let Some(offer) = model.craft_offer().cloned() else {
+        return;
+    };
+    let checking = model.craft_check_running();
+    ui.group(|ui| {
+        ui.label(model.tf("mcp.craft.missing", &[("app", offer.app.name)]));
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to(model.t("mcp.craft.launcher"), CRAFT_LAUNCHER_URL);
+            ui.hyperlink_to(
+                model.tf(
+                    "viewer.ocr.credit",
+                    &[("app", offer.app.name), ("author", CRAFT_AUTHOR)],
+                ),
+                offer.app.project_url,
+            );
+        });
+        if let Some(package) = offer.app.offer() {
+            ui.label(model.tf(
+                "viewer.ocr.package",
+                &[
+                    ("version", package.version),
+                    ("license", package.license),
+                    ("asset", package.asset),
+                    (
+                        "size",
+                        &rc_core::format::format_size_unit(package.download_bytes),
+                    ),
+                ],
+            ));
+            ui.hyperlink_to(model.t("mcp.craft.release"), package.release_url);
+        }
+        ui.label(model.t("mcp.craft.preview_fallback"));
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !chat_running && !checking,
+                    egui::Button::new(model.t("mcp.craft.check")),
+                )
+                .on_hover_text(model.t("mcp.craft.check_hint"))
+                .clicked()
+            {
+                model.request_craft_check(&offer);
+            }
+            if checking {
+                ui.spinner();
+            }
+            if ui
+                .add_enabled(!checking, egui::Button::new(model.t("mcp.craft.decline")))
+                .clicked()
+            {
+                model.decline_craft_offer(&offer);
+            }
+        });
+    });
+}
+
 fn row<R>(ui: &mut egui::Ui, rtl: bool, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let layout = if rtl {
         egui::Layout::right_to_left(egui::Align::Center)
@@ -585,28 +760,64 @@ fn reasoning(
         });
 }
 
-fn chat_status(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool, wait: Option<&str>) {
+fn chat_status(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    ui_state: &mut ChatUi,
+    palette: &Palette,
+    rtl: bool,
+    wait: Option<&str>,
+) {
     row(ui, rtl, |ui| {
-        let session = &model.chat_session;
-        let actual = session.answering_model();
-        if model.routing_enabled() {
-            let label = if session.model.is_empty() || actual.is_some() {
-                model.t("ai.chat.routed")
-            } else {
-                model.tf("ai.chat.routed_model", &[("model", &session.model)])
-            };
+        model_selector(ui, model, &mut ui_state.empty_provider);
+    });
+    recovery_line(ui, model, palette);
+    row(ui, rtl, |ui| {
+        let actual = model.chat_session.answering_binding_label();
+        let running = model.chat_is_running();
+        let complete_without_identity =
+            actual.is_none() && !model.chat_session.response_is_incomplete();
+        if (running || complete_without_identity)
+            && let Some(requested) = model.chat_session.requested_binding_label()
+        {
+            let label = model.tf("ai.chat.requested_model", &[("model", &requested)]);
             ui.add(egui::Label::new(RichText::new(label).small()).wrap());
-        } else if model.ai_model() != actual || actual.is_none() {
-            let selected = model
-                .ai_model()
-                .map(str::to_string)
-                .unwrap_or_else(|| model.t("ai.model.none"));
-            let label = model.tf("ai.chat.selected_model", &[("model", &selected)]);
-            ui.add(egui::Label::new(RichText::new(label).small()).wrap());
+            if !running {
+                ui.add(
+                    egui::Label::new(RichText::new(model.t("ai.chat.answering_unknown")).small())
+                        .wrap(),
+                );
+            }
         }
         if let Some(actual) = actual {
-            let label = model.tf("ai.chat.answering_model", &[("model", actual)]);
+            let label = model.tf("ai.chat.answering_model", &[("model", &actual)]);
             ui.add(egui::Label::new(RichText::new(label).small().strong()).wrap());
+        }
+        if let Some(reason) = model.chat_session.fallback_notice() {
+            ui.add(egui::Label::new(RichText::new(reason).small()).wrap());
+        }
+        // Where the model that answers actually runs. Derived from evidence, never from the owner's
+        // global permission: the setting says what is allowed in general, this says what happens here.
+        if let Some((locality, evidence, provider)) = model.chat_locality() {
+            let label = format!("{} — {provider}", model.t(locality.label_key()),);
+            let mut hint = model.t(locality.explanation_key());
+            if locality.is_on_device() {
+                hint.push('\n');
+                hint.push_str(&model.t("locality.on_device.private"));
+            }
+            if let Some(detail) = &evidence.detail {
+                hint.push('\n');
+                hint.push_str(detail);
+            }
+            let colour = if locality.is_on_device() {
+                palette.directory
+            } else if locality.is_established() {
+                palette.warning
+            } else {
+                palette.hidden
+            };
+            ui.add(egui::Label::new(RichText::new(label).small().color(colour)).wrap())
+                .on_hover_text(hint);
         }
         if let Some(usage) = usage_text(model) {
             ui.add(egui::Label::new(RichText::new(usage).small()).wrap())
@@ -617,6 +828,196 @@ fn chat_status(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool, w
             ui.add(egui::Label::new(RichText::new(wait).small().color(palette.accent)).wrap());
         }
     });
+}
+
+/// Shared by the embedded and detached composer.
+fn model_selector(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    empty_provider: &mut Option<Option<String>>,
+) {
+    use crate::model::chat_recovery::{ModelSelection, connection_label, engine_label};
+    let remote = model.chat_session.remote_model_selected;
+    let selection = model.model_selection();
+    let listed: Vec<_> = model
+        .selectable_models()
+        .into_iter()
+        .filter(|item| item.local != remote)
+        .collect();
+    let chosen = selection
+        .named()
+        .and_then(|id| listed.iter().find(|item| item.model == id));
+    let legacy_default = model.chat_preference(remote).is_none()
+        && !model.routing_enabled()
+        && (listed.iter().any(|entry| entry.connection.is_none()) || model.ai_model().is_none());
+    let mut providers: Vec<_> = model
+        .settings
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .map(|connection| (Some(connection.id.clone()), connection_label(connection)))
+        .collect();
+    if legacy_default || listed.iter().any(|entry| entry.connection.is_none()) {
+        let kind = crate::model::ai::configured_provider(&model.settings.agent);
+        providers.push((None, engine_label(kind).into()));
+    }
+    for (id, label) in &mut providers {
+        let localities: std::collections::BTreeSet<_> = listed
+            .iter()
+            .filter(|item| &item.connection == id)
+            .map(|item| item.locality)
+            .collect();
+        for locality in localities {
+            label.push_str(" · ");
+            label.push_str(&model.t(locality.label_key()));
+        }
+    }
+    let automatic = model.t("ai.model.automatic");
+    let mut active = empty_provider
+        .clone()
+        .or_else(|| chosen.map(|item| item.connection.clone()))
+        .or_else(|| legacy_default.then_some(None));
+    let provider_label = active
+        .as_ref()
+        .and_then(|id| {
+            providers
+                .iter()
+                .find(|(connection, _)| connection == id)
+                .map(|(_, label)| label.clone())
+        })
+        .unwrap_or_else(|| {
+            if selection.named().is_some() {
+                model.t("ai.chat.binding_unavailable")
+            } else {
+                automatic.clone()
+            }
+        });
+    let mut next = None;
+    egui::ComboBox::new("chat-provider-selection", model.t("ai.chat.provider"))
+        .selected_text(provider_label)
+        .width(125.0)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(active.is_none(), &automatic).clicked() {
+                *empty_provider = None;
+                active = None;
+                next = Some(ModelSelection::Automatic);
+            }
+            for (id, label) in &providers {
+                if ui
+                    .selectable_label(active.as_ref() == Some(id), label)
+                    .clicked()
+                    && active.as_ref() != Some(id)
+                {
+                    active = Some(id.clone());
+                    let first = listed
+                        .iter()
+                        .find(|item| &item.connection == id && item.enabled);
+                    if let Some(entry) = first {
+                        *empty_provider = None;
+                        next = Some(ModelSelection::Only(entry.model.clone()));
+                    } else {
+                        *empty_provider = active.clone();
+                    }
+                }
+            }
+            if ui.button(model.t("ai.model.settings")).clicked() {
+                ui.close();
+                let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
+            }
+        });
+    let displayed = chosen.filter(|item| active.as_ref() == Some(&item.connection));
+    let legacy_name = (legacy_default && active == Some(None))
+        .then(|| model.ai_model())
+        .flatten();
+    let model_label = displayed
+        .map(|item| item.name.as_str())
+        .or(legacy_name)
+        .map(str::to_owned)
+        .unwrap_or_else(|| {
+            if active.is_none() && selection.named().is_none() {
+                automatic
+            } else {
+                model.t("ai.model.none")
+            }
+        });
+    egui::ComboBox::new("chat-model-selection", model.t("ai.model.caption"))
+        .selected_text(model_label)
+        .width(120.0)
+        .show_ui(ui, |ui| {
+            for item in listed
+                .iter()
+                .filter(|item| active.as_ref() == Some(&item.connection))
+            {
+                let reason = item.reason.clone().unwrap_or_default();
+                if ui
+                    .add_enabled(
+                        item.enabled,
+                        egui::Button::selectable(displayed == Some(item), &item.name),
+                    )
+                    .on_hover_text(&item.label)
+                    .on_disabled_hover_text(reason)
+                    .clicked()
+                {
+                    *empty_provider = None;
+                    next = Some(ModelSelection::Only(item.model.clone()));
+                }
+            }
+            if active == Some(None) && ui.button(model.t("ai.chat.refresh_models")).clicked() {
+                let _ = model.refresh_ai_models();
+            }
+            if ui.button(model.t("ai.model.settings")).clicked() {
+                ui.close();
+                let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
+            }
+        });
+    if !remote
+        && let Some(id) = selection.named()
+        && displayed.is_some_and(|item| item.connection.is_some() && item.enabled)
+    {
+        let mut fallback = selection.allows_fallback();
+        if ui
+            .checkbox(&mut fallback, model.t("ai.chat.allow_fallback"))
+            .changed()
+        {
+            next = Some(if fallback {
+                ModelSelection::Prefer(id.into())
+            } else {
+                ModelSelection::Only(id.into())
+            });
+        }
+    }
+    if let Some(next) = next {
+        let _ = model.set_model_selection(next);
+    }
+}
+
+/// What provider recovery is doing, in one sentence, while it is doing it.
+fn recovery_line(ui: &mut egui::Ui, model: &Model, palette: &Palette) {
+    let Some(recovery) = model.chat_recovery() else {
+        return;
+    };
+    let engine = recovery.current.label();
+    let stage = model.t(recovery.stage.key());
+    let text = model.tf("recovery.line", &[("engine", &engine), ("stage", &stage)]);
+    let colour = if recovery.stage.is_active() {
+        palette.accent
+    } else {
+        palette.warning
+    };
+    let mut hint = model.tf(
+        "recovery.line.hint",
+        &[
+            ("preferred", &recovery.preferred.label()),
+            ("engine", &engine),
+        ],
+    );
+    if let Some(evidence) = &recovery.evidence {
+        hint.push('\n');
+        hint.push_str(evidence);
+    }
+    ui.add(egui::Label::new(RichText::new(text).small().color(colour)).wrap())
+        .on_hover_text(hint);
 }
 
 pub(super) fn usage_text(model: &Model) -> Option<String> {
@@ -632,7 +1033,7 @@ pub(super) fn usage_text(model: &Model) -> Option<String> {
     );
     let rate = usage
         .rate
-        .map_or_else(|| "—".into(), |rate| format!("≈{rate:.1}"));
+        .map_or_else(|| "—".into(), |rate| format!("{rate:.1}"));
     Some(model.tf(
         "ai.usage.status",
         &[("input", &input), ("output", &output), ("rate", &rate)],

@@ -122,13 +122,30 @@ impl Backend for FakeBackend {
     }
 }
 
+/// A catalogue with one model, on this computer when `local` is true and genuinely elsewhere when it
+/// is false.
+///
+/// Locality is derived from evidence now, so "a remote model" has to *be* one: the non-local fixture
+/// uses a hosted kind over the Internet rather than a loopback endpoint the code would correctly call
+/// on-device.
 fn catalog(local: bool, pool_tokens: u64) -> ModelCatalog {
     ModelCatalog {
         connections: vec![ProviderConnection {
             id: "default".into(),
-            kind: ProviderKind::Ollama,
-            base_url: "http://127.0.0.1:11434".into(),
+            kind: if local {
+                ProviderKind::Ollama
+            } else {
+                ProviderKind::DeepSeek
+            },
+            base_url: if local {
+                "http://127.0.0.1:11434".into()
+            } else {
+                "https://api.deepseek.com".into()
+            },
+            startup: None,
             account: None,
+            quota_group: None,
+            account_group: None,
             enabled: true,
         }],
         quotas: vec![TokenQuota {
@@ -408,6 +425,39 @@ fn a_transport_failure_after_dispatch_is_charged_conservatively() {
     );
     assert!(receipt.usage_missing);
     assert_eq!(remaining(&reopened(&dir, &catalog)), 850);
+}
+
+#[test]
+fn a_connection_that_never_opened_is_not_charged_for() {
+    // The other half of the conservative rule above, and the one a provider recovery depends on: a
+    // refused connection proves the request never reached the provider, so the allowance goes back —
+    // otherwise the same question retried on another provider would be paid for twice.
+    let catalog = catalog(true, 1_000);
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = ledger(&dir, &catalog);
+    let dispatcher = Dispatcher::new(FakeBackend::failing(LlmError {
+        message: "the local engine is not reachable".into(),
+        notice: None,
+        transport: Some(rc_llm::http::HttpErrorKind::Connection),
+    }));
+    let outcome = dispatcher.dispatch(&catalog, &mut ledger, &request("tiny"), NOON);
+    let DispatchOutcome::Failed { receipt, .. } = outcome else {
+        panic!("a refused connection is reported as a failure, got {outcome:?}");
+    };
+    assert_eq!(
+        receipt.charged,
+        Some(0),
+        "nothing was generated, so nothing is charged"
+    );
+    assert_eq!(
+        remaining(&reopened(&dir, &catalog)),
+        1_000,
+        "the allowance is back for the retry"
+    );
+    assert!(
+        ledger.outstanding().is_empty(),
+        "no reservation is left open"
+    );
 }
 
 #[test]
@@ -810,4 +860,97 @@ fn routed_strata_reserves_the_same_budget_it_sends_over_http() {
     assert_eq!(receipt.reserved, 130);
     assert_eq!(receipt.charged, Some(109));
     assert!(!receipt.remote);
+}
+
+#[test]
+fn a_cloud_balance_read_is_refused_for_a_connection_that_documents_none() {
+    // The refusal is the honest half of the capability contract: a local server has no balance
+    // endpoint, so asking it for one would invent a reading. No network call is made.
+    let backend = LlmBackend::default();
+    let connection = ProviderConnection::new("local", "http://127.0.0.1:11434");
+    let error = backend
+        .hosted_balance(&connection, &rc_llm::StreamControl::default())
+        .unwrap_err();
+    assert!(error.contains("Ollama Cloud"), "{error}");
+    // A DeepSeek connection has its own reader, so the cloud entry point declines it too.
+    let mut deepseek = ProviderConnection::new("deep", "https://api.deepseek.com");
+    deepseek.kind = ProviderKind::DeepSeek;
+    assert!(
+        backend
+            .hosted_balance(&deepseek, &rc_llm::StreamControl::default())
+            .is_err()
+    );
+}
+
+#[test]
+fn a_cloud_connection_is_built_with_its_credential_and_endpoint() {
+    // The provider selection uses the native client for a cloud connection, with the credential from
+    // the store keyed by kind, connection and endpoint. The client is constructed, not called.
+    let connection = ProviderConnection {
+        id: "cloud".into(),
+        kind: ProviderKind::OllamaCloud,
+        base_url: "https://ollama.com".into(),
+        ..ProviderConnection::default()
+    };
+    let slot = connection.provider_secret_id().unwrap();
+    let mut credentials = ProviderCredentials::default();
+    credentials.insert(slot, "test-key".into());
+    let backend = LlmBackend {
+        credentials,
+        ..LlmBackend::default()
+    };
+    let provider = backend.provider_for_connection(&connection);
+    assert_eq!(provider.kind(), "ollama");
+    // The kind label stays the protocol's name; the connection is what says it is Hosted.
+    assert!(connection.is_hosted_kind());
+    assert!(connection.needs_credential());
+}
+
+/// A continued answer is several requests, so its note must report all of them.
+///
+/// This is the accounting half of "no duplicate billing": each continuation is admitted, reserved
+/// and settled on its own, and the receipt that reports what the answer cost is their sum rather
+/// than whichever request happened to be last.
+#[test]
+fn a_continued_answer_reports_the_sum_of_its_requests() {
+    let receipt = |reserved: u64, charged: Option<u64>, reported: Option<u64>| Receipt {
+        request_id: "turn-r1".into(),
+        model_id: "fixture".into(),
+        connection_id: "local".into(),
+        provider_model: "fixture:1b".into(),
+        remote: false,
+        reserved,
+        charged,
+        usage_missing: false,
+        reported_tokens: reported,
+        save_error: None,
+    };
+    let mut total = receipt(100, Some(90), Some(90));
+    total.absorb(&receipt(120, Some(30), Some(30)));
+    assert_eq!(total.reserved, 220);
+    assert_eq!(total.charged, Some(120));
+    assert_eq!(total.reported_tokens, Some(120));
+    assert!(!total.usage_missing);
+    // The identity stays the first round's: that is what the dispatch intent was persisted under.
+    assert_eq!(total.request_id, "turn-r1");
+
+    // One request whose usage the provider did not state makes the whole sum an estimate.
+    total.absorb(&Receipt {
+        usage_missing: true,
+        charged: None,
+        reported_tokens: None,
+        ..receipt(80, None, None)
+    });
+    assert_eq!(total.reserved, 300);
+    assert_eq!(total.charged, None, "an unmeasured request is not guessed");
+    assert!(
+        total.usage_missing,
+        "the note must say the total is reserved"
+    );
+
+    // The first durable-write problem is the one reported; a later success does not hide it.
+    let mut fresh = receipt(10, Some(10), Some(10));
+    fresh.save_error = Some("ledger unavailable".into());
+    fresh.absorb(&receipt(10, Some(10), Some(10)));
+    assert_eq!(fresh.save_error.as_deref(), Some("ledger unavailable"));
 }

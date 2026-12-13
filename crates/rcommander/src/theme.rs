@@ -427,25 +427,112 @@ pub fn install_user_fonts(
     (installed, failures)
 }
 
-/// Pick an installed Arabic-capable face by conventional family name.
+/// How many installed faces the Arabic search may open before it gives up.
+///
+/// Each check reads one character map from disk, so an unbounded scan of a large font directory would
+/// cost real time at start-up. The candidates and the name hints below keep the list short in practice;
+/// this is the ceiling that keeps a pathological installation bounded.
+const ARABIC_FALLBACK_SCAN_LIMIT: usize = 24;
+
+/// Pick an installed face that can actually draw the Arabic interface.
+///
+/// Family names are a hint about where to look, never evidence: the previous version chose a face
+/// because its name was on a list, and a machine whose only "Arabic-looking" family did not cover the
+/// script drew boxes. Every candidate is now asked for its own character map
+/// ([`rc_core::font::covers_arabic`]), so a face is installed only when it can draw the letters, marks,
+/// digits and punctuation this application's Arabic packs use.
 fn arabic_fallback(discovered: &[rc_core::font::FontFile]) -> Option<&rc_core::font::FontFile> {
-    let candidates = [
+    /// Dedicated Arabic families, tried first so the best-looking face wins when several would do.
+    const DEDICATED: [&str; 8] = [
         "notosansarabic",
         "notonaskharabic",
+        "notosansarabicui",
+        "notokufiarabic",
         "amiri",
-        "dejavusans",
-        "tahoma",
-        "arial",
+        "scheherazade",
+        "kacstofont",
+        "arabictypesetting",
     ];
-    candidates.iter().find_map(|candidate| {
-        discovered.iter().find(|font| {
-            let normalized: String = font
-                .family
-                .chars()
-                .filter(|ch| ch.is_ascii_alphanumeric())
-                .map(|ch| ch.to_ascii_lowercase())
-                .collect();
-            normalized == *candidate && font.regular
+    let normalized = |family: &str| -> String {
+        family
+            .chars()
+            .filter(|ch| ch.is_ascii_alphanumeric())
+            .map(|ch| ch.to_ascii_lowercase())
+            .collect()
+    };
+    let verified =
+        |font: &&rc_core::font::FontFile| -> bool { rc_core::font::covers_arabic(&font.path) };
+    // 1. The conventional faces, in order of preference, each *proven* to cover the script.
+    for dedicated in DEDICATED {
+        if let Some(font) = discovered
+            .iter()
+            .filter(|font| font.regular && normalized(&font.family) == dedicated)
+            .find(verified)
+        {
+            return Some(font);
+        }
+    }
+    // 2. Any regular face whose family name suggests Arabic — a name comes from somewhere, so it is a
+    //    reasonable place to look, but coverage still decides.
+    let mut examined = 0;
+    for font in discovered.iter().filter(|font| font.regular) {
+        let name = normalized(&font.family);
+        if !name.contains("arab") && !name.contains("kufi") && !name.contains("naskh") {
+            continue;
+        }
+        if examined >= ARABIC_FALLBACK_SCAN_LIMIT {
+            break;
+        }
+        examined += 1;
+        if verified(&font) {
+            return Some(font);
+        }
+    }
+    // 3. Anything else installed that covers the script, still bounded: a machine may name its Arabic
+    //    face something this list has never heard of, and the character map is the only thing that knows.
+    discovered
+        .iter()
+        .filter(|font| font.regular)
+        .take(ARABIC_FALLBACK_SCAN_LIMIT)
+        .find(verified)
+}
+
+/// True when this build found no installed face able to draw the Arabic interface.
+///
+/// The caller reports it rather than drawing boxes in silence: a user whose system has no Arabic-capable
+/// font cannot read the Arabic interface, and telling them so is the difference between a limitation and
+/// a mystery.
+pub fn arabic_fallback_missing() -> &'static str {
+    "no installed font covers Arabic and the bundled face could not be used"
+}
+
+/// The Arabic face compiled into the binary, so the interface never depends on what a machine happens to
+/// have installed.
+///
+/// **Noto Sans Arabic**, redistributed under the SIL Open Font License 1.1 by the Noto Project Authors
+/// (<https://github.com/notofonts/arabic>); the licence text ships beside it in
+/// `assets/fonts/LICENSE-NotoSansArabic-OFL.txt`, exactly as the bundled icon font's licence does. The OFL
+/// permits redistribution inside a binary provided the licence and attribution travel with it, which this
+/// module's documentation and the licence file do.
+///
+/// It is the *last* fallback: an installed face that covers the script is preferred, because the owner's
+/// system may render their language more agreeably than a bundled font.
+const ARABIC_FALLBACK_BYTES: &[u8] = include_bytes!("../assets/fonts/NotoSansArabic-Regular.ttf");
+
+/// Where the bundled Arabic face came from, for the About text and the docs.
+pub const ARABIC_FALLBACK_ATTRIBUTION: &str =
+    "Noto Sans Arabic (SIL Open Font License 1.1, The Noto Project Authors)";
+
+/// True when the bundled Arabic face really covers the Arabic sample.
+///
+/// A test asserts this against the compiled-in bytes, so a future replacement font that does not cover the
+/// script fails the suite instead of shipping boxes to an Arabic reader.
+pub fn bundled_arabic_covers_sample() -> bool {
+    rc_core::font::parse_char_ranges(ARABIC_FALLBACK_BYTES).is_some_and(|ranges| {
+        rc_core::font::ARABIC_SAMPLE.chars().all(|character| {
+            ranges
+                .iter()
+                .any(|(start, end)| (*start..=*end).contains(&(character as u32)))
         })
     })
 }
@@ -457,24 +544,51 @@ pub fn install_arabic_fallback(
     discovered: &[rc_core::font::FontFile],
     installed: &[&'static str],
 ) -> bool {
-    use egui::{FontData, FontFamily, FontPriority};
-    let Some(file) = arabic_fallback(discovered) else {
+    // A face the owner's system can offer comes first: their machine may draw their language better than a
+    // bundled font does, and the coverage check has already proven it can draw the interface.
+    if let Some(file) = arabic_fallback(discovered)
+        && install_face(ctx, &file.path, &file.family, installed)
+    {
+        return true;
+    }
+    // Nothing installed covers the script, so the bundled face does — which is what makes the Arabic
+    // interface readable on a machine with no Arabic font at all, without the owner configuring anything.
+    if bundled_arabic_covers_sample() {
+        return install_bytes(ctx, ARABIC_FALLBACK_BYTES, "Noto Sans Arabic", installed);
+    }
+    false
+}
+
+/// Register one font file as the lowest-priority fallback for every family in use.
+fn install_face(
+    ctx: &egui::Context,
+    path: &std::path::Path,
+    family_name: &str,
+    installed: &[&'static str],
+) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
         return false;
     };
-    if !std::fs::metadata(&file.path).is_ok_and(|meta| meta.len() <= 16 * 1024 * 1024)
-        || !rc_core::font::looks_like_font(&file.path)
-    {
+    if !rc_core::font::looks_like_font(path) {
         return false;
     }
-    let Ok(bytes) = std::fs::read(&file.path) else {
-        return false;
-    };
+    install_bytes(ctx, &bytes, family_name, installed)
+}
+
+/// The registration itself, shared by an installed face and the bundled one.
+fn install_bytes(
+    ctx: &egui::Context,
+    bytes: &[u8],
+    family_name: &str,
+    installed: &[&'static str],
+) -> bool {
+    use egui::{FontData, FontFamily, FontPriority};
     let mut families = vec![FontFamily::Proportional, FontFamily::Monospace];
     families.extend(installed.iter().map(|role| family(role)));
     for (index, family) in families.into_iter().enumerate() {
         ctx.add_font(egui::epaint::text::FontInsert::new(
-            &format!("rc-arabic-fallback-{index}-{family:?}-{}", file.family),
-            FontData::from_owned(bytes.clone()),
+            &format!("rc-arabic-fallback-{index}-{family:?}-{family_name}"),
+            FontData::from_owned(bytes.to_vec()),
             vec![egui::epaint::text::InsertFontFamily {
                 family,
                 priority: FontPriority::Lowest,
@@ -483,7 +597,6 @@ pub fn install_arabic_fallback(
     }
     true
 }
-
 /// The egui family of a text role, falling back to the built-in face.
 pub fn family(role: &str) -> egui::FontFamily {
     match role {
@@ -785,15 +898,115 @@ mod icon_fallback_tests {
     /// become characters the font cannot draw — and a missing glyph is a panic in egui.
     #[test]
     fn arabic_fallback_prefers_a_dedicated_face() {
-        let font = |family: &str| rc_core::font::FontFile {
-            family: family.into(),
-            path: std::path::PathBuf::from("unused.ttf"),
+        // A face is chosen by what its character map can draw, so the fixture writes real (synthetic)
+        // font files rather than relying on names alone.
+        let dir = tempfile::tempdir().unwrap();
+        let covered = rc_core::font::ARABIC_SAMPLE;
+        let naskh = write_covering_font(&dir, "NotoNaskhArabic-Regular.ttf", covered);
+        let arabic = write_covering_font(&dir, "NotoSansArabic-Regular.ttf", covered);
+        // A family this build cannot read at all: it must never be chosen.
+        let unreadable = rc_core::font::FontFile {
+            family: "Unknown".into(),
+            path: dir.path().join("not-a-font.ttf"),
             mono: false,
             regular: true,
         };
-        let fonts = vec![font("Arial"), font("Noto Sans Arabic"), font("DejaVu Sans")];
-        assert_eq!(arabic_fallback(&fonts).unwrap().family, "Noto Sans Arabic");
-        assert!(arabic_fallback(&[font("Unknown")]).is_none());
+        let fonts = vec![
+            unreadable.clone(),
+            rc_core::font::FontFile {
+                family: "Noto Naskh Arabic".into(),
+                path: naskh,
+                mono: false,
+                regular: true,
+            },
+            rc_core::font::FontFile {
+                family: "Noto Sans Arabic".into(),
+                path: arabic.clone(),
+                mono: false,
+                regular: true,
+            },
+        ];
+        assert_eq!(
+            arabic_fallback(&fonts).unwrap().family,
+            "Noto Sans Arabic",
+            "the preferred dedicated face wins when both cover the script"
+        );
+        assert!(
+            arabic_fallback(&[unreadable]).is_none(),
+            "a face whose character map cannot be read is not a fallback"
+        );
+
+        // The bug the coverage check exists for: a family whose name says Arabic but whose character map
+        // does not cover the script must not be installed as the fallback.
+        let dir2 = tempfile::tempdir().unwrap();
+        let latin_only = write_covering_font(&dir2, "DejaVuSans.ttf", "abcdefghijklmnopqrstuvwxyz");
+        let impostor = vec![rc_core::font::FontFile {
+            family: "DejaVu Sans".into(),
+            path: latin_only,
+            mono: false,
+            regular: true,
+        }];
+        assert!(
+            arabic_fallback(&impostor).is_none(),
+            "a Latin-only face is not an Arabic fallback, whatever it is called"
+        );
+    }
+
+    /// Write a synthetic font whose character map covers exactly `sample`.
+    fn write_covering_font(
+        dir: &tempfile::TempDir,
+        name: &str,
+        sample: &str,
+    ) -> std::path::PathBuf {
+        let path = dir.path().join(name);
+        // One wide range per contiguous run of codepoints in the sample; generous is fine here because
+        // the question is coverage, not the exact glyph set.
+        let mut codepoints: Vec<u32> = sample.chars().map(|c| c as u32).collect();
+        codepoints.sort_unstable();
+        let ranges: Vec<(u32, u32)> =
+            codepoints
+                .into_iter()
+                .fold(Vec::new(), |mut ranges: Vec<(u32, u32)>, code| {
+                    match ranges.last_mut() {
+                        Some((_, end)) if code <= end.saturating_add(8) => *end = code,
+                        _ => ranges.push((code, code)),
+                    }
+                    ranges
+                });
+        std::fs::write(&path, synthetic_font(&ranges)).unwrap();
+        path
+    }
+
+    /// A minimal sfnt container with one full-Unicode `cmap` of the given ranges.
+    fn synthetic_font(ranges: &[(u32, u32)]) -> Vec<u8> {
+        let mut body: Vec<u8> = Vec::new();
+        body.extend(12u16.to_be_bytes());
+        body.extend(0u16.to_be_bytes());
+        body.extend(((16 + ranges.len() * 12) as u32).to_be_bytes());
+        body.extend(0u32.to_be_bytes());
+        body.extend((ranges.len() as u32).to_be_bytes());
+        for (start, end) in ranges {
+            body.extend(start.to_be_bytes());
+            body.extend(end.to_be_bytes());
+            body.extend(0u32.to_be_bytes());
+        }
+        let mut cmap: Vec<u8> = Vec::new();
+        cmap.extend(0u16.to_be_bytes());
+        cmap.extend(1u16.to_be_bytes());
+        cmap.extend(3u16.to_be_bytes());
+        cmap.extend(10u16.to_be_bytes());
+        cmap.extend(12u32.to_be_bytes());
+        cmap.extend(body);
+        let mut font: Vec<u8> = Vec::new();
+        font.extend([0x00, 0x01, 0x00, 0x00]);
+        font.extend(1u16.to_be_bytes());
+        font.extend([0, 0, 0, 0, 0, 0]);
+        font.extend(b"cmap");
+        font.extend(0u32.to_be_bytes());
+        font.extend(28u32.to_be_bytes());
+        font.extend((cmap.len() as u32).to_be_bytes());
+        font.extend(cmap);
+        font
     }
 
     #[test]
@@ -835,5 +1048,49 @@ mod icon_fallback_tests {
                 );
             }
         });
+    }
+
+    #[test]
+    fn the_bundled_arabic_face_really_covers_the_interface() {
+        // The whole point of bundling: a machine with no Arabic font still reads the Arabic interface. The
+        // assertion is against the bytes compiled into the binary, so a replacement font that cannot draw
+        // the script fails here rather than shipping boxes to a reader.
+        assert!(
+            bundled_arabic_covers_sample(),
+            "the bundled {} must cover the Arabic sample",
+            ARABIC_FALLBACK_ATTRIBUTION
+        );
+        // And the licence that makes bundling lawful travels with it.
+        assert!(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets/fonts/LICENSE-NotoSansArabic-OFL.txt")
+                .exists(),
+            "the OFL text ships beside the font"
+        );
+    }
+
+    #[test]
+    fn the_bundled_face_is_the_last_resort_not_the_first_choice() {
+        // A machine with a covering face keeps it: the selection asks the installed faces first.
+        let dir = tempfile::tempdir().unwrap();
+        let installed = write_covering_font(
+            &dir,
+            "NotoSansArabic-Regular.ttf",
+            rc_core::font::ARABIC_SAMPLE,
+        );
+        let fonts = vec![rc_core::font::FontFile {
+            family: "Noto Sans Arabic".into(),
+            path: installed,
+            mono: false,
+            regular: true,
+        }];
+        assert_eq!(
+            arabic_fallback(&fonts).map(|font| font.family.as_str()),
+            Some("Noto Sans Arabic"),
+            "an installed covering face is preferred over the bundled one"
+        );
+        // With nothing installed that covers the script, the bundled face is what the installer falls back
+        // to — proven by the coverage test above rather than by installing into a context here.
+        assert!(arabic_fallback(&[]).is_none());
     }
 }

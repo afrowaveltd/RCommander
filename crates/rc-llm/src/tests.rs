@@ -225,8 +225,10 @@ fn a_sizes_and_roles_are_rendered_for_the_picker() {
     let model = Model {
         id: "m".into(),
         size: None,
+        digest: None,
         parameters: None,
         capabilities: Vec::new(),
+        context_tokens: None,
     };
     assert_eq!(model.describe(), "m");
 }
@@ -363,12 +365,12 @@ fn a_stream_line_is_parsed_or_ignored() {
         .unwrap()
         .unwrap();
     assert_eq!(chunk.text, "x");
-    // A keep-alive without text and without a reason is not an error.
-    assert!(
-        parse_stream_line(r#"{"model":"m","done":false}"#)
-            .unwrap()
-            .is_none()
-    );
+    let identity = parse_stream_line(r#"{"model":"m","done":false}"#)
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.model.as_deref(), Some("m"));
+    assert!(identity.text.is_empty());
+    assert!(parse_stream_line(r#"{"done":true}"#).unwrap().is_none());
     assert!(parse_stream_line("not json").is_err());
 }
 
@@ -458,14 +460,16 @@ fn output_token_limit_is_sent_for_streamed_and_nonstreamed_requests() {
 
 #[test]
 fn analysis_thinking_preference_is_sent_to_ollama_in_both_modes() {
-    // The reasoning field is not user-visible output. Only content is returned.
+    // Reasoning stays separate from the answer, even when it arrives in a reasoning-only chunk.
     let response = r#"{"model":"fixture","message":{"role":"assistant","thinking":"private reasoning","content":"answer"},"done":true,"done_reason":"stop","prompt_eval_count":12,"eval_count":8}"#;
     let server = FakeServer::start(vec![("/api/chat".into(), 200, response.into())]);
     let provider = OllamaProvider::new(&server.base_url);
     let request = ChatRequest::new("fixture", vec![Message::user("Read the source")])
         .max_output_tokens(768)
         .think(false);
-    assert_eq!(provider.chat(&request).unwrap().content, "answer");
+    let reply = provider.chat(&request).unwrap();
+    assert_eq!(reply.content, "answer");
+    assert_eq!(reply.reasoning.as_deref(), Some("private reasoning"));
     let stream = streaming_server(vec![
         r#"{"model":"fixture","message":{"thinking":"private reasoning"},"done":false}"#
             .into(),
@@ -480,6 +484,7 @@ fn analysis_thinking_preference_is_sent_to_ollama_in_both_modes() {
         .unwrap();
     assert_eq!(visible, "answer");
     assert_eq!(reply.content, "answer");
+    assert_eq!(reply.reasoning.as_deref(), Some("private reasoning"));
     assert_eq!(reply.answer_tokens, Some(8));
     let plain = server.requests.lock().unwrap();
     let streamed = stream.requests.lock().unwrap();
@@ -606,11 +611,7 @@ fn a_streamed_tool_call_reaches_the_reply() {
     assert_eq!(chunk.tool_calls.len(), 1);
     assert_eq!(chunk.tool_calls[0].name, "read_file");
     // A line with neither text, a reason nor a tool call is still skipped.
-    assert!(
-        parse_stream_line(r#"{"model":"tiny:1b","done":false}"#)
-            .unwrap()
-            .is_none()
-    );
+    assert!(parse_stream_line(r#"{"done":false}"#).unwrap().is_none());
 }
 
 #[test]
@@ -695,6 +696,44 @@ fn ollama_generation_uses_discovered_controls_and_distinct_context_evidence() {
 }
 
 #[test]
+fn ollama_proxy_does_not_assign_a_loaded_runner_context_to_a_cloud_alias() {
+    let server = FakeServer::start(vec![
+        (
+            "/api/show".into(),
+            200,
+            r#"{"details":{"format":"gguf"},"remote_model":"upstream-fixture","remote_host":"https://cloud.example","model_info":{"general.architecture":"fixture","fixture.context_length":1048576}}"#.into(),
+        ),
+        (
+            "/api/ps".into(),
+            200,
+            r#"{"models":[{"name":"fixture:cloud","context_length":4096}]}"#.into(),
+        ),
+    ]);
+    let provider = OllamaProvider::new(server.base_url);
+    let capabilities = provider.generation_capabilities("fixture:cloud").unwrap();
+    assert_eq!(
+        capabilities
+            .architecture_context
+            .map(std::num::NonZeroU64::get),
+        Some(1_048_576)
+    );
+    assert_eq!(capabilities.effective_context, None);
+    assert_eq!(
+        capabilities.runtime_context,
+        rc_core::generation::Support::Unknown
+    );
+    assert_eq!(
+        provider.model_context_tokens("fixture:cloud").unwrap(),
+        None
+    );
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests.as_slice(),
+        [r#"/api/show {"model":"fixture:cloud"}"#; 2]
+    );
+}
+
+#[test]
 fn ollama_generation_distinguishes_boolean_values_unsupported_and_unknown() {
     use rc_core::generation::*;
 
@@ -746,5 +785,269 @@ fn ollama_generation_distinguishes_boolean_values_unsupported_and_unknown() {
             assert!(body.get("think").is_none());
         }
         assert!(body.get("options").is_none());
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The documented model-download stream (Phase 39.4)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn a_progress_frame_reports_what_the_server_sent_and_nothing_it_did_not() {
+    // The documented shape of a layer-progress event: a status naming the layer, its digest, and byte
+    // counts. Verified live against Ollama 0.40.21 only for the frames that need no download — the
+    // manifest and error frames below — so the parser is written to what the API documents and tolerates
+    // everything else rather than assuming a shape.
+    let line = r#"{"status":"pulling 6a0746a1ec1a","digest":"sha256:6a0746a1ec1af9b0c5a3d8e0b0c2f0d5e5a1b2c3d4e5f60718293a4b5c6d7e8f","total":4661224676,"completed":1234567}"#;
+    let event = crate::parse_pull_line(line)
+        .expect("a frame")
+        .expect("an event");
+    match event {
+        crate::PullEvent::Progress {
+            operation,
+            digest,
+            total,
+            completed,
+        } => {
+            assert_eq!(operation, "pulling 6a0746a1ec1a");
+            assert_eq!(
+                digest.as_deref().map(str::len),
+                Some(19),
+                "the digest is shown short"
+            );
+            assert_eq!(total, Some(4_661_224_676));
+            assert_eq!(completed, Some(1_234_567));
+        }
+        other => panic!("a byte count means progress: {other:?}"),
+    }
+    // A frame with a completion count but no total is still progress, and the caller must not compute a
+    // percentage from it — which is why `total` stays absent rather than defaulting to the completed value.
+    let partial = crate::parse_pull_line(r#"{"status":"pulling layer","completed":4096}"#)
+        .expect("a frame")
+        .expect("an event");
+    match partial {
+        crate::PullEvent::Progress {
+            total, completed, ..
+        } => {
+            assert_eq!(total, None);
+            assert_eq!(completed, Some(4096));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_status_frame_without_byte_counts_is_still_a_step_the_owner_can_read() {
+    // The two frames this build has actually observed from the installed engine.
+    for line in [
+        r#"{"status":"pulling manifest"}"#,
+        r#"{"status":"verifying sha256 digest"}"#,
+        r#"{"status":"writing manifest"}"#,
+        r#"{"status":"success"}"#,
+    ] {
+        match crate::parse_pull_line(line).expect("a frame") {
+            Some(crate::PullEvent::Status { operation }) => assert!(!operation.is_empty()),
+            other => panic!("{line} → {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_error_frame_and_a_malformed_line_are_reported_rather_than_ignored() {
+    // Observed live: an invalid identifier answers as a single object, and a real pull failure arrives as
+    // a frame inside the stream.
+    for line in [
+        r#"{"error":"invalid model name"}"#,
+        r#"{"error":"pull model manifest: file does not exist"}"#,
+    ] {
+        match crate::parse_pull_line(line).expect("a frame") {
+            Some(crate::PullEvent::Failed { message }) => assert!(!message.is_empty()),
+            other => panic!("an error frame must be a failure: {other:?}"),
+        }
+    }
+    // A line that is not JSON at all is an error, because the stream is documented as JSON lines.
+    assert!(crate::parse_pull_line("not json at all").is_err());
+    assert!(crate::parse_pull_line("[1,2,3]").is_err());
+    // A blank keep-alive line carries nothing and is not an error.
+    assert_eq!(crate::parse_pull_line("   ").expect("tolerated"), None);
+    // A frame from a newer engine whose fields this build does not know is tolerated, not fatal.
+    assert_eq!(
+        crate::parse_pull_line(r#"{"status":"","progress_detail":{"layers":3}}"#)
+            .expect("tolerated"),
+        None
+    );
+}
+
+#[test]
+fn provider_text_in_a_frame_is_bounded_before_it_reaches_a_person() {
+    let long = "x".repeat(500);
+    let line = format!(r#"{{"error":"{long}"}}"#);
+    match crate::parse_pull_line(&line).expect("a frame") {
+        Some(crate::PullEvent::Failed { message }) => {
+            assert!(
+                message.chars().count() <= 201,
+                "{}",
+                message.chars().count()
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn only_the_kinds_that_implement_model_management_claim_it() {
+    use rc_core::providers::ProviderKind;
+    let ollama = ProviderKind::Ollama.model_management();
+    assert!(ollama.discover && ollama.install && ollama.storage);
+    // Removal and update are implemented through the provider's own documented operations, so they are
+    // declared; a capability a surface cannot perform would not be.
+    assert!(ollama.remove);
+    assert!(ollama.update);
+    // A provider this build cannot install on says so, so no surface offers a control that fails.
+    for kind in [
+        ProviderKind::Strata,
+        ProviderKind::DeepSeek,
+        ProviderKind::OllamaCloud,
+    ] {
+        let management = kind.model_management();
+        assert!(management.discover, "{kind:?} can be listed");
+        assert!(!management.install, "{kind:?} has no installation adapter");
+        assert!(!management.remove, "{kind:?} has no removal adapter");
+    }
+    assert!(!ProviderKind::OllamaCloud.model_management().storage);
+    assert!(ProviderKind::OllamaCloud.model_management().discover);
+}
+
+pub(super) fn approve_fixture_inference(
+    provider: &dyn Provider,
+    model: &str,
+) -> rc_network::egress::InferenceAccess {
+    use rc_core::policy::Policy;
+    use rc_network::{dns::SystemResolver, egress::EgressBroker};
+
+    let broker = Arc::new(EgressBroker::new(
+        Arc::new(Policy::for_user_profile(None)),
+        Arc::new(SystemResolver),
+    ));
+    let kind = ProviderKind::parse(provider.kind()).unwrap();
+    let destination = inference_destination(kind, provider.base_url()).unwrap();
+    broker.approve_inference(destination, model, 1).unwrap()
+}
+
+#[test]
+fn reviewed_ollama_delivers_answers_with_the_identity_the_provider_reports() {
+    let selected = "fixture:latest";
+    for (frame, reported) in [
+        (
+            r#"{"model":"upstream/DeepSeek-Revision","message":{"content":"approved "}}"#,
+            "upstream/DeepSeek-Revision",
+        ),
+        (
+            r#"{"model":"Fixture:latest","message":{"content":"approved "}}"#,
+            "Fixture:latest",
+        ),
+        (r#"{"model":"fixture:v2"}"#, "fixture:v2"),
+        (r#"{"model":"  ","message":{"content":"approved "}}"#, ""),
+        (r#"{"message":{"content":"approved "}}"#, ""),
+    ] {
+        let content = if reported == "fixture:v2" {
+            "approved answer"
+        } else {
+            "answer"
+        };
+        let response = format!(
+            "{frame}\n{}\n{}\n",
+            serde_json::json!({"message": {"content": content}, "done": false}),
+            r#"{"done":true,"done_reason":"stop","prompt_eval_count":17,"eval_count":4,"prompt_eval_duration":123000000,"eval_duration":4000000000}"#,
+        );
+        let server = FakeServer::start(vec![("/api/chat".into(), 200, response)]);
+        let provider = OllamaProvider::new(&server.base_url).with_api_key("fixture-key");
+        let access = approve_fixture_inference(&provider, selected);
+        let request = ChatRequest::new(selected, vec![Message::user("approved")]);
+        let mut streamed = String::new();
+        let mut metrics = GenerationMetrics::default();
+        let reply = provider
+            .chat_reviewed(&access, &request, &StreamControl::default(), &mut |event| {
+                if let StreamEvent::Text(piece) = event {
+                    streamed.push_str(piece);
+                }
+                if let StreamEvent::Metrics(measured) = event {
+                    metrics.merge(measured);
+                }
+            })
+            .unwrap();
+        assert_eq!(streamed, "approved answer");
+        assert_eq!(reply.content, streamed);
+        assert_eq!(reply.model, reported);
+        assert_eq!(reply.done_reason.as_deref(), Some("stop"));
+        assert_eq!(
+            (reply.prompt_tokens, reply.answer_tokens),
+            (Some(17), Some(4))
+        );
+        assert_eq!(metrics.prompt_duration, Some(Duration::from_millis(123)));
+        assert_eq!(metrics.generation_duration, Some(Duration::from_secs(4)));
+        assert_eq!(metrics.reasoning_tokens, None);
+        let requests = server.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let (path, body) = requests[0].split_once(' ').unwrap();
+        assert_eq!(path, "/api/chat");
+        let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+        assert_eq!(payload["model"], selected);
+        assert_eq!(payload["messages"][0]["content"], "approved");
+        assert!(
+            server.request_headers.lock().unwrap()[0]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer fixture-key")
+        );
+    }
+}
+
+#[test]
+fn reviewed_ollama_does_not_send_a_substituted_request() {
+    let server = FakeServer::start(vec![]);
+    let other = FakeServer::start(vec![]);
+    let provider = OllamaProvider::new(&server.base_url);
+    let other_provider = OllamaProvider::new(&other.base_url);
+    let selected = ChatRequest::new("fixture:latest", vec![Message::user("approved")]);
+    let substituted = ChatRequest::new("Fixture:latest", selected.messages.clone());
+    let access = approve_fixture_inference(&provider, &selected.model);
+    for (adapter, request) in [(&provider, &substituted), (&other_provider, &selected)] {
+        let error = adapter
+            .chat_reviewed(&access, request, &StreamControl::default(), &mut |_| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("reviewed inference scope"));
+    }
+    assert!(server.requests.lock().unwrap().is_empty());
+    assert!(other.requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn reviewed_ollama_distinguishes_provider_errors_and_cancellation() {
+    for cancel in [false, true] {
+        let response = concat!(
+            r#"{"model":"upstream","message":{"content":"provisional"}}"#,
+            "\n",
+            r#"{"error":"fixture provider error"}"#,
+            "\n",
+        );
+        let server = FakeServer::start(vec![("/api/chat".into(), 200, response.into())]);
+        let provider = OllamaProvider::new(&server.base_url);
+        let request = ChatRequest::new("fixture", vec![Message::user("approved")]);
+        let access = approve_fixture_inference(&provider, &request.model);
+        let control = StreamControl::default();
+        let error = provider
+            .chat_reviewed(&access, &request, &control, &mut |event| {
+                if cancel && matches!(event, StreamEvent::Text("provisional")) {
+                    control.cancel();
+                }
+            })
+            .unwrap_err();
+        let expected = if cancel {
+            "cancel"
+        } else {
+            "fixture provider error"
+        };
+        assert!(error.to_string().contains(expected), "{error}");
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
     }
 }

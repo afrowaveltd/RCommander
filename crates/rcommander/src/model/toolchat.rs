@@ -20,13 +20,32 @@
 //! The loop is bounded in rounds and in calls per round: a model that keeps asking for tools ends
 //! the turn with an explanation instead of running forever.
 
+mod craft_acquisition;
+mod document;
+pub(super) use craft_acquisition::CraftAcquisition;
+pub use craft_acquisition::CraftOffer;
+
+/// Identify a document through its pinned, policy-checked source.
+pub(crate) use document::captured_document_format;
+
+#[cfg(test)]
+pub(crate) use document::synthetic_docx_sections;
+/// The synthetic multi-page document the tests analyse, built by the reader's own test fixture.
+#[cfg(test)]
+pub(crate) use document::synthetic_pdf_pages;
+#[cfg(test)]
+pub(crate) use document::synthetic_pptx_slides;
+#[cfg(test)]
+pub(crate) use document::synthetic_xlsx_sheets;
 mod original;
+pub(super) use original::DocumentRangeError;
 
 use super::Model;
 use super::chat::ChatEvent;
 use super::mcpservers::ClientConnector;
 use crate::model::policy::ApprovalDecision;
 use rc_core::audit::Verdict;
+use rc_core::mcptools::craft::{self, GatewayTool};
 use rc_core::mcptools::{Danger, PublishedTool, ServerRecord, ToolDefinition, ToolTrust};
 use rc_core::policy::{Denial, DenialReason};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
@@ -52,6 +71,13 @@ pub const MAX_CALLS_PER_ROUND: usize = 8;
 /// A long tool list crowds the prompt and makes a small model pick worse; a busy installation can
 /// have dozens. The list is capped and the transcript says when it was.
 pub const MAX_OFFERED_TOOLS: usize = 32;
+
+/// How many further tools one answer may add by describing them.
+///
+/// The offer limit is what makes discovery necessary, so a bound definition must not be refused by
+/// the same number that caused the search. The allowance is small and per answer: a model that keeps
+/// describing tools stops being helped and starts filling the prompt again.
+pub const MAX_BOUND_TOOLS: usize = 4;
 
 /// How long a tool question waits for the human before it counts as refused.
 pub const TOOL_APPROVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -96,6 +122,36 @@ impl OfferedTool {
     /// The human-facing name, used in the transcript and in the question.
     pub fn label(&self) -> String {
         format!("{}/{}", self.server, self.tool)
+    }
+
+    /// One tool as an exact bound definition describes it.
+    ///
+    /// The description names the tool and its server in this application's own words rather than
+    /// repeating the server's: a description a model reads before calling must not become a channel
+    /// for another application's instructions, which is the same rule the offered catalogue follows.
+    fn from_binding(binding: &rc_core::capabilities::CapabilityBinding) -> OfferedTool {
+        OfferedTool {
+            offered_name: format!("{}{SERVER_TOOL_SEPARATOR}{}", binding.server, binding.tool),
+            server: binding.server.clone(),
+            tool: binding.tool.clone(),
+            trust: binding.trust,
+            danger: Some(binding.danger),
+            reaches_network: binding.locality == rc_core::capabilities::Locality::Remote,
+            description: GatewayTool::from_name(&binding.tool).map_or_else(
+                || {
+                    format!(
+                        "The tool “{}” of the server “{}”",
+                        binding.tool, binding.server
+                    )
+                },
+                |tool| tool.summary().into(),
+            ),
+            definition: ToolDefinition {
+                input_schema: binding.schema.clone(),
+                fingerprint: binding.revision.clone(),
+            },
+            configuration: binding.configuration.clone(),
+        }
     }
 }
 
@@ -195,6 +251,13 @@ pub struct ToolRound {
     /// The deadline for one question, so an unanswered dialog never blocks a worker forever.
     pub approval_timeout: std::time::Duration,
     pub transport: std::sync::Arc<dyn ToolTransport>,
+    /// The catalogue the discovery tools answer from, when this round has one.
+    ///
+    /// A definition described here may be offered in the next round, but only after the same index
+    /// that described it confirms the exact revision — the transport's text is never authority for
+    /// what a tool means. Withdrawing external tools narrows this catalogue as well as the offered
+    /// list, so discovery cannot undo a disclosure decision.
+    pub discovery: Option<std::sync::Arc<rc_core::capabilities::CapabilityIndex>>,
 }
 
 impl ToolRound {
@@ -224,6 +287,19 @@ impl ToolRound {
     pub(super) fn withdraw_external_tools(&mut self) {
         self.tools
             .retain(|tool| tool.server == rc_runtime::native::BUILTIN_SERVER);
+        // The catalogue is a second way to reach the same tools, so it is narrowed the same way:
+        // a withdrawn round must not find an external tool through discovery instead.
+        if let Some(index) = &self.discovery {
+            let local: Vec<_> = index
+                .records()
+                .iter()
+                .filter(|record| record.server == rc_runtime::native::BUILTIN_SERVER)
+                .cloned()
+                .collect();
+            self.discovery = Some(std::sync::Arc::new(
+                rc_core::capabilities::CapabilityIndex::build(local),
+            ));
+        }
     }
 
     pub(super) fn admit(&self, control: &StreamControl) -> Result<(), Denial> {
@@ -246,14 +322,194 @@ impl ToolRound {
     }
 }
 
-/// The MCP client as a tool transport: connect, call, disconnect.
+/// The MCP client as a tool transport: one session per server for one answer.
 ///
-/// Connecting per call keeps the worker stateless (no client shared between threads, no session to
-/// leak when an answer is cancelled). It costs one connection per call, which is why the chat is
-/// the only place that does it: the agent panel keeps its own long-lived clients.
+/// A connection opened per call looks stateless, and for a server that answers from nothing but
+/// its arguments it is. It is **wrong** for an application that keeps state between calls: the
+/// real Craft apps return a document id from one call and act on that document in the next, and a
+/// fresh connection is a fresh app process with no such document. Measured against PdfCraft, a
+/// document opened on one connection is gone on the next (`documents: []`), so no multi-step
+/// workflow could ever work. The session therefore lives for the length of an answer — the
+/// transport is created per answer — and is dropped, closing the app's server, when the answer
+/// ends. A changed configuration, a dead server or a failed call drops it early.
 struct McpToolTransport {
     connector: ClientConnector,
     catalogue: Vec<ServerRecord>,
+    sessions: McpSessions,
+}
+
+/// The live sessions one working context holds, one per configured server.
+///
+/// The registry lives on the model, not on one answer: a document opened for the first message has
+/// to still be open for the next one, or the conversation cannot continue the work it started. It
+/// is ended deliberately — a cleared conversation, an explicit end, or a server that failed — and
+/// each of those is visible in the record below rather than silent.
+#[derive(Clone, Default)]
+pub struct McpSessions {
+    held: std::sync::Arc<std::sync::Mutex<HeldSessions>>,
+}
+
+#[derive(Default)]
+struct HeldSessions {
+    live: std::collections::BTreeMap<String, HeldSession>,
+    /// Sessions that were lost, with what was lost: another application's state is not something
+    /// this application may assume still exists.
+    losses: Vec<McpSessionLoss>,
+}
+
+#[derive(Clone)]
+struct HeldSession {
+    /// The configuration fingerprint the session was opened with: a changed configuration is a
+    /// different peer, and reusing the old session would hide that.
+    configuration: String,
+    client: std::sync::Arc<std::sync::Mutex<rc_agent::McpClient>>,
+    opened_at: i64,
+    last_used: std::sync::Arc<std::sync::atomic::AtomicI64>,
+    /// Calls this session has answered, so "the app is doing work" is a fact and not a guess.
+    calls: std::sync::Arc<std::sync::atomic::AtomicU64>,
+}
+
+/// One session as a person reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpSessionState {
+    pub server: String,
+    pub opened_at: i64,
+    pub last_used: i64,
+    pub calls: u64,
+}
+
+/// A session whose connection failed, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpSessionLoss {
+    pub server: String,
+    pub at: i64,
+    /// Calls it had answered before it was lost: work the app may not have saved.
+    pub calls: u64,
+}
+
+fn lock_client(
+    client: &std::sync::Mutex<rc_agent::McpClient>,
+) -> std::sync::MutexGuard<'_, rc_agent::McpClient> {
+    // A panic inside one call must not poison this answer's other calls: the client is a socket
+    // and a child process, not partial state.
+    client
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl McpSessions {
+    /// The session for `server`, opening one when there is none for this configuration.
+    ///
+    /// `fresh` says the client was just connected, so its tool list is already the live one.
+    fn get_or_open(
+        &self,
+        server: &str,
+        configuration: &str,
+        open: impl FnOnce() -> Result<rc_agent::McpClient, rc_agent::McpError>,
+    ) -> Result<(std::sync::Arc<std::sync::Mutex<rc_agent::McpClient>>, bool), rc_agent::McpError>
+    {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(session) = held.live.get(server) {
+            if session.configuration != configuration {
+                return Err(rc_agent::McpError::Transport(
+                    "the existing MCP session may hold unsaved work. End it before using the changed configuration".into(),
+                ));
+            }
+            session.last_used.store(
+                chrono::Utc::now().timestamp(),
+                std::sync::atomic::Ordering::Release,
+            );
+            session
+                .calls
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            return Ok((session.client.clone(), false));
+        }
+        let client = open()?;
+        let client = std::sync::Arc::new(std::sync::Mutex::new(client));
+        held.live.insert(
+            server.to_string(),
+            HeldSession {
+                configuration: configuration.to_string(),
+                client: client.clone(),
+                opened_at: chrono::Utc::now().timestamp(),
+                last_used: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(
+                    chrono::Utc::now().timestamp(),
+                )),
+                calls: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            },
+        );
+        Ok((client, true))
+    }
+
+    /// Close one session, or every session, and say how many were closed.
+    fn end(&self, server: Option<&str>) -> usize {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match server {
+            Some(server) => held.live.remove(server).map(|_| 1).unwrap_or(0),
+            None => {
+                let closed = held.live.len();
+                held.live.clear();
+                held.losses.clear();
+                closed
+            }
+        }
+    }
+
+    /// Forget a session whose call failed, so the next call starts from a known state, and record
+    /// what it had been doing so the transcript can say what is no longer open.
+    fn drop_session(&self, server: &str) {
+        let mut held = self
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(session) = held.live.remove(server) {
+            held.losses.push(McpSessionLoss {
+                server: server.to_string(),
+                at: chrono::Utc::now().timestamp(),
+                calls: session.calls.load(std::sync::atomic::Ordering::Acquire),
+            });
+        }
+    }
+
+    /// The sessions this working context holds, in server order.
+    pub fn state(&self) -> Vec<McpSessionState> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .live
+            .iter()
+            .map(|(server, session)| McpSessionState {
+                server: server.clone(),
+                opened_at: session.opened_at,
+                last_used: session.last_used.load(std::sync::atomic::Ordering::Acquire),
+                calls: session.calls.load(std::sync::atomic::Ordering::Acquire),
+            })
+            .collect()
+    }
+
+    /// The sessions that were lost, oldest first.
+    pub fn losses(&self) -> Vec<McpSessionLoss> {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .losses
+            .clone()
+    }
+
+    /// Forget recorded losses once they have been reported.
+    fn clear_losses(&self) {
+        self.held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .losses
+            .clear();
+    }
 }
 
 impl McpToolTransport {
@@ -263,6 +519,7 @@ impl McpToolTransport {
         McpToolTransport {
             connector: ClientConnector::from_settings(settings),
             catalogue: settings.agent.mcp_servers.clone(),
+            sessions: McpSessions::default(),
         }
     }
 }
@@ -313,30 +570,94 @@ impl ToolTransport for McpToolTransport {
         if matches.next().is_some() {
             return Err(stale("MCP tool identity is ambiguous in the catalogue"));
         }
-        let mut client = self
-            .connector
-            .open_client(&config, &request.origin(), control)
+        // The session this answer already holds for the server, or a new one. A fresh connection
+        // has just read the tool list; a reused one asks for it again, because the definition that
+        // matters is the server's current one, not the one it published when the answer began.
+        let fingerprint = config.fingerprint();
+        let (client, fresh) = self
+            .sessions
+            .get_or_open(&request.server, &fingerprint, || {
+                self.connector
+                    .open_client(&config, &request.origin(), control)
+            })
             .map_err(|error| {
                 unavailable(&format!(
                     "MCP server connection failed during tool verification: {error}"
                 ))
             })?;
-        let live = client
-            .published_tools()
-            .map_err(|_| unavailable("MCP live tool discovery failed"))?;
-        let definitions = PublishedTool::parse_list(live).map_err(stale)?;
-        let live = definitions
-            .into_iter()
-            .find(|tool| tool.name == request.tool)
-            .ok_or_else(|| stale("MCP tool is missing from live discovery"))?;
-        if &live.definition != approved {
+        let live_definition = {
+            let mut client = lock_client(&client);
+            let live = if fresh {
+                client
+                    .published_tools()
+                    .map_err(|_| unavailable("MCP live tool discovery failed"))?
+            } else {
+                client
+                    .refresh_tools()
+                    .map_err(|_| unavailable("MCP live tool discovery failed"))?
+            };
+            let definitions = PublishedTool::parse_list(live).map_err(stale)?;
+            definitions
+                .into_iter()
+                .find(|tool| tool.name == request.tool)
+                .ok_or_else(|| stale("MCP tool is missing from live discovery"))?
+                .definition
+        };
+        if &live_definition != approved {
             return Err(stale(
                 "MCP tool definition changed; rediscover and review it",
             ));
         }
-        validate_mcp_arguments(&live.definition, &request.arguments)?;
+        validate_mcp_arguments(&live_definition, &request.arguments)?;
+        // A generic gateway dispatches another application's tool by name, so the definition the
+        // owner reviewed is what the call is bound to. It is validated against the reviewed schema
+        // here and checked against the live app on this same connection, immediately before the
+        // one dispatch that follows.
+        let nested = match (&request.nested, GatewayTool::from_name(&request.tool)) {
+            (Some(nested), Some(GatewayTool::Call)) => Some(nested.clone()),
+            (None, Some(GatewayTool::Call)) => {
+                return Err(mcp_denial(
+                    DenialReason::StaleNestedDefinition,
+                    "Craft nested execution requires a described and reviewed app tool definition",
+                ));
+            }
+            _ => None,
+        };
+        if let Some(nested) = &nested {
+            let app_arguments = nested
+                .target
+                .app_arguments(&request.arguments)
+                .map_err(|message| mcp_denial(DenialReason::Denied, message))?;
+            validate_arguments(
+                &nested.target.definition,
+                &app_arguments,
+                "reviewed Craft app tool",
+            )?;
+            validate_nested_command_arguments(nested)?;
+            let mut guard = lock_client(&client);
+            verify_nested(&mut guard, &nested.target)?;
+            verify_nested_commands(&mut guard, nested)?;
+        }
 
-        Ok(Box::new(move || invoke_mcp_tool(&mut client, request)))
+        let sessions = self.sessions.clone();
+        let server = request.server.clone();
+        Ok(Box::new(move || {
+            let mut guard = lock_client(&client);
+            let outcome = match &nested {
+                Some(nested) => invoke_nested_tool(&mut guard, &nested.target, &request.arguments),
+                None => invoke_mcp_tool(&mut guard, request),
+            };
+            match outcome {
+                Ok(value) => Ok(value),
+                Err(failure) if failure.session_lost => {
+                    // A broken connection leaves the app's own state unknown, so the session is
+                    // gone and the conversation is told: identifiers from earlier calls are void.
+                    sessions.drop_session(&server);
+                    Err(format!("{}: {}", SESSION_LOST_NOTE, failure.message))
+                }
+                Err(failure) => Err(failure.message),
+            }
+        }))
     }
 }
 
@@ -347,38 +668,268 @@ fn mcp_denial(reason: DenialReason, message: &str) -> Denial {
     }
 }
 
-fn validate_mcp_arguments(definition: &ToolDefinition, arguments: &Value) -> Result<(), Denial> {
-    let invalid_schema = || {
-        mcp_denial(
-            DenialReason::Denied,
-            "MCP tool input schema is invalid or unsupported",
+/// Check a reviewed nested definition against the live app, on the connection that will run it.
+///
+/// The gateway's own dispatch checks the tool by name only, so a restarted app could answer with a
+/// different definition than the one a person approved. Asking the gateway to describe the tool
+/// again on the same connection narrows that window to the interval between two consecutive
+/// requests of one client session; it does not remove it, because the protocol carries no revision
+/// the gateway would compare. A changed or missing definition refuses the call outright rather
+/// than running something nobody reviewed.
+fn verify_nested(
+    client: &mut rc_agent::McpClient,
+    reviewed: &craft::NestedTarget,
+) -> Result<(), Denial> {
+    let result = client
+        .call_tool(
+            craft::DESCRIBE_TOOL,
+            serde_json::json!({"app": reviewed.app, "tool": reviewed.tool}),
         )
-    };
-    let schema =
-        serde_json::from_str::<Value>(&definition.input_schema).map_err(|_| invalid_schema())?;
-    let validator = jsonschema::options()
-        .offline()
-        .build(&schema)
-        .map_err(|_| invalid_schema())?;
-    if !arguments.is_object() || !validator.is_valid(arguments) {
+        .map_err(|error| {
+            mcp_denial(
+                DenialReason::Unresolvable,
+                &format!("Craft app tool verification failed: {error}"),
+            )
+        })?;
+    if result.is_error {
         return Err(mcp_denial(
-            DenialReason::Denied,
-            "arguments do not match the MCP tool input schema",
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway could not describe the reviewed app tool; nothing was run",
+        ));
+    }
+    let published = serde_json::from_str::<Value>(&result.text).map_err(|_| {
+        mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway described the app tool in a form this application cannot review",
+        )
+    })?;
+    let live = craft::NestedTarget::review(&reviewed.app, &reviewed.tool, &published)
+        .map_err(|message| mcp_denial(DenialReason::StaleNestedDefinition, message))?;
+    if live != *reviewed {
+        return Err(mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft app's tool definition changed; describe it again and review the new one",
         ));
     }
     Ok(())
 }
 
+/// Recheck the approved listing query on the dispatch connection. Availability can depend on the
+/// query's document ID, as it does in PdfCraft.
+fn verify_nested_commands(
+    client: &mut rc_agent::McpClient,
+    nested: &craft::NestedCall,
+) -> Result<(), Denial> {
+    let Some(reviewed) = &nested.catalogue else {
+        return Ok(());
+    };
+    if nested.operations.is_empty() {
+        return Ok(());
+    }
+    let source = reviewed.source.as_ref().ok_or_else(|| {
+        mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft command list has no reviewed source",
+        )
+    })?;
+    verify_nested(client, &source.target)?;
+    let result = client
+        .call_tool(
+            craft::CALL_TOOL,
+            serde_json::json!({
+                "app": source.target.app,
+                "tool": source.target.tool,
+                "arguments": source.arguments,
+            }),
+        )
+        .map_err(|error| {
+            mcp_denial(
+                DenialReason::Unresolvable,
+                &format!("Craft command list verification failed: {error}"),
+            )
+        })?;
+    if result.is_error {
+        return Err(mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway could not read the app's command list; nothing was run",
+        ));
+    }
+    let live = serde_json::from_str::<Value>(&result.text).map_err(|_| {
+        mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft gateway answered the command list in a form this application cannot read",
+        )
+    })?;
+    let live = craft::CommandCatalogue::parse(&reviewed.tool, &live)
+        .map_err(|message| mcp_denial(DenialReason::StaleNestedDefinition, message))?;
+    for operation in &nested.operations {
+        if let Some(miss) = live.check(operation) {
+            return Err(mcp_denial(
+                DenialReason::StaleNestedDefinition,
+                &miss.message(&live.tool),
+            ));
+        }
+        if nested.target.names("pdfcraft", "command_run")
+            && reviewed.parameters(&operation.id) != live.parameters(&operation.id)
+        {
+            return Err(mcp_denial(
+                DenialReason::StaleNestedDefinition,
+                &format!(
+                    "Craft command “{}” parameter schema changed. Read the app's command list again.",
+                    operation.id
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_nested_command_arguments(nested: &craft::NestedCall) -> Result<(), Denial> {
+    let Some(catalogue) = &nested.catalogue else {
+        return Ok(());
+    };
+    if !nested.target.names("pdfcraft", "command_run") {
+        return Ok(());
+    }
+    for operation in &nested.operations {
+        let Some(parameters) = catalogue.parameters(&operation.id) else {
+            continue;
+        };
+        let mut schema = parameters.schema.clone();
+        if let Some(fields) = schema.as_object_mut() {
+            // PdfCraft's dispatcher accepts extra keys and reports them as warnings.
+            fields.remove("additionalProperties");
+        }
+        let label = format!("Craft command “{}”", operation.id);
+        validate_json_arguments(&schema, &operation.params, &label)?;
+        if let Some(listed_doc) = catalogue
+            .source
+            .as_ref()
+            .and_then(|source| source.arguments.get("doc"))
+            && let Some(requested_doc) = operation.params.get("doc")
+            && listed_doc != requested_doc
+        {
+            return Err(mcp_denial(
+                DenialReason::Denied,
+                &format!("{label} requires a command list for the requested document"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Run exactly the reviewed app tool, with the app's own arguments.
+///
+/// The app and tool sent are taken from the reviewed definition, not from the model's JSON: the
+/// only part of a nested call a model contributes is the argument object, which was validated
+/// against the reviewed schema. No timeout is forwarded — see [`craft::NestedTarget::app_arguments`].
+fn invoke_nested_tool(
+    client: &mut rc_agent::McpClient,
+    reviewed: &craft::NestedTarget,
+    arguments: &Value,
+) -> Result<Value, ToolFailure> {
+    let app_arguments = reviewed
+        .app_arguments(arguments)
+        .map_err(|message| ToolFailure::reported(message.to_string()))?;
+    let label = format!("craft/{}/{}", reviewed.app, reviewed.tool);
+    let result = client
+        .call_tool(
+            craft::CALL_TOOL,
+            serde_json::json!({
+                "app": reviewed.app,
+                "tool": reviewed.tool,
+                "arguments": app_arguments,
+            }),
+        )
+        .map_err(|error| ToolFailure::lost(format!("“{label}” failed: {error}")))?;
+    if result.is_error {
+        return Err(ToolFailure::reported(format!(
+            "“{label}” reported an error: {}",
+            result.text
+        )));
+    }
+    Ok(serde_json::from_str::<Value>(&result.text).unwrap_or(Value::String(result.text)))
+}
+
+fn validate_mcp_arguments(definition: &ToolDefinition, arguments: &Value) -> Result<(), Denial> {
+    validate_arguments(definition, arguments, "MCP tool")
+}
+
+/// Validate a call's arguments against the definition it was approved under.
+fn validate_arguments(
+    definition: &ToolDefinition,
+    arguments: &Value,
+    what: &str,
+) -> Result<(), Denial> {
+    let schema = serde_json::from_str::<Value>(&definition.input_schema)
+        .map_err(|_| invalid_argument_schema(what))?;
+    validate_json_arguments(&schema, arguments, what)
+}
+
+fn invalid_argument_schema(what: &str) -> Denial {
+    mcp_denial(
+        DenialReason::Denied,
+        &format!("{what} input schema is invalid or unsupported"),
+    )
+}
+
+fn validate_json_arguments(schema: &Value, arguments: &Value, what: &str) -> Result<(), Denial> {
+    let validator = jsonschema::options()
+        .offline()
+        .build(schema)
+        .map_err(|_| invalid_argument_schema(what))?;
+    if !arguments.is_object() || !validator.is_valid(arguments) {
+        return Err(mcp_denial(
+            DenialReason::Denied,
+            &format!("arguments do not match the {what} input schema"),
+        ));
+    }
+    Ok(())
+}
+
+/// Why one inner call failed, and whether the session itself is gone.
+///
+/// The difference matters to a conversation: a tool that answers "no such document" leaves the app
+/// running with everything else it had open, while a broken connection takes the whole app state
+/// with it — and the next message must not assume the identifiers from the last one still mean
+/// anything.
+struct ToolFailure {
+    message: String,
+    session_lost: bool,
+}
+
+impl ToolFailure {
+    fn reported(message: String) -> Self {
+        Self {
+            message,
+            session_lost: false,
+        }
+    }
+
+    fn lost(message: String) -> Self {
+        Self {
+            message,
+            session_lost: true,
+        }
+    }
+}
+
+/// What a conversation is told when the app's session went away.
+const SESSION_LOST_NOTE: &str = "the app session was lost, so anything it had open is gone: open a document again from its path before continuing";
+
 fn invoke_mcp_tool(
     client: &mut rc_agent::McpClient,
     request: &ToolCallRequest,
-) -> Result<Value, String> {
+) -> Result<Value, ToolFailure> {
     let label = request.label();
     let result = client
         .call_tool(&request.tool, request.arguments.clone())
-        .map_err(|error| format!("“{label}” failed: {error}"))?;
+        .map_err(|error| ToolFailure::lost(format!("“{label}” failed: {error}")))?;
     if result.is_error {
-        return Err(format!("“{label}” reported an error: {}", result.text));
+        return Err(ToolFailure::reported(format!(
+            "“{label}” reported an error: {}",
+            result.text
+        )));
     }
     // A tool that answers with JSON is returned as JSON; anything else stays text, and both
     // reach the model quoted as data.
@@ -389,12 +940,20 @@ fn invoke_mcp_tool(
 /// loopback), missing configurations and ambiguous names are treated conservatively
 /// until the zone resolver can establish a more specific posture. This classifies the
 /// client connection, not the behavior of the external process itself.
-fn configured_server_reaches_network(connector: &ClientConnector, server: &str) -> bool {
+pub(super) fn configured_server_reaches_network(connector: &ClientConnector, server: &str) -> bool {
     !matches!(
         connector
             .configuration(server)
             .map(|config| config.transport),
         Ok(rc_agent::Transport::Stdio { .. })
+    )
+}
+
+/// True when a built-in tool is one of the two that search the catalogue.
+fn is_discovery_tool(name: &str) -> bool {
+    matches!(
+        name,
+        rc_runtime::native::SEARCH_TOOL | rc_runtime::native::DESCRIBE_TOOL
     )
 }
 
@@ -417,11 +976,50 @@ impl Model {
     ///
     /// A tool the owner refused is not offered at all (there is nothing to gain from tempting a
     /// model with what it may not use); a tool nobody answered for is offered and will ask.
+    ///
+    /// The two discovery tools are offered **only when the catalogue hides something** — a tool past
+    /// the offer limit, or one whose definition or server is not available. An installation whose
+    /// tools all fit pays nothing for a capability it does not need, which matters most where the
+    /// context is smallest.
     pub fn chat_tools(&self) -> Vec<OfferedTool> {
+        self.chat_tools_with_registry(&self.native_tool_registry())
+    }
+
+    fn chat_tools_with_registry(
+        &self,
+        registry: &rc_runtime::native::NativeTools,
+    ) -> Vec<OfferedTool> {
         // The application's own read-only tools are offered before any configured server, so a
         // host question never depends on an MCP server being installed or reachable.
-        let mut offered: Vec<OfferedTool> = self.native_offered_tools();
+        let mut offered = Self::native_offered(registry, false);
+        let servers = self.mcp_offered_tools();
+        let room_without = MAX_OFFERED_TOOLS.saturating_sub(offered.len());
+        let past_the_limit = servers.len().saturating_sub(room_without);
+        let not_ready = self
+            .capability_index()
+            .records()
+            .iter()
+            .filter(|record| record.server != rc_runtime::native::BUILTIN_SERVER)
+            .filter(|record| record.trust != ToolTrust::Deny)
+            .filter(|record| record.readiness != rc_core::capabilities::Readiness::Ready)
+            .count();
+        if past_the_limit + not_ready == 0 {
+            offered.extend(servers.into_iter().take(room_without));
+            return offered;
+        }
+        offered.extend(Self::native_offered(registry, true));
+        let room = MAX_OFFERED_TOOLS.saturating_sub(offered.len());
+        offered.extend(servers.into_iter().take(room));
+        offered
+    }
+
+    /// Every configured server's tools that may be offered, in the order they are offered.
+    ///
+    /// Uncapped: the caller decides what fits, because what does not fit is what discovery exists
+    /// for.
+    fn mcp_offered_tools(&self) -> Vec<OfferedTool> {
         let connector = ClientConnector::from_settings(&self.settings);
+        let mut offered = Vec::new();
         let mut servers: Vec<_> = self.settings.agent.mcp_servers.iter().collect();
         servers.sort_by(|left, right| left.server.cmp(&right.server));
         for record in servers {
@@ -431,29 +1029,30 @@ impl Model {
             let mut tools: Vec<_> = record
                 .tools
                 .iter()
-                .filter(|tool| tool.trust != ToolTrust::Deny)
-                .filter_map(|tool| {
-                    tool.definition
-                        .as_ref()
-                        .map(|definition| (tool, definition))
+                .filter_map(|recorded| {
+                    let (danger, trust) = recorded.dispatch_policy(record.trust);
+                    let definition = recorded.definition.as_ref()?;
+                    (trust != ToolTrust::Deny).then_some((recorded, definition, danger, trust))
                 })
                 .collect();
-            tools.sort_by(|(left, _), (right, _)| left.name.cmp(&right.name));
+            tools.sort_by(|left, right| left.0.name.cmp(&right.0.name));
             let reaches_network = configured_server_reaches_network(&connector, &record.server);
-            for (tool, definition) in tools {
-                if offered.len() >= MAX_OFFERED_TOOLS {
-                    return offered;
-                }
+            for (tool, definition, danger, trust) in tools {
                 offered.push(OfferedTool {
                     offered_name: format!("{}{SERVER_TOOL_SEPARATOR}{}", record.server, tool.name),
                     server: record.server.clone(),
                     tool: tool.name.clone(),
-                    trust: tool.trust,
-                    danger: Some(tool.danger),
+                    trust,
+                    danger: Some(danger),
                     reaches_network,
-                    description: format!(
-                        "The tool “{}” of the MCP server “{}”",
-                        tool.name, record.server
+                    description: GatewayTool::from_name(&tool.name).map_or_else(
+                        || {
+                            format!(
+                                "The tool “{}” of the MCP server “{}”",
+                                tool.name, record.server
+                            )
+                        },
+                        |tool| tool.summary().into(),
                     ),
                     definition: definition.clone(),
                     configuration: record.configuration.clone(),
@@ -478,10 +1077,23 @@ impl Model {
     /// allowance instead of a question per call — exactly like the explicit original reader. It is
     /// still a policy request and still audited, because it still goes through the broker.
     pub fn native_offered_tools(&self) -> Vec<OfferedTool> {
-        let registry = self.native_tool_registry();
+        Self::native_offered(&self.native_tool_registry(), false)
+    }
+
+    /// The two tools that make the rest of the catalogue reachable, when the catalogue needs them.
+    pub fn discovery_offered_tools(&self) -> Vec<OfferedTool> {
+        Self::native_offered(&self.native_tool_registry(), true)
+    }
+
+    /// The application's own tools, selected by whether they are part of the discovery pair.
+    fn native_offered(
+        registry: &rc_runtime::native::NativeTools,
+        discovery: bool,
+    ) -> Vec<OfferedTool> {
         registry
             .tools()
             .iter()
+            .filter(|native| is_discovery_tool(native.name()) == discovery)
             .map(|native| OfferedTool {
                 offered_name: format!(
                     "{}{SERVER_TOOL_SEPARATOR}{}",
@@ -491,7 +1103,9 @@ impl Model {
                 server: rc_runtime::native::BUILTIN_SERVER.to_string(),
                 tool: native.name().to_string(),
                 trust: ToolTrust::Allow,
-                danger: Some(Danger::ReadOnly),
+                // What the tool says it does, not an assumption that everything built in is a
+                // read: a tool that edits a file must not be offered as one that cannot.
+                danger: Some(native.danger()),
                 // A built-in answer is produced on this machine and reaches no network.
                 reaches_network: false,
                 description: native.description().to_string(),
@@ -502,10 +1116,58 @@ impl Model {
     }
 
     /// The in-process registry of built-in tools, or the injected one in a test.
+    ///
+    /// The registry carries the catalogue its two discovery tools answer from, so the tools a model
+    /// can find are the tools this installation actually has — the same records the round was built
+    /// from, not a second list.
     pub(crate) fn native_tool_registry(&self) -> rc_runtime::native::NativeTools {
-        self.native_tools
-            .clone()
-            .unwrap_or_else(rc_runtime::native::NativeTools::builtin)
+        self.native_tool_registry_for(None)
+    }
+
+    fn native_tool_registry_for(
+        &self,
+        project: Option<&super::developer::DeveloperScopeState>,
+    ) -> rc_runtime::native::NativeTools {
+        let Some(injected) = &self.native_tools else {
+            let mut registry = rc_runtime::native::NativeTools::with_discovery(
+                std::sync::Arc::new(self.capability_index()),
+            );
+            // The developer tools exist only inside a project the owner granted, so they join the
+            // registry only then. Each call they carry is still checked by the same broker.
+            if let Some(state) = project {
+                // The owner's deny list travels with the tools: a granted folder is not a licence
+                // to read the secret folders inside it, and the walk applies this per file.
+                let denials = rc_core::policy::DenySet::of(&self.policy);
+                let tools = match &self.developer_scope_commands() {
+                    Some(commands) => rc_runtime::native::DeveloperTools::with_commands(
+                        state.scope.clone(),
+                        state.backups.clone(),
+                        commands.clone(),
+                        denials,
+                    ),
+                    None => rc_runtime::native::DeveloperTools::new(
+                        state.scope.clone(),
+                        state.backups.clone(),
+                        denials,
+                    ),
+                };
+                registry = registry.with_tools(tools.tools());
+            }
+            return registry;
+        };
+        injected.clone()
+    }
+
+    /// A reviewed command list injected by a test, when there is one.
+    #[cfg(test)]
+    fn developer_scope_commands(&self) -> Option<Vec<rc_core::developer::ProjectCommand>> {
+        self.developer_commands.clone()
+    }
+
+    /// A released build has no injected list: the project's own manifests are the source.
+    #[cfg(not(test))]
+    fn developer_scope_commands(&self) -> Option<Vec<rc_core::developer::ProjectCommand>> {
+        None
     }
 
     /// The transport tool calls use: the injected one in tests, otherwise built-in tools and the
@@ -514,29 +1176,161 @@ impl Model {
     /// One broker call reaches either backend, so a built-in tool is authorized, cancelled and
     /// audited by exactly the same path as an MCP tool.
     pub fn chat_tool_transport(&self) -> std::sync::Arc<dyn ToolTransport> {
+        self.chat_tool_transport_with_registry(self.native_tool_registry())
+    }
+
+    fn chat_tool_transport_with_registry(
+        &self,
+        registry: rc_runtime::native::NativeTools,
+    ) -> std::sync::Arc<dyn ToolTransport> {
         if let Some(transport) = &self.chat_tool_transport {
             return transport.clone();
         }
         let mcp: std::sync::Arc<dyn ToolTransport> = std::sync::Arc::new(McpToolTransport {
             connector: ClientConnector::for_model(self),
             catalogue: self.settings.agent.mcp_servers.clone(),
+            // The working context's registry, so a second message reuses the app session the first
+            // one opened instead of starting a new app process with nothing open.
+            sessions: self.mcp_sessions.clone(),
         });
         std::sync::Arc::new(rc_runtime::native::Multiplexed::new(mcp).route(
             rc_runtime::native::BUILTIN_SERVER,
-            std::sync::Arc::new(self.native_tool_registry()),
+            std::sync::Arc::new(registry),
         ))
+    }
+
+    /// The MCP sessions this working context holds open, in server order.
+    pub fn mcp_sessions(&self) -> Vec<McpSessionState> {
+        self.mcp_sessions.state()
+    }
+
+    /// Sessions whose connection failed since they were last reported.
+    pub fn mcp_session_losses(&self) -> Vec<McpSessionLoss> {
+        self.mcp_sessions.losses()
+    }
+
+    /// Stop using the recorded losses, once they have been shown.
+    pub fn forget_mcp_session_loss(&mut self) {
+        self.mcp_sessions.clear_losses();
+    }
+
+    /// End the MCP sessions this context holds open, or the one for `server`.
+    ///
+    /// The app's own server is stopped when its last client goes away, so this is the deliberate
+    /// end of the work: anything the app has not saved is lost with it.
+    pub(super) fn end_mcp_sessions(&mut self, server: Option<&str>) -> usize {
+        let ended = self.mcp_sessions.end(server);
+        if ended > 0 {
+            self.report(match server {
+                Some(server) => format!("Ended the live session for “{server}”."),
+                None => "Ended every live MCP session.".to_string(),
+            });
+        }
+        ended
+    }
+
+    pub(crate) fn request_mcp_session_end(
+        &mut self,
+        action: super::dialogs::McpSessionEnd,
+    ) -> super::CommandOutcome {
+        use super::{CommandOutcome, Dialog, dialogs::McpSessionEnd};
+        // A worker can obtain a connection during preparation, before a tool call is admitted.
+        // Let it finish or stop before deciding what live work the action would close.
+        if self.craft_check_running()
+            || (self.chat_is_running()
+                && (!self.settings.agent.clients.is_empty() || !self.mcp_sessions().is_empty()))
+        {
+            let error = self.t("mcp.session.wait_to_end");
+            self.report_error(&error);
+            return CommandOutcome::Failed(error);
+        }
+        let has_session = self.mcp_sessions().iter().any(|session| match &action {
+            McpSessionEnd::Server(server) => session.server == *server,
+            McpSessionEnd::RefreshCraft(offer) => session.server == offer.server,
+            McpSessionEnd::ClearChat | McpSessionEnd::Quit => true,
+        });
+        if has_session {
+            if !matches!(self.top_dialog(), Some(Dialog::McpSessionEnd(_))) {
+                self.open_dialog(Dialog::McpSessionEnd(action));
+            }
+            return CommandOutcome::Ok;
+        }
+        self.finish_mcp_session_end(action)
+    }
+
+    pub(crate) fn confirm_mcp_session_end(&mut self) -> super::CommandOutcome {
+        let Some(super::Dialog::McpSessionEnd(action)) = self.top_dialog().cloned() else {
+            return super::CommandOutcome::None;
+        };
+        if self.chat_is_running() {
+            let error = self.t("mcp.session.wait_to_end");
+            self.report_error(&error);
+            return super::CommandOutcome::Failed(error);
+        }
+        self.close_top_dialog();
+        self.finish_mcp_session_end(action)
+    }
+
+    fn finish_mcp_session_end(
+        &mut self,
+        action: super::dialogs::McpSessionEnd,
+    ) -> super::CommandOutcome {
+        use super::{CommandOutcome, dialogs::McpSessionEnd};
+        match action {
+            McpSessionEnd::ClearChat => self.clear_chat_after_session_review(),
+            McpSessionEnd::Server(server) => {
+                self.cancel_chat_job();
+                self.end_mcp_sessions(Some(&server));
+                CommandOutcome::Ok
+            }
+            McpSessionEnd::RefreshCraft(offer) => self.start_craft_check(offer),
+            McpSessionEnd::Quit => {
+                self.cancel_chat_job();
+                self.end_mcp_sessions(None);
+                CommandOutcome::Quit
+            }
+        }
     }
 
     /// Build the round context handed to the worker thread.
     pub fn tool_round(&self) -> ToolRound {
+        self.tool_round_for_binding(None)
+    }
+
+    pub(super) fn tool_round_for_binding(
+        &self,
+        binding: Option<&rc_core::generation::GenerationBinding>,
+    ) -> ToolRound {
+        let project = self
+            .developer_scope()
+            .filter(|state| binding == Some(&state.binding));
+        let registry = self.native_tool_registry_for(project);
+        let mut tools = self.chat_tools_with_registry(&registry);
+        let mut policy = self.policy.clone();
+        if let Some(project) = project {
+            policy.grant(project.grant.clone());
+            let execute = rc_core::policy::Operation::Execute;
+            if !policy.is_preapproved(execute)
+                && !policy.is_approved_this_session(execute)
+                && let Some(runner) = tools.iter_mut().find(|tool| {
+                    tool.server == rc_runtime::native::BUILTIN_SERVER
+                        && tool.tool == rc_runtime::native::PROJECT_RUN_TOOL
+                })
+            {
+                runner.trust = ToolTrust::Ask;
+            }
+        }
         ToolRound {
-            tools: self.chat_tools(),
-            policy: self.policy.clone(),
+            tools,
+            policy,
             authorization_invalidated: self.chat_authorization_invalidated.clone(),
             model: self.chat_session.model.clone(),
             audit: AuditForward::new(self.chat_audit.0.clone()),
             approval_timeout: TOOL_APPROVAL_TIMEOUT,
-            transport: self.chat_tool_transport(),
+            transport: self.chat_tool_transport_with_registry(registry),
+            // The same catalogue the discovery tools answer from, so a described definition can be
+            // checked against the exact revision the round was built from.
+            discovery: Some(std::sync::Arc::new(self.capability_index())),
         }
     }
 
@@ -568,12 +1362,36 @@ impl Model {
         } else {
             rc_core::policy::Operation::Execute
         };
+        let gateway_tool = GatewayTool::from_name(&offered.tool);
+        // A lookup names an app; a nested call names the app tool it would run. Both say what the
+        // answer reaches, because approving the gateway is not approving what it runs.
+        let explanation = match gateway_tool {
+            Some(GatewayTool::Call) => craft::nested_target_from(&arguments)
+                .ok()
+                .map(|(app, tool)| {
+                    // The localized sentence frames the decision; the broker's question adds the
+                    // exact command and whether its listing was checked.
+                    format!(
+                        "{}\n{question}",
+                        self.tf(
+                            "agent.tool.craft_nested",
+                            &[("target", &format!("{app}/{tool}"))],
+                        )
+                    )
+                })
+                .unwrap_or_else(|| question.clone()),
+            Some(_) => gateway_tool
+                .and_then(|tool| tool.lookup_target(&arguments).ok())
+                .map(|target| self.tf("agent.tool.craft_lookup", &[("target", &target)]))
+                .unwrap_or_else(|| question.clone()),
+            None => question.clone(),
+        };
         let pending = crate::model::policy::PendingApproval {
             operation,
             target: offered.label(),
             destination: String::new(),
             origin,
-            explanation: format!("{question}\n{}", arguments),
+            explanation: format!("{explanation}\n{arguments}"),
             irreversible: matches!(
                 offered.danger,
                 Some(Danger::Destructive | Danger::Unknown) | None
@@ -595,6 +1413,7 @@ impl Model {
                 status: String::new(),
                 bridge_id: None,
                 chat_tool: Some(id),
+                allow_always: gateway_tool.is_none(),
             },
         ));
         true
@@ -817,6 +1636,7 @@ fn check_chat_authorization(
 pub(crate) struct RoundReply {
     pub reply: ChatReply,
     pub receipt: Option<rc_runtime::Receipt>,
+    pub metrics: rc_llm::GenerationMetrics,
 }
 
 impl From<ChatReply> for RoundReply {
@@ -824,6 +1644,7 @@ impl From<ChatReply> for RoundReply {
         Self {
             reply,
             receipt: None,
+            metrics: Default::default(),
         }
     }
 }
@@ -845,7 +1666,14 @@ where
     F: FnMut(&[Message], &[ToolSpec]) -> Result<R, RoundError>,
     R: Into<RoundReply>,
 {
-    let specs: Vec<ToolSpec> = round.tools.iter().map(OfferedTool::spec).collect();
+    // The set of offered tools, and the schemas the model is given for them, can both grow by one
+    // round: a definition the model asked about may be bound for the next one. Everything else about
+    // the loop — the broker, the questions, the audit — is unchanged by that growth.
+    let mut all_offered: Vec<OfferedTool> = round.tools.clone();
+    // The app tools this answer may run through a generic gateway, each bound to the exact
+    // definition that was described. Held here rather than in the model: a review authorizes one
+    // answer, and nothing about it survives the request that produced it.
+    let mut nested_reviews: Vec<ReviewedNested> = Vec::new();
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
@@ -866,7 +1694,9 @@ where
         if control.is_cancelled() {
             return Err(RoundError::Message("request cancelled".to_string()));
         }
-        let RoundReply { reply, receipt } = call_once(messages, &specs)?.into();
+        // Rebuilt each round because a bound definition joins the offer mid-answer.
+        let specs: Vec<ToolSpec> = all_offered.iter().map(OfferedTool::spec).collect();
+        let RoundReply { reply, receipt, .. } = call_once(messages, &specs)?.into();
         // A truncated generation may contain only part of a proposed action.
         // Never dispatch any of its tool calls as if the response were complete.
         if reply.wants_tools()
@@ -942,7 +1772,7 @@ where
             if control.is_cancelled() {
                 return Err(RoundError::Message("request cancelled".to_string()));
             }
-            let Some(offered) = resolve_offered_tool(&round.tools, &call.name).cloned() else {
+            let Some(called) = resolve_offered_tool(&all_offered, &call.name).cloned() else {
                 let note = ToolNote::Unknown {
                     name: call.name.clone(),
                 };
@@ -951,11 +1781,15 @@ where
                 continue;
             };
             let mut request = ToolCallRequest {
-                danger: offered.danger,
-                reaches_network: offered.reaches_network,
-                trust: offered.trust,
+                danger: called.danger,
+                reaches_network: called.reaches_network,
+                trust: called.trust,
                 model: model.to_string(),
                 connection_id: connection.map(str::to_string),
+                // A nested gateway call is bound to the exact definition that was described and
+                // reviewed earlier in this answer. Without one the broker refuses it, so a model
+                // cannot reach an app tool by naming it.
+                nested: reviewed_nested(&nested_reviews, &called, &call.arguments),
                 ..ToolCallRequest::new(
                     format!(
                         "chat-{}-{}-{}",
@@ -963,20 +1797,21 @@ where
                         chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0),
                         NEXT_TOOL_CALL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                     ),
-                    offered.server.clone(),
-                    offered.tool.clone(),
+                    called.server.clone(),
+                    called.tool.clone(),
                     call.arguments.clone(),
                 )
             };
             check_chat_authorization(round, &mut audit, &origin)?;
             let mut outcome = call_tool(&mut audit, &request);
+            let craft_lookup = GatewayTool::from_name(&request.tool).is_some();
             let mut permanent_confirmation = None;
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
                 // A human answer authorizes this request. The UI handles permanent tool trust.
                 let (sender, receiver) = std::sync::mpsc::channel();
                 let deadline = Instant::now() + round.approval_timeout;
                 emit(ChatEvent::ToolQuestion {
-                    offered: offered.clone(),
+                    offered: called.clone(),
                     arguments: call.arguments.clone(),
                     question: question.clone(),
                     origin: origin.clone(),
@@ -985,14 +1820,18 @@ where
                 let answer = wait_for_answer(&receiver, control, deadline, emit);
                 check_chat_authorization(round, &mut audit, &origin)?;
                 match answer {
-                    Some(answer) if answer.approves() => {
+                    Some(answer)
+                        if answer.approves()
+                            && (!craft_lookup || answer.decision == ApprovalDecision::Once) =>
+                    {
                         if control.is_cancelled() {
                             return Err(RoundError::Message("request cancelled".to_string()));
                         }
                         request.trust = ToolTrust::Allow;
+                        request.approved_once = craft_lookup;
                         outcome = call_tool(&mut audit, &request);
                         if answer.decision == ApprovalDecision::Always
-                            && offered.server != original::SERVER
+                            && called.server != original::SERVER
                         {
                             permanent_confirmation = Some(answer.confirmation);
                         }
@@ -1001,7 +1840,7 @@ where
                         request.trust = ToolTrust::Deny;
                         call_tool(&mut audit, &request);
                         let note = ToolNote::Refused {
-                            label: offered.label(),
+                            label: called.label(),
                             reason: "the owner declined".to_string(),
                         };
                         emit(ChatEvent::Tool(note.clone()));
@@ -1010,7 +1849,7 @@ where
                     }
                     None => {
                         let note = ToolNote::Refused {
-                            label: offered.label(),
+                            label: called.label(),
                             reason: "nobody answered the question".to_string(),
                         };
                         emit(ChatEvent::Tool(note.clone()));
@@ -1023,46 +1862,72 @@ where
                 && let Some(confirmation) = permanent_confirmation
             {
                 emit(ChatEvent::ToolApprovalVerified {
-                    offered: offered.clone(),
+                    offered: called.clone(),
                     confirmation,
                 });
             }
             match outcome {
                 ToolOutcome::Ran { result, .. } => {
                     let note = ToolNote::Ran {
-                        label: offered.label(),
+                        label: called.label(),
                         text: result.to_string(),
                     };
                     emit(ChatEvent::Tool(note.clone()));
-                    messages.push(tool_message(&offered, &result).for_tool_call(call));
+                    messages.push(tool_message(&called, &result).for_tool_call(call));
+                    // A described definition may join the next round, after the catalogue the
+                    // description came from confirms it exactly. The result text is data; the
+                    // round's own index decides what is offered.
+                    bind_described(round, &mut all_offered, &called, &result);
+                    // An app tool the gateway described may be run through the gateway next, but
+                    // only as exactly the definition that was described and, if it runs, only
+                    // after its own per-call approval.
+                    review_described(&mut nested_reviews, &called, &call.arguments, &result);
+                    // An app's own command list, when that is what it just returned, becomes what
+                    // a dispatcher call's commands are checked against.
+                    review_command_list(&mut nested_reviews, &request, &result);
                 }
                 ToolOutcome::Denied { denial, .. } => {
                     let note = ToolNote::Refused {
-                        label: offered.label(),
+                        label: called.label(),
                         reason: denial.message,
                     };
                     emit(ChatEvent::Tool(note.clone()));
                     messages.push(Message::tool(note.summary()).for_tool_call(call));
-                    if denial.reason == DenialReason::StaleToolDefinition {
-                        round
-                            .authorization_invalidated
-                            .store(true, Ordering::Release);
-                        emit(ChatEvent::ToolDefinitionStale(offered));
+                    match denial.reason {
+                        DenialReason::StaleNestedDefinition => {
+                            // The app's tool changed under a definition a person approved. That
+                            // is a review to repeat, not a reason to distrust the gateway: the
+                            // model may describe it again and ask again, and the gateway's own
+                            // catalogue record stays as it is.
+                            forget_nested(&mut nested_reviews, &called, &call.arguments);
+                        }
+                        DenialReason::StaleToolDefinition => {
+                            round
+                                .authorization_invalidated
+                                .store(true, Ordering::Release);
+                            emit(ChatEvent::ToolDefinitionStale(called));
+                        }
+                        _ => {}
                     }
                 }
                 ToolOutcome::NeedsApproval { question, .. } => {
                     // Unreachable in practice (the branch above answers it); treat it as refused
                     // rather than silently dropping the call.
                     let note = ToolNote::Refused {
-                        label: offered.label(),
+                        label: called.label(),
                         reason: question,
                     };
                     emit(ChatEvent::Tool(note.clone()));
                     messages.push(Message::tool(note.summary()).for_tool_call(call));
                 }
                 ToolOutcome::Failed { error, .. } => {
+                    if let Some(offer) =
+                        craft_acquisition::missing_app(&called, &call.arguments, &error)
+                    {
+                        emit(ChatEvent::CraftAppMissing(offer));
+                    }
                     let note = ToolNote::Failed {
-                        label: offered.label(),
+                        label: called.label(),
                         error,
                     };
                     emit(ChatEvent::Tool(note.clone()));
@@ -1071,6 +1936,172 @@ where
             }
         }
     }
+}
+
+/// One app tool this answer reviewed, with the app's command list when this answer read one.
+#[derive(Clone)]
+struct ReviewedNested {
+    server: String,
+    target: craft::NestedTarget,
+    catalogue: Option<craft::CommandCatalogue>,
+}
+
+/// How many app tools one answer may hold a reviewed definition for.
+///
+/// A review is small but it is another application's data, and a model that keeps describing tools
+/// must not be able to fill memory with them.
+pub const MAX_NESTED_REVIEWS: usize = 8;
+
+/// Remember the exact definition a gateway description produced.
+///
+/// This is the only way a nested call becomes callable: the definition is the app's own data, so it
+/// is fingerprinted and bounded ([`craft::NestedTarget::review`]) instead of being trusted, and it
+/// is held per server because two configured gateways are two peers. Nothing is authorized here —
+/// the call that follows asks the owner and is checked by the broker, and the transport compares
+/// this definition with the app's live one immediately before running it.
+fn review_described(
+    reviews: &mut Vec<ReviewedNested>,
+    called: &OfferedTool,
+    arguments: &Value,
+    result: &Value,
+) {
+    if GatewayTool::from_name(&called.tool) != Some(GatewayTool::Describe) {
+        return;
+    }
+    let Ok((app, tool)) = craft::nested_target_from(arguments) else {
+        return;
+    };
+    let Ok(reviewed) = craft::NestedTarget::review(&app, &tool, result) else {
+        return;
+    };
+    // Keep the app's command list when a tool is described before or after that list was read.
+    let catalogue = reviews
+        .iter()
+        .filter(|held| held.server == called.server && held.target.app == app)
+        .find_map(|held| held.catalogue.clone());
+    reviews.retain(|held| !(held.server == called.server && held.target.names(&app, &tool)));
+    if reviews.len() >= MAX_NESTED_REVIEWS {
+        reviews.remove(0);
+    }
+    reviews.push(ReviewedNested {
+        server: called.server.clone(),
+        target: reviewed,
+        catalogue,
+    });
+}
+
+/// Remember the command list an app's own listing tool just returned.
+///
+/// Only an approved listing tool can supply the query the transport may repeat.
+fn review_command_list(reviews: &mut [ReviewedNested], request: &ToolCallRequest, result: &Value) {
+    let Some(nested) = &request.nested else {
+        return;
+    };
+    let Ok(catalogue) =
+        craft::CommandCatalogue::from_call(&nested.target, &request.arguments, result)
+    else {
+        return;
+    };
+    for held in reviews
+        .iter_mut()
+        .filter(|held| held.server == request.server && held.target.app == nested.target.app)
+    {
+        held.catalogue = Some(catalogue.clone());
+    }
+}
+
+/// Forget the review for the app tool this call named, so a changed definition has to be described
+/// and approved again. When the arguments cannot be read, every review of that server goes: a
+/// refusal must never leave a definition behind that someone might approve blindly.
+fn forget_nested(reviews: &mut Vec<ReviewedNested>, called: &OfferedTool, arguments: &Value) {
+    match craft::nested_target_from(arguments) {
+        Ok((app, tool)) => {
+            reviews.retain(|held| !(held.server == called.server && held.target.names(&app, &tool)))
+        }
+        Err(_) => reviews.retain(|held| held.server != called.server),
+    }
+}
+
+/// The review a nested call must be bound to, when this call names one this answer reviewed.
+///
+/// `None` is not "no route needed": the broker refuses a nested call without a review, so a model
+/// that names an app tool it never described learns why instead of reaching it.
+fn reviewed_nested(
+    reviews: &[ReviewedNested],
+    called: &OfferedTool,
+    arguments: &Value,
+) -> Option<craft::NestedCall> {
+    if GatewayTool::from_name(&called.tool) != Some(GatewayTool::Call) {
+        return None;
+    }
+    let (app, tool) = craft::nested_target_from(arguments).ok()?;
+    let held = reviews
+        .iter()
+        .find(|held| held.server == called.server && held.target.names(&app, &tool))?;
+    // The commands are resolved here, from the app tool's own arguments, so the broker can name and
+    // check them. A shape that cannot resolve them yields no operations, and the broker refuses the
+    // call rather than running something nobody named.
+    let inner = arguments.get("arguments").cloned().unwrap_or(Value::Null);
+    let operations = held
+        .target
+        .dispatch
+        .as_ref()
+        .and_then(|shape| shape.operations(&inner).ok())
+        .unwrap_or_default();
+    Some(craft::NestedCall {
+        target: held.target.clone(),
+        operations,
+        catalogue: held.catalogue.clone(),
+    })
+}
+
+/// Offer a definition the model just asked about, if the catalogue still says the same thing.
+///
+/// Two rules keep this from becoming a way around the offered list. **The index decides**, not the
+/// result text: the description names one identity and one revision, and the round's own catalogue
+/// must still hold exactly that definition, still allowed, still ready. A transport that invents a
+/// tool, a description of something the owner denied, and a definition that changed under the answer
+/// all add nothing. **Nothing is authorized here**: a bound tool is a tool the model may now *ask*
+/// for, and the next call goes through the same policy and broker as every other one.
+fn bind_described(
+    round: &ToolRound,
+    all_offered: &mut Vec<OfferedTool>,
+    called: &OfferedTool,
+    result: &Value,
+) {
+    if called.server != rc_runtime::native::BUILTIN_SERVER
+        || called.tool != rc_runtime::native::DESCRIBE_TOOL
+    {
+        return;
+    }
+    let Some(index) = round.discovery.as_ref() else {
+        return;
+    };
+    let Some(binding) = result.get("binding") else {
+        return;
+    };
+    let (Some(id), Some(revision)) = (
+        binding.get("id").and_then(Value::as_str),
+        binding.get("revision").and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    let Ok(bound) = index.bind(id, revision) else {
+        return;
+    };
+    let candidate = OfferedTool::from_binding(&bound);
+    if all_offered
+        .iter()
+        .any(|existing| existing.offered_name == candidate.offered_name)
+    {
+        return;
+    }
+    // A definition the model asked for gets its own small allowance on top of the offer limit:
+    // otherwise the limit that made discovery necessary would also refuse what it found.
+    if all_offered.len() >= MAX_OFFERED_TOOLS + MAX_BOUND_TOOLS {
+        return;
+    }
+    all_offered.push(candidate);
 }
 
 /// Recognize the trailing non-fenced pseudo-call emitted by some chat models.
@@ -1243,13 +2274,18 @@ mod tests {
     }
 
     fn ask(name: &str) -> ChatReply {
+        ask_with(name, json!({"text": "hello"}))
+    }
+
+    /// The same request with the arguments the discovery round needs.
+    fn ask_with(name: &str, arguments: serde_json::Value) -> ChatReply {
         ChatReply {
             content: String::new(),
             model: "tiny:1b".into(),
             done_reason: Some("tool_calls".into()),
             prompt_tokens: Some(10),
             answer_tokens: Some(5),
-            tool_calls: vec![ToolCall::new(name, json!({"text": "hello"}))],
+            tool_calls: vec![ToolCall::new(name, arguments)],
             reasoning: None,
         }
     }
@@ -1678,6 +2714,214 @@ mod tests {
         assert_eq!(transport.call_count(), 0);
     }
 
+    /// A server whose tools outnumber what the offer limit can hold.
+    ///
+    /// Every tool is read-only and the server is trusted, so nothing in these tests waits on a
+    /// question: the question here is what the model can *reach*, not what it may do.
+    fn crowded_model(dir: &std::path::Path) -> Model {
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir),
+            Location::local(dir),
+        );
+        model.config_dir_override = Some(dir.to_path_buf());
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
+        let mut record = rc_core::mcptools::ServerRecord {
+            server: "notes".into(),
+            ..rc_core::mcptools::ServerRecord::default()
+        };
+        let tools: Vec<(String, String, String)> = (0..40)
+            .map(|index| {
+                (
+                    format!("read_tool_{index:02}"),
+                    format!("Read note number {index}."),
+                    "{}".to_string(),
+                )
+            })
+            .collect();
+        record.merge(tools);
+        record
+            .set_server_trust(rc_core::mcptools::TrustLevel::Trusted, "yes")
+            .unwrap();
+        model.settings.agent.mcp_servers.push(record);
+        model.policy = rc_core::policy::Policy::for_user_profile(None);
+        model
+            .policy
+            .approve_for_session(rc_core::policy::Operation::Execute);
+        model
+            .policy
+            .approve_for_session(rc_core::policy::Operation::Network);
+        model
+    }
+
+    /// The production shape: the application's own tools behind the real registry, everything else
+    /// behind the recording transport.
+    fn round_with_discovery(
+        model: &Model,
+        transport: std::sync::Arc<RecordingTransport>,
+    ) -> ToolRound {
+        let mut round = model.tool_round();
+        round.transport =
+            std::sync::Arc::new(rc_runtime::native::Multiplexed::new(transport).route(
+                rc_runtime::native::BUILTIN_SERVER,
+                std::sync::Arc::new(model.native_tool_registry()),
+            ));
+        let (sender, _receiver) = std::sync::mpsc::channel();
+        round.audit = AuditForward::new(sender);
+        round
+    }
+
+    #[test]
+    fn a_tool_past_the_offer_limit_can_be_found_described_and_called() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = crowded_model(dir.path());
+        // The limit is real: the last tool cannot be reached by being offered.
+        let offered: Vec<String> = model
+            .chat_tools()
+            .into_iter()
+            .map(|tool| tool.offered_name)
+            .collect();
+        assert!(
+            !offered.contains(&"notes__read_tool_39".to_string()),
+            "{offered:?}"
+        );
+
+        // Eleven tools do not fit, so the pair that can find them is offered — and nothing else
+        // about the built-in family changes.
+        let built_in: Vec<String> = model
+            .chat_tools()
+            .into_iter()
+            .filter(|tool| tool.server == rc_runtime::native::BUILTIN_SERVER)
+            .map(|tool| tool.tool)
+            .collect();
+        assert_eq!(
+            built_in,
+            [
+                "get_system_info",
+                "find_capabilities",
+                "describe_capability"
+            ]
+        );
+
+        let transport = RecordingTransport::answering(json!({ "read": true }));
+        let round = round_with_discovery(&model, transport.clone());
+        let mut messages = vec![Message::user("read the last note")];
+        let mut rounds = 0;
+        let mut later_specs: Vec<String> = Vec::new();
+        run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], tools: &[rc_llm::ToolSpec]| {
+                rounds += 1;
+                if rounds >= 4 {
+                    later_specs = tools.iter().map(|spec| spec.name.clone()).collect();
+                }
+                Ok(match rounds {
+                    1 => ask_with(
+                        "rcommander_builtin__find_capabilities",
+                        json!({ "query": "read_tool_39" }),
+                    ),
+                    2 => ask_with(
+                        "rcommander_builtin__describe_capability",
+                        json!({ "id": "notes__read_tool_39" }),
+                    ),
+                    3 => ask("notes__read_tool_39"),
+                    _ => answer(),
+                })
+            },
+        )
+        .expect("the model still answers");
+
+        // The definition was offered only after it was described, and the call itself went through
+        // the ordinary transport — discovery changed what is offered, not what is authorized.
+        assert!(
+            later_specs.contains(&"notes__read_tool_39".to_string()),
+            "{later_specs:?}"
+        );
+        let calls = transport.calls.lock().unwrap().clone();
+        assert!(
+            calls
+                .iter()
+                .any(|(server, tool, _)| server == "notes" && tool == "read_tool_39"),
+            "{calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_denied_tool_is_never_bound_by_describing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = crowded_model(dir.path());
+        let mut server = model.mcp_catalogue("notes").cloned().expect("stored");
+        server
+            .set_trust("read_tool_39", ToolTrust::Deny, "")
+            .expect("denying a read-only tool needs no word");
+        model.store_mcp_catalogue(server);
+
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round_with_discovery(&model, transport.clone());
+        let mut rounds = 0;
+        let mut last_specs: Vec<String> = Vec::new();
+        run_tool_loop(
+            &round,
+            &mut vec![Message::user("read the last note")],
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |_: &[Message], tools: &[rc_llm::ToolSpec]| {
+                rounds += 1;
+                last_specs = tools.iter().map(|spec| spec.name.clone()).collect();
+                Ok(match rounds {
+                    1 => ask_with(
+                        "rcommander_builtin__describe_capability",
+                        json!({ "id": "notes__read_tool_39" }),
+                    ),
+                    _ => answer(),
+                })
+            },
+        )
+        .expect("the model still answers");
+        assert!(
+            !last_specs.contains(&"notes__read_tool_39".to_string()),
+            "a denied tool was offered: {last_specs:?}"
+        );
+        assert_eq!(transport.call_count(), 0);
+    }
+
+    #[test]
+    fn withdrawing_external_tools_also_narrows_what_discovery_can_find() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = crowded_model(dir.path());
+        let mut round = model.tool_round();
+        assert!(
+            round
+                .discovery
+                .as_ref()
+                .expect("a catalogue")
+                .records()
+                .iter()
+                .any(|record| record.server == "notes")
+        );
+        round.withdraw_external_tools();
+        let index = round.discovery.as_ref().expect("a narrowed catalogue");
+        assert!(
+            index
+                .records()
+                .iter()
+                .all(|record| record.server == rc_runtime::native::BUILTIN_SERVER)
+        );
+        // So a described external tool cannot be bound back into a withdrawn round.
+        let external = model
+            .capability_index()
+            .describe("notes__read_tool_00")
+            .expect("described");
+        assert!(
+            index
+                .bind("notes__read_tool_00", &external.revision)
+                .is_err()
+        );
+    }
+
     #[test]
     fn an_expired_execution_grant_cannot_authorize_a_chat_tool() {
         use rc_core::policy::{Grant, Operation, Policy};
@@ -1764,6 +3008,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Ask);
         let built_in = built_in_tools(&model);
+        // One server with one tool fits comfortably, so nothing is hidden and the discovery pair is
+        // not offered: an installation that needs no search pays nothing for one.
         assert_eq!(built_in.len(), 1, "{built_in:?}");
         assert_eq!(built_in[0].tool, "get_system_info");
         assert_eq!(built_in[0].server, rc_runtime::native::BUILTIN_SERVER);
@@ -2335,6 +3581,11 @@ mod tests {
 #[cfg(all(test, unix))]
 #[path = "toolchat_stdio_tests.rs"]
 pub(super) mod stdio_tests;
+
+/// The opt-in acceptance against the real Craft suite; ignored unless a human asks for it.
+#[cfg(all(test, unix))]
+#[path = "craft_live_tests.rs"]
+mod craft_live_tests;
 
 #[cfg(test)]
 #[path = "toolchat_native_tests.rs"]

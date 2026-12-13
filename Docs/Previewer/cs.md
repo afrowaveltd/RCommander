@@ -13,6 +13,7 @@ zobrazení:
 | JSON / TOML | rozbalovací strom normalizovaných hodnot |
 | XML | rozbalovací strom elementů, atributů a textu; DTD a vlastní entity nejsou podporovány |
 | HTML / SVG | zdroj nebo struktura XML; vizuální vykreslení zatím není k dispozici |
+| DOCX/ODT, XLSX/ODS, PPTX/ODP | získaný text po oddílech, pojmenovaných rozsazích buněk nebo snímcích |
 | archivy, spustitelné soubory, databáze, média | popis ve stavovém řádku, data dostupná v hexu |
 | cokoli neznámého či binárního | integrovaný hexdump |
 
@@ -75,6 +76,16 @@ Přesun nemění otevřený soubor ani rozepsaný text. Druhý panel zůstává
 použitelný; kliknutím jej aktivujete. Samostatné okno operačního systému
 ani integrovaný terminál zatím nejsou součástí této změny.
 
+## Text dokumentů Office a OpenDocument
+
+Režimy F3 **Náhled** a **Zdroj** zobrazují stejný text jako analýza dokumentu.
+Volbami **Předchozí** a **Další** přecházíte mezi oddíly, pojmenovanými rozsahy
+buněk nebo snímky. Text lze označit a zapnout jeho zalamování. Volba
+**Obnovit** načte současnou verzi souboru. **Hex** zobrazí bajty kontejneru.
+Čtení probíhá místně pomocí vestavěné čtečky. Náhled zobrazuje text a jeho
+umístění v dokumentu. Rozvržení stránek, vložené objekty a animace vyžadují
+vlastní prohlížeč.
+
 ## Náhled PDF (volitelný systémový renderer)
 
 F3 v režimu Náhled vykresluje skutečné stránky místních PDF, pokud jsou
@@ -82,5 +93,18 @@ v PATH dostupné nástroje `pdfinfo` a `pdftoppm`. Na Debianu:
 `sudo apt install poppler-utils`. Podporuje přechod mezi stránkami,
 přiblížení a přizpůsobení oknu. Hex zůstává dostupný. Poppler není přibalen
 ani přilinkován. Externí proces má časový limit a lze jej zrušit zavřením
-prohlížeče. Nejde o sandbox. Výběr textu, vzdálené PDF, zadávání hesel
-a rychlý náhled zatím nejsou podporovány.
+prohlížeče. V náhledu PDF zvolte **Text** pro čtení a výběr textu stránky
+pomocí nástroje `pdftotext`. Na Linuxu a Windows s architekturou x86-64 se u
+strany bez textové vrstvy zobrazí **Možnosti OCR**. Tlačítko **Otevřít
+oficiální stránku vydání** vede na ověřenou stránku ke stažení PdfCraftu.
+Volba **Teď ne** nabídku zavře. Pro rozpoznání textu otevřete kopii PDF
+v PdfCraftu a použijte nabídku Scan & OCR.
+[Dokumentace k PdfCraftu v0.23.2](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md)
+
+PdfCraft v0.23.2 pro Linux na x86-64 vyžaduje glibc 2.35 nebo novější.
+Ve Windows můžete doporučený ZIP rozbalit do složky a aplikace ukládá
+přenosné nastavení vedle svého spustitelného souboru.
+[Balíčky pro Linux](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#linux)
+[Balíčky pro Windows](https://github.com/storytold/pdfcraft/blob/v0.23.2/README.md#windows)
+
+Vzdálené PDF, zadávání hesel a rychlý náhled zůstávají otevřené.

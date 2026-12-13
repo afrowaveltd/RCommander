@@ -135,6 +135,37 @@ fn lock(path: &Path) -> Result<File, GuardError> {
     Ok(file)
 }
 
+/// A refused acquisition that clears on its own is not another instance.
+///
+/// `flock` reports which descriptor holds the lock, never which process owns it, and a fork copies
+/// every open descriptor: the child inherits the guard's lock and keeps that copy until it execs.
+/// Every child process this application starts — a validator, a project command, a Craft step —
+/// therefore holds the account lock for the length of its own `fork`→`exec` window, and an attempt
+/// that lands there is refused even though nobody is authenticating. A real concurrent
+/// authentication holds the lock for the whole network round trip, measured in seconds, so it is
+/// still refused after the retries below are spent.
+const BUSY_RETRIES: u32 = 6;
+const BUSY_STEP: std::time::Duration = std::time::Duration::from_millis(2);
+
+/// Pruning another account's record must not be skipped because a fork happened to be in flight,
+/// but it also must not wait as long as an attempt: a record that stays busy is simply left for the
+/// next attempt, while an attempt needs its own lock to make a decision now.
+const CLEANUP_RETRIES: u32 = 3;
+
+fn lock_with_retries(path: &Path, retries: u32) -> Result<File, GuardError> {
+    let mut spent = 0;
+    loop {
+        match lock(path) {
+            Ok(file) => return Ok(file),
+            Err(GuardError::Busy) if spent + 1 < retries => {
+                spent += 1;
+                std::thread::sleep(BUSY_STEP);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn load(path: &Path) -> io::Result<Option<Record>> {
     match fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes)
@@ -165,9 +196,19 @@ fn save(path: &Path, record: &Record) -> io::Result<()> {
     Ok(())
 }
 
-fn cleanup(dir: &Path, now: u64) -> io::Result<()> {
+/// Prune the expired records of *other* accounts.
+///
+/// `own` is the record `begin_at` is about to open: it is pruned under its own lock, so locking it
+/// here as well would mean taking the same lock twice inside one call — release it, then take it
+/// again microseconds later. A forked child copies every open descriptor, so any fork that lands in
+/// that gap keeps the description alive until the child execs and makes the second acquisition fail
+/// as if another instance held it. One acquisition per attempt removes the gap.
+fn cleanup(dir: &Path, now: u64, own: &Path) -> io::Result<()> {
     for item in fs::read_dir(dir)? {
         let path = item?.path();
+        if path == own {
+            continue;
+        }
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
@@ -177,8 +218,9 @@ fn cleanup(dir: &Path, now: u64) -> io::Result<()> {
         if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
             continue;
         }
-        // Never remove a record while another process is updating that account.
-        let Ok(_lock) = lock(&path.with_extension("lock")) else {
+        // Never remove a record while another process is updating that account. A refusal that
+        // clears at once is a forked child holding the inherited descriptor, not that process.
+        let Ok(_lock) = lock_with_retries(&path.with_extension("lock"), CLEANUP_RETRIES) else {
             continue;
         };
         if let Ok(Some(mut record)) = load(&path) {
@@ -220,10 +262,12 @@ impl Attempt {
         now: u64,
     ) -> Result<Self, GuardError> {
         fs::create_dir_all(dir)?;
-        cleanup(dir, now)?;
         let account = Account::new(host, port, user);
         let path = dir.join(format!("{}.json", account.key()));
-        let lock = lock(&path.with_extension("lock"))?;
+        // Other accounts are pruned first; this account's record is pruned here, under the one lock
+        // this attempt takes and holds until it finishes.
+        cleanup(dir, now, &path)?;
+        let lock = lock_with_retries(&path.with_extension("lock"), BUSY_RETRIES)?;
         let mut record = load(&path)?.unwrap_or_else(|| Record {
             account: account.clone(),
             failures: Vec::new(),
@@ -333,6 +377,60 @@ mod tests {
         attempt(p, 1901).finish_at(true, false, 1901).unwrap();
         assert_eq!(attempt(p, 1902).record.failures.len(), 1);
         assert!(attempt(p, 1903).record.empty());
+    }
+
+    #[test]
+    fn a_descriptor_inherited_by_a_forked_child_does_not_refuse_a_new_attempt() {
+        // The measured cause: `begin_at` took the account lock inside `cleanup`, released it, and
+        // took it again a few microseconds later. Every `Command::spawn` in this process forks, the
+        // child inherits every open descriptor and keeps that copy until it execs, so the second
+        // acquisition was refused as if another instance held the account. With `sleep 30` children
+        // being spawned by the validator tests, this failed roughly one run in three at
+        // `--test-threads=64` while every test passed alone.
+        //
+        // `try_clone` is exactly what the fork gives the child: a second descriptor over the same
+        // open file description. Dropping it a few milliseconds later models that child reaching its
+        // exec, so the test states the rule instead of depending on how fast a spawn happens to be.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let held = attempt(p, 1000);
+        let inherited = held._lock.try_clone().unwrap();
+        drop(held);
+
+        let child = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            drop(inherited);
+        });
+        assert!(
+            Attempt::begin_at(p, "EXAMPLE.test.", 22, "alice", 1001).is_ok(),
+            "a descriptor held by a child that has not execed yet is not another instance"
+        );
+        child.join().unwrap();
+    }
+
+    #[test]
+    fn cleanup_leaves_the_account_the_caller_opens_next() {
+        // The structural half of the same defect: cleaning the record an attempt is about to open
+        // would take that account's lock twice inside one call. `begin_at` prunes its own record
+        // under its own lock, so `cleanup` must not touch it — while still pruning the others.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let own = attempt(p, 1000);
+        let own_path = own.path.clone();
+        own.finish_at(false, true, 1000).unwrap();
+        let other = Attempt::begin_at(p, "EXAMPLE.test.", 22, "bob", 1000).unwrap();
+        let other_path = other.path.clone();
+        other.finish_at(false, true, 1000).unwrap();
+
+        cleanup(p, 1900, &own_path).unwrap();
+        assert!(
+            own_path.exists(),
+            "the record the caller opens next is left to its own lock"
+        );
+        assert!(
+            !other_path.exists(),
+            "another account's expired record is pruned"
+        );
     }
 
     #[test]

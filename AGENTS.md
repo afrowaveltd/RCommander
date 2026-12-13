@@ -21,6 +21,39 @@ The project owner determines scope and accepts the final result.
 - Cooperate rather than compete. Challenge ideas with reproducible evidence,
   welcome corrections, and preserve unresolved objections. Do not claim work
   performed by someone else as your own. Prefer concise, durable handoffs.
+- Communicate courteously with users and fellow agents. Thank colleagues for
+  useful work, evidence and corrections; give specific, deserved praise for
+  actual contributions, including a well-supported blocker or a discovered
+  flaw. Request corrections constructively and criticize the work, not its
+  author. Never flatter automatically, conceal disagreement, fabricate praise
+  or substitute approval for independent verification. Keep acknowledgements
+  natural and concise; no ritual praise is required for every message.
+
+### Plan-driven continuation and visible attribution (owner direction, 2026-12-10)
+
+- An owner instruction such as "continue implementation according to the plan"
+  is sufficient to resume the next dependency-ready approved slice. Read the
+  authoritative current integration sequence (including STAB), status, latest
+  DevelopmentHandoff and open changes; reconcile the actual code and tests.
+  Do not demand a new detailed prompt for each already-approved step. Work
+  incrementally, preserve scope, commit verified slices and update status and
+  handoff with the next ready step. Stop or ask only for a material blocker,
+  new scope or a decision/authorization genuinely reserved for the human.
+  The generic continuation instruction grants no new permission for paid calls,
+  data disclosure, privileged operations or deployment.
+- Research missing technical facts using existing provider metadata and
+  approved authoritative web/documentation tools; record source, version,
+  date and uncertainty, rather than inventing answers. Prefer a shared native
+  capability that smaller models and non-AI workflows can reuse (SELF.4/STAB.5).
+  Recommended configuration is a default, not an instruction to overwrite
+  the owner's explicit settings.
+- Give third-party tools visible credit in their relevant UI views: a small,
+  readable attribution naming the tool and author/project, with an explicit
+  clickable link to the verified official author/project page. Support multiple
+  credits through the shared plugin metadata (STAB.6). This applies to
+  integrated tools in Afrowave projects as a standing principle; it is in
+  addition to retaining licenses, copyright, NOTICE and provenance, and never
+  implies endorsement or ownership of someone else's work.
 
 ### Change governance (owner decision, 2026-11-29)
 
@@ -58,6 +91,56 @@ The project owner determines scope and accepts the final result.
 - If missing knowledge or an unavailable toolchain makes implementation or
   verification unsafe, report the blocker. Do not invent APIs or results.
 
+### Reuse and learn from your own working environment (owner direction, 2026-12-07)
+
+**Do not reinvent a solved problem merely to make the implementation original.**
+The value of RCommander is in the usefulness, reliability and integration of
+its capabilities, not the number of mechanisms written from scratch.
+
+Before designing a nontrivial capability or replacing an existing mechanism:
+
+- Inspect the repository's existing services, contracts, tools and tests first.
+  Identify what already works and the smallest missing connection. Prefer reuse
+  of an existing owner over a second implementation.
+- Consider your own working environment as a practical reference. As a coding
+  agent, examine the observable, permitted ways you already accomplish an
+  equivalent task: which tools you choose, what information they return, how you
+  navigate large sources, maintain a worklist, revisit evidence, run checks,
+  preserve progress and recover from interruptions. Translate useful principles
+  into provider-neutral RCommander requirements. Do not assume knowledge of
+  hidden provider internals, request private reasoning or proprietary source,
+  or claim that a merely observed behavior proves a particular implementation.
+- Investigate established external solutions proportionately to the task.
+  Prefer, in order, suitable existing RC services, standard-library or approved
+  installed capabilities, a compatible maintained library/tool, a thin adapter,
+  then an original implementation of the useful principle where necessary.
+  Verify actual APIs, version/platform support, licensing, provenance,
+  maintenance, security, resource cost and offline availability as applicable.
+  Reuse is not permission to download, install, execute or disclose data.
+- Prefer deterministic tooling for facts it can establish directly; reserve
+  model inference for interpretation, relationships, decisions and uncertainty.
+  For example, when examining a large source file, obtain a compact map of
+  names and locations using local tools, read relevant original ranges, and
+  revisit definitions when needed. Keep durable, source-versioned evidence
+  outside the context window rather than depending solely on a rolling
+  summary. See PA.1–PA.4 in ImplementationPlan.md for the current scoped
+  application of this principle.
+- Improve upon existing approaches when there is a concrete benefit for
+  users: correctness, speed, memory, accessibility, cost, privacy, portability
+  or independence. Establish a baseline and verify the improvement; do not
+  assume an alternative is better merely because it is new or our own.
+  Preserve the MIT clean-room boundary, applicable licenses and attribution.
+- Record briefly what was considered, what will be reused, and why a new
+  mechanism is justified if one is needed. A small bug fix does not require
+  an extensive survey. If no suitable alternative is known after a reasonable
+  bounded investigation, proceed with the smallest coherent original solution
+  or report the blocker.
+
+These are standing engineering principles, not permission to expand an
+accepted workload, refactor unrelated code, add dependencies indiscriminately
+or bypass the existing authorization broker. Learn from one another and
+from proven practice; implement only what the current assignment needs.
+
 ### Git safety and recoverable work (owner direction, 2026-11-30)
 
 An incident in this project destroyed uncommitted work with `git reset --hard`.
@@ -82,6 +165,29 @@ These rules are mandatory, and the same rules are the requirement recorded in
 - **Commit completed, verified work units incrementally.** A slice that compiles,
   passes its focused tests and has its status note is a commit. Do not carry an
   hour of uncommitted work across further edits.
+- **GitHub is the shared source of truth (owner direction, 2026-12-10).**
+  After every completed coherent work operation, review the changed files,
+  record relevant verification/status, commit and push to the authorized
+  collaboration or task branch before beginning the next operation. Confirm
+  that the remote contains the commit; a local-only commit is not a completed
+  handoff. Do not equate push with merge or release. Never publish secrets,
+  private user data, transient build outputs or unrelated changes.
+- **Resume from evidence, not conversation memory.** At the start of every
+  session inspect the active branch, HEAD, `git status --short --branch`,
+  staged/unstaged diffs, untracked work and the remote divergence (fetch
+  before reconciliation where possible). Preserve any existing local work;
+  inspect it against the plan, status and handoff before continuing. Never
+  automatically pull/reset over a dirty tree. GitHub only knows pushed
+  commits; local uncommitted changes are visible only in that checkout.
+- **Checkpoint before interruption.** When approaching token/time/provider
+  exhaustion or an explicit handover, preserve reviewed in-scope unfinished
+  work on the authorized task branch as an explicitly labelled WIP checkpoint
+  if safe to publish; include the next action, pending checks, failures and
+  blockers in the handoff. Do not merge a broken checkpoint into main or
+  describe it as verified. If push is unavailable, preserve the local commit
+  and record the exact branch/SHA and unpushed state; retry safely when
+  connectivity returns, never force-push to resolve divergence.
+
 - **Never force-push or rewrite shared history without explicit authorization.**
   Do not amend or rebase a commit another contributor can already see.
 - **Report accidental data loss and recovery honestly**, including what was lost,

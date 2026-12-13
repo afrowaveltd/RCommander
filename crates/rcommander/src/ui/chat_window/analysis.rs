@@ -1,17 +1,38 @@
 //! Compact status and optional source controls for explicit original-file analysis.
 
 use super::{ChatUi, row};
-use crate::model::chat::{ChatAnalysisSource, SourceConsent};
+use crate::model::chat::{
+    AnalysisUnit, ChatAnalysisSource, SourceConsent, analysis_error_key, generation::AnalysisStop,
+};
 use crate::{model::Model, theme::Palette};
 use egui::RichText;
 
+#[derive(Clone, Copy)]
+pub(super) enum Action {
+    Continue,
+    Summarize,
+    End,
+    Retry,
+}
+
+impl Action {
+    pub(super) fn run(self, model: &mut Model) -> crate::model::CommandOutcome {
+        match self {
+            Self::Continue => model.chat_continue_original(),
+            Self::Summarize => model.chat_summarize_analysis(),
+            Self::End => model.chat_end_analysis(),
+            Self::Retry => model.chat_retry_analysis_synthesis(),
+        }
+    }
+}
+
 pub(super) fn controls(
     ui: &mut egui::Ui,
-    model: &Model,
+    model: &mut Model,
     state: &mut ChatUi,
     palette: &Palette,
     running: bool,
-) -> bool {
+) -> Option<Action> {
     if let Some(target) = model.chat_remote_destination() {
         ui.label(
             RichText::new(model.tf("ai.remote.active", &[("target", &target)]))
@@ -24,7 +45,9 @@ pub(super) fn controls(
         // owner to guess why the choice is missing. The reason rides on the existing hover
         // text so the primary document action keeps its place on the surface.
         let mut hint = privacy_hint(model);
-        if let Some(reason) = model.chat_remote_unavailable() {
+        if !model.chat_workspace_is_progressive()
+            && let Some(reason) = model.chat_remote_unavailable()
+        {
             hint.push('\n');
             hint.push_str(&reason);
         }
@@ -43,76 +66,240 @@ pub(super) fn controls(
     if ui.small_button(model.t(details_key)).clicked() {
         state.analysis_details_open = !state.analysis_details_open;
     }
-    let Some((_, processed, total)) = model.chat_original_progress() else {
-        return false;
-    };
-    let progress = model.tf(
-        "ai.chat.analysis_coverage",
-        &[
-            ("processed", &processed.to_string()),
-            ("total", &total.to_string()),
-        ],
-    );
-    let description = if processed == total {
-        model.tf("workspace.read_complete", &[("total", &total.to_string())])
+    if !running {
+        // The three steps of working on the copies, in the order they are taken. They are on the
+        // chat surface because that is where the owner already is when the analysis finishes; the
+        // row menu keeps the same commands for the panel workflow. This is drawn before the
+        // progress enquiry, because a workspace with no analysis yet still needs the workflow.
+        workspace_editing_actions(ui, model, palette);
+    }
+    let measured = model.chat_original_progress()?;
+    let (processed, total) = (measured.processed, measured.total);
+    let complete = model
+        .chat_analysis_coverage()
+        .is_some_and(|coverage| coverage.complete);
+    let active = model.chat_workspace_active_range();
+    let progress = if model.chat_workspace_is_progressive() && measured.unit == AnalysisUnit::Bytes
+    {
+        let processing = active.map_or(0, |range| range.span.end - range.span.start);
+        model.tf(
+            "workspace.checkpoint.progress",
+            &[
+                ("confirmed", &processed.to_string()),
+                ("processing", &processing.to_string()),
+                (
+                    "remaining",
+                    &total
+                        .saturating_sub(processed)
+                        .saturating_sub(processing)
+                        .to_string(),
+                ),
+            ],
+        )
+    } else if total == 0 && !complete {
+        // A document's page count is unknown until it has been opened. Reporting "0/0 pages" or a
+        // percentage of nothing would be a number this application invented. A finished analysis of
+        // an empty source is the other case: it has a real total of zero and says so.
+        model.t("ai.chat.analysis_starting")
     } else {
         model.tf(
-            "workspace.read_progress",
+            measured.unit.coverage_key(),
             &[
                 ("processed", &processed.to_string()),
                 ("total", &total.to_string()),
             ],
         )
     };
-    ui.label(RichText::new(progress).small())
-        .on_hover_text(description);
-    !running
-        && processed < total
-        && ui
-            .add_enabled(
-                !model.chat_session.has_clipboard_draft(),
-                egui::Button::new(model.t("workspace.read_continue")).small(),
+    // What is happening, in the owner's terms: a percentage rather than offsets, and one of four
+    // stages rather than whatever the last event happened to be called (Phase 43.3). The noun is the
+    // one the numbers are counted in, so a page range is never described as bytes.
+    let percent = measured.percent();
+    let description = match (complete, percent.is_some()) {
+        (true, _) => model.tf(
+            measured.unit.detail_key(true),
+            &[("total", &total.to_string())],
+        ),
+        (false, true) => {
+            let key = match measured.unit {
+                AnalysisUnit::Bytes => "workspace.read_percent",
+                AnalysisUnit::Pages => "workspace.read_percent_pages",
+                AnalysisUnit::Sections => "workspace.read_percent_sections",
+                AnalysisUnit::SheetRanges => "workspace.read_percent_sheet_ranges",
+                AnalysisUnit::Slides => "workspace.read_percent_slides",
+                AnalysisUnit::Sources => "workspace.read_percent_sources",
+            };
+            model.tf(
+                key,
+                &[
+                    ("percent", &percent.unwrap_or_default().to_string()),
+                    ("processed", &processed.to_string()),
+                    ("total", &total.to_string()),
+                ],
             )
+        }
+        (false, false) => model.t("ai.chat.analysis_starting"),
+    };
+    let detail = match active {
+        Some(range) if range.unit == rc_runtime::analysis_sources::SourceUnit::Bytes => {
+            format!("{}\n{description}", range.name)
+        }
+        Some(range) => {
+            let text = model.range_unit_label(
+                range.unit,
+                range.span.start as u32 + 1,
+                range.span.end as u32,
+            );
+            format!("{} · {text}\n{description}", range.name)
+        }
+        None => description,
+    };
+    ui.label(RichText::new(progress).small())
+        .on_hover_text(detail);
+    if model.chat_analysis_synthesising() {
+        ui.label(RichText::new(model.t("workspace.synthesis.preparing")).small());
+    }
+    if !running && let Some(notice) = model.workspace_pending_range_notice() {
+        ui.label(RichText::new(notice).small().color(palette.warning));
+    }
+    if let Some(pending) = model.chat_workspace_pause_pending() {
+        let key = if pending {
+            "workspace.checkpoint.pausing"
+        } else {
+            "workspace.checkpoint.pause"
+        };
+        if ui
+            .add_enabled(!pending, egui::Button::new(model.t(key)).small())
             .clicked()
+        {
+            model.chat_pause_workspace();
+        }
+    }
+    if running {
+        return None;
+    }
+    let mut chosen = None;
+    for (available, key, action) in [
+        (
+            model.chat_can_continue_analysis(),
+            "workspace.read_continue",
+            Action::Continue,
+        ),
+        (
+            model.chat_can_summarize_analysis(),
+            "workspace.synthesis.summarize",
+            Action::Summarize,
+        ),
+        (
+            model.chat_can_retry_analysis_synthesis(),
+            "workspace.synthesis.retry",
+            Action::Retry,
+        ),
+        (
+            model.chat_can_end_analysis(),
+            "workspace.synthesis.end",
+            Action::End,
+        ),
+    ] {
+        if available && ui.small_button(model.t(key)).clicked() {
+            chosen = Some(action);
+        }
+    }
+    chosen
 }
 
-pub(super) fn remote(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: bool) {
+/// Propose, review, promote: the copy workflow in one strip.
+///
+/// Each button runs the command the panel row menu already uses, so there is one implementation of
+/// each step rather than a second path from the chat surface.
+fn workspace_editing_actions(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    if !model.has_workspace() {
+        return;
+    }
+    let available = model.workspace_edits_available();
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Button::new(model.t("workspace.edits.propose")).small())
+            .on_hover_text(model.t("workspace.edits.propose_hint"))
+            .clicked()
+        {
+            model.execute("cm_EditWorkspace");
+        }
+        if ui
+            .add_enabled(
+                available,
+                egui::Button::new(model.t("workspace.edits.review")).small(),
+            )
+            .on_hover_text(model.t("workspace.edits.review_hint"))
+            .clicked()
+        {
+            model.execute("cm_ReviewWorkspaceEdits");
+        }
+        if ui
+            .add(egui::Button::new(model.t("workspace.promote")).small())
+            .on_hover_text(model.t("workspace.promote_hint"))
+            .clicked()
+        {
+            model.execute("cm_ReviewWorkspace");
+        }
+    });
+    // What is ready right now, so the next step is visible without opening a dialog.
+    let status = if available {
+        Some("workspace.edits.ready")
+    } else if model.has_workspace() {
+        Some("workspace.edits.pending_hint")
+    } else {
+        None
+    };
+    if let Some(key) = status {
+        ui.label(RichText::new(model.t(key)).small().color(palette.hidden));
+    }
+}
+
+pub(super) fn remote(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut super::ChatUi,
+    palette: &Palette,
+    running: bool,
+) {
     if let Some(message) = model.chat_remote_review() {
-        ui.add(egui::Label::new(RichText::new(message).color(palette.warning)).wrap());
-        ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!running, egui::Button::new(model.t("ai.remote.send")))
-                .clicked()
-            {
-                model.chat_confirm_remote_review();
-            }
-            if ui.button(model.t("dialog.cancel")).clicked() {
-                model.chat_cancel_remote_review();
-            }
-        });
+        egui::Window::new(model.t("ai.remote.choose"))
+            .id(egui::Id::unique("remote_file_disclosure"))
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .collapsible(false)
+            .resizable(false)
+            .default_width(420.0)
+            .show(ui.ctx(), |ui| {
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(message).color(palette.warning)).wrap(),
+                        );
+                    });
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(!running, egui::Button::new(model.t("dialog.yes")))
+                        .clicked()
+                    {
+                        state.dispatch_error = match model.chat_confirm_remote_review() {
+                            crate::model::CommandOutcome::Failed(message) => Some(message),
+                            _ => None,
+                        };
+                    }
+                    if ui.button(model.t("dialog.no")).clicked()
+                        && model.chat_decline_remote_review()
+                    {
+                        state.dispatch_error = Some(model.t("ai.chat.remote_declined"));
+                    }
+                });
+            });
         return;
     }
     if model.chat_remote_destination().is_some()
         && ui.small_button(model.t("ai.remote.revoke")).clicked()
     {
         model.chat_revoke_remote();
-    }
-    if running
-        || model.chat_session.input.trim().is_empty()
-        || model.chat_session.has_clipboard_draft()
-    {
-        return;
-    }
-    let targets = model.chat_remote_targets();
-    if !targets.is_empty() {
-        ui.menu_button(model.t("ai.remote.choose"), |ui| {
-            for (id, label) in targets {
-                if ui.button(label).clicked() {
-                    model.chat_begin_remote_review(id.as_deref());
-                    ui.close();
-                }
-            }
-        });
     }
 }
 
@@ -129,29 +316,31 @@ pub(super) fn details(
         .auto_shrink([false, true])
         .show(ui, |ui| {
             sources(ui, model, palette, running, rtl);
-            ui.add(egui::Label::new(model.t("workspace.read_limit")).wrap());
-            encoding(ui, model, running, rtl);
-            if let Some((_, processed, total)) = model.chat_original_progress() {
-                let key = if processed == total {
-                    "workspace.read_complete"
-                } else {
-                    "workspace.read_progress"
-                };
+            if model.chat_session.read_original {
+                ui.add(egui::Label::new(model.t("workspace.read_limit")).wrap());
+                encoding(ui, model, running, rtl);
+            }
+            if let Some(measured) = model.chat_original_progress() {
+                let complete = model
+                    .chat_analysis_coverage()
+                    .is_some_and(|coverage| coverage.complete);
                 ui.label(model.tf(
-                    key,
+                    measured.unit.detail_key(complete),
                     &[
-                        ("processed", &processed.to_string()),
-                        ("total", &total.to_string()),
+                        ("processed", &measured.processed.to_string()),
+                        ("total", &measured.total.to_string()),
                     ],
                 ));
             }
+            budget(ui, model);
             row(ui, rtl, |ui| {
-                if ui
-                    .add_enabled(
-                        !running,
-                        egui::Button::new(model.t("workspace.read_back_to_chat")),
-                    )
-                    .clicked()
+                if model.chat_session.read_original
+                    && ui
+                        .add_enabled(
+                            !running,
+                            egui::Button::new(model.t("workspace.read_back_to_chat")),
+                        )
+                        .clicked()
                 {
                     model.chat_return_from_original();
                 }
@@ -168,6 +357,181 @@ pub(super) fn details(
                 .wrap(),
             );
         });
+}
+
+/// The limits the current analysis turn is actually working within.
+///
+/// This is the answer to "why did it stop": the window, the range it may carry, what it may
+/// generate, which provider or owner limit set that, and what the last request measured. Every
+/// number is a count, so nothing about the source's contents reaches this surface.
+pub(super) fn budget(ui: &mut egui::Ui, model: &Model) {
+    let Some(context) = model.chat_analysis_context() else {
+        return;
+    };
+    let budget = context.budget;
+    let unreported = model.t("workspace.budget.unreported");
+    let unset = model.t("workspace.budget.unset");
+    let number = |value: Option<u64>, fallback: &str| {
+        value.map_or_else(|| fallback.to_string(), |n| n.to_string())
+    };
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.t("workspace.budget.heading"))
+                .strong()
+                .small(),
+        )
+        .wrap(),
+    );
+    super::generation::context_heading(ui, model, &context.model, budget.context, context.source);
+    if let Some(bytes) = budget.prompt_byte_limit() {
+        ui.label(model.tf(
+            "workspace.budget.transport",
+            &[
+                ("prompt", &bytes.to_string()),
+                (
+                    "request",
+                    &rc_network::egress::INFERENCE_REQUEST_BYTES.to_string(),
+                ),
+            ],
+        ));
+    }
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.tf(
+                "workspace.budget.range",
+                &[
+                    ("bytes", &budget.range_bytes.to_string()),
+                    ("overlap", &budget.overlap_bytes.to_string()),
+                    ("continuity", &budget.continuity_bytes.to_string()),
+                ],
+            ))
+            .small(),
+        )
+        .wrap(),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.tf(
+                "workspace.budget.output",
+                &[
+                    ("range", &budget.range_output.to_string()),
+                    ("intermediate", &budget.intermediate_output.to_string()),
+                    ("final", &budget.final_output.to_string()),
+                ],
+            ))
+            .small(),
+        )
+        .wrap(),
+    );
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.tf(
+                "workspace.budget.limits",
+                &[
+                    ("provider", &number(budget.provider_output_cap, &unreported)),
+                    ("owner", &number(budget.user_output_cap, &unset)),
+                    ("ceiling", &budget.output_cap.to_string()),
+                ],
+            ))
+            .small(),
+        )
+        .wrap(),
+    );
+    if let Some(failure) = model.chat_analysis_stage_failure() {
+        let number = |value: Option<u64>| value.map_or_else(|| "?".to_string(), |n| n.to_string());
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.budget.stage_failure",
+                    &[
+                        ("stage", &model.t(failure.stage.key())),
+                        ("reason", failure.reason.as_deref().unwrap_or("?")),
+                        ("generated", &number(failure.generated)),
+                        ("effective", &failure.effective.to_string()),
+                        ("reasoning", &number(failure.reasoning)),
+                    ],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+    }
+    if let Some(record) = model.chat_continuation_record()
+        && record.continuations > 0
+    {
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.continuation.summary",
+                    &[("count", &record.continuations.to_string())],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+    }
+    if let Some(range) = context.range {
+        ui.label(model.tf(
+            "workspace.budget.request",
+            &[
+                ("input", &range.input_bytes.to_string()),
+                ("overhead", &range.overhead_bytes().to_string()),
+                ("range", &range.range_bytes.to_string()),
+                ("overlap", &range.overlap_bytes.to_string()),
+                ("continuity", &range.continuity_bytes.to_string()),
+            ],
+        ));
+        ui.label(model.tf(
+            "workspace.budget.request_allowance",
+            &[
+                ("output", &range.output_tokens.to_string()),
+                ("remaining", &range.context_remaining.to_string()),
+            ],
+        ));
+    }
+    if let Some(stage) = context.stage {
+        // The consolidation half of the turn: which stage asked, what the evidence weighed beside
+        // the instructions, and what room was left for its answer.
+        ui.label(model.tf(
+            "workspace.budget.stage_request",
+            &[
+                ("stage", &model.t(stage.stage.key())),
+                ("input", &stage.input_bytes.to_string()),
+                ("framing", &stage.framing_bytes.to_string()),
+                ("payload", &stage.payload_bytes.to_string()),
+                ("output", &stage.output_tokens.to_string()),
+                ("remaining", &stage.context_remaining.to_string()),
+            ],
+        ));
+    }
+    if let Some(refusal) = context.refusal {
+        // The attempt that was refused, in the same terms as one that was admitted: the bytes the
+        // instructions already take, the bytes the range wanted, and the little that was left.
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.budget.range_refused",
+                    &[
+                        ("instructions", &refusal.instruction_bytes.to_string()),
+                        ("planned", &refusal.planned_bytes.to_string()),
+                        ("available", &refusal.available_bytes.to_string()),
+                        ("minimum", &refusal.minimum_bytes.to_string()),
+                        ("output", &refusal.output_tokens.to_string()),
+                        ("window", &refusal.window_room.to_string()),
+                        ("transport", &number(refusal.transport_room, &unset)),
+                    ],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+    }
+    if let Some(stop) = context.stop {
+        ui.label(model.t(match stop {
+            AnalysisStop::Range(error) => analysis_error_key(error),
+            AnalysisStop::OutputLimit => "workspace.budget.output_stop",
+        }));
+    }
 }
 
 /// The approved sources, one row each: name, encoding, original-byte progress and
@@ -204,9 +568,28 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
                         .color(palette.hidden),
                 ));
             }
+            let hint = match source.unit {
+                Some(rc_runtime::analysis_sources::SourceUnit::Pages) => {
+                    "ai.chat.source_pages_hint"
+                }
+                Some(rc_runtime::analysis_sources::SourceUnit::Sections) => {
+                    "ai.chat.source_sections_hint"
+                }
+                Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges) => {
+                    "ai.chat.source_sheet_ranges_hint"
+                }
+                Some(rc_runtime::analysis_sources::SourceUnit::Slides) => {
+                    "ai.chat.source_slides_hint"
+                }
+                Some(rc_runtime::analysis_sources::SourceUnit::Bytes) => {
+                    "ai.chat.source_bytes_hint"
+                }
+                None => "ai.chat.source_unit_unknown_hint",
+            };
             ui.add(egui::Label::new(RichText::new(source_progress(model, source)).small()).wrap())
-                .on_hover_text(model.t("ai.chat.source_bytes_hint"));
-            if listed.len() > 1
+                .on_hover_text(model.t(hint));
+            if model.chat_session.read_original
+                && listed.len() > 1
                 && !running
                 && ui
                     .add_enabled(
@@ -224,7 +607,8 @@ fn sources(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, running: boo
         model.chat_remove_analysis_source(&path);
     }
     row(ui, rtl, |ui| {
-        if !running
+        if model.chat_session.read_original
+            && !running
             && ui
                 .add_enabled(
                     !running,
@@ -284,13 +668,35 @@ fn source_status(model: &Model, source: &ChatAnalysisSource) -> String {
 }
 
 fn source_progress(model: &Model, source: &ChatAnalysisSource) -> String {
-    model.tf(
-        "ai.chat.source_bytes",
-        &[
-            ("covered", &source.covered.to_string()),
-            ("total", &source.total.to_string()),
-        ],
-    )
+    let covered = source.covered.to_string();
+    let total = source.total.to_string();
+    let counts = [("covered", covered.as_str()), ("total", total.as_str())];
+    // A document's own count is unknown until it has been opened. "0 of 0 pages" would be a number
+    // this application invented, so the row says nothing about progress until there is a total to
+    // compare against — and says nothing at all for a document whose unit it does not know.
+    if source.unit.is_some_and(|unit| {
+        !matches!(unit, rc_runtime::analysis_sources::SourceUnit::Bytes) && source.total == 0
+    }) {
+        return String::new();
+    }
+    match source.unit {
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages) => {
+            model.tf("ai.chat.source_pages", &counts)
+        }
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections) => {
+            model.tf("ai.chat.source_sections", &counts)
+        }
+        Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges) => {
+            model.tf("ai.chat.source_sheet_ranges", &counts)
+        }
+        Some(rc_runtime::analysis_sources::SourceUnit::Slides) => {
+            model.tf("ai.chat.source_slides", &counts)
+        }
+        Some(rc_runtime::analysis_sources::SourceUnit::Bytes) => {
+            model.tf("ai.chat.source_bytes", &counts)
+        }
+        None => String::new(),
+    }
 }
 
 /// The Add / Replace / Keep / Cancel question for a changed selection.
@@ -393,6 +799,14 @@ pub(super) fn document(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, 
                 ui.spinner();
                 ui.label(model.t("ai.document.composing"));
             });
+            if ui.small_button(model.t("ai.document.cancel")).clicked() {
+                model.chat_document_cancel();
+            }
+        }
+        DocumentStage::Failed => {
+            if let Some(problem) = &document.problem {
+                ui.add(egui::Label::new(RichText::new(problem).color(palette.warning)).wrap());
+            }
             if ui.small_button(model.t("ai.document.cancel")).clicked() {
                 model.chat_document_cancel();
             }

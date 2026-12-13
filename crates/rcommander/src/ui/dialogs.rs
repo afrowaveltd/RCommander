@@ -5,6 +5,13 @@ use crate::model::{CommandOutcome, Model, ResetScope};
 use egui::{Context, RichText};
 use rc_core::config::SavedConnection;
 
+#[cfg(test)]
+mod responsiveness_tests;
+#[cfg(test)]
+mod search_mode_tests;
+#[cfg(test)]
+mod workspace_tests;
+
 /// What the dialog layer wants the application to do next.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DialogAction {
@@ -13,6 +20,9 @@ pub enum DialogAction {
     Run,
     Command(String),
     OpenOptions(OptionsTab),
+    EndMcpSession(String),
+    ConfirmMcpSessionEnd,
+    ConfirmDeveloperScope,
 }
 
 /// Draw the topmost dialog, if any, and apply the user's decision.
@@ -28,24 +38,33 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
         Dialog::Options(_) | Dialog::ButtonBar(_) | Dialog::ViewModes(_)
     );
     let keys = SettingsKeys::capture(ctx);
-    let mut window = egui::Window::new(title)
-        .open(&mut open)
-        .collapsible(false)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]);
+    let mut window = egui::Window::new(title).open(&mut open).collapsible(false);
     if settings {
         let id = match &dialog {
             Dialog::Options(_) => "settings_options",
             Dialog::ButtonBar(_) => "settings_button_bar",
             _ => "settings_view_modes",
         };
+        let viewport = ctx.content_rect();
+        let default_size = settings_size(viewport.size());
+        let maximum = (viewport.size() - egui::vec2(16.0, 40.0)).max(egui::Vec2::splat(1.0));
         window = window
             .id(egui::Id::unique(id))
-            .fixed_size(settings_size(ctx.content_rect().size()));
+            .default_pos(viewport.center() - default_size * 0.5)
+            .default_size(default_size)
+            .min_size(egui::vec2(360.0, 260.0).min(maximum))
+            .max_size(maximum)
+            .constrain_to(viewport)
+            .resizable(true);
     } else {
-        window = window.resizable(true).default_width(460.0);
+        window = window
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .resizable(true)
+            .default_width(460.0);
     }
     window.show(ctx, |ui| {
         action = match &mut dialog {
+            Dialog::WorkspaceRecovery(state) => workspace_recovery(ui, model, state),
             Dialog::WorkspaceReview(state) => workspace_review(ui, model, state),
             Dialog::OpenWith(state) => open_with(ui, model, state),
             Dialog::Transfer(state) => transfer(ui, model, state),
@@ -84,6 +103,9 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::GitRemote(state) => git_remote(ui, model, state),
             Dialog::GitClone(state) => git_clone(ui, model, state),
             Dialog::AgentApproval(state) => agent_approval(ui, model, state),
+            Dialog::WorkloadApproval(state) => workload_approval(ui, model, state),
+            Dialog::NewWorkload(state) => new_workload(ui, model, state),
+            Dialog::WorkloadRescue(state) => workload_rescue(ui, model, state),
             Dialog::AiModel(state) => ai_model(ui, model, state),
             Dialog::Encode(state) => encode_dialog(ui, model, state),
             Dialog::Decode(state) => decode_dialog(ui, model, state),
@@ -91,17 +113,25 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::LoadSelection(state) => load_selection(ui, model, state),
             Dialog::LanguagePicker => language_picker(ui, model),
             Dialog::About => about(ui, model),
+            Dialog::McpSessionEnd(action) => mcp_session_end(ui, model, action),
+            Dialog::DeveloperScopeReview(review) => developer_scope_review(ui, model, review),
             Dialog::Confirm {
                 message,
                 action: confirm_action,
                 ..
             } => confirm(ui, model, message, *confirm_action),
             Dialog::Progress(state) => progress(ui, model, state),
+            Dialog::HostTrust(state) => host_trust(ui, model, state),
         };
     });
     if !open {
         // The window's × was pressed: close this dialog instead of writing the
         // state back (the previous code ignored `open` and the × did nothing).
+        if matches!(dialog, Dialog::HostTrust(_)) {
+            // Closing an identity question is a decision, not silence: the worker is
+            // blocked on the answer, so an unanswered question has to cancel.
+            model.answer_host_trust(rc_remote::HostTrustDecision::Cancel);
+        }
         model.dialogs.pop();
         return DialogAction::Close;
     }
@@ -118,9 +148,139 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             model.open_options_on(tab);
             DialogAction::None
         }
+        DialogAction::EndMcpSession(server) => {
+            model.request_mcp_session_end(McpSessionEnd::Server(server));
+            DialogAction::None
+        }
+        DialogAction::ConfirmMcpSessionEnd => match model.confirm_mcp_session_end() {
+            CommandOutcome::Quit => DialogAction::Command("rc_Quit".into()),
+            _ => DialogAction::None,
+        },
+        DialogAction::ConfirmDeveloperScope => {
+            model.confirm_developer_scope();
+            DialogAction::None
+        }
         other => other,
     }
 }
+
+fn workspace_recovery(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut WorkspaceRecoveryState,
+) -> DialogAction {
+    if let Some(error) = &state.error {
+        ui.label(error);
+    }
+    if let Some(id) = &state.discard {
+        ui.label(model.t("workspace.checkpoint.discard_confirm"));
+        if ui.button(model.t("dialog.yes")).clicked() {
+            match model.discard_workspace_checkpoint(id) {
+                Ok(()) => {
+                    state.entries.retain(|entry| &entry.id != id);
+                    state.error = None;
+                }
+                Err(error) => state.error = Some(error),
+            }
+            state.discard = None;
+        }
+        if ui.button(model.t("dialog.no")).clicked() {
+            state.discard = None;
+        }
+        return DialogAction::None;
+    }
+    if let Some(result) = &state.inspected {
+        egui::ScrollArea::vertical()
+            .max_height(380.0)
+            .show(ui, |ui| {
+                ui.label(result.as_ref());
+            });
+        if ui.button(model.t("workspace.checkpoint.back")).clicked() {
+            state.inspected = None;
+        }
+        return DialogAction::None;
+    }
+    if state.entries.is_empty() {
+        ui.label(model.t("workspace.checkpoint.empty"));
+    }
+    let can_open = !model.has_workspace() && !model.chat_is_running();
+    let mut resume = None;
+    egui::ScrollArea::vertical()
+        .max_height(400.0)
+        .show(ui, |ui| {
+            for entry in &state.entries {
+                ui.label(egui::RichText::new(&entry.objective).strong());
+                if let Some(error) = &entry.error {
+                    ui.label(error);
+                } else {
+                    ui.label(model.t(entry.state_key));
+                    ui.label(model.tf(
+                        entry.unit.coverage_key(),
+                        &[
+                            ("processed", &entry.confirmed.to_string()),
+                            ("total", &entry.total.to_string()),
+                        ],
+                    ));
+                    if let Some(notice) = &entry.pending_notice {
+                        ui.label(notice);
+                    }
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui
+                        .add_enabled(
+                            entry.error.is_none(),
+                            egui::Button::new(model.t("workspace.checkpoint.inspect")),
+                        )
+                        .clicked()
+                    {
+                        match model.inspect_workspace_checkpoint(&entry.id) {
+                            Ok(text) => {
+                                state.inspected = Some(text.into());
+                                state.error = None;
+                            }
+                            Err(error) => state.error = Some(error),
+                        }
+                    }
+                    if ui
+                        .add_enabled(
+                            can_open
+                                && entry.error.is_none()
+                                && entry.state_key != "workspace.checkpoint.complete",
+                            egui::Button::new(model.t("workspace.checkpoint.resume")),
+                        )
+                        .clicked()
+                    {
+                        resume = Some((entry.id.clone(), false));
+                    }
+                    if ui
+                        .add_enabled(
+                            can_open && entry.error.is_none(),
+                            egui::Button::new(model.t("workspace.checkpoint.restart")),
+                        )
+                        .clicked()
+                    {
+                        resume = Some((entry.id.clone(), true));
+                    }
+                    if ui.button(model.t("workspace.checkpoint.discard")).clicked() {
+                        state.discard = Some(entry.id.clone());
+                    }
+                });
+                ui.separator();
+            }
+        });
+    if let Some((id, restart)) = resume {
+        match model.recover_workspace_analysis(&id, restart) {
+            crate::model::CommandOutcome::Failed(error) => state.error = Some(error),
+            _ => return DialogAction::Close,
+        }
+    }
+    DialogAction::None
+}
+
+/// Height the file list and the diff share. A vertical separator inside a horizontal layout takes
+/// the whole height it is offered, so the row must be given a bounded one: an unbounded row pushes
+/// the Apply/Cancel buttons out of the dialog, which is exactly what a review must never do.
+const REVIEW_ROW_HEIGHT: f32 = 340.0;
 
 /// The review dialog: the changed files on the left, their diff on the right.
 ///
@@ -144,9 +304,61 @@ fn workspace_review(
     if state.review.is_clean() {
         ui.label(egui::RichText::new(model.t("workspace.review.clean")).color(palette.archive));
     }
+    if !state.review.note.is_empty() {
+        ui.label(
+            egui::RichText::new(&state.review.note)
+                .small()
+                .color(palette.hidden),
+        );
+    }
     ui.separator();
+    // A finished check is collected before the review is borrowed, so the record can be stored
+    // without holding a borrow of the items it describes.
+    if state.job.relative().is_some() {
+        state.finish_validation();
+    }
+    if state.job.relative().is_some() {
+        // Keep drawing while a check runs, so "checking…" becomes its result without the owner
+        // having to move the mouse.
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(50));
+    }
     let mut apply = false;
-    ui.horizontal_top(|ui| {
+    // Optional validation is requested from the row, but started after the review borrow ends:
+    // starting one needs the state, and the row is reading the items.
+    let mut validation_request: Option<(String, rc_core::validate::ValidationPlan)> = None;
+    let mut cancel_check = false;
+    let mut approve_check = false;
+    let mut decline_check = false;
+    // Everything the row needs to know about validation, gathered before the borrow.
+    let validation = {
+        let current = state.review.items.get(state.selected);
+        let plan = current.map_or_else(
+            || rc_core::validate::ValidationPlan::Unsupported {
+                reason: String::new(),
+            },
+            |item| rc_core::validate::plan(&item.original),
+        );
+        let record = current
+            .and_then(|item| state.validation_for(&item.relative, item))
+            .cloned();
+        let stale = record.is_none()
+            && current.is_some_and(|item| state.validation.contains_key(&item.relative));
+        let running =
+            current.is_some_and(|item| state.job.relative() == Some(item.relative.as_str()));
+        ValidationView {
+            plan,
+            record,
+            stale,
+            running,
+            pending: state.pending.is_some(),
+        }
+    };
+    let row = egui::vec2(
+        ui.available_width(),
+        ui.available_height().min(REVIEW_ROW_HEIGHT),
+    );
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::TOP), |ui| {
         // The list: a tick per file, plus what changed about it.
         ui.vertical(|ui| {
             ui.set_min_width(300.0);
@@ -158,22 +370,17 @@ fn workspace_review(
                         ui.horizontal(|ui| {
                             let mut tick = item.approved;
                             let enabled = item.blocked.is_none() && item.changed();
-                            if ui
-                                .add_enabled(enabled, egui::Checkbox::without_text(&mut tick))
-                                .changed()
-                            {
+                            let checkbox =
+                                ui.add_enabled(enabled, egui::Checkbox::without_text(&mut tick));
+                            if checkbox.changed() {
                                 item.approved = tick;
                             }
-                            let label = if ui
-                                .selectable_label(state.selected == index, &item.relative)
-                                .clicked()
-                            {
+                            let label =
+                                ui.selectable_label(state.selected == index, &item.relative);
+                            checkbox.labelled_by(label.id);
+                            if label.clicked() {
                                 state.selected = index;
-                                true
-                            } else {
-                                false
-                            };
-                            let _ = label;
+                            }
                             let summary = if item.binary {
                                 model.t("workspace.review.binary").to_string()
                             } else {
@@ -193,6 +400,7 @@ fn workspace_review(
         // The diff of the selected file.
         // The current file is taken mutably: the ticks are the whole point of the view.
         let selected_index = state.selected;
+
         ui.vertical(|ui| match state.review.items.get_mut(selected_index) {
             Some(item) => {
                 if let Some(reason) = &item.blocked {
@@ -220,6 +428,91 @@ fn workspace_review(
                         }
                         rc_core::validate::Verdict::Unknown => {}
                     }
+                    // Optional validation: one check of this candidate, asked for explicitly. What
+                    // would run is shown before it runs, and a program waits for its own approval.
+                    match &validation.plan {
+                        rc_core::validate::ValidationPlan::Unsupported { reason } => {
+                            ui.label(
+                                egui::RichText::new(
+                                    model.tf(
+                                        "workspace.validate.unsupported",
+                                        &[("reason", reason)],
+                                    ),
+                                )
+                                .small()
+                                .color(palette.hidden),
+                            );
+                        }
+                        plan => {
+                            ui.horizontal(|ui| {
+                                if validation.running {
+                                    ui.label(
+                                        egui::RichText::new(model.t("workspace.validate.running"))
+                                            .small()
+                                            .color(palette.accent),
+                                    );
+                                    if ui.button(model.t("workspace.validate.cancel")).clicked() {
+                                        cancel_check = true;
+                                    }
+                                } else if ui
+                                    .add_enabled(
+                                        !validation.pending,
+                                        egui::Button::new(model.t("workspace.validate.run")),
+                                    )
+                                    .clicked()
+                                {
+                                    validation_request =
+                                        Some((item.relative.clone(), plan.clone()));
+                                }
+                                if let Some(command) = plan.command_line() {
+                                    ui.label(
+                                        egui::RichText::new(model.tf(
+                                            "workspace.validate.would_run",
+                                            &[("command", &command)],
+                                        ))
+                                        .small()
+                                        .monospace()
+                                        .color(palette.hidden),
+                                    );
+                                }
+                            });
+                            // The result, or why it no longer applies.
+                            if let Some(record) = &validation.record {
+                                let colour = if record.outcome.is_passed() {
+                                    palette.archive
+                                } else {
+                                    palette.warning
+                                };
+                                ui.label(
+                                    egui::RichText::new(model.tf(
+                                        "workspace.validate.result",
+                                        &[("label", record.outcome.label())],
+                                    ))
+                                    .small()
+                                    .color(colour),
+                                );
+                                if let Some(detail) = record.outcome.detail() {
+                                    ui.label(
+                                        egui::RichText::new(detail)
+                                            .small()
+                                            .monospace()
+                                            .color(palette.foreground),
+                                    );
+                                }
+                                ui.label(
+                                    egui::RichText::new(model.t("workspace.validate.note"))
+                                        .small()
+                                        .color(palette.hidden),
+                                );
+                            } else if validation.stale {
+                                ui.label(
+                                    egui::RichText::new(model.t("workspace.validate.stale"))
+                                        .small()
+                                        .color(palette.warning),
+                                );
+                            }
+                        }
+                    }
                     // The blocked state is read before the loop: the loop borrows the hunks
                     // mutably, and `item.blocked` would borrow all of `item`.
                     let blocked = item.blocked.is_some();
@@ -233,21 +526,20 @@ fn workspace_review(
                                 let mut taken = item.hunks[hunk_index].taken;
                                 let header = item.hunks[hunk_index].header.clone();
                                 ui.horizontal(|ui| {
-                                    if ui
-                                        .add_enabled(
-                                            !blocked,
-                                            egui::Checkbox::without_text(&mut taken),
-                                        )
-                                        .changed()
-                                    {
+                                    let checkbox = ui.add_enabled(
+                                        !blocked,
+                                        egui::Checkbox::without_text(&mut taken),
+                                    );
+                                    if checkbox.changed() {
                                         toggled = true;
                                     }
-                                    ui.label(
+                                    let heading = ui.label(
                                         egui::RichText::new(&header)
                                             .monospace()
                                             .small()
                                             .color(palette.accent),
                                     );
+                                    checkbox.labelled_by(heading.id);
                                 });
                                 if toggled {
                                     item.hunks[hunk_index].taken = taken;
@@ -283,6 +575,62 @@ fn workspace_review(
             }
         });
     });
+    // Starting a program check needs the owner's second, explicit approval. The request is
+    // recorded first, then the approval is drawn, then the answer is acted on — in one frame, so
+    // the owner sees the command they are approving immediately.
+    if let Some(request) = validation_request {
+        if request.1.needs_approval() {
+            state.pending = Some(crate::model::dialogs::PendingValidation {
+                relative: request.0,
+                plan: request.1,
+            });
+        } else {
+            // An in-process parse starts no program, so there is nothing to approve separately.
+            start_workspace_check(model, state, &request.0, request.1);
+        }
+    }
+    if let Some(pending) = state.pending.clone() {
+        ui.separator();
+        ui.label(
+            egui::RichText::new(
+                model.tf("workspace.validate.approve", &[("file", &pending.relative)]),
+            )
+            .color(palette.warning),
+        );
+        if let Some(command) = pending.command() {
+            ui.label(
+                egui::RichText::new(command)
+                    .monospace()
+                    .small()
+                    .color(palette.foreground),
+            );
+        }
+        if let Some(reason) = pending.reason() {
+            ui.label(egui::RichText::new(reason).small().color(palette.hidden));
+        }
+        ui.label(
+            egui::RichText::new(model.t("workspace.validate.separate"))
+                .small()
+                .color(palette.hidden),
+        );
+        ui.horizontal(|ui| {
+            if ui.button(model.t("workspace.validate.confirm")).clicked() {
+                approve_check = true;
+            }
+            if ui.button(model.t("workspace.validate.decline")).clicked() {
+                decline_check = true;
+            }
+        });
+    }
+    if decline_check {
+        state.pending = None;
+    }
+    if approve_check && let Some(pending) = state.pending.take() {
+        start_workspace_check(model, state, &pending.relative, pending.plan);
+    }
+    if cancel_check {
+        state.job.cancel();
+    }
     if !state.status.is_empty() {
         ui.separator();
         ui.label(egui::RichText::new(&state.status).color(palette.warning));
@@ -306,13 +654,64 @@ fn workspace_review(
         return DialogAction::Close;
     }
     if apply {
-        match model.apply_workspace_approved() {
+        match model.apply_workspace_review(&state.review) {
             crate::model::CommandOutcome::Ok => return DialogAction::Close,
             crate::model::CommandOutcome::Failed(message) => state.status = message,
             _ => {}
         }
     }
     DialogAction::None
+}
+
+/// What the review row needs to know about the selected candidate's check.
+struct ValidationView {
+    plan: rc_core::validate::ValidationPlan,
+    record: Option<crate::model::dialogs::ValidationRecord>,
+    /// A record exists but describes a different candidate, or a partial selection.
+    stale: bool,
+    running: bool,
+    /// A program check is waiting for its own approval.
+    pending: bool,
+}
+
+/// Start one check of the staged candidate.
+///
+/// An external check is a side effect, so it is written to the audit log with the approval that
+/// allowed it; the in-process parse is not.
+fn start_workspace_check(
+    model: &mut Model,
+    state: &mut WorkspaceReviewState,
+    relative: &str,
+    plan: rc_core::validate::ValidationPlan,
+) {
+    let Some(item) = state
+        .review
+        .items
+        .iter()
+        .find(|item| item.relative == relative)
+        .cloned()
+    else {
+        return;
+    };
+    if plan.needs_approval() {
+        model.audit().record(
+            "workspace candidate check",
+            "execute",
+            &item.original.display().to_string(),
+            "",
+            rc_core::audit::Verdict::Allowed,
+            "approved in the workspace review",
+        );
+    }
+    state.drop_validation(relative);
+    state.job = crate::model::dialogs::ValidationJob::start(
+        relative.to_string(),
+        &item,
+        plan,
+        rc_core::validate::Limits::default(),
+    );
+    // The first frame after starting must not wait for the owner to move the mouse.
+    // (`workspace_review` requests a repaint while a job is in flight.)
 }
 
 /// The "open with" chooser: a searchable list of the desktop's applications.
@@ -427,6 +826,7 @@ fn replace_dialog(new: Dialog, old: Dialog) -> Dialog {
 
 fn title_for(model: &Model, dialog: &Dialog) -> String {
     let key = match dialog {
+        Dialog::WorkspaceRecovery(_) => "workspace.checkpoint.title",
         Dialog::WorkspaceReview(_) => "workspace.review.title",
         Dialog::OpenWith(_) => "dialog.openwith.title",
         Dialog::Transfer(state) => state.title_key(),
@@ -463,6 +863,9 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::GitRemote(_) => "git.remote.title",
         Dialog::GitClone(_) => "git.clone.title",
         Dialog::AgentApproval(_) => "agent.approval.title",
+        Dialog::WorkloadApproval(_) => "workload.approval.title",
+        Dialog::NewWorkload(_) => "workload.proposal.title",
+        Dialog::WorkloadRescue(_) => "workload.rescue.title",
         Dialog::AiModel(_) => "ai.model.title",
         Dialog::Encode(_) => "cmd.encode",
         Dialog::Decode(_) => "cmd.decode",
@@ -473,8 +876,11 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::Synchronize(_) => "cmd.sync_dirs",
         Dialog::LanguagePicker => return "Language (Ctrl+L)".to_string(),
         Dialog::About => "cmd.about",
+        Dialog::McpSessionEnd(_) => "mcp.session.end.title",
+        Dialog::DeveloperScopeReview(_) => "dev.scope.review",
         Dialog::Confirm { title_key, .. } => title_key.as_str(),
         Dialog::Progress(state) => state.title_key.as_str(),
+        Dialog::HostTrust(state) => state.title_key(),
     };
     model.t(key)
 }
@@ -700,19 +1106,45 @@ fn delete(ui: &mut egui::Ui, model: &mut Model, state: &mut DeleteState) -> Dial
 }
 
 fn search(ui: &mut egui::Ui, model: &mut Model, state: &mut SearchState) -> DialogAction {
+    // Each field is labelled *by* its caption rather than merely next to it, so a screen reader announces
+    // what the box is for and the captions are not decorative text (Phase 42.3).
     egui::Grid::new("search_grid")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label(model.t("panel.path"));
-            ui.add(egui::TextEdit::singleline(&mut state.root).desired_width(280.0));
+            let caption = ui.label(model.t("panel.path"));
+            ui.add(egui::TextEdit::singleline(&mut state.root).desired_width(280.0))
+                .labelled_by(caption.id);
             ui.end_row();
-            ui.label(model.t("dialog.search.name"));
-            ui.add(egui::TextEdit::singleline(&mut state.name_mask).desired_width(280.0));
+            let caption = ui.label(model.t("dialog.search.name"));
+            ui.add(egui::TextEdit::singleline(&mut state.name_mask).desired_width(280.0))
+                .labelled_by(caption.id);
             ui.end_row();
-            ui.label(model.t("dialog.search.text"));
-            ui.add(egui::TextEdit::singleline(&mut state.content).desired_width(280.0));
+            let caption = ui.label(model.t("dialog.search.text"));
+            ui.add(egui::TextEdit::singleline(&mut state.content).desired_width(280.0))
+                .labelled_by(caption.id);
             ui.end_row();
         });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(model.t("dialog.search.mode")).small());
+        for (mode, key) in [
+            (
+                crate::model::dialogs::SearchMode::Classical,
+                "dialog.search.mode.classical",
+            ),
+            (
+                crate::model::dialogs::SearchMode::Intelligent,
+                "dialog.search.mode.intelligent",
+            ),
+        ] {
+            if ui
+                .selectable_label(state.mode == mode, model.t(key))
+                .on_hover_text(model.t(&format!("{key}.hint")))
+                .clicked()
+            {
+                state.mode = mode;
+            }
+        }
+    });
     ui.checkbox(
         &mut state.case_sensitive,
         model.t("dialog.search.case_sensitive"),
@@ -758,11 +1190,19 @@ fn search(ui: &mut egui::Ui, model: &mut Model, state: &mut SearchState) -> Dial
                         Some(line) => format!("{} — {}", hit.path, line),
                         None => hit.path.clone(),
                     };
-                    if ui.selectable_label(false, label).clicked()
-                        && let Some(parent) = std::path::Path::new(&hit.path).parent()
-                    {
-                        let location = rc_core::location::Location::local(parent.to_path_buf());
-                        let _ = model.navigate_other(location);
+                    // Accepting a result goes through one seam: revalidate the file, then reveal it with
+                    // the policy the mode implies, so an intelligent answer lands in the panel the owner is
+                    // not working in and a classical one lands where it was asked for. The entry itself —
+                    // not only its directory — is what ends up in front of them.
+                    if ui.selectable_label(false, label).clicked() {
+                        let path = std::path::PathBuf::from(&hit.path);
+                        if model.accept_search_result(state.mode, &path)
+                            == crate::model::CommandOutcome::Ok
+                        {
+                            action = DialogAction::Close;
+                        }
+                        // Otherwise the result has gone: the message is reported and the dialog stays open,
+                        // because the list in front of the owner is the thing that is out of date.
                     }
                 }
             });
@@ -1668,6 +2108,51 @@ fn prompts_page(ui: &mut egui::Ui, model: &mut Model) {
 /// Everything here edits the dialog's draft, so a cancelled options dialog changes nothing. The
 /// models themselves stay read-only: price, locality and quotas are owner decisions that the
 /// catalogue file owns today, and a page that half-edited them would be worse than none.
+/// The rescue-model selector, writing the dialog's draft rather than the live settings.
+fn rescue_model_selector(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+    let palette = crate::theme::Palette::for_model(model);
+    let current = state.draft.agent.rescue_model.clone().unwrap_or_default();
+    // The candidates are collected first so the closure does not borrow the draft it is editing.
+    let candidates: Vec<String> = state
+        .draft
+        .agent
+        .model_catalog
+        .models
+        .iter()
+        .filter(|profile| profile.enabled)
+        .map(|profile| profile.id.clone())
+        .collect();
+    let selected = if current.is_empty() {
+        model.t("ai.rescue.none")
+    } else {
+        current.clone()
+    };
+    ui.horizontal(|ui| {
+        ui.label(model.t("ai.rescue.label"));
+        // Named for assistive technology as well as captioned visibly (Phase 43.2).
+        egui::ComboBox::new("ai.rescue.model", model.t("ai.rescue.label"))
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(current.is_empty(), model.t("ai.rescue.none"))
+                    .clicked()
+                {
+                    state.draft.agent.rescue_model = None;
+                }
+                for id in &candidates {
+                    if ui.selectable_label(current == *id, id).clicked() {
+                        state.draft.agent.rescue_model = Some(id.clone());
+                    }
+                }
+            });
+    });
+    ui.label(
+        egui::RichText::new(model.t("ai.rescue.hint"))
+            .small()
+            .color(palette.hidden),
+    );
+}
+
 fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     let palette = crate::theme::Palette::for_model(model);
     ui.label(
@@ -1683,6 +2168,12 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     {
         state.draft.agent.allow_remote_models = allow_remote;
     }
+    // The optional rescue worker: a model that may summarise an interrupted workload and suggest the
+    // next executable step. "None" is the normal setting — every recovery fact is durable and the
+    // deterministic proposal always exists — and a selector is the only way to choose one without
+    // editing the settings file by hand.
+    ui.add_space(6.0);
+    rescue_model_selector(ui, model, state);
     ui.add_space(8.0);
     ui.label(
         egui::RichText::new(model.t("ai.route.connections"))
@@ -1711,8 +2202,13 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     use rc_core::providers::ProviderKind;
     let mut add = None;
     let mut remember_key = None;
+    let mut read_balance: Option<String> = None;
+    let mut rebound_connections = Vec::new();
     for index in 0..state.draft.agent.model_catalog.connections.len() {
         let connection = &mut state.draft.agent.model_catalog.connections[index];
+        let previous_id = connection.id.clone();
+        let previous_url = connection.base_url.clone();
+        let previous_account = connection.account.clone();
         ui.horizontal(|ui| {
             ui.checkbox(&mut connection.enabled, &labels[0]);
             ui.add(
@@ -1747,7 +2243,10 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 remove = Some(connection.id.clone());
             }
         });
-        if connection.kind == ProviderKind::Strata && connection.looks_local() {
+        let wants_key = (connection.kind == ProviderKind::Strata && connection.looks_local())
+            || connection.kind == ProviderKind::DeepSeek
+            || connection.kind == ProviderKind::OllamaCloud;
+        if wants_key {
             ui.horizontal_wrapped(|ui| {
                 let key_slot = ui.make_persistent_id((
                     "strata_password",
@@ -1778,6 +2277,36 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 }
             });
         }
+        if connection.kind == ProviderKind::DeepSeek {
+            // Read-only evidence: the provider's own balance, never a token allowance and never a
+            // purchase. The call is bounded and says so before it is pressed.
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(model.t("ai.deepseek.balance_read")).clicked() {
+                    read_balance = Some(connection.id.clone());
+                }
+                ui.label(
+                    egui::RichText::new(model.t("ai.deepseek.balance_hint"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            });
+        }
+        if previous_id != connection.id
+            || previous_account != connection.account
+            || (previous_url != connection.base_url
+                && rc_core::providers::normalize_base_url(&previous_url)
+                    != rc_core::providers::normalize_base_url(&connection.base_url))
+        {
+            rebound_connections.push(previous_id);
+        }
+    }
+    for id in rebound_connections {
+        state.draft.agent.model_catalog.retire_listed_context(&id);
+    }
+    if let Some(connection_id) = read_balance {
+        state.routing_status = match model.read_provider_balance(&connection_id) {
+            Ok(note) | Err(note) => note,
+        };
     }
     if let Some((connection, key)) = remember_key {
         state.routing_status = match model.remember_provider_key(&connection, &key) {
@@ -1790,6 +2319,18 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         }
         if ui.button(model.t("ai.strata.add_connection")).clicked() {
             add = Some(ProviderKind::Strata);
+        }
+        // The hosted connection kind (priority 4): a dedicated connection, not a Strata server
+        // pointed at another URL.
+        if ui.button(model.t("ai.deepseek.add_connection")).clicked() {
+            add = Some(ProviderKind::DeepSeek);
+        }
+        // Ollama Cloud is its own connection kind, not a local server pointed at a hosted address.
+        if ui
+            .button(model.t("ai.ollama_cloud.add_connection"))
+            .clicked()
+        {
+            add = Some(ProviderKind::OllamaCloud);
         }
     });
     if let Some(kind) = add {
@@ -1845,8 +2386,8 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
 /// is refused instead of stored.
 enum CatalogueEdit {
     ModelEnabled(String, bool),
-    ModelLocal(String, bool),
     ModelPrice(String, Option<u8>),
+    ModelContext(String, Option<u64>),
     ModelQuotas(String, String),
     Quota(
         String,
@@ -1894,7 +2435,7 @@ fn model_rows(
         .model_catalog
         .models
         .iter()
-        .map(ModelRow::of)
+        .map(|entry| ModelRow::of(entry, &state.draft.agent.model_catalog))
         .collect();
     let mut edits: Vec<CatalogueEdit> = Vec::new();
     for row in entries {
@@ -1903,14 +2444,11 @@ fn model_rows(
             if ui.checkbox(&mut enabled, &labels[0]).changed() {
                 edits.push(CatalogueEdit::ModelEnabled(row.id.clone(), enabled));
             }
-            let mut local = row.local;
-            let locality = if local {
-                labels[1].clone()
-            } else {
-                labels[2].clone()
-            };
-            if ui.checkbox(&mut local, locality).changed() {
-                edits.push(CatalogueEdit::ModelLocal(row.id.clone(), local));
+            // Derived, shown, and not editable here: where inference runs is a fact about the endpoint and
+            // the provider's own answers, not a preference. The advanced rationale is on hover.
+            let locality = ui.label(RichText::new(model.t(row.locality)).small());
+            if let Some(note) = &row.locality_note {
+                locality.on_hover_text(note);
             }
             // Price class 0..=5, or unclassified. It is evidence about cost, never a currency
             // estimate, and it never reorders a route.
@@ -1918,7 +2456,7 @@ fn model_rows(
                 .price
                 .map(|price| price.to_string())
                 .unwrap_or_else(|| labels[3].clone());
-            egui::ComboBox::from_id_salt(format!("price-{}", row.id))
+            egui::ComboBox::new(format!("price-{}", row.id), model.t("ai.model.price_role"))
                 .selected_text(selected)
                 .width(90.0)
                 .show_ui(ui, |ui| {
@@ -1968,8 +2506,99 @@ fn model_rows(
                 edits.push(CatalogueEdit::ModelQuotas(row.id.clone(), text));
             }
         });
+        model_context_control(ui, model, palette, &row, &mut edits);
     }
     apply_edits(model, state, edits);
+}
+
+fn model_context_control(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &crate::theme::Palette,
+    row: &ModelRow,
+    edits: &mut Vec<CatalogueEdit>,
+) {
+    const PRESETS_K: [u64; 10] = [4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048];
+    let tokens = |context: u64| {
+        model.tf(
+            "ai.route.context_tokens",
+            &[("tokens", &context.to_string())],
+        )
+    };
+    let auto = row.reported_context.map_or_else(
+        || model.t("ai.route.context_auto"),
+        |context| {
+            model.tf(
+                "ai.route.context_recommended",
+                &[("limit", &tokens(context))],
+            )
+        },
+    );
+    let selected = row.context.map_or_else(|| auto.clone(), tokens);
+    let mut choice = row.context;
+    ui.horizontal_wrapped(|ui| {
+        let label = ui.label(model.t("ai.route.context_maximum"));
+        egui::ComboBox::from_id_salt(("model-context", &row.id))
+            .selected_text(selected)
+            .height(320.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice, None, auto);
+                for size in PRESETS_K {
+                    let context = size * 1024;
+                    let label = format!("{size}K ({})", tokens(context));
+                    ui.selectable_value(&mut choice, Some(context), label);
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        if let Some((owner, reported)) = row.context.zip(row.reported_context)
+            && owner > reported
+        {
+            let warning = model.tf("ai.route.context_clamped", &[("limit", &tokens(reported))]);
+            ui.label(RichText::new(warning).small().color(palette.warning));
+        } else if row.context.is_some() && row.reported_context.is_none() {
+            ui.label(RichText::new(model.t("ai.route.context_assumed")).small());
+        }
+    });
+    egui::CollapsingHeader::new(model.t("ai.route.context_custom"))
+        .id_salt(("custom-model-context", &row.id))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let id = ui.make_persistent_id(("exact-model-context", &row.id));
+                let mut exact = ui
+                    .data_mut(|data| data.get_temp::<String>(id))
+                    .unwrap_or_default();
+                let label = ui.label(model.t("ai.route.context_exact"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut exact)
+                        .desired_width(135.0)
+                        .id(id),
+                )
+                .labelled_by(label.id);
+                // Settings use signed TOML integers.
+                let value = exact.trim().parse::<i64>().ok().filter(|n| *n > 0);
+                if ui
+                    .add_enabled(
+                        value.is_some(),
+                        egui::Button::new(model.t("ai.route.context_set")),
+                    )
+                    .clicked()
+                {
+                    choice = value.map(|n| n as u64);
+                }
+                if !exact.is_empty() && value.is_none() {
+                    ui.label(
+                        RichText::new(model.t("ai.route.context_invalid"))
+                            .small()
+                            .color(palette.warning),
+                    );
+                }
+                ui.data_mut(|data| data.insert_temp(id, exact));
+            });
+        });
+    if choice != row.context {
+        edits.push(CatalogueEdit::ModelContext(row.id.clone(), choice));
+    }
 }
 
 /// One model as the page shows it, copied out so the draft can stay borrowed immutably.
@@ -1977,23 +2606,37 @@ struct ModelRow {
     id: String,
     provider_model: String,
     enabled: bool,
-    local: bool,
+    /// Localisation key of the *derived* locality, and the bounded note behind it.
+    ///
+    /// There is no checkbox: RCommander determines the technical fact, and the owner is shown it. An
+    /// explicit override is honoured where one exists, and the note says so.
+    locality: &'static str,
+    locality_note: Option<String>,
     price: Option<u8>,
     context: Option<u64>,
+    reported_context: Option<u64>,
+    effective_context: Option<u64>,
     output: Option<u64>,
     quotas: String,
     features: usize,
 }
 
 impl ModelRow {
-    fn of(entry: &rc_core::model_catalog::ModelProfile) -> ModelRow {
+    fn of(
+        entry: &rc_core::model_catalog::ModelProfile,
+        catalogue: &rc_core::model_catalog::ModelCatalog,
+    ) -> ModelRow {
+        let evidence = rc_core::providers::model_locality(catalogue, entry);
         ModelRow {
             id: entry.id.clone(),
             provider_model: entry.model_id.clone(),
             enabled: entry.enabled,
-            local: entry.local,
+            locality: evidence.locality.label_key(),
+            locality_note: evidence.detail.clone(),
             price: entry.price_class,
             context: entry.context_tokens,
+            reported_context: entry.reported_context_tokens(),
+            effective_context: entry.effective_context_tokens(),
             output: entry.max_output_tokens,
             quotas: entry.quota_ids.join(", "),
             features: entry
@@ -2005,7 +2648,7 @@ impl ModelRow {
     }
 
     fn context_text(&self, unstated: &str) -> String {
-        self.context
+        self.effective_context
             .map(|value| value.to_string())
             .unwrap_or_else(|| unstated.to_string())
     }
@@ -2055,54 +2698,60 @@ fn quota_rows(
             }
             ui.label(egui::RichText::new(model.t("ai.route.tokens")).small());
             let mut period = quota.period;
-            egui::ComboBox::from_id_salt(format!("period-{}", quota.id))
-                .selected_text(period_label(period))
-                .width(90.0)
-                .show_ui(ui, |ui| {
-                    for choice in [
-                        rc_core::model_catalog::QuotaPeriod::Hour,
-                        rc_core::model_catalog::QuotaPeriod::Day,
-                        rc_core::model_catalog::QuotaPeriod::Week,
-                        rc_core::model_catalog::QuotaPeriod::Month,
-                    ] {
-                        if ui
-                            .selectable_label(period == choice, period_label(choice))
-                            .clicked()
-                        {
-                            period = choice;
-                            edits.push(CatalogueEdit::Quota(
-                                quota.id.clone(),
-                                tokens,
-                                choice,
-                                quota.window,
-                            ));
-                        }
+            egui::ComboBox::new(
+                format!("period-{}", quota.id),
+                model.t("ai.quota.period_role"),
+            )
+            .selected_text(period_label(period))
+            .width(90.0)
+            .show_ui(ui, |ui| {
+                for choice in [
+                    rc_core::model_catalog::QuotaPeriod::Hour,
+                    rc_core::model_catalog::QuotaPeriod::Day,
+                    rc_core::model_catalog::QuotaPeriod::Week,
+                    rc_core::model_catalog::QuotaPeriod::Month,
+                ] {
+                    if ui
+                        .selectable_label(period == choice, period_label(choice))
+                        .clicked()
+                    {
+                        period = choice;
+                        edits.push(CatalogueEdit::Quota(
+                            quota.id.clone(),
+                            tokens,
+                            choice,
+                            quota.window,
+                        ));
                     }
-                });
+                }
+            });
             let mut window = quota.window;
-            egui::ComboBox::from_id_salt(format!("window-{}", quota.id))
-                .selected_text(window_label(window))
-                .width(110.0)
-                .show_ui(ui, |ui| {
-                    for choice in [
-                        rc_core::model_catalog::QuotaWindow::Rolling,
-                        rc_core::model_catalog::QuotaWindow::Calendar,
-                        rc_core::model_catalog::QuotaWindow::ProviderDefined,
-                    ] {
-                        if ui
-                            .selectable_label(window == choice, window_label(choice))
-                            .clicked()
-                        {
-                            window = choice;
-                            edits.push(CatalogueEdit::Quota(
-                                quota.id.clone(),
-                                tokens,
-                                quota.period,
-                                choice,
-                            ));
-                        }
+            egui::ComboBox::new(
+                format!("window-{}", quota.id),
+                model.t("ai.quota.window_role"),
+            )
+            .selected_text(window_label(window))
+            .width(110.0)
+            .show_ui(ui, |ui| {
+                for choice in [
+                    rc_core::model_catalog::QuotaWindow::Rolling,
+                    rc_core::model_catalog::QuotaWindow::Calendar,
+                    rc_core::model_catalog::QuotaWindow::ProviderDefined,
+                ] {
+                    if ui
+                        .selectable_label(window == choice, window_label(choice))
+                        .clicked()
+                    {
+                        window = choice;
+                        edits.push(CatalogueEdit::Quota(
+                            quota.id.clone(),
+                            tokens,
+                            quota.period,
+                            choice,
+                        ));
                     }
-                });
+                }
+            });
             if ui.small_button(model.t("ai.route.remove")).clicked() {
                 remove = Some(quota.id.clone());
             }
@@ -2127,11 +2776,24 @@ fn route_rows(
     palette: &crate::theme::Palette,
 ) {
     ui.add_space(10.0);
-    ui.label(
-        egui::RichText::new(model.t("ai.route.routes_heading"))
-            .strong()
-            .color(palette.accent),
-    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(model.t("ai.route.routes_heading"))
+                .strong()
+                .color(palette.accent),
+        );
+        // The one action that moves the complexity from the owner to the application (39.10): propose an
+        // assignment of the available models to the responsibilities, for review. Nothing is written
+        // here — the review is where it is confirmed or discarded.
+        if ui
+            .button(model.t("assignment.select_automatically"))
+            .on_hover_text(model.t("assignment.select_automatically.hint"))
+            .clicked()
+            && let CommandOutcome::Failed(message) = model.open_assignment_review()
+        {
+            state.routing_status = message;
+        }
+    });
     let routes: Vec<rc_core::model_catalog::RoutingPreference> =
         state.draft.agent.model_catalog.routes.clone();
     let labels = [
@@ -2143,7 +2805,15 @@ fn route_rows(
     let mut remove: Option<String> = None;
     for route in routes {
         ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(&route.task).monospace().strong());
+            // A route an automatic proposal wrote is keyed by a responsibility, so the owner sees
+            // "Programming" rather than "programming"; a hand-typed route keeps its own name.
+            let title = match rc_core::model_assignment::Responsibility::from_code(&route.task) {
+                Some(role) => ui
+                    .label(egui::RichText::new(model.t(role.label_key())).strong())
+                    .on_hover_text(egui::RichText::new(&route.task).monospace()),
+                None => ui.label(egui::RichText::new(&route.task).monospace().strong()),
+            };
+            let _ = title;
             ui.label(egui::RichText::new(&labels[0]).small());
             let mut text = route.model_ids.join(", ");
             if ui
@@ -2196,31 +2866,48 @@ fn route_rows(
     }
     apply_edits(model, state, edits);
     // The wizard's "why": what the router would do for each route right now.
-    let previews: Vec<(String, String)> = {
-        let shared = model.quota_ledger().ok().flatten();
-        let locked = shared.as_ref().map(|ledger| match ledger.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        });
-        let ledger = locked.as_deref();
-        let catalogue = state.draft.agent.model_catalog.clone();
-        catalogue
-            .routes
-            .iter()
-            .map(|route| {
-                (
-                    route.task.clone(),
-                    model.preview_line(&catalogue, ledger, &route.task),
-                )
-            })
-            .collect()
-    };
-    for (task, preview) in previews {
-        ui.label(
-            egui::RichText::new(format!("{task}: {preview}"))
-                .small()
-                .color(palette.hidden),
-        );
+    //
+    // The allowance lives behind the lock a generating worker holds between admission and settlement,
+    // so it is read with `try_lock` and never waited for: a settings page that freezes while a model is
+    // thinking is the defect this exists to prevent. When the ledger is busy, the honest answer is that
+    // the quota-dependent part is temporarily unavailable — not a preview computed from an empty ledger,
+    // which would advertise an allowance nobody has.
+    let shared = model.quota_ledger().ok().flatten();
+    let handled = shared.as_ref().and_then(|ledger| match ledger.try_lock() {
+        Ok(guard) => Some(guard),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    });
+    let catalogue = state.draft.agent.model_catalog.clone();
+    match handled {
+        Some(ledger) => {
+            let previews: Vec<(String, String)> = catalogue
+                .routes
+                .iter()
+                .map(|route| {
+                    (
+                        route.task.clone(),
+                        model.preview_line(&catalogue, Some(&ledger), &route.task),
+                    )
+                })
+                .collect();
+            // Released before anything is drawn: the guard is a guard, and a label does not need it.
+            drop(ledger);
+            for (task, preview) in previews {
+                ui.label(
+                    egui::RichText::new(format!("{task}: {preview}"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+        }
+        None => {
+            if !catalogue.routes.is_empty() {
+                let text = model.t("ai.route.preview_busy");
+                ui.add(egui::Label::new(RichText::new(text).small().color(palette.warning)).wrap())
+                    .on_hover_text(model.t("ai.route.preview_busy.hint"));
+            }
+        }
     }
 }
 
@@ -2232,11 +2919,17 @@ fn apply_edits(model: &Model, state: &mut OptionsState, edits: Vec<CatalogueEdit
             CatalogueEdit::ModelEnabled(id, enabled) => {
                 model.set_model_enabled(&mut catalogue, &id, enabled)
             }
-            CatalogueEdit::ModelLocal(id, local) => {
-                model.set_model_local(&mut catalogue, &id, local)
-            }
+
             CatalogueEdit::ModelPrice(id, price) => {
                 model.set_model_price(&mut catalogue, &id, price)
+            }
+            CatalogueEdit::ModelContext(id, context) => {
+                let output = catalogue
+                    .models
+                    .iter()
+                    .find(|row| row.id == id)
+                    .and_then(|row| row.max_output_tokens);
+                model.set_model_limits(&mut catalogue, &id, context, output)
             }
             CatalogueEdit::ModelQuotas(id, text) => {
                 model.set_model_quotas(&mut catalogue, &id, &text)
@@ -2297,8 +2990,10 @@ fn action_label(action: rc_core::model_catalog::ExhaustedAction) -> String {
 /// instantly and a server that is not running still shows what it published last time — with the
 /// reason it cannot be reached now. The trust level is the page's real control; the per-tool
 /// answers below it are the finer-grained one.
-fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> Option<String> {
     let palette = crate::theme::Palette::for_model(model);
+    let live_sessions = model.mcp_sessions();
+    let mut end = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .id_salt("mcp_page_scroll")
@@ -2365,23 +3060,45 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                     if ui.button(model.t("mcp.discover.button")).clicked() {
                         discover = Some(server.server.clone());
                     }
+                    if live_sessions
+                        .iter()
+                        .any(|session| session.server == server.server)
+                        && ui.button(model.t("mcp.session.end")).clicked()
+                    {
+                        end = Some(server.server.clone());
+                    }
                 });
                 ui.label(
                     egui::RichText::new(model.mcp_server_summary(&server))
                         .small()
                         .color(palette.hidden),
                 );
+                if server.tools.iter().any(|tool| {
+                    rc_core::mcptools::craft::GatewayTool::from_name(&tool.name).is_some()
+                }) {
+                    ui.hyperlink_to(
+                        egui::RichText::new(model.t("mcp.craft.credit")).small(),
+                        rc_core::mcptools::craft::PROJECT_URL,
+                    );
+                }
                 for tool in &server.tools {
                     ui.horizontal(|ui| {
+                        use rc_core::mcptools::{ToolTrust, craft::GatewayTool};
+                        let (danger, effective_trust) = tool.dispatch_policy(server.trust);
+                        let gateway_tool = GatewayTool::from_name(&tool.name);
                         ui.label(egui::RichText::new(&tool.name).monospace().small());
                         ui.label(
-                            egui::RichText::new(model.mcp_danger_label(tool.danger))
+                            egui::RichText::new(model.mcp_danger_label(danger))
                                 .small()
                                 .color(palette.hidden),
-                        );
+                        )
+                        .on_hover_text(tool.dispatch_reason());
                         // Why the estimate came out the way it did, so an unrecognised tool is
                         // described honestly instead of being presented as harmless.
-                        if tool.danger.needs_confirmation() && !tool.reason.is_empty() {
+                        if gateway_tool.is_none()
+                            && danger.needs_confirmation()
+                            && !tool.reason.is_empty()
+                        {
                             ui.label(
                                 egui::RichText::new(format!("({})", tool.reason))
                                     .small()
@@ -2389,18 +3106,19 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                             );
                         }
                         for (trust, label) in [
-                            (
-                                rc_core::mcptools::ToolTrust::Allow,
-                                model.t("mcp.trust.allow"),
-                            ),
-                            (rc_core::mcptools::ToolTrust::Ask, model.t("mcp.trust.ask")),
-                            (
-                                rc_core::mcptools::ToolTrust::Deny,
-                                model.t("mcp.trust.deny"),
-                            ),
+                            (ToolTrust::Allow, model.t("mcp.trust.allow")),
+                            (ToolTrust::Ask, model.t("mcp.trust.ask")),
+                            (ToolTrust::Deny, model.t("mcp.trust.deny")),
                         ] {
-                            if ui.selectable_label(tool.trust == trust, label).clicked()
-                                && tool.trust != trust
+                            if gateway_tool
+                                .is_some_and(|gateway| !gateway.supports_standing_trust(trust))
+                            {
+                                continue;
+                            }
+                            if ui
+                                .selectable_label(effective_trust == trust, label)
+                                .clicked()
+                                && effective_trust != trust
                             {
                                 tool_change =
                                     Some((server.server.clone(), tool.name.clone(), trust));
@@ -2471,6 +3189,7 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 );
             }
         });
+    end
 }
 
 fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
@@ -2918,15 +3637,12 @@ fn options(
         }
     });
     ui.separator();
+    let mut end_mcp_session = None;
     settings_body(ui, state.tab.key(), |ui| match state.tab {
         OptionsTab::Display => {
             ui.checkbox(
                 &mut state.draft.display.show_hidden,
                 model.t("settings.show_hidden"),
-            );
-            ui.checkbox(
-                &mut state.draft.display.show_parent_entry,
-                model.t("settings.show_parent"),
             );
             ui.checkbox(
                 &mut state.draft.display.dirs_first,
@@ -3079,7 +3795,7 @@ fn options(
             models_page(ui, model, state);
         }
         OptionsTab::Mcp => {
-            mcp_page(ui, model, state);
+            end_mcp_session = mcp_page(ui, model, state);
         }
         OptionsTab::Dangerous => {
             dangerous_page(ui, model, state);
@@ -3099,6 +3815,9 @@ fn options(
                 });
         }
     });
+    if let Some(server) = end_mcp_session {
+        return DialogAction::EndMcpSession(server);
+    }
     let (ok, cancel) = settings_buttons(ui, model, keys);
     if cancel {
         return DialogAction::Close;
@@ -3117,11 +3836,21 @@ fn options(
             .agent
             .mcp_servers
             .clone_from(&model.settings.agent.mcp_servers);
+        state
+            .draft
+            .agent
+            .chat_model
+            .clone_from(&model.settings.agent.chat_model);
+        state
+            .draft
+            .agent
+            .remote_chat_model
+            .clone_from(&model.settings.agent.remote_chat_model);
         model.settings = state.draft.clone();
-        // The ledger holds the limits it was loaded with; the catalogue just changed, so it is
-        // dropped and reloaded on the next request (its history stays in the file).
-        model.quota_ledger = None;
-        model.quota_ledger_error = None;
+        // The ledger holds the limits it was loaded with and the catalogue just changed, so it is
+        // re-read — in place. Dropping the handle instead would leave a worker settling into an old
+        // instance while the window loaded a second one over the same file: two writers, one file.
+        let ledger_error = model.reload_quota_ledger().err();
         model.set_language(&language);
         model.keymap = {
             let mut km = rc_core::keymap::KeyMap::defaults();
@@ -3129,6 +3858,11 @@ fn options(
             km
         };
         model.settings.fonts.sanitise();
+        if let Some(error) = ledger_error {
+            // The settings were saved; what could not be re-read is the allowance, and saying so is
+            // better than pretending the new limits are in force.
+            model.report_error(error);
+        }
         model.dialogs.clear();
         // A changed profile or pre-approval list has to take effect now, not after a restart.
         model.refresh_policy();
@@ -3256,6 +3990,11 @@ fn ftp(ui: &mut egui::Ui, model: &mut Model, state: &mut FtpConnectState) -> Dia
             }
             ui.label(model.t("ftp.host_key"));
             ui.horizontal(|ui| {
+                ui.selectable_value(
+                    &mut state.connection.host_key_policy,
+                    "interactive".to_string(),
+                    model.t("ftp.host_key.interactive"),
+                );
                 ui.selectable_value(
                     &mut state.connection.host_key_policy,
                     "tofu".to_string(),
@@ -4582,15 +5321,16 @@ fn agent_approval(
             action = DialogAction::Close;
         }
         // The permanent answer is the red one: it is the only click that changes the settings.
-        if ui
-            .add(
-                egui::Button::new(
-                    egui::RichText::new(model.t("agent.approval.allow_always"))
-                        .color(palette.warning),
+        if state.allow_always
+            && ui
+                .add(
+                    egui::Button::new(
+                        egui::RichText::new(model.t("agent.approval.allow_always"))
+                            .color(palette.warning),
+                    )
+                    .fill(palette.status_background),
                 )
-                .fill(palette.status_background),
-            )
-            .clicked()
+                .clicked()
         {
             state.confirming_always = true;
             state.typed.clear();
@@ -4601,6 +5341,531 @@ fn agent_approval(
         }
     });
     action
+}
+
+/// Review a recovery proposal for interrupted work (priority 3).
+///
+/// The surface says what the record establishes, which is the authoritative half and exists with no
+/// model at all, and then the proposal, which is a suggestion checked against that record. The
+/// difference is stated rather than implied: a model's summary never appears without the provenance
+/// line beside it, and a refusal is shown as the reason the record's own version is what stands.
+fn workload_rescue(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::WorkloadRescueState,
+) -> DialogAction {
+    use rc_runtime::workload_rescue::Source;
+    let palette = crate::theme::Palette::for_model(model);
+    let inspection = state.inspection.clone();
+    let outcome = state.outcome.clone();
+    egui::ScrollArea::vertical()
+        .max_height(380.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(model.t("workload.field.assignment")).small());
+                ui.label(egui::RichText::new(&state.workload).strong());
+                if let Some(provider) = &inspection.provider {
+                    ui.label(egui::RichText::new(model.t("workload.field.provider")).small());
+                    ui.label(egui::RichText::new(provider));
+                }
+            });
+            if let Some(pause) = &inspection.capacity_pause {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new(model.t("workload.field.suspension")).small());
+                    ui.label(
+                        egui::RichText::new(model.t(pause.kind().label_key()))
+                            .color(palette.warning),
+                    );
+                });
+                if let Some(detail) = &pause.reason.detail {
+                    ui.label(egui::RichText::new(detail).small().color(palette.hidden));
+                }
+            }
+            ui.separator();
+            // The authoritative half: what the durable record says, with no model involved.
+            ui.label(
+                egui::RichText::new(model.t("workload.rescue.field.record"))
+                    .strong()
+                    .color(palette.accent),
+            );
+            if inspection.confirmed.is_empty() {
+                ui.label(egui::RichText::new(model.t("workload.rescue.none_confirmed")).small());
+            }
+            for done in &inspection.confirmed {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "workload.rescue.confirmed",
+                        &[
+                            ("step", &done.step),
+                            ("outcome", done.outcome.as_deref().unwrap_or("—")),
+                        ],
+                    ))
+                    .small()
+                    .color(palette.directory),
+                );
+            }
+            if !inspection.unfinished.is_empty() {
+                ui.label(egui::RichText::new(model.t("workload.rescue.field.outstanding")).small());
+                for open in &inspection.unfinished {
+                    ui.label(
+                        egui::RichText::new(model.tf(
+                            "workload.rescue.outstanding",
+                            &[
+                                ("step", &open.step),
+                                ("state", open.state.name()),
+                                ("why", open.blocked_by.as_deref().unwrap_or("—")),
+                            ],
+                        ))
+                        .small(),
+                    );
+                }
+            }
+            if !inspection.unresolved.is_empty() {
+                ui.label(
+                    egui::RichText::new(model.t("workload.rescue.field.uncertain"))
+                        .small()
+                        .color(palette.warning),
+                );
+                for unresolved in &inspection.unresolved {
+                    ui.label(
+                        egui::RichText::new(model.tf(
+                            "workload.rescue.uncertain",
+                            &[
+                                ("step", &unresolved.step),
+                                ("operation", &unresolved.operation),
+                                ("intent", &unresolved.intent),
+                            ],
+                        ))
+                        .small()
+                        .color(palette.warning),
+                    );
+                }
+                ui.label(
+                    egui::RichText::new(model.t("workload.rescue.never_replay"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            ui.separator();
+            // The advisory half, with its provenance stated first.
+            let source = match &outcome.source {
+                Source::Model { model_id } => {
+                    model.tf("workload.rescue.source_model", &[("model", model_id)])
+                }
+                Source::Deterministic => model.t("workload.rescue.source_record"),
+                Source::AfterModelFailure { reason } => model.tf(
+                    "workload.rescue.source_after_failure",
+                    &[("reason", reason)],
+                ),
+            };
+            ui.label(
+                egui::RichText::new(model.t("workload.rescue.field.proposal"))
+                    .strong()
+                    .color(palette.accent),
+            );
+            ui.label(egui::RichText::new(&source).small().color(palette.hidden));
+            ui.label(egui::RichText::new(&outcome.proposal.summary));
+            match &outcome.proposal.next_step {
+                Some(next) => {
+                    ui.label(egui::RichText::new(
+                        model.tf("workload.rescue.next", &[("step", next)]),
+                    ));
+                }
+                None => {
+                    ui.label(egui::RichText::new(model.t("workload.rescue.no_next")).small());
+                }
+            }
+            for blocker in &outcome.proposal.blockers {
+                ui.label(
+                    egui::RichText::new(model.tf("workload.rescue.blocker", &[("text", blocker)]))
+                        .small()
+                        .color(palette.warning),
+                );
+            }
+            if let Some(refusal) = &outcome.proposal.refused {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "workload.rescue.refused",
+                        &[("reason", &format!("{refusal:?}"))],
+                    ))
+                    .small()
+                    .color(palette.warning),
+                );
+            }
+            ui.label(
+                egui::RichText::new(model.t("workload.rescue.suggestion_hint"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        });
+    ui.separator();
+    let mut action = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        // The actions are the owner's, and neither of them replays an uncertain effect: continuing
+        // runs the executor's own reconciliation first, and reviewing alternatives shows what a move
+        // would choose without moving anything.
+        if ui
+            .add(egui::Button::new(model.t("workload.action.resume")).fill(palette.accent))
+            .clicked()
+        {
+            let workload = state.workload.clone();
+            match model.start_workload(&workload) {
+                Ok(result) => {
+                    let text = model.describe_start(&result);
+                    model.report(text);
+                }
+                Err(reason) => model.report(reason),
+            }
+            action = DialogAction::Close;
+        }
+        if ui.button(model.t("workload.action.review")).clicked() {
+            let workload = state.workload.clone();
+            match model.review_workload_replacements(&workload) {
+                Ok(crate::model::workloadpane::WorkloadActionResult::Reviewed(candidates)) => {
+                    let text = crate::ui::workload_view::describe_review_for(model, &candidates);
+                    model.report(text);
+                }
+                Ok(_) => {}
+                Err(reason) => model.report(reason),
+            }
+        }
+        if ui.button(model.t("dialog.config.cancel")).clicked() {
+            action = DialogAction::Close;
+        }
+    });
+    action
+}
+
+/// Describe the result the owner wants, review the proposal, then decide (priority 2).
+///
+/// The review is the Manager's, and the four answers are the owner's: accept the revised assignment,
+/// edit it, use the original wording despite the recommendations, or cancel. The dialog shows the
+/// *complete* assignment rather than a list of diffs, and it never substitutes its own idea of the
+/// product: the owner's sentence is what the workload records as the original.
+fn new_workload(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::NewWorkloadState,
+) -> DialogAction {
+    let palette = crate::theme::Palette::for_model(model);
+    if let Some(id) = &state.created {
+        ui.label(
+            egui::RichText::new(
+                model.tf("workload.proposal.created", &[("id", id), ("count", "…")]),
+            )
+            .strong()
+            .color(palette.directory),
+        );
+        ui.label(model.t("workload.proposal.created_hint"));
+        ui.separator();
+        if ui.button(model.t("dialog.config.cancel")).clicked() {
+            return DialogAction::Close;
+        }
+        return DialogAction::None;
+    }
+    match state.proposal.clone() {
+        None => {
+            ui.label(model.t("workload.proposal.what"));
+            ui.add(
+                egui::TextEdit::multiline(&mut state.objective)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY)
+                    .hint_text(model.t("workload.proposal.hint")),
+            );
+            if model.proposing_workload() {
+                ui.label(
+                    egui::RichText::new(model.t("workload.proposal.thinking"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            if !state.status.is_empty() {
+                ui.label(egui::RichText::new(&state.status).color(palette.warning));
+            }
+            ui.separator();
+            let mut action = DialogAction::None;
+            ui.horizontal(|ui| {
+                let ready = !state.objective.trim().is_empty() && !model.proposing_workload();
+                if ui
+                    .add_enabled(
+                        ready,
+                        egui::Button::new(model.t("workload.proposal.review")).fill(palette.accent),
+                    )
+                    .clicked()
+                    && let Err(reason) = model.propose_workload(&state.objective)
+                {
+                    state.status = reason;
+                }
+                if ui.button(model.t("dialog.config.cancel")).clicked() {
+                    action = DialogAction::Close;
+                }
+            });
+            action
+        }
+        Some(proposal) => new_workload_proposal(ui, model, state, &proposal),
+    }
+}
+
+/// The review stage: what the plan is, what it needs, and the four answers.
+fn new_workload_proposal(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::NewWorkloadState,
+    proposal: &rc_runtime::workload_proposal::Proposal,
+) -> DialogAction {
+    use rc_core::workload::AssignmentDecision;
+    let palette = crate::theme::Palette::for_model(model);
+    egui::ScrollArea::vertical()
+        .max_height(360.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.label(model.t("workload.proposal.field.original"));
+            ui.label(egui::RichText::new(&proposal.original).italics());
+            ui.add_space(6.0);
+            if !proposal.review.concerns.is_empty() {
+                ui.label(
+                    egui::RichText::new(model.t("workload.proposal.field.concerns"))
+                        .strong()
+                        .color(palette.warning),
+                );
+                for concern in &proposal.review.concerns {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(egui::RichText::new("•").color(palette.warning));
+                        ui.label(
+                            egui::RichText::new(model.tf(
+                                "workload.proposal.concern",
+                                &[
+                                    ("kind", concern.kind.as_str()),
+                                    ("why", &concern.explanation),
+                                ],
+                            ))
+                            .small(),
+                        );
+                    });
+                    ui.label(
+                        egui::RichText::new(model.tf(
+                            "workload.proposal.concern_instead",
+                            &[("text", &concern.proposal)],
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.label(model.t("workload.proposal.field.assignment"));
+                ui.add(
+                    egui::TextEdit::multiline(&mut state.edited)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.label(
+                    egui::RichText::new(model.t("workload.proposal.edit_hint"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            ui.add_space(6.0);
+            ui.label(model.t("workload.proposal.field.plan"));
+            for step in &proposal.steps {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "workload.proposal.step",
+                        &[
+                            ("id", &step.id),
+                            ("objective", &step.objective),
+                            ("acceptance", &step.acceptance.join(", ")),
+                        ],
+                    ))
+                    .small(),
+                );
+            }
+            if !proposal.capabilities.is_empty() {
+                ui.label(model.t("workload.proposal.field.capabilities"));
+                ui.label(egui::RichText::new(proposal.capabilities.join(", ")).small());
+            }
+            if !proposal.prerequisites.is_empty() {
+                ui.label(model.t("workload.proposal.field.prerequisites"));
+                for item in &proposal.prerequisites {
+                    ui.label(egui::RichText::new(format!("• {item}")).small());
+                }
+            }
+            if !proposal.limits.is_empty() {
+                ui.label(model.t("workload.proposal.field.limits"));
+                for item in &proposal.limits {
+                    ui.label(egui::RichText::new(format!("• {item}")).small());
+                }
+            }
+            ui.label(
+                egui::RichText::new(model.t("workload.proposal.field.expected"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            ui.label(egui::RichText::new(&proposal.expected_result).small());
+        });
+    if !state.status.is_empty() {
+        ui.label(egui::RichText::new(&state.status).color(palette.warning));
+    }
+    ui.separator();
+    let mut action = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        let decided =
+            |model: &mut Model, decision: AssignmentDecision, edited: Option<&str>| match model
+                .create_workload(decision, edited)
+            {
+                Ok(id) => {
+                    if let Some(state) = model.new_workload_state_mut() {
+                        state.created = Some(id);
+                    }
+                    DialogAction::None
+                }
+                Err(reason) => {
+                    if let Some(state) = model.new_workload_state_mut() {
+                        state.status = reason;
+                    }
+                    DialogAction::None
+                }
+            };
+        if ui
+            .add(egui::Button::new(model.t("workload.proposal.accept")).fill(palette.accent))
+            .clicked()
+        {
+            let decision = if proposal.review.concerns.is_empty() {
+                // Nothing to revise: accepting is keeping the owner's own wording.
+                AssignmentDecision::Original
+            } else {
+                AssignmentDecision::AcceptedRevision
+            };
+            action = decided(model, decision, None);
+        }
+        if ui
+            .button(model.t("workload.proposal.use_original"))
+            .clicked()
+        {
+            action = decided(model, AssignmentDecision::Original, None);
+        }
+        if !proposal.review.concerns.is_empty() {
+            let edited = state.edited.clone();
+            if ui.button(model.t("workload.proposal.use_edited")).clicked() {
+                action = decided(model, AssignmentDecision::Edited, Some(&edited));
+            }
+        }
+        if ui.button(model.t("dialog.config.cancel")).clicked() {
+            action = DialogAction::Close;
+        }
+    });
+    action
+}
+
+/// Ask the owner to allow one consequential operation of a running workload.
+///
+/// The question is the runtime's own structured request: what will run, where, under which
+/// permission, what it can affect, and whether this application can undo it. Three answers are
+/// offered, and none of them is silence: closing the window or letting the question expire is a
+/// deferral, which pauses the work durably rather than approving anything.
+fn workload_approval(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::WorkloadApprovalState,
+) -> DialogAction {
+    // The runtime's own decision type: this dialog answers a workload question, not a policy one.
+    use rc_runtime::workload_approval::{ApprovalDecision, ApprovalScope};
+    let palette = crate::theme::Palette::for_model(model);
+    let request = state.request.clone();
+    egui::Grid::new("workload_approval_grid")
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            for (label, value) in [
+                ("workload.approval.field.workload", request.workload.clone()),
+                ("workload.approval.field.step", request.step.clone()),
+                (
+                    "workload.approval.field.operation",
+                    request.operation.clone(),
+                ),
+                (
+                    "workload.approval.field.capability",
+                    request.capability.clone(),
+                ),
+                (
+                    "workload.approval.field.permission",
+                    request.permission.clone(),
+                ),
+                ("workload.approval.field.target", request.target.clone()),
+            ] {
+                ui.label(
+                    egui::RichText::new(model.t(label))
+                        .small()
+                        .color(palette.hidden),
+                );
+                ui.label(egui::RichText::new(value).monospace().small());
+                ui.end_row();
+            }
+        });
+    ui.separator();
+    ui.label(model.t("workload.approval.what"));
+    ui.label(egui::RichText::new(&request.intent).italics());
+    ui.separator();
+    ui.label(model.t("workload.approval.consequences"));
+    for key in &request.consequences {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new("•").color(palette.hidden));
+            ui.label(egui::RichText::new(model.t(key)));
+        });
+    }
+    if !request.reversible {
+        ui.label(
+            egui::RichText::new(model.t("workload.approval.irreversible")).color(palette.warning),
+        );
+    }
+    ui.label(
+        egui::RichText::new(model.tf(
+            "workload.approval.scope_hint",
+            &[("directory", &request.target)],
+        ))
+        .small()
+        .color(palette.hidden),
+    );
+    if !state.status.is_empty() {
+        ui.label(egui::RichText::new(&state.status).color(palette.warning));
+    }
+    ui.separator();
+    let mut answered = None;
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Button::new(model.t("workload.approval.allow_once")).fill(palette.accent))
+            .clicked()
+        {
+            answered = Some(ApprovalDecision::Approve(ApprovalScope::Once));
+        }
+        if ui
+            .button(model.t("workload.approval.allow_session"))
+            .clicked()
+        {
+            answered = Some(ApprovalDecision::Approve(ApprovalScope::Session));
+        }
+        if ui
+            .add(
+                egui::Button::new(
+                    egui::RichText::new(model.t("workload.approval.defer")).color(palette.warning),
+                )
+                .fill(palette.status_background),
+            )
+            .clicked()
+        {
+            answered = Some(ApprovalDecision::Defer);
+        }
+        if ui.button(model.t("workload.approval.deny")).clicked() {
+            answered = Some(ApprovalDecision::Deny);
+        }
+    });
+    match answered {
+        Some(decision) => {
+            model.answer_workload_approval(state.id, decision);
+            DialogAction::Close
+        }
+        None => DialogAction::None,
+    }
 }
 
 /// The second window of "allow always": the exact scope, and a word the user has to type.
@@ -5068,10 +6333,148 @@ fn about(ui: &mut egui::Ui, model: &mut Model) -> DialogAction {
     ui.label(model.t("about.independent"));
     ui.separator();
     ui.label(model.t("about.license"));
+    ui.label(egui::RichText::new(model.t("about.fonts")).small());
     if ui.button(model.t("dialog.config.ok")).clicked() {
         return DialogAction::Close;
     }
     DialogAction::None
+}
+
+/// The server-identity question.
+///
+/// This is the one dialog in the application that a *worker thread is blocked on*, and
+/// it is also the point where the owner's rule applies most directly: the program cannot
+/// know whether a new key belongs to the server the user means to reach, so it explains
+/// what it observed and lets the person decide. Nothing is pre-selected that would
+/// accept a *changed* key, and closing the window answers "cancel" rather than being
+/// silently ignored.
+fn host_trust(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::HostTrustState,
+) -> DialogAction {
+    let request = &state.request;
+    ui.label(model.tf("trust.endpoint", &[("endpoint", &request.endpoint)]));
+    ui.separator();
+    ui.label(model.t(state.body_key()));
+    ui.add_space(4.0);
+    egui::Grid::new("host_trust_facts")
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label(model.t("trust.host"));
+            ui.label(format!("{}:{}", request.host, request.port));
+            ui.end_row();
+            ui.label(model.t("trust.algorithm"));
+            ui.label(&request.algorithm);
+            ui.end_row();
+            ui.label(model.t("trust.fingerprint"));
+            // Monospace: a fingerprint is compared character by character.
+            ui.label(RichText::new(&request.fingerprint).monospace());
+            ui.end_row();
+            if let rc_remote::HostTrustSituation::Changed {
+                algorithm,
+                trusted_fingerprint,
+            } = &request.situation
+            {
+                ui.label(model.t("trust.previous_algorithm"));
+                ui.label(algorithm);
+                ui.end_row();
+                ui.label(model.t("trust.previous_fingerprint"));
+                ui.label(RichText::new(trusted_fingerprint).monospace());
+                ui.end_row();
+            }
+            if let rc_remote::HostTrustSituation::NewKeyType { known_algorithms } =
+                &request.situation
+            {
+                ui.label(model.t("trust.known_algorithms"));
+                ui.label(RichText::new(known_algorithms.join(", ")).monospace());
+                ui.end_row();
+            }
+        });
+    ui.add_space(4.0);
+    if request.situation.is_frightening() {
+        ui.label(RichText::new(model.t("trust.warning.changed")).strong());
+    }
+    ui.add_space(8.0);
+
+    let mut result = DialogAction::None;
+    ui.horizontal(|ui| {
+        let remember = model.t("trust.remember");
+        let once = model.t("trust.once");
+        let cancel = model.t("trust.cancel");
+        if ui.button(remember).clicked() {
+            model.answer_host_trust(rc_remote::HostTrustDecision::TrustAndRemember);
+            result = DialogAction::Close;
+        }
+        if ui
+            .button(once)
+            .on_hover_text(model.t("trust.once.hint"))
+            .clicked()
+        {
+            model.answer_host_trust(rc_remote::HostTrustDecision::TrustOnce);
+            result = DialogAction::Close;
+        }
+        if ui.button(cancel).clicked() {
+            model.answer_host_trust(rc_remote::HostTrustDecision::Cancel);
+            result = DialogAction::Close;
+        }
+    });
+    result
+}
+
+fn developer_scope_review(
+    ui: &mut egui::Ui,
+    model: &Model,
+    review: &crate::model::developer::DeveloperScopeReview,
+) -> DialogAction {
+    let binding = review.binding();
+    ui.label(model.tf(
+        "dev.scope.review_details",
+        &[
+            ("folder", &review.folder().display().to_string()),
+            ("model", binding.name()),
+            ("provider", binding.provider()),
+            ("endpoint", binding.endpoint()),
+        ],
+    ));
+    if let Some(connection) = binding.connection() {
+        ui.label(model.tf("dev.scope.connection", &[("connection", connection)]));
+    }
+    ui.label(model.t("dev.scope.limits"));
+    let mut result = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("dialog.cancel")).clicked() {
+            result = DialogAction::Close;
+        }
+        if ui.button(model.t("dev.scope.approve")).clicked() {
+            result = DialogAction::ConfirmDeveloperScope;
+        }
+    });
+    result
+}
+
+fn mcp_session_end(ui: &mut egui::Ui, model: &Model, action: &McpSessionEnd) -> DialogAction {
+    let target = match action {
+        McpSessionEnd::Server(server) => model.tf("mcp.session.end.server", &[("server", server)]),
+        McpSessionEnd::RefreshCraft(offer) => {
+            model.tf("mcp.craft.refresh_session", &[("server", &offer.server)])
+        }
+        McpSessionEnd::ClearChat => model.t("mcp.session.end.clear"),
+        McpSessionEnd::Quit => model.t("mcp.session.end.quit"),
+    };
+    ui.label(target);
+    ui.label(model.t("mcp.session.end.unsaved"));
+    let mut result = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("mcp.session.end.keep")).clicked() {
+            result = DialogAction::Close;
+        }
+        if ui.button(model.t("mcp.session.end.confirm")).clicked() {
+            result = DialogAction::ConfirmMcpSessionEnd;
+        }
+    });
+    result
 }
 
 fn confirm(
@@ -5082,6 +6485,19 @@ fn confirm(
 ) -> DialogAction {
     ui.label(message);
     let mut result = DialogAction::None;
+    // Approving a command is one decision; letting RCommander start it again without asking is another,
+    // so it is a separate explicit choice rather than a hidden consequence of the first.
+    if action == ConfirmAction::StartLocalService {
+        let mut automatic = model.service_review_asks_automatic();
+        let hint = model.t("service.confirm.automatic.hint");
+        if ui
+            .checkbox(&mut automatic, model.t("service.confirm.automatic"))
+            .on_hover_text(hint)
+            .changed()
+        {
+            model.set_service_review_automatic(automatic);
+        }
+    }
     ui.horizontal(|ui| {
         if ui.button(model.t("dialog.yes")).clicked() {
             result = match action {
@@ -5093,6 +6509,11 @@ fn confirm(
                 ConfirmAction::DiscardEditorChanges => DialogAction::Run,
                 ConfirmAction::MakeChatPublic => {
                     DialogAction::Command("cm_ChatPublicContext".to_string())
+                }
+                // The reviewed command starts on the same worker-task path every other long
+                // operation uses; the view never spawns anything itself (LIS.4).
+                ConfirmAction::StartLocalService => {
+                    DialogAction::Command("cm_StartLocalService".to_string())
                 }
             };
         }

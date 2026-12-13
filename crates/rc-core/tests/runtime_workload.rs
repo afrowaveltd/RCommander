@@ -174,6 +174,41 @@ fn workload(journal: &Journal, id: &str) -> Workload {
 
 #[test]
 fn an_authorized_workload_produces_one_reviewed_artifact_and_resumes_after_a_stop() {
+    assert_workload_resumes(false);
+}
+
+#[test]
+fn a_capacity_warning_checkpoints_the_workload_and_the_fixed_plan_resumes_it() {
+    assert_workload_resumes(true);
+}
+
+fn assert_workload_resumes(capacity_warning: bool) {
+    let settings = rc_core::config::Settings::from_toml(if capacity_warning {
+        "[agent]\ncapacity_warning_percent = 15"
+    } else {
+        ""
+    })
+    .unwrap();
+    struct MeteredPlanner<'a> {
+        plan: &'a mut DocumentationPlanner,
+        checks: u8,
+    }
+
+    impl Planner for MeteredPlanner<'_> {
+        fn plan(&mut self, spec: &StepSpec) -> Result<Vec<PlannedOperation>, String> {
+            self.plan.plan(spec)
+        }
+
+        fn capacity(&mut self, provider: &str) -> Option<rc_core::provider_capacity::Snapshot> {
+            assert_eq!(provider, "provider:local");
+            self.checks += 1;
+            rc_core::provider_capacity::Snapshot::new(
+                if self.checks == 3 { 1200 } else { 3500 },
+                None,
+            )
+        }
+    }
+
     let root = private_dir();
     let measured = private_subdir(root.path(), "project");
     std::fs::write(measured.join("README.md"), b"# Project\nA small tool.\n").unwrap();
@@ -204,9 +239,10 @@ fn an_authorized_workload_produces_one_reviewed_artifact_and_resumes_after_a_sto
         artifact_directory: artifact_directory.clone(),
         artifact_name: "report.md".into(),
     };
+    let mut inventory = InventoryTool::new(&policy);
     let mut tools: [&mut dyn Tool; 4] = [
         &mut SystemTool,
-        &mut InventoryTool,
+        &mut inventory,
         &mut InspectTool::new(&policy, Privacy::Local),
         &mut ArtifactTool,
     ];
@@ -216,23 +252,37 @@ fn an_authorized_workload_produces_one_reviewed_artifact_and_resumes_after_a_sto
     {
         let mut session = Session::open(&mut workload, &journal, 1).unwrap();
         let mut authorizer = PolicyAuthorizer::new(&policy, 1_796_000_000);
+        let mut metered = MeteredPlanner {
+            plan: &mut planner,
+            checks: 0,
+        };
         let (outcomes, stop) = executor::run(
             &mut session,
             &mut tools,
-            &mut planner,
+            if capacity_warning {
+                &mut metered
+            } else {
+                metered.plan
+            },
             &mut authorizer,
             &mut verifier,
             Mode::Automatic,
             executor::Resources {
                 remaining_tokens: Some(1_000),
                 free_disk_bytes: Some(1_000_000),
+                capacity_warning: settings.agent.capacity_warning_percent,
             },
             "provider:local",
-            2,
+            if capacity_warning { 3 } else { 2 },
             &never,
             allow,
         );
-        assert_eq!(stop, StopReason::StepLimit(2), "{outcomes:?}");
+        if capacity_warning {
+            assert!(matches!(stop, StopReason::ProviderCapacity(_)), "{stop:?}");
+        } else {
+            assert_eq!(stop, StopReason::StepLimit(2), "{outcomes:?}");
+        }
+        assert_eq!(outcomes.len(), 2);
         assert!(outcomes.iter().all(|outcome| outcome.completed()));
         // The real authorization engine decided every operation.
         assert_eq!(authorizer.decisions().len(), 3);
@@ -248,6 +298,7 @@ fn an_authorized_workload_produces_one_reviewed_artifact_and_resumes_after_a_sto
 
     // The journal, not the caller, says where the run stands.
     let midway = journal.load("documentation-run").unwrap();
+    assert_eq!(midway.capacity_pause.is_some(), capacity_warning);
     assert_eq!(midway.step("measure").unwrap().state, StepState::Completed);
     assert_eq!(midway.step("inspect").unwrap().state, StepState::Completed);
     assert_eq!(midway.step("document").unwrap().state, StepState::Pending);
@@ -263,6 +314,33 @@ fn an_authorized_workload_produces_one_reviewed_artifact_and_resumes_after_a_sto
     let mut resumed = journal.load("documentation-run").unwrap();
     let mut session = Session::open(&mut resumed, &journal, 3).unwrap();
     let mut authorizer = PolicyAuthorizer::new(&policy, 1_796_000_000);
+    let provider = if capacity_warning {
+        let (outcomes, stop) = executor::run(
+            &mut session,
+            &mut tools,
+            &mut planner,
+            &mut authorizer,
+            &mut verifier,
+            Mode::Automatic,
+            executor::Resources::default(),
+            "provider:local",
+            4,
+            &never,
+            allow,
+        );
+        assert!(outcomes.is_empty());
+        assert!(matches!(stop, StopReason::ProviderCapacity(_)));
+        assert!(authorizer.decisions().is_empty());
+        assert!(
+            executor::reconcile_after_interruption(&mut session, "capacity change")
+                .unwrap()
+                .is_empty()
+        );
+        session.resume_with("deterministic", 4).unwrap();
+        "deterministic"
+    } else {
+        "provider:local"
+    };
     let (outcomes, stop) = executor::run(
         &mut session,
         &mut tools,
@@ -271,7 +349,7 @@ fn an_authorized_workload_produces_one_reviewed_artifact_and_resumes_after_a_sto
         &mut verifier,
         Mode::Automatic,
         executor::Resources::default(),
-        "provider:local",
+        provider,
         4,
         &never,
         allow,

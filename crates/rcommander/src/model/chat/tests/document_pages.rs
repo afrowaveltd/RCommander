@@ -1,0 +1,1325 @@
+//! A selected PDF is analysed as pages, not as the bytes of its container.
+//!
+//! The defect these tests pin down is not a missing feature: a PDF selected for *Analyze with AI*
+//! reached the byte reader, which refuses NUL bytes and, when it did not refuse, handed the model
+//! compressed object syntax and called it a document. The page schedule existed in `rc-runtime` and
+//! the page tool existed for the agent path; what was missing was the connection between the
+//! application's own progressive reader and that schedule.
+//!
+//! So the assertions are about what the provider was actually sent — page text, page numbers, no
+//! container bytes — and about what the owner is shown: page coverage in the controls and the source
+//! list, and a page range in the transcript. (The consolidation request and the generated document's
+//! provenance are pinned where they are written, in `rc-runtime`, because those sentences are the
+//! application's own.) A test that only checked "the analysis finished" would pass with a PDF
+//! decoded as mojibake.
+
+use super::*;
+use crate::model::chat::AnalysisUnit;
+use crate::model::{CommandOutcome, Panel, Side};
+use rc_runtime::analysis_sources::{SourceProblem, SourceState};
+
+/// Poppler is an optional program; a machine without it cannot read a PDF at all, and that is a
+/// different fact from this test failing.
+fn poppler() -> bool {
+    ["pdftotext", "pdfinfo"].iter().all(|program| {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .any(|dir| dir.join(program).is_file())
+    })
+}
+
+/// A multi-page document whose pages say different things.
+fn report() -> Vec<u8> {
+    crate::model::toolchat::synthetic_pdf_pages(&[
+        "PAGE ONE: the quarterly figures are preliminary.",
+        "PAGE TWO: the audit opinion is unqualified.",
+        "PAGE THREE: the appendix lists every adjustment.",
+    ])
+}
+
+fn long_report(heading: &str) -> Vec<u8> {
+    let pages: Vec<String> = (1..=20)
+        .map(|number| format!("{heading} {number}: {}", "detail ".repeat(450)))
+        .collect();
+    let borrowed: Vec<&str> = pages.iter().map(String::as_str).collect();
+    crate::model::toolchat::synthetic_pdf_pages(&borrowed)
+}
+
+fn rewrite_preserving_size_and_mtime(path: &std::path::Path, replacement: Vec<u8>) {
+    let before = std::fs::metadata(path).unwrap();
+    assert_eq!(before.len(), replacement.len() as u64);
+    std::fs::write(path, replacement).unwrap();
+    let modified = before.modified().unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(path).unwrap().modified().unwrap(),
+        modified
+    );
+}
+
+#[test]
+fn a_small_workspace_pdf_is_read_as_pages_even_with_a_text_extension() {
+    if !poppler() {
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let pdf = report();
+    assert!(pdf.len() < rc_core::original_text::MAX_TEXT_BYTES);
+    std::fs::write(dir.path().join("report.txt"), &pdf).unwrap();
+    mark(&mut model, dir.path(), "report.txt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let requests = calls.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("PAGE ONE: the quarterly figures"))
+    );
+    assert!(requests.iter().all(|request| !request.contains("%PDF-")));
+    let sources = model.chat_analysis_sources();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0].state, SourceState::Complete);
+    assert_eq!(
+        sources[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages)
+    );
+    assert_eq!(sources[0].covered, 3);
+    assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
+    assert!(!model.chat_can_continue_analysis());
+}
+
+#[test]
+fn mixed_workspace_analysis_counts_pdf_pages_and_text_bytes_separately() {
+    if !poppler() {
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let pdf = long_report("DOCUMENT PAGE");
+    assert!(pdf.len() > rc_core::original_text::MAX_TEXT_BYTES);
+    let notes = "Text from the workspace notes.\n".repeat(900);
+    std::fs::write(dir.path().join("a-report.pdf"), &pdf).unwrap();
+    std::fs::write(dir.path().join("b-notes.txt"), &notes).unwrap();
+    mark(&mut model, dir.path(), "a-report.pdf");
+    model.left.selection.toggle("b-notes.txt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.covered_bytes, 0);
+    assert!((1..20).contains(&coverage.covered_units));
+    assert!(model.chat_can_continue_analysis());
+
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    settle(&mut model);
+    let requests = calls.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("Text from the workspace notes."))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("DOCUMENT PAGE 20"))
+    );
+    assert!(requests.iter().all(|request| !request.contains("%PDF-")));
+    let sources = model.chat_analysis_sources();
+    assert_eq!(sources[0].state, SourceState::Complete);
+    assert_eq!(sources[0].covered, 20);
+    assert_eq!(sources[1].state, SourceState::Complete);
+    assert_eq!(sources[1].covered, notes.len() as u64);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!(
+        (coverage.covered_bytes, coverage.total_bytes),
+        (notes.len() as u64, notes.len() as u64)
+    );
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert_eq!(
+        (entry.unit, entry.confirmed, entry.total),
+        (AnalysisUnit::Sources, 2, 2)
+    );
+}
+
+#[test]
+fn workspace_pdf_findings_from_an_older_byte_journal_cannot_be_resumed() {
+    let (mut model, _, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let pdf = report();
+    std::fs::write(dir.path().join("report.pdf"), &pdf).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    let id = model.workspace_recoveries().unwrap().pop().unwrap().id;
+    drop(model);
+
+    // A previous byte reader could have recorded the entire ASCII PDF as one finding.
+    let path = dir
+        .path()
+        .join("workspace-analysis")
+        .join(format!("{id}.json"));
+    let mut record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["version"] = serde_json::json!(1);
+    record["state"] = serde_json::json!("paused");
+    record["sources"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("measure");
+    record["sources"][0]["findings"] = serde_json::json!([{
+        "start": 0, "end": pdf.len(), "text": "OBSOLETE BYTE REPORT", "model": "fixture"
+    }]);
+    let old_record = serde_json::to_vec(&record).unwrap();
+    std::fs::write(&path, &old_record).unwrap();
+
+    let (mut reopened, calls, _profile) = page_model();
+    reopened.config_dir_override = Some(dir.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    assert_eq!(reopened.workspace_recoveries().unwrap()[0].error, None);
+    let outcome = reopened.recover_workspace_analysis(&id, false);
+    assert!(matches!(outcome, CommandOutcome::Failed(ref reason)
+        if reason.contains("report.pdf") && reason.contains("Restart the analysis")));
+    assert!(!reopened.has_workspace());
+    assert!(calls.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read(&path).unwrap(), old_record);
+}
+
+/// A model that answers every range request and records exactly what it was sent.
+fn page_model() -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
+    let (mut model, calls, dir) = routed_model_with(true, 400_000, Some(8_192), Some(512));
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "PAGE FINDING: a fact read from this page.".into(),
+        calls: calls.clone(),
+        second_call: None,
+    }));
+    (model, calls, dir)
+}
+
+/// Mark one path in the left panel as the analysis source.
+fn mark(model: &mut Model, dir: &std::path::Path, name: &str) {
+    model.left = Panel::new(Location::local(dir), &model.settings);
+    model.left.selection.toggle(name);
+    model.focus = Side::Left;
+    model.settings.agent.profile = "user".into();
+    model.refresh_policy();
+}
+
+/// Run the analysis to its end, continuing one pass at a time.
+fn analyse(model: &mut Model, objective: &str) {
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = objective.into();
+    assert_eq!(
+        model.chat_send_from(Some(Side::Right)),
+        CommandOutcome::Ok,
+        "{:?}",
+        model.last_error
+    );
+    settle(model);
+    for _ in 0..8 {
+        if !model.chat_can_continue_analysis() {
+            break;
+        }
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(model);
+    }
+}
+
+#[test]
+fn a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    // Every request carries page text with page labels, and not one carries the container.
+    for request in requests.iter() {
+        assert!(
+            !request.contains("%PDF-") && !request.contains("endstream"),
+            "a PDF's container must never be handed to the model: {request}"
+        );
+        assert!(
+            !request.contains('\u{0}'),
+            "the byte reader's NUL refusal is not how a document should be read"
+        );
+    }
+    let first = &requests[0];
+    assert!(first.contains("--- page 1 ---"), "{first}");
+    assert!(first.contains("PAGE ONE"), "{first}");
+    assert!(
+        first.contains("Document pages: 3"),
+        "the reader states the document's own page count: {first}"
+    );
+
+    // Every page was read, in order, and the reading reached the last one.
+    let all = requests.join("\n");
+    for marker in ["PAGE ONE", "PAGE TWO", "PAGE THREE"] {
+        assert!(all.contains(marker), "{marker} was never read");
+    }
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("This is the last page")),
+        "the final page is named as the end of the document"
+    );
+
+    // What the owner is shown counts pages, not bytes of a container.
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::Pages);
+    assert_eq!(progress.2, 3, "three pages, as the document declares");
+    assert_eq!(progress.1, 3, "every page has a committed report");
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(coverage.total_units, 3);
+    assert_eq!(coverage.covered_units, 3);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages),
+        "a PDF is counted in pages, and the set says so"
+    );
+    // The source list in the panel shows the same progress, in the same unit.
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages)
+    );
+    assert_eq!((listed[0].covered, listed[0].total), (3, 3));
+
+    // The transcript names the page range each report came from.
+    let lines: Vec<&str> = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect();
+    let transcript = lines.join("\n");
+    assert!(
+        transcript.contains("page 1") || transcript.contains("pages 1"),
+        "a page range must be named in pages: {transcript}"
+    );
+    assert!(
+        !transcript.contains("bytes 0"),
+        "no byte offset of a container may appear in a page analysis: {transcript}"
+    );
+}
+
+#[test]
+fn a_long_document_is_read_across_several_requests_without_repeating_a_page() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    // Twenty pages of ~3.2 KiB against an 8 KiB range: two pages fit one request, so the document
+    // needs ten requests — more than one pass of eight ranges. That is the case a continuation has to
+    // reopen the document for, and the case where a page could be read twice if the checkpoint and
+    // the extraction drifted apart.
+    let page_count = 20u32;
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("long.pdf"), long_report("PAGE")).unwrap();
+    mark(&mut model, dir.path(), "long.pdf");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(
+        model.chat_can_continue_analysis(),
+        "ten page requests cannot finish in one pass of eight"
+    );
+    let mut passes = 1;
+    while model.chat_can_continue_analysis() && passes < 8 {
+        assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+        settle(&mut model);
+        passes += 1;
+    }
+    assert!(
+        passes >= 2,
+        "the document needed more than the first pass: {passes}"
+    );
+    assert!(!model.chat_can_continue_analysis(), "the reading finished");
+
+    let requests = calls.lock().unwrap();
+    assert!(
+        requests.len() >= 10,
+        "twenty pages of this size need at least ten requests: {}",
+        requests.len()
+    );
+    // Each page is read exactly once, and the continuation starts where the previous pass ended.
+    let mut seen: Vec<u32> = Vec::new();
+    for request in requests.iter() {
+        for number in 1..=page_count {
+            if request.contains(&format!("--- page {number} ---")) {
+                assert!(
+                    !seen.contains(&number),
+                    "page {number} was sent to the model twice"
+                );
+                seen.push(number);
+            }
+        }
+    }
+    assert_eq!(
+        seen.len(),
+        page_count as usize,
+        "every page exactly once: {seen:?}"
+    );
+    let mut ordered = seen.clone();
+    ordered.sort_unstable();
+    assert_eq!(ordered, (1..=page_count).collect::<Vec<_>>());
+    // And the schedule itself advanced one page range at a time.
+    let progress = progress_of(&model).expect("progress");
+    assert_eq!(progress.3, AnalysisUnit::Pages);
+    assert_eq!(
+        (progress.1, progress.2),
+        (u64::from(page_count), u64::from(page_count))
+    );
+}
+
+#[test]
+fn a_pdf_changed_between_ranges_is_dropped_while_other_sources_finish() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    let (entered, pending) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "A finding about this range.".into(),
+        calls: calls.clone(),
+        second_call: Some((entered, Mutex::new(resume))),
+    }));
+    let pdf = dir.path().join("a-report.pdf");
+    std::fs::write(&pdf, long_report("ORIGINAL REPORT")).unwrap();
+    std::fs::write(dir.path().join("b-notes.txt"), "Independent notes.").unwrap();
+    mark(&mut model, dir.path(), "a-report.pdf");
+    model.left.selection.toggle("b-notes.txt");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize both sources".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+
+    // Rewrite the PDF once its first range has been accepted, while inference for
+    // the other source holds the worker between PDF reads.
+    pending
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the other source was dispatched");
+    model.poll_chat();
+    {
+        let requests = calls.lock().unwrap();
+        assert!(requests[0].contains("ORIGINAL REPORT"));
+        assert!(requests[1].contains("Independent notes."));
+    }
+    assert!(model.chat_analysis_sources()[0].covered > 0);
+    rewrite_preserving_size_and_mtime(&pdf, long_report("MODIFIED REPORT"));
+    release.send(()).unwrap();
+    settle(&mut model);
+
+    let sources = model.chat_analysis_sources();
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Changed)
+    );
+    assert_eq!(sources[0].covered, 0);
+    assert_eq!(sources[1].state, SourceState::Complete);
+    let progress = model.chat_session.progressive.as_ref().unwrap();
+    assert!(progress.sources[0].findings.is_empty());
+    assert_eq!(progress.sources[1].findings.len(), 1);
+    assert!(
+        calls.lock().unwrap()[2..].iter().all(|request| {
+            !request.contains("--- page ") && !request.contains("MODIFIED REPORT")
+        }),
+        "the provider must receive no PDF range after the rewrite"
+    );
+}
+
+#[test]
+fn pdf_synthesis_refuses_a_rewrite_with_a_metadata_valid_handle() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    let pdf = dir.path().join("long.pdf");
+    std::fs::write(&pdf, long_report("ORIGINAL REPORT")).unwrap();
+    mark(&mut model, dir.path(), "long.pdf");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(model.chat_can_summarize_analysis());
+    let sent = calls.lock().unwrap().len();
+    assert!(sent > 0);
+
+    rewrite_preserving_size_and_mtime(&pdf, long_report("MODIFIED REPORT"));
+    // On Unix the pinned handle normally catches ctime changes first. Re-pin
+    // just the fixture handle to exercise the content comparison independently.
+    let target = rc_core::original_text::TextTarget::capture(
+        &pdf,
+        &model.policy,
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap();
+    model.chat_session.progressive.as_mut().unwrap().sources[0].target = Arc::new(target);
+    assert_eq!(model.chat_summarize_analysis(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        sent,
+        "stale findings reached synthesis"
+    );
+    let sources = model.chat_analysis_sources();
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Changed)
+    );
+    assert_eq!(sources[0].covered, 0);
+    assert!(
+        model.chat_session.progressive.as_ref().unwrap().sources[0]
+            .findings
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_pdf_continuation_checks_the_revision_even_when_its_page_count_matches() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    let pdf = dir.path().join("long.pdf");
+    let before = long_report("ORIGINAL REPORT");
+    let after = long_report("MODIFIED REPORT");
+    assert_eq!(before.len(), after.len());
+    std::fs::write(&pdf, before).unwrap();
+    mark(&mut model, dir.path(), "long.pdf");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the report".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(model.chat_can_continue_analysis());
+    let sent = calls.lock().unwrap().len();
+    assert!(sent > 0);
+    assert!(model.chat_analysis_sources()[0].covered > 0);
+
+    std::fs::write(&pdf, after).unwrap();
+    // Supply a metadata-valid handle to exercise the content check on Unix as
+    // well, where the normal handle already detects the file's changed ctime.
+    let target = rc_core::original_text::TextTarget::capture(
+        &pdf,
+        &model.policy,
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap();
+    model.chat_session.progressive.as_mut().unwrap().sources[0].target = Arc::new(target);
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(calls.lock().unwrap().len(), sent);
+    assert!(!model.chat_can_continue_analysis());
+    assert!(model.chat_analysis_coverage().is_none());
+    assert!(model.chat_session.progressive.is_none());
+    let reason = model.t("workspace.read_changed");
+    assert!(
+        model
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains(&reason))
+    );
+}
+
+#[test]
+fn a_document_that_cannot_be_read_says_which_capability_is_missing() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    // A file that announces itself as a PDF and is not one. The extractor's own vocabulary has the
+    // sentence for this, and the point is that the analysis reports it instead of decoding the bytes.
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("broken.pdf"), b"%PDF-1.4\nnot a document\n").unwrap();
+    mark(&mut model, dir.path(), "broken.pdf");
+    analyse(&mut model, "Summarize the report");
+
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "an unreadable document must not be sent as bytes instead"
+    );
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("damaged") || transcript.contains("could not be read"),
+        "the reason the extractor gave must reach the owner: {transcript}"
+    );
+    // The document never became a source of inference, so the analysis reports the reason and stops
+    // rather than answering from a document nothing read.
+    assert!(
+        !model.chat_is_running(),
+        "a document that cannot be read must not leave the turn waiting"
+    );
+    assert!(
+        model
+            .chat_analysis_coverage()
+            .is_none_or(|coverage| !coverage.complete),
+        "nothing was read, so nothing is covered"
+    );
+}
+
+/// The destination a document may be created in: only this user can write there.
+///
+/// The guarded placement refuses a folder another account can write to, and a plain
+/// `create_dir` is group-writable under this machine's umask — so a test that ignored the rule
+/// would fail for a reason that has nothing to do with the evidence it is checking.
+fn guarded_output_directory(path: &std::path::Path) {
+    let builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
+    };
+    builder.create(path).expect("a destination folder");
+}
+
+/// The same document, one word of page one changed — the same length, so only content moved.
+fn amended_report() -> Vec<u8> {
+    let amended = crate::model::toolchat::synthetic_pdf_pages(&[
+        "PAGE ONE: the quarterly figures are provisional.",
+        "PAGE TWO: the audit opinion is unqualified.",
+        "PAGE THREE: the appendix lists every adjustment.",
+    ]);
+    assert_eq!(
+        amended.len(),
+        report().len(),
+        "the fixture must differ only in content: a length change would be caught by metadata"
+    );
+    amended
+}
+
+/// *Create document* revalidates the evidence it is about to present.
+///
+/// Each page range is proved at its own request boundary, and the synthesis checks again. Nothing
+/// checked the time between the end of the analysis and the moment the owner asks for a document:
+/// the composition path asked a workspace-only revalidation, which answered "verified" for an
+/// ordinary selected original without comparing a single byte. A document composed then cites page
+/// numbers of a revision the owner has already replaced.
+#[test]
+fn creating_a_document_refuses_a_pdf_that_changed_after_its_analysis() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+    let analysed = calls.lock().unwrap().len();
+    assert!(analysed > 0, "the analysis must have read something");
+
+    // A document of the same length and modification time replaces the analysed one.
+    rewrite_preserving_size_and_mtime(&dir.path().join("report.pdf"), amended_report());
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    let outcome = model.chat_document_begin(&out, "report.md", "Write one report");
+    let CommandOutcome::Failed(message) = outcome else {
+        panic!("a document was composed from findings nobody can check: {outcome:?}");
+    };
+    assert!(
+        message.contains("report.pdf"),
+        "the refusal must name the source that moved: {message}"
+    );
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        analysed,
+        "a refused composition must not reach the provider"
+    );
+    assert!(
+        !out.join("report.md").exists(),
+        "no document may be written from unverifiable evidence"
+    );
+}
+
+/// The same rule for a text source: a file rewritten after its analysis is not composed from.
+#[test]
+fn creating_a_document_refuses_a_text_source_that_changed_after_its_analysis() {
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "NOTES: the first revision of the notes.\n".repeat(4),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "notes.txt");
+    analyse(&mut model, "Summarize the notes");
+    let analysed = calls.lock().unwrap().len();
+    assert!(analysed > 0, "the analysis must have read something");
+
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "NOTES: a different revision, written after the analysis.\n".repeat(4),
+    )
+    .unwrap();
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    let outcome = model.chat_document_begin(&out, "report.md", "Write one report");
+    let CommandOutcome::Failed(message) = outcome else {
+        panic!("a document was composed from findings nobody can check: {outcome:?}");
+    };
+    assert!(
+        message.contains("notes.txt"),
+        "the refusal must name the source that moved: {message}"
+    );
+    assert_eq!(
+        calls.lock().unwrap().len(),
+        analysed,
+        "a refused composition must not reach the provider"
+    );
+}
+
+/// A range is named in the unit of the document it came from.
+///
+/// The sentence a finding is attributed with is the one the owner can find the place by: a PDF says
+/// pages, a word-processing document says sections, and neither borrows the other's noun. The unit
+/// travels with the checkpoint, so this is decided by the document and not by the surface.
+#[test]
+fn a_range_is_named_in_its_own_documents_unit() {
+    use rc_runtime::analysis_sources::SourceUnit;
+    let (model, _calls, _dir) = page_model();
+    assert_eq!(model.range_unit_label(SourceUnit::Pages, 3, 5), "pages 3–5");
+    assert_eq!(model.range_unit_label(SourceUnit::Pages, 7, 7), "page 7");
+    assert_eq!(
+        model.range_unit_label(SourceUnit::Sections, 2, 4),
+        "sections 2–4"
+    );
+    assert_eq!(
+        model.range_unit_label(SourceUnit::Sections, 1, 1),
+        "section 1"
+    );
+}
+
+/// A source that no longer exists is a source that no longer holds what was read from it.
+///
+/// Deleting, moving or replacing a file is one situation for the owner — the findings describe
+/// something they can no longer see — so it is the same refusal, naming the source and the remedy.
+#[test]
+fn creating_a_document_refuses_a_source_that_disappeared() {
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("notes.txt"),
+        "NOTES: read once.\n".repeat(8),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "notes.txt");
+    analyse(&mut model, "Summarize the notes");
+    let analysed = calls.lock().unwrap().len();
+    std::fs::remove_file(dir.path().join("notes.txt")).unwrap();
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    let CommandOutcome::Failed(message) =
+        model.chat_document_begin(&out, "report.md", "Write one report")
+    else {
+        panic!("a document was composed from a source that is gone");
+    };
+    assert!(
+        message.contains("notes.txt") && message.contains("analysed"),
+        "the refusal must name the source and the remedy: {message}"
+    );
+    assert_eq!(calls.lock().unwrap().len(), analysed);
+}
+
+/// The refusal is about the evidence, not about documents: an unchanged document still composes.
+#[test]
+fn creating_a_document_from_an_unchanged_pdf_still_composes() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, _calls, dir) = page_model();
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+    // The analysis ran through the recording backend above; composing a document asks the
+    // provider that states local weights, which private evidence requires.
+    model.set_ai_provider(Some(Arc::new(super::StreamingProvider {
+        pieces: vec!["A composed report body.".into()],
+        fail: None,
+        seen: Default::default(),
+        local_weights: true,
+        tool_support: true,
+    })));
+
+    let out = dir.path().join("out");
+    guarded_output_directory(&out);
+    assert_eq!(
+        model.chat_document_begin(&out, "report.md", "Write one report"),
+        CommandOutcome::Ok,
+        "{:?}",
+        model.last_error
+    );
+}
+
+/// A Word document is analysed in sections — the unit its own format has — and never in pages.
+///
+/// A `.docx` carries no page: pagination happens when a word processor lays it out, so a page count
+/// for one is a number this application would have invented. What it does carry is headings, and the
+/// schedule counts those. This test is the end-to-end proof of that: what the provider was sent, what
+/// the owner is shown, and what the transcript attributes a finding to.
+#[test]
+fn a_selected_word_document_is_read_in_sections() {
+    let sections = [
+        (
+            "Introduction",
+            "The quarterly figures in this note are preliminary.",
+        ),
+        (
+            "Audit opinion",
+            "The audit opinion recorded here is unqualified.",
+        ),
+        (
+            "Appendix",
+            "The appendix lists every adjustment made during the period.",
+        ),
+    ];
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("report.docx"),
+        crate::model::toolchat::synthetic_docx_sections(&sections),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "report.docx");
+    analyse(&mut model, "Summarize the report");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    let all = requests.join("\n");
+    // The request is labelled the way the document is: sections, with the heading a reader would
+    // find it under, and no page vocabulary anywhere.
+    assert!(all.contains("Document sections: 3"), "{all}");
+    assert!(all.contains("--- section 1: Introduction ---"), "{all}");
+    assert!(all.contains("--- section 2: Audit opinion ---"), "{all}");
+    assert!(all.contains("Cite section numbers"), "{all}");
+    assert!(
+        !all.contains("page"),
+        "a Word document has no pages to cite: {all}"
+    );
+    assert!(all.contains("preliminary") && all.contains("unqualified"));
+    // The container itself is never handed over.
+    assert!(!all.contains("word/document.xml"), "{all}");
+    assert!(!all.contains("<w:p"), "{all}");
+
+    // The owner's progress is counted in sections too.
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::Sections);
+    assert_eq!((progress.1, progress.2), (3, 3));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections),
+        "the set reports the unit its document is counted in"
+    );
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections)
+    );
+    assert_eq!((listed[0].covered, listed[0].total), (3, 3));
+
+    // And the transcript attributes the finding to a section of this document.
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("section"),
+        "the range must be named in sections: {transcript}"
+    );
+    assert!(
+        !transcript.contains("page 1") && !transcript.contains("pages 1"),
+        "no page may be named for a document that has none: {transcript}"
+    );
+}
+
+/// A workbook is analysed in sheet ranges — the unit its own format has — and never in pages.
+///
+/// A spreadsheet has no page and no section: where a value lives is a sheet and a rectangle of
+/// cells. That is what the schedule counts, what the owner's progress shows and what a finding is
+/// attributed to; the values keep their columns so a row still lines up with its header.
+#[test]
+fn a_selected_workbook_is_read_in_sheet_ranges() {
+    let sheets = [
+        ("Regions", "Region\tTotal\nNorth\t1200\nSouth\t950"),
+        ("Notes", "The figures are provisional."),
+    ];
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("figures.xlsx"),
+        crate::model::toolchat::synthetic_xlsx_sheets(&sheets),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "figures.xlsx");
+    analyse(&mut model, "Summarize the workbook");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    let all = requests.join("\n");
+    // The request is labelled the way a spreadsheet is: sheet ranges, named the way the sheet names
+    // them, with the columns still aligned.
+    assert!(all.contains("Document sheet ranges: 2"), "{all}");
+    assert!(
+        all.contains("--- sheet range 1: Regions!A1:B3 ---"),
+        "{all}"
+    );
+    assert!(all.contains("North\t1200"), "columns stay aligned: {all}");
+    assert!(all.contains("Cite sheet range numbers"), "{all}");
+    assert!(
+        !all.contains("page"),
+        "a workbook has no pages to cite: {all}"
+    );
+    // The container is never handed over.
+    assert!(!all.contains("xl/worksheets"), "{all}");
+    assert!(!all.contains("<row"), "{all}");
+
+    // The owner's progress is counted in sheet ranges.
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::SheetRanges);
+    assert_eq!((progress.1, progress.2), (2, 2));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges),
+        "the set reports the unit its workbook is counted in"
+    );
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::SheetRanges)
+    );
+
+    // And the transcript attributes the finding to a range of this workbook.
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("sheet range"),
+        "the range must be named in sheet ranges: {transcript}"
+    );
+}
+
+/// A presentation is analysed in slides — the unit its own format has — and in its own order.
+///
+/// A slide deck has no page and no section: it has slides, presented in an order the presentation
+/// part declares. That order is what the schedule follows and what a finding is attributed to.
+#[test]
+fn a_selected_presentation_is_read_in_slides() {
+    let slides: &[(Option<&str>, &str)] = &[
+        (
+            Some("Introduction"),
+            "The quarterly figures in this deck are preliminary.",
+        ),
+        (Some("Findings"), "Revenue grew.\nCosts fell."),
+    ];
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(
+        dir.path().join("deck.pptx"),
+        crate::model::toolchat::synthetic_pptx_slides(slides),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "deck.pptx");
+    analyse(&mut model, "Summarize the deck");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    let all = requests.join("\n");
+    assert!(all.contains("Document slides: 2"), "{all}");
+    assert!(all.contains("--- slide 1 ---"), "{all}");
+    assert!(
+        all.contains("The quarterly figures in this deck are preliminary."),
+        "the first slide is the first presented, not the last member: {all}"
+    );
+    assert!(all.contains("Cite slide numbers"), "{all}");
+    assert!(
+        !all.contains("page"),
+        "a presentation has no pages to cite: {all}"
+    );
+    assert!(!all.contains("ppt/slides"), "{all}");
+
+    let progress = progress_of(&model).expect("the turn reports its own progress");
+    assert_eq!(progress.3, AnalysisUnit::Slides);
+    assert_eq!((progress.1, progress.2), (2, 2));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Slides)
+    );
+    let listed = model.chat_analysis_sources();
+    assert_eq!(
+        listed[0].unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Slides)
+    );
+
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("slide"),
+        "the range must be named in slides: {transcript}"
+    );
+}
+
+#[test]
+fn selected_opendocuments_use_their_own_units_in_progressive_analysis() {
+    use std::io::Write;
+
+    let cases = [
+        (
+            "report.odt",
+            "text",
+            r#"<t:h>Findings</t:h><t:p>Document marker</t:p>"#,
+            "sections",
+            AnalysisUnit::Sections,
+            rc_runtime::analysis_sources::SourceUnit::Sections,
+        ),
+        (
+            "figures.ods",
+            "spreadsheet",
+            r#"<s:table s:name="Results"><s:table-row><s:table-cell><t:p>Document marker</t:p></s:table-cell></s:table-row></s:table>"#,
+            "sheet ranges",
+            AnalysisUnit::SheetRanges,
+            rc_runtime::analysis_sources::SourceUnit::SheetRanges,
+        ),
+        (
+            "deck.odp",
+            "presentation",
+            r#"<d:page><d:frame><d:text-box><t:p>Document marker</t:p></d:text-box></d:frame></d:page>"#,
+            "slides",
+            AnalysisUnit::Slides,
+            rc_runtime::analysis_sources::SourceUnit::Slides,
+        ),
+    ];
+    for (name, family, body, noun, unit, source_unit) in cases {
+        let (mut model, calls, dir) = page_model();
+        let package = std::fs::File::create(dir.path().join(name)).unwrap();
+        let mut zip = zip::ZipWriter::new(package);
+        zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r#"<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                 xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"
+                 xmlns:s="urn:oasis:names:tc:opendocument:xmlns:table:1.0"
+                 xmlns:d="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0">
+                 <o:body><o:{family}>{body}</o:{family}></o:body></o:document-content>"#
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        mark(&mut model, dir.path(), name);
+        analyse(&mut model, "Summarize the document");
+
+        let requests = calls.lock().unwrap().join("\n");
+        assert!(
+            requests.contains(&format!("Document {noun}: 1")),
+            "{name}: {requests}"
+        );
+        assert!(requests.contains("Document marker"), "{name}: {requests}");
+        assert!(!requests.contains("content.xml"), "{name}: {requests}");
+        let progress = progress_of(&model).expect(name);
+        assert_eq!((progress.1, progress.2, progress.3), (1, 1, unit));
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert_eq!(coverage.document_unit, Some(source_unit));
+        assert!(coverage.complete, "{name}");
+    }
+}
+
+fn workspace_odt(marker: &str) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    write!(
+        zip,
+        r#"<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+           xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><o:body><o:text>"#
+    )
+    .unwrap();
+    for number in 1..=24 {
+        write!(
+            zip,
+            "<t:h>Heading {number}</t:h><t:p>{marker} {number}: {}</t:p>",
+            "body ".repeat(70)
+        )
+        .unwrap();
+    }
+    write!(zip, "</o:text></o:body></o:document-content>").unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+#[test]
+fn workspace_document_resumes_at_the_next_confirmed_unit_after_reopening() {
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let bytes = workspace_odt("ORIGINAL DATA");
+    std::fs::write(dir.path().join("report.odt"), &bytes).unwrap();
+    mark(&mut model, dir.path(), "report.odt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review all sections in this workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.covered_bytes, 0);
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections)
+    );
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert_eq!((entry.unit, entry.total), (AnalysisUnit::Sections, 24));
+    assert!((1..24).contains(&entry.confirmed));
+    assert!(entry.pending_notice.is_none());
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(
+            dir.path()
+                .join("workspace-analysis")
+                .join(format!("{}.json", entry.id)),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(saved["version"], 2);
+    assert_eq!(saved["sources"][0]["size"], bytes.len());
+    assert_eq!(saved["sources"][0]["measure"]["layout"]["unit"], "sections");
+    assert_eq!(saved["sources"][0]["findings"][0]["end"], entry.confirmed);
+    drop(model);
+
+    let (mut reopened, requests, _profile) = page_model();
+    reopened.config_dir_override = Some(dir.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    let inspect = reopened.inspect_workspace_checkpoint(&entry.id).unwrap();
+    assert!(inspect.contains("of 24 sections"), "{inspect}");
+    assert!(!inspect.contains("reviewed bytes"), "{inspect}");
+    assert!(requests.lock().unwrap().is_empty());
+    assert_eq!(
+        reopened.recover_workspace_analysis(&entry.id, false),
+        CommandOutcome::Ok
+    );
+    settle(&mut reopened);
+    let requests = requests.lock().unwrap();
+    let expected = format!("New sections start at section {}", entry.confirmed + 1);
+    assert!(
+        requests.first().unwrap().contains(&expected),
+        "{requests:?}"
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.contains("ORIGINAL DATA 24"))
+    );
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.contains("content.xml"))
+    );
+    let coverage = reopened.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!(coverage.covered_bytes, 0);
+    assert_eq!(reopened.workspace_recoveries().unwrap()[0].confirmed, 24);
+    assert!(reopened.egress_broker().grants().is_empty());
+}
+
+#[test]
+fn a_rewritten_workspace_document_requires_restart_before_inference() {
+    let (mut model, _, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let path = dir.path().join("report.odt");
+    std::fs::write(&path, workspace_odt("ORIGINAL DATA")).unwrap();
+    mark(&mut model, dir.path(), "report.odt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the sections".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert!((1..24).contains(&entry.confirmed));
+    let copy = model.workspace().unwrap().files[0].copy.clone();
+    drop(model);
+    rewrite_preserving_size_and_mtime(&copy, workspace_odt("REPLACED DATA"));
+
+    let (mut reopened, requests, _profile) = page_model();
+    reopened.config_dir_override = Some(dir.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    assert!(matches!(
+        reopened.recover_workspace_analysis(&entry.id, false),
+        CommandOutcome::Failed(_)
+    ));
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(!reopened.has_workspace());
+    assert_eq!(
+        reopened.recover_workspace_analysis(&entry.id, true),
+        CommandOutcome::Ok
+    );
+    settle(&mut reopened);
+    let requests = requests.lock().unwrap();
+    let first = requests.first().unwrap();
+    assert!(first.contains("New sections start at section 1"), "{first}");
+    assert!(first.contains("REPLACED DATA 1"), "{first}");
+    assert!(
+        !requests
+            .iter()
+            .any(|request| request.contains("ORIGINAL DATA"))
+    );
+}
+
+#[test]
+fn an_unreadable_workspace_document_is_excluded_from_text_byte_totals() {
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let damaged = b"PK\x03\x04 incomplete OpenDocument package";
+    let notes = "Nearby working text";
+    std::fs::write(dir.path().join("bad.odt"), damaged).unwrap();
+    std::fs::write(dir.path().join("notes.txt"), notes).unwrap();
+    mark(&mut model, dir.path(), "bad.odt");
+    model.left.selection.toggle("notes.txt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the workspace".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.total_bytes, notes.len() as u64);
+    assert_eq!(coverage.covered_bytes, notes.len() as u64);
+    assert_eq!(coverage.document_sources, 1);
+    assert_eq!(coverage.document_unit, None);
+    assert!(!coverage.complete);
+    assert!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|request| !request.contains("incomplete OpenDocument package"))
+    );
+    let sources = model.chat_analysis_sources();
+    assert_eq!(
+        sources[0].state,
+        SourceState::Unavailable(SourceProblem::Unsupported)
+    );
+    assert_eq!(sources[1].state, SourceState::Complete);
+}
+
+#[test]
+fn stopping_an_in_flight_document_range_keeps_only_the_confirmed_sections() {
+    let (mut model, calls, dir) = page_model();
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let (entered, pending) = std::sync::mpsc::channel();
+    let (release, resume) = std::sync::mpsc::channel();
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "Confirmed section report.".into(),
+        calls: calls.clone(),
+        second_call: Some((entered, Mutex::new(resume))),
+    }));
+    std::fs::write(
+        dir.path().join("report.odt"),
+        workspace_odt("LOCAL CONTENT"),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "report.odt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the document".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while pending.try_recv().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second document request did not start"
+        );
+        model.poll_chat();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let confirmed = model.chat_analysis_coverage().unwrap().covered_units;
+    let active = model.chat_workspace_active_range().unwrap();
+    assert_eq!(
+        active.unit,
+        rc_runtime::analysis_sources::SourceUnit::Sections
+    );
+    assert_eq!(active.span.start, confirmed);
+    assert!((1..24).contains(&confirmed));
+    assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+    release.send(()).unwrap();
+    settle(&mut model);
+
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert_eq!(entry.confirmed, confirmed);
+    let notice = entry
+        .pending_notice
+        .expect("the interrupted request's outcome is uncertain");
+    assert!(
+        notice.contains("section") && !notice.contains("bytes"),
+        "{notice}"
+    );
+    assert!(!model.workspace_edits_available());
+    assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(
+        calls.lock().unwrap()[2]
+            .contains(&format!("New sections start at section {}", confirmed + 1))
+    );
+    assert!(model.chat_analysis_coverage().unwrap().complete);
+}

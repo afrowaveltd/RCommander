@@ -224,9 +224,15 @@ impl RCommanderApp {
             theme::install_icon_font(ctx);
             (installed, failures)
         };
+        // A right-to-left interface needs a face that can actually draw Arabic. When none installed can,
+        // say so instead of drawing boxes in silence: the user can then install a font, and the message
+        // is the difference between a limitation and a mystery.
+        let mut failures = failures;
         if rtl {
             let discovered = self.model.font_choices();
-            theme::install_arabic_fallback(ctx, &discovered, &installed);
+            if !theme::install_arabic_fallback(ctx, &discovered, &installed) {
+                failures.push(theme::arabic_fallback_missing().to_string());
+            }
         }
         theme::install_text_styles(ctx, &self.model.settings.fonts, font_size, &installed);
         ctx.set_visuals(theme::visuals(&self.palette, theme_name == "dark"));
@@ -243,14 +249,17 @@ impl RCommanderApp {
     }
 
     /// Persist the settings if something changed (called once per frame).
-    fn persist_settings(&mut self) {
+    fn persist_settings(&mut self, force: bool) {
         if !self.model.settings_dirty {
             return;
         }
-        match self
-            .settings_writer
-            .maybe_save(&self.model.settings, std::time::Instant::now())
-        {
+        let now = std::time::Instant::now();
+        let outcome = if force {
+            self.settings_writer.force_save(&self.model.settings, now)
+        } else {
+            self.settings_writer.maybe_save(&self.model.settings, now)
+        };
+        match outcome {
             SaveOutcome::Saved | SaveOutcome::Unchanged => {
                 self.model.settings_dirty = false;
             }
@@ -505,6 +514,13 @@ impl RCommanderApp {
         }
         if command == "rc_Quit" {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if command == "cm_StartLocalService" {
+            // The owner reviewed the exact command: this is where the start begins.
+            if let CommandOutcome::Failed(message) = self.model.approve_service_start() {
+                self.model.report_error(message);
+            }
             return;
         }
         if command == "cm_ChatPublicContext" {
@@ -804,6 +820,11 @@ impl RCommanderApp {
                         if action == "cm_ChatFiles" && !self.model.any_panel_shows_chat() {
                             continue;
                         }
+                        if action == "cm_RecoverWorkspace"
+                            && !self.model.workspace_recovery_supported()
+                        {
+                            continue;
+                        }
                         if matches!(
                             action,
                             "cm_ReviewWorkspace" | "cm_OpenWorkspace" | "cm_DiscardWorkspace"
@@ -1072,6 +1093,34 @@ impl RCommanderApp {
                         if pane.show_files {
                             self.pending_command = Some("cm_ChatFiles".to_string());
                         }
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
+                    if self.model.panel_shows_billing(*side) {
+                        // The Capacity & Billing view is a surface over the panel: the listing stays
+                        // loaded behind it, exactly as for the chat and the two other views.
+                        crate::ui::billing_view::embedded(ui, &mut self.model, &palette);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
+                    if self.model.panel_shows_library(*side) {
+                        // The Model Library is a surface over the panel: the listing stays loaded behind
+                        // it, so returning to the files lands where the owner was.
+                        crate::ui::model_library_view::embedded(ui, &mut self.model, &palette);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
+                    if self.model.panel_shows_providers(*side) {
+                        // The provider view is a surface over the panel: the listing, selection and
+                        // history stay loaded while it is shown.
+                        crate::ui::provider_view::embedded(ui, &mut self.model, &palette);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
+                    if self.model.panel_shows_workload(*side) {
+                        // The panel keeps its listing, selection and history while the status
+                        // view is shown, so returning to the files lands where the user was.
+                        crate::ui::workload_view::embedded(ui, &mut self.model, &palette);
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
@@ -1443,7 +1492,8 @@ impl RCommanderApp {
             }
         }
         let activity = self.current_activity();
-        let chat_visible = (self.model.show_chat_panel && !self.chat_ui.chrome.collapsed)
+        let chat_visible = self.model.detached_chat_origin.is_some()
+            || (self.model.show_chat_panel && !self.chat_ui.chrome.collapsed)
             || [Side::Left, Side::Right]
                 .into_iter()
                 .any(|side| self.model.panel_shows_chat(side));
@@ -1543,12 +1593,25 @@ fn modifiers_are_plain(ctx: &Context) -> bool {
 }
 
 impl eframe::App for RCommanderApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist_settings(true);
+    }
+
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
         self.apply_theme(ctx);
         self.pending_command = None;
-        self.persist_settings();
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        let may_close = close_requested
+            && self
+                .model
+                .request_mcp_session_end(crate::model::dialogs::McpSessionEnd::Quit)
+                == CommandOutcome::Quit;
+        if close_requested && !may_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.persist_settings(may_close);
         // Text requested by the clipboard commands goes to the system clipboard.
         if !self.model.clipboard.is_empty() {
             let parts = std::mem::take(&mut self.model.clipboard);
@@ -1558,6 +1621,10 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_chat() {
             // A streaming answer has to be redrawn to look alive.
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
+        if self.model.craft_check_running() {
+            self.model.poll_craft_check();
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         if self.model.poll_document() || self.model.chat_document_is_composing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
@@ -1574,13 +1641,54 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_transfers() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // A workload runs on its own thread; a live one needs a redraw so progress is visible, and
+        // this is also where its worker's messages reach the status line.
+        if self.model.poll_workload_runs() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if self.model.poll_balance_read() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        // A local service start can take minutes, so it reports on a worker thread too.
+        if self.model.poll_local_service() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        // A reveal waits for its panel to finish showing a directory, and is retired if that panel moves on.
+        if self.model.poll_reveal() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        // A model download is the longest operation the application runs: its worker writes progress and
+        // this reads it, so the window stays responsive while megabytes arrive.
+        if self.model.poll_install() {
+            let interval = if self.model.install_is_running() {
+                200
+            } else {
+                600
+            };
+            ctx.request_repaint_after(std::time::Duration::from_millis(interval));
+        }
+        if self.model.poll_workload_proposal() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        } else if self.model.proposing_workload() {
+            // A proposal is being written on a worker thread; a quiet frame is still a live one.
+            ctx.request_repaint_after(std::time::Duration::from_millis(150));
+        }
+        if self.model.quit_requested {
+            // An orderly shutdown asks every run to stop at its next safe point and record why, so
+            // a restart finds work that says what happened instead of work that looks abandoned.
+            self.model.shutdown_workload_runs();
+            // A local engine this application started is stopped here, because it is ours to stop:
+            // leaving it running would hold its port and its model with no visible owner. An engine
+            // the owner started is not reachable from this call at all (LIS.3).
+            self.model.release_local_service();
+        }
         if self.model.poll_search() {
             ctx.request_repaint_after(std::time::Duration::from_millis(150));
         }
         self.poll_approval_bridge();
         self.handle_shortcuts(ctx);
         if self.model.viewer.is_none() {
-            self.viewer_ui.cancel_pdf();
+            self.viewer_ui.cancel_document_workers();
         }
 
         egui::Panel::top("menu").show(root_ui, |ui| self.menu_bar(ui));
@@ -1638,7 +1746,15 @@ impl eframe::App for RCommanderApp {
                 self.model.show_transfer_manager = false;
             }
         }
-        if self.model.show_chat_panel {
+        if let Some(origin) = self.model.detached_chat_origin {
+            crate::ui::chat_window::show_detached(
+                ctx,
+                &mut self.model,
+                &mut self.chat_ui,
+                &palette,
+                origin,
+            );
+        } else if self.model.show_chat_panel {
             let palette = self.palette.clone();
             let workspace = self.workspace_for_windows(ctx);
             if crate::ui::chat_window::show(
@@ -1649,6 +1765,56 @@ impl eframe::App for RCommanderApp {
                 workspace,
             ) {
                 self.model.show_chat_panel = false;
+            }
+        }
+        if self.model.show_workload_window {
+            let palette = self.palette.clone();
+            if crate::ui::workload_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_workload_window = false;
+            }
+        }
+        if self.model.show_billing_window {
+            let palette = self.palette.clone();
+            if crate::ui::billing_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_billing_window = false;
+            }
+        }
+        if self.model.show_remove_window {
+            // The reviewed removal (39.4): the only path to the provider's delete, and nothing is removed
+            // while the window is merely open.
+            if crate::ui::remove_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_remove_window = false;
+                self.model.removal_draft = None;
+            }
+        }
+        if self.model.show_install_window {
+            // The reviewed installation (39.4): a window of its own because a download is a decision the
+            // owner comes back to, not a dialog that blocks the library behind it.
+            if crate::ui::install_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_install_window = false;
+                self.model.install_draft = None;
+            }
+        }
+        if self.model.show_library_window {
+            // The detached host of the same view, drawn from the same headless rows.
+            if crate::ui::model_library_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_library_window = false;
+            }
+        }
+        if self.model.assignment_review_open() {
+            // The reviewed automatic assignment (39.10). It is a window rather than a modal dialog
+            // because the owner may want to look at the catalogue behind it before confirming; nothing
+            // is written until the confirm button, and closing it changes nothing.
+            if crate::ui::assignment_review::show(ctx, &mut self.model, &palette) {
+                self.model.assignment_review = None;
+            }
+        }
+        if self.model.show_providers_window {
+            // The same three-host arrangement as the workload board: one drawing function serves the
+            // panel and the window, with no second window framework.
+            let palette = self.palette.clone();
+            if crate::ui::provider_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_providers_window = false;
             }
         }
         if self.model.show_agent_panel {

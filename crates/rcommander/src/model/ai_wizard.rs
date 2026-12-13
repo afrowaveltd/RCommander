@@ -8,32 +8,59 @@ use rc_runtime::model_verification::{self, VerificationError, VerificationTask};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+/// The two faults a worker task reports on its own, without the worker answering at all.
+///
+/// A caller's error type says what *its* work can go wrong with; these two are about the task
+/// mechanism (the deadline passed, or the worker vanished), so they are converted into whichever
+/// vocabulary the caller already uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TaskFault {
+    /// The deadline passed before the worker answered.
+    TimedOut,
+    /// The worker ended without sending a result.
+    Interrupted,
+}
+
+impl From<TaskFault> for SetupError {
+    fn from(fault: TaskFault) -> Self {
+        match fault {
+            TaskFault::TimedOut => SetupError::TimedOut,
+            TaskFault::Interrupted => SetupError::TestFailed,
+        }
+    }
+}
+
+/// One unit of work on a worker thread, with a deadline and a cancel that reaches it.
+///
+/// The error type is the caller's, because a guided setup and a local service start fail in different
+/// vocabularies; only [`TaskFault`] is added by the mechanism itself. The default keeps every existing
+/// call site unchanged.
 #[derive(Clone, Debug)]
-pub struct WizardTask<T>(Arc<Task<T>>);
+pub struct WizardTask<T, E = SetupError>(Arc<Task<T, E>>);
 
 #[derive(Debug)]
-struct Task<T> {
-    receiver: Mutex<mpsc::Receiver<Result<T, SetupError>>>,
+struct Task<T, E> {
+    receiver: Mutex<mpsc::Receiver<Result<T, E>>>,
     control: StreamControl,
     deadline: Instant,
 }
 
-impl<T> Drop for Task<T> {
+impl<T, E> Drop for Task<T, E> {
     fn drop(&mut self) {
         self.control.cancel();
     }
 }
 
-impl<T> PartialEq for WizardTask<T> {
+impl<T, E> PartialEq for WizardTask<T, E> {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
 
-impl<T: Send + 'static> WizardTask<T> {
+impl<T: Send + 'static, E: From<TaskFault> + Send + 'static> WizardTask<T, E> {
     pub fn start(
         timeout: Duration,
-        run: impl FnOnce(&StreamControl) -> Result<T, SetupError> + Send + 'static,
+        run: impl FnOnce(&StreamControl) -> Result<T, E> + Send + 'static,
     ) -> Self {
         let (sender, receiver) = mpsc::channel();
         let control = StreamControl::default();
@@ -47,8 +74,10 @@ impl<T: Send + 'static> WizardTask<T> {
             deadline: Instant::now() + timeout,
         }))
     }
+}
 
-    pub fn poll(&self) -> Option<Result<T, SetupError>> {
+impl<T, E: From<TaskFault>> WizardTask<T, E> {
+    pub fn poll(&self) -> Option<Result<T, E>> {
         let receiver = self
             .0
             .receiver
@@ -56,10 +85,10 @@ impl<T: Send + 'static> WizardTask<T> {
             .unwrap_or_else(|error| error.into_inner());
         match receiver.try_recv() {
             Ok(result) => Some(result),
-            Err(mpsc::TryRecvError::Disconnected) => Some(Err(SetupError::TestFailed)),
+            Err(mpsc::TryRecvError::Disconnected) => Some(Err(E::from(TaskFault::Interrupted))),
             Err(mpsc::TryRecvError::Empty) if Instant::now() >= self.0.deadline => {
                 self.0.control.cancel();
-                Some(Err(SetupError::TimedOut))
+                Some(Err(E::from(TaskFault::TimedOut)))
             }
             Err(mpsc::TryRecvError::Empty) => None,
         }

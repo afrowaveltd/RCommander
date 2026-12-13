@@ -5,8 +5,9 @@ use egui::{Context, RichText};
 use rc_core::generation::{
     ContextSource, GenerationBinding, GenerationCapabilities, GenerationPreferences,
     GenerationTask, PREFERRED_WORKING_CONTEXT, ReasoningControl, ReasoningSetting, ReasoningSource,
-    Support,
+    Support, WorkingContextSource,
 };
+use rc_runtime::chat_context::WindowShortfall;
 use std::num::NonZeroU64;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::Duration;
@@ -118,6 +119,8 @@ impl GenerationUi {
         bindings: Vec<GenerationBinding>,
         task: GenerationTask,
     ) -> bool {
+        request_context(ui, model);
+        super::analysis::budget(ui, model);
         let Some(binding) = self.selection.clone() else {
             ui.label(model.t("ai.generation.no_binding"));
             return false;
@@ -222,7 +225,11 @@ impl GenerationUi {
                     model,
                     "ai.generation.working",
                     &mut self.form.working_context,
-                    PREFERRED_WORKING_CONTEXT,
+                    // Enabling the field starts at the window this model actually has, which is
+                    // what the analysis will use while the field is empty.
+                    capabilities
+                        .and_then(|caps| caps.effective_context)
+                        .map_or(PREFERRED_WORKING_CONTEXT, |cap| cap.tokens.get()),
                     1..=u64::MAX,
                 );
                 token_field(
@@ -537,5 +544,62 @@ fn diagnostics(ui: &mut egui::Ui, model: &Model, latest: &GenerationDiagnostics)
             "ai.generation.requested",
             &[("tokens", &requested.to_string())],
         ));
+    }
+}
+
+pub(super) fn context_heading(
+    ui: &mut egui::Ui,
+    model: &Model,
+    name: &str,
+    window: u64,
+    limit_source: WorkingContextSource,
+) {
+    let source = model.t(match limit_source {
+        WorkingContextSource::Provider => "ai.generation.measured",
+        WorkingContextSource::Owner => "ai.generation.configured",
+        WorkingContextSource::TaskDefault => "ai.generation.task_default",
+        WorkingContextSource::Fallback => "ai.generation.context_fallback",
+        WorkingContextSource::RuntimeAllocation => "ai.generation.context_runtime",
+        WorkingContextSource::Architecture => "ai.generation.context_architecture",
+    });
+    ui.label(model.tf(
+        "ai.generation.request_context",
+        &[
+            ("model", name),
+            ("window", &window.to_string()),
+            ("source", &source),
+        ],
+    ));
+}
+
+fn request_context(ui: &mut egui::Ui, model: &Model) {
+    let Some(context) = model.chat_request_context() else {
+        return;
+    };
+    let share = context.share;
+    context_heading(ui, model, &context.model, share.window, context.source);
+    ui.label(model.tf(
+        "ai.generation.context_input",
+        &[
+            ("instructions", &share.instructions.to_string()),
+            ("turn", &share.active_turn.to_string()),
+            ("history", &share.history.to_string()),
+            ("schemas", &share.tool_schema.to_string()),
+        ],
+    ));
+    ui.label(model.tf(
+        "ai.generation.context_reservations",
+        &[
+            ("output", &share.reserved_output.to_string()),
+            ("results", &share.tool_result_reserve.to_string()),
+            ("remaining", &share.remaining().to_string()),
+        ],
+    ));
+    if let Some(shortfall) = context.shortfall {
+        ui.label(model.t(match shortfall {
+            WindowShortfall::Turn => "ai.generation.shortfall_turn",
+            WindowShortfall::AnswerReserve => "ai.generation.shortfall_output",
+            WindowShortfall::ToolSchema => "ai.generation.shortfall_tools",
+        }));
     }
 }

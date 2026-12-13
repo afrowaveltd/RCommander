@@ -445,7 +445,7 @@ pub fn diagnose(
     let known_limits = catalog
         .models
         .iter()
-        .filter(|model| model.context_tokens.is_some())
+        .filter(|model| model.effective_context_tokens().is_some())
         .count();
     let output_limits = catalog
         .models
@@ -459,7 +459,7 @@ pub fn diagnose(
             let cap = crate::dispatch::DEFAULT_MAX_OUTPUT_TOKENS;
             let output = model.max_output_tokens.unwrap_or(cap).min(cap);
             model
-                .context_tokens
+                .effective_context_tokens()
                 .is_some_and(|context| context < output + 40)
         })
         .count();
@@ -506,19 +506,32 @@ pub fn diagnose(
         None,
     );
 
-    let remote = catalog
-        .models
-        .iter()
-        .filter(|model| model.enabled && !model.local)
-        .count();
+    // "Enabled remote models" counts models whose *derived* locality is remote. It used to count
+    // `!model.local`, which made every model the application had discovered — a genuinely local engine
+    // included — look remote until the owner found a checkbox. A local engine is not a remote model,
+    // and the global permission setting is a separate fact, reported alongside rather than as a verdict
+    // on any particular model.
+    let mut remote = 0;
+    let mut unverified = 0;
+    for model in catalog.models.iter().filter(|model| model.enabled) {
+        match rc_core::providers::model_locality(catalog, model).locality {
+            rc_core::locality::Locality::Remote | rc_core::locality::Locality::LocalNetwork => {
+                remote += 1;
+            }
+            rc_core::locality::Locality::Unknown => unverified += 1,
+            rc_core::locality::Locality::OnDevice => {}
+        }
+    }
     add(
         Check::Remote,
         if remote > 0 && !agent.allow_remote_models {
             Status::Warning
+        } else if unverified > 0 {
+            Status::Unknown
         } else {
             Status::Ok
         },
-        [remote, usize::from(agent.allow_remote_models), 0],
+        [remote, usize::from(agent.allow_remote_models), unverified],
         None,
     );
 

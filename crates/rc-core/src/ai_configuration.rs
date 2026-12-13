@@ -7,6 +7,19 @@ use crate::config::Agent;
 use crate::model_catalog::{Capability, ModelCatalog};
 use crate::providers::{ProviderConnection, normalize_base_url};
 use crate::routing::{chat_catalogue_with_fallback, is_local_chat_candidate};
+use serde::{Deserialize, Serialize};
+
+/// The chat default can follow the existing route or name an exact provider binding.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ChatPreference {
+    Automatic,
+    Manual {
+        id: String,
+        binding: crate::generation::GenerationBinding,
+        fallback: bool,
+    },
+}
 
 fn legacy_connection(agent: &Agent) -> Option<ProviderConnection> {
     if agent.model.trim().is_empty() || agent.provider_url.trim().is_empty() {
@@ -35,9 +48,21 @@ pub fn migrate_legacy_catalogue(agent: &Agent) -> Option<ModelCatalog> {
         connection
             .kind
             .matches_model_id(&model.model_id, agent.model.trim())
-            && model.local
             && model.enabled
             && model.effective_capabilities().contains(&Capability::Text)
+            // A legacy profile migrates when its selected model is established on-device. The old
+            // handwritten flag is no longer required, so an upgraded profile does not have to be
+            // repaired by hand before it works. The connection does not exist in the catalogue yet —
+            // building it is what this function does — so the evidence comes from the legacy endpoint.
+            && crate::locality::classify(&crate::locality::Facts {
+                kind: connection.kind,
+                base_url: &connection.base_url,
+                provider_model: &model.model_id,
+                owner: crate::locality::owner_statement(model.local, model.locality_override),
+                runtime: None,
+            })
+            .locality
+            .is_on_device()
     })?;
     if saved
         .models
@@ -60,6 +85,14 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
     if catalog.connections.is_empty() {
         return false;
     }
+    if matches!(&agent.chat_model, Some(ChatPreference::Automatic))
+        || matches!(
+            &agent.chat_model,
+            Some(ChatPreference::Manual { binding, .. }) if binding.connection().is_some()
+        )
+    {
+        return true;
+    }
     let Some(legacy) = legacy_connection(agent) else {
         return true;
     };
@@ -70,16 +103,7 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
     }
     // A disabled connection or an existing binding for the prior model is authoritative,
     // even when it cannot serve the Chat workload. The legacy path must not bypass it.
-    catalog.connections.iter().any(|connection| {
-        same_endpoint(connection, &legacy)
-            && (!connection.enabled
-                || catalog.models.iter().any(|model| {
-                    model.connection_id == connection.id
-                        && connection
-                            .kind
-                            .matches_model_id(&model.model_id, agent.model.trim())
-                }))
-    })
+    catalogue_controls_legacy_model(catalog, &legacy, agent.model.trim())
 }
 
 /// Effective Chat preferences for a profile or its advanced options draft.
@@ -96,6 +120,22 @@ pub fn effective_chat_catalogue(agent: &Agent, catalog: &ModelCatalog) -> ModelC
         })
     });
     chat_catalogue_with_fallback(catalog, preferred.map(|model| model.id.as_str()))
+}
+
+/// Whether the legacy connection must honour a catalogue entry or an explicitly disabled endpoint.
+pub fn catalogue_controls_legacy_model(
+    catalog: &ModelCatalog,
+    provider: &ProviderConnection,
+    name: &str,
+) -> bool {
+    catalog.connections.iter().any(|connection| {
+        same_endpoint(connection, provider)
+            && (!connection.enabled
+                || catalog.models.iter().any(|model| {
+                    model.connection_id == connection.id
+                        && connection.kind.matches_model_id(&model.model_id, name)
+                }))
+    })
 }
 
 fn same_endpoint(connection: &ProviderConnection, legacy: &ProviderConnection) -> bool {

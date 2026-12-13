@@ -24,16 +24,35 @@
 
 pub mod ai_diagnostics;
 pub mod ai_setup;
+pub mod analysis_budget;
 pub mod analysis_sources;
+pub mod answer_continuation;
+pub mod billing_view;
 pub mod broker;
+pub mod capacity;
 pub mod chat_context;
 pub mod dispatch;
+pub mod document_analysis;
 pub mod document_draft;
+pub mod local_service;
+pub mod model_install;
+pub mod model_library;
+pub mod model_remove;
 pub mod model_verification;
 pub mod native;
 pub mod original_analysis;
+pub mod provider_view;
 pub mod proxy_setup;
 pub mod research;
+pub mod workload_approval;
+pub mod workload_board;
+pub mod workload_exec;
+pub mod workload_planner;
+pub mod workload_proposal;
+pub mod workload_rescue;
+pub mod workload_run;
+pub mod workspace_edits;
+pub mod workspace_synthesis;
 
 pub use broker::{
     AuditSink, ToolBroker, ToolCallRequest, ToolOutcome, ToolReceipt, ToolTransport,

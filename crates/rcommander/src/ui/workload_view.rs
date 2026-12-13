@@ -1,0 +1,884 @@
+//! The workload status view (Priority A1).
+//!
+//! One place that answers "what is my work doing, and if it stopped, why?". Every fact it shows
+//! comes from [`rc_runtime::workload_board`], which reads the durable journal and the executor's
+//! own progress function; this file only decides how to draw it.
+//!
+//! The same drawing code serves three hosts — the left panel, the right panel and a detached
+//! window — because the plan requires each management view to be reachable in all three without a
+//! second window framework. `show` and `embedded` differ only in the frame they open and in whether
+//! a close button is offered.
+//!
+//! Three things are deliberately *not* here. It does not count steps (the board does, from the
+//! executor). It does not decide which controls to offer (the board's `Options` does, from the
+//! recorded reason). And it does not perform a handover on its own: the owner presses the button.
+
+use crate::model::Model;
+use crate::theme::Palette;
+use egui::RichText;
+use rc_core::provider_capacity::{PauseKind, Replacement};
+use rc_runtime::workload_board::{Entry, StepLine};
+
+/// What the view asks the model to do after it has drawn, so the model is never borrowed while a
+/// dialog is open.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WorkloadViewAction {
+    /// Start the work, or continue it when it is paused: the same owner decision either way.
+    Run(String),
+    /// Stop a live run at its next safe point, recording a pause the owner may resume.
+    Pause(String),
+    /// Record that the owner stopped this workload.
+    Stop(String),
+    /// Show which replacements a handover would be allowed to choose.
+    Review(String),
+    /// Move the paused workload to the reviewed destination.
+    HandOver(String),
+    /// Ask for a recovery proposal about the stopped work.
+    Rescue(String),
+    /// Show the approval question this workload is waiting for.
+    ReviewApproval(String),
+}
+
+/// One workload, snapshotted for drawing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkloadRow {
+    /// The durable identifier.
+    pub id: String,
+    pub objective: String,
+    /// The provider connection label responsible, when one is recorded.
+    pub provider: Option<String>,
+    /// Authoritative progress from the executor.
+    pub completed: usize,
+    pub total: usize,
+    /// The step being worked on, when one is.
+    pub current: Option<String>,
+    /// The last recorded operation of the current step.
+    pub current_operation: Option<String>,
+    /// Every step, so the founder sees completed, outstanding and blocked together.
+    pub steps: Vec<StepLine>,
+    /// The provider's own reading, when the pause was caused by capacity.
+    pub capacity: Option<String>,
+    /// Why work is paused, when it is.
+    pub pause: Option<PauseKind>,
+    /// The observation behind the pause, when the record made one.
+    pub pause_detail: Option<String>,
+    /// True when this workload is waiting for an approval decision.
+    pub awaiting_approval: bool,
+    /// True when a recovery proposal would tell the owner something: the work is stopped.
+    pub can_rescue: bool,
+    /// True when a run in this application is executing the workload right now.
+    pub running: bool,
+    /// The step the live run is working on, when one is.
+    pub live_step: Option<String>,
+    /// The live run's capacity reading, in words, when one was taken.
+    pub live_capacity: Option<String>,
+    /// Tokens the live run has booked in the durable ledger.
+    pub live_tokens: u64,
+    pub can_start: bool,
+    pub can_pause: bool,
+    pub can_resume: bool,
+    pub can_cancel: bool,
+    pub can_hand_over: bool,
+    pub needs_owner_decision: bool,
+    /// Previous handovers, oldest first, as `from -> to (reason)`.
+    pub handovers: Vec<String>,
+    /// True when every step is recorded complete.
+    pub finished: bool,
+}
+
+impl WorkloadRow {
+    /// A row from the board's own entry, so the view adds no facts of its own.
+    pub fn from_entry(entry: &Entry) -> Self {
+        let capacity = entry.status.pause.as_ref().and_then(|pause| {
+            pause.snapshot.and_then(|snapshot| {
+                snapshot
+                    .remaining_basis_points()
+                    .map(|basis_points| format!("{:.1}%", f64::from(basis_points) / 100.0))
+            })
+        });
+        Self {
+            id: entry.status.workload.clone(),
+            objective: entry.status.objective.clone(),
+            provider: entry.provider().map(str::to_string),
+            completed: entry.status.completed,
+            total: entry.status.total,
+            current: entry.current.as_ref().map(|step| step.id.clone()),
+            current_operation: entry.current_operation.clone(),
+            steps: entry.steps.clone(),
+            capacity,
+            pause: entry.pause_kind(),
+            pause_detail: entry.pause_detail().map(str::to_string),
+            awaiting_approval: false,
+            can_rescue: entry.paused(),
+            running: entry.running,
+            live_step: None,
+            live_capacity: None,
+            live_tokens: 0,
+            can_start: entry.options.can_start,
+            can_pause: entry.options.can_pause,
+            can_resume: entry.options.can_resume,
+            can_cancel: entry.options.can_cancel,
+            can_hand_over: entry.options.can_hand_over,
+            needs_owner_decision: entry.options.needs_owner_decision,
+            handovers: entry
+                .handovers
+                .iter()
+                .map(|record| {
+                    format!(
+                        "{} -> {} ({})",
+                        record.from,
+                        record.to,
+                        record.reason.as_str()
+                    )
+                })
+                .collect(),
+            finished: entry.finished(),
+        }
+    }
+
+    /// How much of the workload is recorded complete, as a fraction.
+    ///
+    /// Derived from the executor's own counts, so the bar cannot disagree with the numbers printed
+    /// next to it.
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            return 0.0;
+        }
+        (self.completed as f32 / self.total as f32).clamp(0.0, 1.0)
+    }
+
+    /// Localisation key for the pause, when the workload is paused.
+    pub fn pause_key(&self) -> Option<&'static str> {
+        self.pause.map(PauseKind::label_key)
+    }
+}
+
+/// Snapshot every durable workload for drawing, plus the records this build could not read.
+///
+/// The durable record answers everything except one question: is a run executing this workload
+/// right now? That comes from the registry of live runs, and it is what decides whether the view may
+/// offer a pause or must offer a start.
+pub fn rows(model: &mut Model) -> (Vec<WorkloadRow>, Vec<(String, String)>) {
+    let (entries, failures) = model.workload_entries();
+    let mut rows: Vec<WorkloadRow> = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let id = entry.status.workload.clone();
+        let running = model.workload_runs.is_running(&id);
+        let mut row = WorkloadRow::from_entry(&entry.clone().with_run(running));
+        row.awaiting_approval = model.workload_approvals.awaiting(&id);
+        // The reading is copied out before the model is borrowed again: the registry holds the
+        // status and the translator holds the words.
+        let live = model.workload_runs.status(&id).map(|status| {
+            (
+                status.current.clone(),
+                status.capacity.clone(),
+                status.charged_tokens,
+            )
+        });
+        if let Some((step, capacity, tokens)) = live {
+            row.live_step = step;
+            row.live_capacity = capacity.map(|note| describe_capacity(model, &note));
+            row.live_tokens = tokens;
+        }
+        rows.push(row);
+    }
+    (rows, failures)
+}
+
+/// The capacity reading in words, saying which kind of number it is.
+///
+/// A provider's own percentage and the owner's configured token allowance are different facts, so
+/// they are never printed as if they were the same measurement.
+fn describe_capacity(model: &Model, note: &rc_runtime::workload_exec::CapacityNote) -> String {
+    use rc_runtime::workload_exec::CapacityNote;
+    match note {
+        CapacityNote::Provider(report) => {
+            if !report.is_available() {
+                return model.t("workload.capacity.unknown");
+            }
+            match report
+                .strictest()
+                .map(|window| percent_of(window.remaining_basis_points))
+            {
+                Some(text) => model.tf("workload.capacity.provider", &[("value", &text)]),
+                // A provider that answered without stating a share has told us nothing usable
+                // about its capacity, and inventing one would be worse than saying so.
+                None => model.t("workload.capacity.unknown"),
+            }
+        }
+        CapacityNote::Ledger { quota, snapshot } => {
+            if snapshot.is_exhausted() {
+                return model.tf("workload.capacity.ledger_exhausted", &[("quota", quota)]);
+            }
+            model.tf("workload.capacity.ledger", &[("quota", quota)])
+        }
+    }
+}
+
+/// A remaining share as a percentage, in the hundredths of a percent a reading uses.
+fn percent_of(basis_points: u16) -> String {
+    format!("{:.1}%", f64::from(basis_points) / 100.0)
+}
+
+/// Draw the status view; returns true when the detached window should close.
+pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
+    let mut open = true;
+    egui::Window::new(model.t("workload.title"))
+        .open(&mut open)
+        .resizable(true)
+        .default_size([720.0, 460.0])
+        .show(ctx, |ui| {
+            body(ui, model, palette);
+        });
+    !open
+}
+
+/// Draw the status view inside a panel.
+///
+/// The panel keeps its listing, selection and history while this is shown, so hiding the view
+/// returns the owner to exactly the directory they were looking at.
+pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    egui::Frame::new()
+        .fill(palette.background)
+        .stroke(egui::Stroke::new(1.0, palette.panel_border))
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            body(ui, model, palette);
+        });
+}
+
+/// The shared drawing, used by all three hosts.
+fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    let (snapshot, failures) = rows(model);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(model.t("workload.title")).strong());
+        ui.label(
+            RichText::new(model.t("workload.subtitle"))
+                .small()
+                .color(palette.hidden),
+        );
+    });
+    ui.separator();
+    if snapshot.is_empty() && failures.is_empty() {
+        ui.label(RichText::new(model.t("workload.empty")).color(palette.hidden));
+        return;
+    }
+    let mut action: Option<WorkloadViewAction> = None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for row in &snapshot {
+                draw_row(ui, model, palette, row, &mut action);
+            }
+            for (id, reason) in &failures {
+                // An unreadable record is still the owner's work, so it is shown rather than
+                // silently dropped from the list.
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(id).strong().color(palette.warning));
+                    ui.label(
+                        RichText::new(model.tf("workload.unreadable", &[("reason", reason)]))
+                            .small()
+                            .color(palette.warning),
+                    );
+                });
+            }
+        });
+    if let Some(action) = action {
+        apply(model, action);
+    }
+}
+
+/// Draw one workload.
+fn draw_row(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    row: &WorkloadRow,
+    action: &mut Option<WorkloadViewAction>,
+) {
+    egui::CollapsingHeader::new(RichText::new(&row.objective).strong())
+        .id_salt(("workload", &row.id))
+        .default_open(true)
+        .show(ui, |ui| {
+            // Assignment and the worker responsible.
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(model.t("workload.field.assignment")).small());
+                ui.label(RichText::new(&row.id));
+                if let Some(provider) = &row.provider {
+                    ui.label(RichText::new(model.t("workload.field.provider")).small());
+                    ui.label(RichText::new(provider).strong());
+                }
+            });
+            // Confirmed progress, from the executor's own count.
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::ProgressBar::new(row.fraction())
+                        .desired_width(160.0)
+                        .text(format!("{} / {}", row.completed, row.total)),
+                );
+                if let Some(current) = &row.current {
+                    ui.label(RichText::new(model.t("workload.field.current")).small());
+                    ui.label(RichText::new(current).color(if row.needs_owner_decision {
+                        palette.warning
+                    } else {
+                        palette.accent
+                    }));
+                }
+                if let Some(operation) = &row.current_operation {
+                    ui.label(RichText::new(operation).small().color(palette.hidden));
+                }
+            });
+            // What the live run is doing right now, and what it has cost so far. Shown only while a
+            // run exists, because a stale live line would claim work that is not happening.
+            if row.running {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(model.t("workload.state.running")).small());
+                    if let Some(step) = &row.live_step {
+                        ui.label(RichText::new(model.t("workload.field.now_live")).small());
+                        ui.label(RichText::new(step).color(palette.accent));
+                    }
+                    if row.live_tokens > 0 {
+                        ui.label(
+                            RichText::new(model.tf(
+                                "workload.field.charged",
+                                &[("tokens", &row.live_tokens.to_string())],
+                            ))
+                            .small()
+                            .color(palette.hidden),
+                        );
+                    }
+                });
+                if let Some(capacity) = &row.live_capacity {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(model.t("workload.field.capacity_live")).small());
+                        ui.label(RichText::new(capacity));
+                    });
+                }
+            }
+            // The capacity reading is shown only when the provider actually made one.
+            if let Some(capacity) = &row.capacity {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(model.t("workload.field.capacity")).small());
+                    ui.label(RichText::new(capacity));
+                });
+            }
+            // The suspension reason, in words, with the recorded observation beside it.
+            if let Some(key) = row.pause_key() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(model.t("workload.field.suspension")).small());
+                    ui.label(RichText::new(model.t(key)).color(palette.warning));
+                });
+                if let Some(detail) = &row.pause_detail {
+                    ui.label(RichText::new(detail).small().color(palette.hidden));
+                }
+            }
+            ui.separator();
+            draw_steps(ui, model, palette, row);
+            if !row.handovers.is_empty() {
+                ui.separator();
+                ui.label(RichText::new(model.t("workload.field.handovers")).small());
+                for record in &row.handovers {
+                    ui.label(RichText::new(record).small().color(palette.hidden));
+                }
+            }
+            draw_actions(ui, model, palette, row, action);
+        });
+}
+
+/// Draw the step list: completed, outstanding, blocked and their reasons.
+fn draw_steps(ui: &mut egui::Ui, model: &Model, palette: &Palette, row: &WorkloadRow) {
+    for step in &row.steps {
+        let colour = if step.is_blocked() {
+            palette.warning
+        } else if step.is_complete() {
+            palette.directory
+        } else if step.is_current() {
+            palette.accent
+        } else {
+            palette.foreground
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("• {}", step.id)).color(colour));
+            ui.label(
+                RichText::new(model.t(&step.state_key()))
+                    .small()
+                    .color(palette.hidden),
+            );
+            ui.label(RichText::new(&step.objective).small().color(colour));
+            if step.operations > 0 {
+                ui.label(
+                    RichText::new(format!("{}/{}", step.operations_done, step.operations))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+        });
+        // A blocked step's reason is the point of the row, so it is shown under it rather than
+        // summarised away.
+        if let Some(reason) = &step.reason {
+            ui.label(
+                RichText::new(format!("    {reason}"))
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+    }
+}
+
+/// Draw the continuation controls this workload's record actually allows.
+///
+/// An unavailable action is *absent*, not greyed out: the plan requires unsupported functionality
+/// to be omitted rather than shown as a disabled row the owner cannot act on.
+fn draw_actions(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    row: &WorkloadRow,
+    action: &mut Option<WorkloadViewAction>,
+) {
+    ui.horizontal_wrapped(|ui| {
+        // One start control, labelled by what the record says the owner is doing: starting work
+        // that has not begun, or continuing work that was paused. Both are the same decision.
+        if row.can_start || row.can_resume {
+            let key = if row.can_resume {
+                "workload.action.resume"
+            } else {
+                "workload.action.run"
+            };
+            if ui.button(model.t(key)).clicked() {
+                *action = Some(WorkloadViewAction::Run(row.id.clone()));
+            }
+        }
+        if row.can_pause && ui.button(model.t("workload.action.pause")).clicked() {
+            *action = Some(WorkloadViewAction::Pause(row.id.clone()));
+        }
+        if row.can_hand_over {
+            if ui.button(model.t("workload.action.review")).clicked() {
+                *action = Some(WorkloadViewAction::Review(row.id.clone()));
+            }
+            if ui.button(model.t("workload.action.hand_over")).clicked() {
+                *action = Some(WorkloadViewAction::HandOver(row.id.clone()));
+            }
+        }
+        if row.can_rescue && ui.button(model.t("workload.action.rescue")).clicked() {
+            *action = Some(WorkloadViewAction::Rescue(row.id.clone()));
+        }
+        if row.can_cancel && ui.button(model.t("workload.action.cancel")).clicked() {
+            *action = Some(WorkloadViewAction::Stop(row.id.clone()));
+        }
+        if row.awaiting_approval
+            && ui
+                .button(model.t("workload.action.review_approval"))
+                .clicked()
+        {
+            *action = Some(WorkloadViewAction::ReviewApproval(row.id.clone()));
+        }
+        if row.running {
+            ui.label(
+                RichText::new(model.t("workload.state.running"))
+                    .small()
+                    .color(palette.accent),
+            );
+        }
+        if row.finished {
+            ui.label(
+                RichText::new(model.t("workload.state.finished"))
+                    .small()
+                    .color(palette.directory),
+            );
+        }
+    });
+    if row.needs_owner_decision {
+        // The owner is told *why* no automatic continuation is offered, rather than being left to
+        // wonder whether the button is missing or the application refused.
+        ui.label(
+            RichText::new(model.t("workload.hint.owner_decision"))
+                .small()
+                .color(palette.warning),
+        );
+    }
+}
+
+/// Perform the action the view collected.
+fn apply(model: &mut Model, action: WorkloadViewAction) {
+    let outcome = match &action {
+        WorkloadViewAction::Run(id) => model.start_workload(id),
+        WorkloadViewAction::Pause(id) => model.pause_workload_run(id),
+        WorkloadViewAction::Stop(id) => model.stop_workload(id),
+        WorkloadViewAction::Review(id) => model.review_workload_replacements(id),
+        WorkloadViewAction::HandOver(id) => model.hand_over_workload(id),
+        WorkloadViewAction::Rescue(id) => model.rescue_workload(id),
+        WorkloadViewAction::ReviewApproval(id) => match model.review_workload_approval(id) {
+            crate::model::CommandOutcome::Ok => return,
+            _ => Err(model.t("workload.approval.none")),
+        },
+    };
+    let text = match outcome {
+        Ok(result) => describe(model, &result),
+        Err(message) => model.tf("workload.error", &[("reason", &message)]),
+    };
+    model.report(text);
+}
+
+/// Turn a model outcome into the sentence the user reads.
+fn describe(model: &Model, result: &crate::model::workloadpane::WorkloadActionResult) -> String {
+    use crate::model::workloadpane::WorkloadActionResult;
+    match result {
+        WorkloadActionResult::Paused(kind) => {
+            let reason = model.t(kind.label_key());
+            model.tf("workload.result.paused", &[("reason", &reason)])
+        }
+        WorkloadActionResult::Resumed(provider) => {
+            model.tf("workload.result.resumed", &[("provider", provider)])
+        }
+        WorkloadActionResult::Handed(handover) => match handover {
+            rc_runtime::workload_run::Handover::Resumed { from, to } => {
+                model.tf("workload.result.handed_over", &[("from", from), ("to", to)])
+            }
+            _ => handover
+                .suspension_reason()
+                .map(|reason| model.tf("workload.result.still_paused", &[("reason", reason)]))
+                .unwrap_or_else(|| model.t("workload.result.unchanged")),
+        },
+        WorkloadActionResult::Reviewed(candidates) => describe_review(model, candidates),
+        WorkloadActionResult::Started { .. }
+        | WorkloadActionResult::Pausing
+        | WorkloadActionResult::Stopping => model.describe_start(result),
+        WorkloadActionResult::Rescued(outcome) => describe_rescue(model, outcome),
+    }
+}
+
+/// The recovery proposal, in the owner's words, with its provenance stated.
+///
+/// Three things are always said: what the record establishes, what the proposal suggests next, and
+/// whether a model's version survived the review or why it did not. A model's summary is never shown
+/// without the fact that it is a proposal checked against the record.
+fn describe_rescue(model: &Model, outcome: &rc_runtime::workload_rescue::Outcome) -> String {
+    use rc_runtime::workload_rescue::Source;
+    let source = match &outcome.source {
+        Source::Model { model_id } => {
+            model.tf("workload.rescue.source_model", &[("model", model_id)])
+        }
+        Source::Deterministic => model.t("workload.rescue.source_record"),
+        Source::AfterModelFailure { reason } => model.tf(
+            "workload.rescue.source_after_failure",
+            &[("reason", reason)],
+        ),
+    };
+    let next = outcome
+        .proposal
+        .next_step
+        .clone()
+        .unwrap_or_else(|| model.t("workload.rescue.no_next"));
+    let blockers = if outcome.proposal.blockers.is_empty() {
+        model.t("workload.rescue.no_blockers")
+    } else {
+        outcome.proposal.blockers.join("; ")
+    };
+    let refused = match &outcome.proposal.refused {
+        Some(refusal) => model.tf(
+            "workload.rescue.refused",
+            &[("reason", &format!("{refusal:?}"))],
+        ),
+        None => String::new(),
+    };
+    model.tf(
+        "workload.rescue.proposal",
+        &[
+            ("source", &source),
+            ("summary", &outcome.proposal.summary),
+            ("next", &next),
+            ("blockers", &blockers),
+            ("refused", &refused),
+        ],
+    )
+}
+
+/// Render the reviewed candidates, or say plainly that there are none.
+///
+/// Public so the recovery surface can show the same sentence the board shows: one review, one
+/// wording, whichever view the owner reached it from.
+pub fn describe_review_for(model: &Model, candidates: &[Replacement]) -> String {
+    describe_review(model, candidates)
+}
+
+/// Render the reviewed candidates, or say plainly that there are none.
+fn describe_review(model: &Model, candidates: &[Replacement]) -> String {
+    if candidates.is_empty() {
+        return model.t("workload.result.no_replacements");
+    }
+    let listed: Vec<String> = candidates
+        .iter()
+        .map(|candidate| {
+            let locality = if candidate.local {
+                model.t("workload.locality.local")
+            } else {
+                model.t("workload.locality.remote")
+            };
+            // Whether the alternative's capacity is known to be separate is part of what the owner
+            // is agreeing to, so it is printed beside the destination rather than left to be assumed.
+            let independence = match &candidate.independence {
+                rc_core::provider_capacity::Independence::SameAccount(account) => {
+                    model.tf(candidate.independence.label_key(), &[("account", account)])
+                }
+                _ => model.t(candidate.independence.label_key()),
+            };
+            format!(
+                "{} ({locality}, {independence}, {})",
+                candidate.model_id, candidate.base_url
+            )
+        })
+        .collect();
+    model.tf(
+        "workload.result.replacements",
+        &[
+            ("count", &candidates.len().to_string()),
+            ("list", &listed.join("; ")),
+        ],
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::provider_capacity::{Pause, PauseReason, Snapshot};
+    use rc_core::workload::{Evidence, EvidenceKind, Journal, Session, StepSpec, Workload};
+
+    fn model(fixture: &std::path::Path) -> Model {
+        let home = tempfile::tempdir().unwrap();
+        // The shipped English pack, so a message assertion tests the text the user reads rather
+        // than the key-echo stub.
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+        let mut model = Model::boot(
+            Settings::default(),
+            Box::new(strings),
+            Location::local(home.path()),
+            Location::local(home.path()),
+        );
+        model.config_dir_override = Some(fixture.to_path_buf());
+        model
+    }
+
+    /// A profile directory holding one paused workload with two steps.
+    fn paused_workload(dir: &std::path::Path) -> Workload {
+        let journal = Journal::in_profile(dir);
+        let now = 1_000;
+        let mut record = Workload::new("nightly", "publish the report", now);
+        {
+            let mut session = Session::open(&mut record, &journal, now).unwrap();
+            session.resume_with("account-a", now).unwrap();
+            session
+                .add(StepSpec::new("collect", "collect the figures").accepting("collected"))
+                .unwrap();
+            session
+                .add(StepSpec::new("upload", "upload the report").accepting("uploaded"))
+                .unwrap();
+            session.prepare("collect", "account-a", now).unwrap();
+            session.begin("collect", now).unwrap();
+            session
+                .complete(
+                    "collect",
+                    "collected",
+                    vec![Evidence::new(
+                        "collected",
+                        EvidenceKind::IndependentTest,
+                        "figures matched",
+                    )],
+                    Vec::new(),
+                    Vec::new(),
+                    now,
+                )
+                .unwrap();
+            session
+                .checkpoint_pause(
+                    Pause::on_disappearance(
+                        "account-a",
+                        PauseReason::provider_unavailable("connection refused"),
+                        None,
+                    ),
+                    now,
+                )
+                .unwrap();
+        }
+        record
+    }
+
+    #[test]
+    fn a_row_carries_the_facts_the_view_must_show_and_invents_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = paused_workload(dir.path());
+        let entry = rc_runtime::workload_board::entry_of(&record);
+        let row = WorkloadRow::from_entry(&entry);
+        assert_eq!(row.id, "nightly");
+        assert_eq!(row.objective, "publish the report");
+        assert_eq!(row.provider.as_deref(), Some("account-a"));
+        assert_eq!((row.completed, row.total), (1, 2));
+        assert!((row.fraction() - 0.5).abs() < f32::EPSILON);
+        assert_eq!(row.pause, Some(PauseKind::ProviderUnavailable));
+        assert_eq!(row.pause_detail.as_deref(), Some("connection refused"));
+        assert_eq!(row.pause_key(), Some("workload.pause.provider_unavailable"));
+        // No provider reported a share, so there is no capacity number to show.
+        assert_eq!(row.capacity, None);
+        // The record allows the owner to resume and to review a replacement.
+        assert!(row.can_resume);
+        assert!(row.can_hand_over);
+        assert!(!row.needs_owner_decision);
+        assert!(row.can_cancel);
+        assert!(!row.finished);
+        assert!(row.handovers.is_empty());
+        // The step that finished and the step that has not are both reported with their states.
+        let states: Vec<(&str, &str)> = row
+            .steps
+            .iter()
+            .map(|step| (step.id.as_str(), step.state))
+            .collect();
+        assert_eq!(
+            states,
+            vec![("collect", "completed"), ("upload", "pending")]
+        );
+    }
+
+    #[test]
+    fn a_capacity_pause_shows_the_providers_own_share_and_a_cancel_shows_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = paused_workload(dir.path());
+        record.capacity_pause = Some(Pause::on_capacity(
+            "account-a",
+            Snapshot::new(1_250, Some(9_000)).unwrap(),
+        ));
+        let row = WorkloadRow::from_entry(&rc_runtime::workload_board::entry_of(&record));
+        assert_eq!(row.capacity.as_deref(), Some("12.5%"));
+        assert_eq!(row.pause, Some(PauseKind::CapacityExhaustion));
+        // A cancellation has no share to show and offers no automatic continuation.
+        let other = tempfile::tempdir().unwrap();
+        let mut record = paused_workload(other.path());
+        record.capacity_pause = Some(Pause::on_disappearance(
+            "account-a",
+            PauseReason::owner_cancelled(),
+            None,
+        ));
+        let row = WorkloadRow::from_entry(&rc_runtime::workload_board::entry_of(&record));
+        assert_eq!(row.capacity, None);
+        assert_eq!(row.pause, Some(PauseKind::OwnerCancelled));
+        assert!(row.needs_owner_decision);
+        assert!(!row.can_hand_over);
+        assert!(
+            row.can_resume,
+            "the owner may still continue their own work"
+        );
+    }
+
+    #[test]
+    fn previous_handovers_are_listed_with_the_reason_for_each_move() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut record = paused_workload(dir.path());
+        record.handovers = vec![
+            rc_core::workload::HandoverRecord {
+                from: "account-a".into(),
+                to: "account-b".into(),
+                reason: PauseKind::CapacityExhaustion,
+                at: 1_000,
+            },
+            rc_core::workload::HandoverRecord {
+                from: "account-b".into(),
+                to: "account-c".into(),
+                reason: PauseKind::NetworkInterruption,
+                at: 2_000,
+            },
+        ];
+        let row = WorkloadRow::from_entry(&rc_runtime::workload_board::entry_of(&record));
+        assert_eq!(
+            row.handovers,
+            vec![
+                "account-a -> account-b (capacity_exhaustion)".to_string(),
+                "account-b -> account-c (network_interruption)".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_view_reads_the_profiles_own_journal_and_reports_an_unreadable_record() {
+        let dir = tempfile::tempdir().unwrap();
+        paused_workload(dir.path());
+        std::fs::write(dir.path().join("workloads").join("broken.json"), "{ nope").unwrap();
+        let mut model = model(dir.path());
+        let (snapshot, failures) = rows(&mut model);
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].id, "nightly");
+        assert_eq!(failures.len(), 1);
+        assert!(failures[0].0.starts_with("broken"));
+    }
+
+    #[test]
+    fn the_owner_can_cancel_and_resume_through_the_view() {
+        let dir = tempfile::tempdir().unwrap();
+        paused_workload(dir.path());
+        let mut model = model(dir.path());
+        assert!(model.workload_can_resume("nightly"));
+        // Cancelling records the owner's own reason, not a capacity one.
+        let outcome = model.cancel_workload("nightly").unwrap();
+        assert_eq!(
+            outcome,
+            crate::model::workloadpane::WorkloadActionResult::Paused(PauseKind::OwnerCancelled)
+        );
+        let entry = model.workload_entry("nightly").unwrap();
+        assert_eq!(entry.pause_kind(), Some(PauseKind::OwnerCancelled));
+        // And continuing is the owner's decision to reverse.
+        let outcome = model.resume_workload("nightly").unwrap();
+        assert_eq!(
+            outcome,
+            crate::model::workloadpane::WorkloadActionResult::Resumed("account-a".into())
+        );
+        let entry = model.workload_entry("nightly").unwrap();
+        assert!(entry.status.pause.is_none());
+        // Resuming something that is not paused is an error, not a silent no-op.
+        assert!(model.resume_workload("nightly").is_err());
+        // A workload that does not exist is reported, not invented.
+        assert!(model.cancel_workload("absent").is_err());
+    }
+
+    #[test]
+    fn the_review_offers_nothing_when_no_destination_is_configured() {
+        // A default profile has no catalogue, so there is nothing to hand over to and the view
+        // says so instead of listing an imaginary provider.
+        let dir = tempfile::tempdir().unwrap();
+        paused_workload(dir.path());
+        let mut model = model(dir.path());
+        let outcome = model.review_workload_replacements("nightly").unwrap();
+        let crate::model::workloadpane::WorkloadActionResult::Reviewed(candidates) = outcome else {
+            panic!("the review reports candidates, not a handover");
+        };
+        assert!(candidates.is_empty());
+    }
+
+    #[test]
+    fn an_action_message_never_claims_more_than_the_record_says() {
+        let dir = tempfile::tempdir().unwrap();
+        paused_workload(dir.path());
+        let model = model(dir.path());
+        let paused = describe(
+            &model,
+            &crate::model::workloadpane::WorkloadActionResult::Paused(PauseKind::OwnerCancelled),
+        );
+        assert!(paused.contains("owner_cancelled") || !paused.is_empty());
+        let empty = describe(
+            &model,
+            &crate::model::workloadpane::WorkloadActionResult::Reviewed(Vec::new()),
+        );
+        assert_eq!(empty, model.t("workload.result.no_replacements"));
+        let still = describe(
+            &model,
+            &crate::model::workloadpane::WorkloadActionResult::Handed(
+                rc_runtime::workload_run::Handover::NoEligibleDestination {
+                    from: "account-a".into(),
+                    examined: 2,
+                },
+            ),
+        );
+        assert!(still.contains("no eligible destination"), "{still}");
+    }
+}

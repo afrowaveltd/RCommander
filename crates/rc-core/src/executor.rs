@@ -284,6 +284,12 @@ impl Verifier for VerifyNothing {
 pub trait Planner {
     /// The operations this step intends, in order.
     fn plan(&mut self, spec: &StepSpec) -> Result<Vec<PlannedOperation>, String>;
+
+    /// Ask the worker for the current allowance through its read-only capacity interface.
+    /// A planner with no structured evidence returns `None`.
+    fn capacity(&mut self, _provider: &str) -> Option<crate::provider_capacity::Snapshot> {
+        None
+    }
 }
 
 /// A fixed plan per step, keyed by step id.
@@ -344,12 +350,13 @@ impl Needs {
     }
 }
 
-/// What the machine has left. Every field is genuinely optional: an unknown balance stays
-/// unknown rather than being invented.
+/// Available resources and the owner's capacity threshold for this run.
+/// An unknown balance stays unknown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Resources {
     pub remaining_tokens: Option<u64>,
     pub free_disk_bytes: Option<u64>,
+    pub capacity_warning: crate::provider_capacity::WarningThreshold,
 }
 
 impl Resources {
@@ -420,21 +427,33 @@ pub enum StopReason {
     /// Every step is completed.
     Finished,
     /// A human deferred or refused a step.
-    AwaitingHuman { step: String },
+    AwaitingHuman {
+        step: String,
+    },
     /// A step needed a capability no tool provides.
     MissingCapability(MissingCapability),
     /// The step could not be started.
-    Refused { step: String, reason: String },
+    Refused {
+        step: String,
+        reason: String,
+    },
     /// The owner cancelled the run.
     Cancelled,
     /// The run reached the step limit.
     StepLimit(u32),
+    ProviderCapacity(crate::provider_capacity::Pause),
     /// Something prevented the next checkpoint.
     Journal(String),
     /// A step's effect could not be established.
-    UnknownEffect { step: String, reason: String },
+    UnknownEffect {
+        step: String,
+        reason: String,
+    },
     /// The step's effect happened but no checkpoint could record it.
-    Uncertain { step: String, reason: String },
+    Uncertain {
+        step: String,
+        reason: String,
+    },
     /// Nothing is ready, and nothing is completed either: the workload is stuck.
     Deadlocked,
 }
@@ -478,6 +497,12 @@ pub fn run_step(
     };
     if cancelled() {
         return StepOutcome::Interrupted { step: spec.id };
+    }
+    if session.workload().capacity_pause.is_some() {
+        return StepOutcome::NotStarted {
+            step: spec.id,
+            reason: "executor.provider_capacity".into(),
+        };
     }
     let operations = match planner.plan(&spec) {
         Ok(operations) => operations,
@@ -765,6 +790,7 @@ fn uncertain(
 ///
 /// `max_steps` bounds one call so a long workload can be resumed between calls; it is not a
 /// work limit, it is how the caller stays in control.
+/// Capacity is checked before each step so active work can finish its verification and journal.
 #[allow(clippy::too_many_arguments)]
 pub fn run(
     session: &mut Session<'_>,
@@ -796,6 +822,20 @@ pub fn run(
                 return (outcomes, StopReason::Finished);
             }
             return (outcomes, StopReason::Deadlocked);
+        }
+        if let Some(pause) = session.workload().capacity_pause.clone() {
+            return (outcomes, StopReason::ProviderCapacity(pause));
+        }
+        if let Some(snapshot) = planner
+            .capacity(phase)
+            .filter(|sample| resources.capacity_warning.reached(*sample))
+        {
+            let pause = crate::provider_capacity::Pause::on_capacity(phase.to_owned(), snapshot);
+            let now = chrono::Local::now().timestamp();
+            return match session.checkpoint_pause(pause.clone(), now) {
+                Ok(()) => (outcomes, StopReason::ProviderCapacity(pause)),
+                Err(error) => (outcomes, StopReason::Journal(error.to_string())),
+            };
         }
         let outcome = run_step(
             session, tools, planner, authorizer, verifier, mode, resources, phase, cancelled,
@@ -1503,6 +1543,7 @@ mod tests {
         let resources = Resources {
             remaining_tokens: Some(10),
             free_disk_bytes: Some(16),
+            ..Resources::default()
         };
         let (outcomes, stop) = run(
             &mut session,
@@ -1862,6 +1903,7 @@ mod tests {
         let resources = Resources {
             remaining_tokens: Some(60),
             free_disk_bytes: None,
+            ..Resources::default()
         };
         let (outcomes, stop) = run(
             &mut session,
@@ -1921,6 +1963,7 @@ mod tests {
         let refused = Resources {
             remaining_tokens: Some(10),
             free_disk_bytes: None,
+            ..Resources::default()
         };
         assert_eq!(
             refused.refuses(Needs {

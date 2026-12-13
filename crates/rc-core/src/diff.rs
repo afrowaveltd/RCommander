@@ -298,6 +298,61 @@ impl Diff {
     /// Selecting every hunk gives the new file exactly; selecting none gives the old file exactly.
     /// Anything in between is a file the user assembled on purpose, and that is what gets written.
     pub fn apply_selected(&self, selected: &[usize]) -> String {
+        let mut text = String::new();
+        for (line, selected_hunk) in self.raw.iter().zip(self.selected_lines(selected)) {
+            match line {
+                DiffLine::Same(content) => {
+                    text.push_str(content);
+                    text.push('\n');
+                }
+                DiffLine::Removed(content) if !selected_hunk => {
+                    text.push_str(content);
+                    text.push('\n');
+                }
+                DiffLine::Added(content) if selected_hunk => {
+                    text.push_str(content);
+                    text.push('\n');
+                }
+                _ => {}
+            }
+        }
+        text
+    }
+
+    /// Apply a subset of a diff against the same texts, preserving their line endings.
+    pub fn apply_selected_preserving(
+        &self,
+        before: &str,
+        after: &str,
+        selected: &[usize],
+    ) -> Option<String> {
+        let mut before = before.split_inclusive('\n');
+        let mut after = after.split_inclusive('\n');
+        let mut result = String::new();
+        for (line, taken) in self.raw.iter().zip(self.selected_lines(selected)) {
+            let content = match line {
+                DiffLine::Same(_) => {
+                    after.next()?;
+                    Some(before.next()?)
+                }
+                DiffLine::Removed(_) => {
+                    let old = before.next()?;
+                    (!taken).then_some(old)
+                }
+                DiffLine::Added(_) => {
+                    let new = after.next()?;
+                    taken.then_some(new)
+                }
+                DiffLine::Skipped(_) => return None,
+            };
+            if let Some(content) = content {
+                result.push_str(content);
+            }
+        }
+        (before.next().is_none() && after.next().is_none()).then_some(result)
+    }
+
+    fn selected_lines(&self, selected: &[usize]) -> impl Iterator<Item = bool> {
         let chosen: std::collections::BTreeSet<usize> = selected.iter().copied().collect();
         // Which hunk owns each change line of the raw diff.
         let mut owner: std::collections::BTreeMap<usize, usize> = std::collections::BTreeMap::new();
@@ -306,33 +361,12 @@ impl Diff {
                 owner.insert(index, hunk.index);
             }
         }
-        let mut text = String::new();
-        for (raw_index, line) in self.raw.iter().enumerate() {
-            let selected_hunk = owner
+        (0..self.raw.len()).map(move |raw_index| {
+            owner
                 .get(&raw_index)
                 .map(|hunk| chosen.contains(hunk))
-                .unwrap_or(true);
-            match line {
-                // Context is in both versions.
-                DiffLine::Same(content) => {
-                    text.push_str(content);
-                    text.push('\n');
-                }
-                // A removal survives only when its hunk was not taken.
-                DiffLine::Removed(content) if !selected_hunk => {
-                    text.push_str(content);
-                    text.push('\n');
-                }
-                // An addition appears only when its hunk was taken.
-                DiffLine::Added(content) if selected_hunk => {
-                    text.push_str(content);
-                    text.push('\n');
-                }
-                DiffLine::Skipped(_) => {}
-                _ => {}
-            }
-        }
-        text
+                .unwrap_or(true)
+        })
     }
 }
 
@@ -506,6 +540,74 @@ mod hunk_tests {
         assert_eq!(hunks[0].added, 2);
         assert_eq!(hunks[0].removed, 0);
         assert_eq!(diff.apply_selected(&[0]), "x\ny\n");
+    }
+
+    #[test]
+    fn a_selected_hunk_keeps_the_line_endings_of_the_files_it_came_from() {
+        let old = "one\r\ntwo\r\nthree\r\n";
+        let new = "one\r\nTWO\r\nthree\r\n";
+        let diff = diff_lines(old, new);
+        // The plain assembly is line-oriented and joins with `\n`; the preserving one replays the
+        // bytes of the file the user is actually writing to.
+        assert_eq!(diff.apply_selected(&[0]), "one\nTWO\nthree\n");
+        assert_eq!(
+            diff.apply_selected_preserving(old, new, &[0]).as_deref(),
+            Some(new)
+        );
+        assert_eq!(
+            diff.apply_selected_preserving(old, new, &[]).as_deref(),
+            Some(old)
+        );
+    }
+
+    #[test]
+    fn a_mixed_selection_of_a_crlf_file_is_assembled_from_the_untouched_half() {
+        let old = "one\r\ntwo\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nnine\r\nten\r\n";
+        let new = "one\r\nTWO\r\nthree\r\nfour\r\nfive\r\nsix\r\nseven\r\neight\r\nNINE\r\nten\r\n";
+        let diff = diff_lines(old, new);
+        assert_eq!(diff.hunks().len(), 2);
+        let mixed = diff
+            .apply_selected_preserving(old, new, &[0])
+            .expect("the mixed version is assembled");
+        assert!(mixed.contains("TWO\r\n"), "{mixed:?}");
+        assert!(mixed.contains("nine\r\n"), "{mixed:?}");
+        assert!(!mixed.contains("NINE"), "{mixed:?}");
+        assert!(!mixed.contains("\n\n"), "no doubled endings: {mixed:?}");
+        assert_eq!(mixed.matches("\r\n").count(), 10, "{mixed:?}");
+    }
+
+    #[test]
+    fn a_file_without_a_final_newline_is_assembled_without_one() {
+        let old = "a\nb";
+        let new = "a\nB";
+        let diff = diff_lines(old, new);
+        assert_eq!(
+            diff.apply_selected_preserving(old, new, &[0]).as_deref(),
+            Some(new)
+        );
+        assert_eq!(
+            diff.apply_selected_preserving(old, new, &[]).as_deref(),
+            Some(old)
+        );
+    }
+
+    #[test]
+    fn sources_that_are_not_the_ones_the_diff_was_built_from_are_refused() {
+        let diff = diff_lines("a\nb\n", "a\nB\n");
+        // An extra line in either text means the review is no longer about these bytes, and
+        // assembling a mixture of them would be a guess.
+        assert!(
+            diff.apply_selected_preserving("a\nb\nc\n", "a\nB\n", &[0])
+                .is_none()
+        );
+        assert!(
+            diff.apply_selected_preserving("a\nb\n", "a\nB\nc\n", &[0])
+                .is_none()
+        );
+        assert!(
+            diff.apply_selected_preserving("a\n", "a\nB\n", &[0])
+                .is_none()
+        );
     }
 
     #[test]

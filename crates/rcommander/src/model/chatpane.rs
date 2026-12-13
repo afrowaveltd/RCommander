@@ -10,7 +10,43 @@
 
 use super::{CommandOutcome, Model, Side};
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ChatPlacement {
+    Workspace,
+    Panel(Side),
+}
+
+impl ChatPlacement {
+    pub(crate) fn panel(self) -> Option<Side> {
+        match self {
+            Self::Workspace => None,
+            Self::Panel(side) => Some(side),
+        }
+    }
+}
+
 impl Model {
+    pub(crate) fn detach_chat(&mut self, panel: Option<Side>) {
+        if self.detached_chat_origin.is_some() {
+            return;
+        }
+        self.detached_chat_origin =
+            Some(panel.map_or(ChatPlacement::Workspace, ChatPlacement::Panel));
+        self.show_chat_panel = false;
+        self.left.chat = false;
+        self.right.chat = false;
+    }
+
+    pub(crate) fn return_detached_chat(&mut self) {
+        match self.detached_chat_origin.take() {
+            Some(ChatPlacement::Workspace) => self.show_chat_panel = true,
+            Some(ChatPlacement::Panel(side)) => {
+                self.set_panel_chat(side, true);
+            }
+            None => {}
+        }
+    }
+
     /// True when this panel is showing the chat instead of a file list.
     pub fn panel_shows_chat(&self, side: Side) -> bool {
         self.panel(side).chat
@@ -18,15 +54,25 @@ impl Model {
 
     /// Show or hide the chat in a panel; the listing stays loaded either way.
     pub fn set_panel_chat(&mut self, side: Side, chat: bool) -> CommandOutcome {
-        let shown = match side {
-            Side::Left => &mut self.left.chat,
-            Side::Right => &mut self.right.chat,
+        if chat {
+            self.detached_chat_origin = None;
+        }
+        let panel = match side {
+            Side::Left => &mut self.left,
+            Side::Right => &mut self.right,
         };
-        if *shown == chat {
+        if panel.chat == chat {
             return CommandOutcome::None;
         }
-        *shown = chat;
+        panel.chat = chat;
         if chat {
+            // One pane cannot be two surfaces. Showing the chat where the workload status was
+            // replaces it rather than stacking the two and hiding whichever the user looked at
+            // last, which would leave no way back to it.
+            panel.workload = false;
+            panel.providers = false;
+            panel.billing = false;
+            panel.library = false;
             // The conversation is what the user wants to look at, so the pane takes the focus.
             self.focus = side;
             let text = self.t("agent.pane.opened");
@@ -130,7 +176,15 @@ mod tests {
         assert!(model.panel_shows_chat(Side::Left));
         // The listing is still there underneath, untouched.
         assert_eq!(model.panel(Side::Left).cursor(), cursor_before);
-        assert_eq!(model.panel(Side::Left).entries().len(), 3);
+        assert_eq!(
+            model
+                .panel(Side::Left)
+                .entries()
+                .iter()
+                .filter(|entry| entry.name != "..")
+                .count(),
+            3
+        );
         model.set_panel_chat(Side::Left, false);
         assert!(!model.panel_shows_chat(Side::Left));
         assert_eq!(model.panel(Side::Left).cursor(), cursor_before);

@@ -519,6 +519,17 @@ impl McpClient {
         self.published_tools.as_deref().map_err(String::as_str)
     }
 
+    /// Read the tool list again on this session.
+    ///
+    /// A session keeps the list it read at connect time. A caller that must judge the server's
+    /// *current* definitions — rather than what it published when the connection opened — asks for
+    /// a fresh one here. A failing read is recorded exactly like a failing connect-time read: the
+    /// session stays usable and the error is what the next reader sees.
+    pub fn refresh_tools(&mut self) -> Result<&[Value], &str> {
+        self.published_tools = self.fetch_tool_list().map_err(|error| error.to_string());
+        self.published_tools.as_deref().map_err(String::as_str)
+    }
+
     /// What the server said about itself during `initialize`.
     pub fn server_info(&self) -> Option<ServerInfo> {
         self.server_info.clone()

@@ -8,6 +8,20 @@ use crate::theme::Palette;
 use egui::{Context, RichText, TextStyle};
 use rc_viewer::{LoadedViewer, ViewerContent, ViewerOptions};
 
+mod document_text;
+
+use self::document_text::{DocumentText, OfficePreview};
+use rc_viewer::DocumentFormat;
+
+/// What the preview shows for a PDF.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PdfView {
+    /// The page as Poppler renders it.
+    Rendered,
+    /// The page's own text layer, which is what a model reading the document receives.
+    Text,
+}
+
 /// One page at a time; workers never touch egui or the original document.
 struct PdfPreview {
     path: std::path::PathBuf,
@@ -17,6 +31,9 @@ struct PdfPreview {
     cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
     texture: Option<egui::TextureHandle>,
     error: Option<rc_viewer::PdfError>,
+    /// Which of the two readings of this page is shown.
+    view: PdfView,
+    text: DocumentText,
 }
 
 impl Drop for PdfPreview {
@@ -29,6 +46,7 @@ impl Drop for PdfPreview {
 impl PdfPreview {
     fn new(path: std::path::PathBuf) -> Self {
         Self {
+            text: DocumentText::new(path.clone(), DocumentFormat::Pdf),
             path,
             page: 1,
             pages: None,
@@ -36,6 +54,7 @@ impl PdfPreview {
             cancel: Default::default(),
             texture: None,
             error: None,
+            view: PdfView::Rendered,
         }
     }
 
@@ -90,6 +109,10 @@ impl PdfPreview {
 
     fn show(&mut self, ui: &mut egui::Ui, model: &Model, zoom: &mut f32) {
         self.poll(ui.ctx());
+        self.text.poll(ui.ctx());
+        if let Some(pages) = self.text.units() {
+            self.pages.get_or_insert(pages);
+        }
         if self.pending.is_none() && self.texture.is_none() && self.error.is_none() {
             self.request(self.page);
         }
@@ -144,7 +167,28 @@ impl PdfPreview {
             if ui.button(model.t("viewer.fit")).clicked() {
                 *zoom = 0.0;
             }
+            ui.separator();
+            // The same page, read two ways. The text is what a model reading this document receives,
+            // so an owner checking an agent's "page 12" finding can see exactly what it was given.
+            let rendered = model.t("viewer.pdf.rendered");
+            let text = model.t("viewer.pdf.as_text");
+            if ui
+                .selectable_label(self.view == PdfView::Rendered, rendered)
+                .clicked()
+            {
+                self.view = PdfView::Rendered;
+            }
+            if ui
+                .selectable_label(self.view == PdfView::Text, text)
+                .clicked()
+            {
+                self.view = PdfView::Text;
+            }
         });
+        if self.view == PdfView::Text {
+            self.text.show(ui, model, self.page, true);
+            return;
+        }
         if self.pending.is_some() {
             ui.spinner();
             ui.label(model.t("viewer.pdf.loading"));
@@ -195,12 +239,13 @@ pub struct ViewerUi {
     hex: Option<Result<rc_viewer::HexDocument, String>>,
     link_target: Option<String>,
     pdf: Option<PdfPreview>,
+    office: Option<OfficePreview>,
 }
 
 impl ViewerUi {
     /// Load `path` into the viewer, honouring the options.
     pub fn load(&mut self, path: &std::path::Path) -> bool {
-        self.pdf = None;
+        self.cancel_document_workers();
         self.image_texture = None;
         self.markdown = None;
         self.data = None;
@@ -230,6 +275,14 @@ impl ViewerUi {
                 }
                 if loaded.format.format_hint == "pdf" {
                     self.pdf = Some(PdfPreview::new(path.to_path_buf()));
+                } else if loaded.format.format_hint == "zip"
+                    && let Some(format) = path
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .and_then(DocumentFormat::from_suffix)
+                        .filter(|format| *format != DocumentFormat::Pdf)
+                {
+                    self.office = Some(OfficePreview::new(path.to_path_buf(), format));
                 }
                 self.loaded = Some(loaded);
                 true
@@ -242,9 +295,10 @@ impl ViewerUi {
         }
     }
 
-    /// Cancel an outstanding PDF worker when the viewer closes.
-    pub fn cancel_pdf(&mut self) {
+    /// Cancel outstanding render and extraction workers when a document preview closes.
+    pub fn cancel_document_workers(&mut self) {
         self.pdf = None;
+        self.office = None;
     }
 
     /// Reuse the chat/help renderer. Links are displayed, never opened automatically.
@@ -384,6 +438,12 @@ fn render(
             pdf.show(ui, model, &mut state.zoom);
             return;
         }
+        if matches!(state.mode, ViewerMode::Auto | ViewerMode::Text)
+            && let Some(office) = &mut ui_state.office
+        {
+            office.show(ui, model, &mut state.wraps);
+            return;
+        }
         if state.mode == ViewerMode::Auto
             && (ui_state.markdown_preview(ui, palette, model, false)
                 || ui_state.data_preview(ui, model, false))
@@ -460,7 +520,7 @@ fn render(
     }
     open = open && !close_requested;
     if !open {
-        ui_state.cancel_pdf();
+        ui_state.cancel_document_workers();
     }
     model.viewer = if open { Some(state) } else { None };
     !open
@@ -866,3 +926,6 @@ mod hex_tests {
         assert!(describe_u32(&[]).is_empty());
     }
 }
+
+#[cfg(test)]
+mod document_tests;

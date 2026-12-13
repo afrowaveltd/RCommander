@@ -16,6 +16,7 @@
 use crate::providers::{ProviderConnection, ProviderKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +56,74 @@ pub struct ObservedMetadata {
     /// Advertised size on disk.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
+    /// Effective token window reported in the same model listing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<NonZeroU64>,
+    /// The artifact revision the provider reported, when it reported one.
+    ///
+    /// Kept so a later observation can say whether the artifact changed: an update that alters this digest
+    /// is a different model for every purpose evidence is used for, even though the identifier is the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+}
+
+/// Rates in millionths of a US dollar per million tokens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TokenPrices {
+    pub input: Option<u64>,
+    pub cached_input: Option<u64>,
+    pub output: Option<u64>,
+}
+
+impl TokenPrices {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Round the quoted maximum up to one millionth of a dollar. Absent rates
+    /// are immaterial only for categories with no tokens.
+    pub fn estimate(self, input: u64, cached: u64, output: u64) -> Option<u64> {
+        let cached = cached.min(input);
+        let charge = |tokens: u64, rate: Option<u64>| {
+            if tokens == 0 {
+                Some(0)
+            } else {
+                Some(u128::from(tokens) * u128::from(rate?))
+            }
+        };
+        let total = charge(input - cached, self.input)?
+            .saturating_add(charge(cached, self.cached_input)?)
+            .saturating_add(charge(output, self.output)?);
+        Some(u64::try_from(total.div_ceil(1_000_000)).unwrap_or(u64::MAX))
+    }
+}
+
+/// One daily peak window in UTC. The base rates apply outside this window.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeakPricing {
+    pub start_minute_utc: u16,
+    pub end_minute_utc: u16,
+    pub prices: TokenPrices,
+}
+
+impl PeakPricing {
+    fn active(&self, now: i64) -> bool {
+        let minute = (now.rem_euclid(86_400) / 60) as u16;
+        if self.start_minute_utc <= self.end_minute_utc {
+            (self.start_minute_utc..self.end_minute_utc).contains(&minute)
+        } else {
+            minute >= self.start_minute_utc || minute < self.end_minute_utc
+        }
+    }
+}
+
+/// A time-bounded balance observed for the account used by this model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreditBalance {
+    pub remaining_microusd: u64,
+    pub observed_at: i64,
+    pub valid_until: i64,
 }
 
 /// Unknown means unknown, not supported and not a zero cost.
@@ -69,12 +138,37 @@ pub struct ModelProfile {
     /// Owner-verified equivalence group; never infer from names alone.
     pub equivalence_group: Option<String>,
     pub enabled: bool,
-    /// Explicit owner classification; never infer locality from price.
+    /// An explicit owner statement about this model's locality, when one exists.
+    ///
+    /// Automatic detection needs no statement. This is for the two cases a person knows better than the
+    /// evidence: a provider this build cannot classify, and a model that must be kept out of local use.
+    /// It can always restrict; see [`crate::locality::OwnerLocality`] for why asserting on-device
+    /// inference is only honoured where the endpoint is on this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locality_override: Option<crate::locality::OwnerLocality>,
+    /// Legacy manual classification, kept so an old profile still loads.
+    ///
+    /// Locality is **derived** from evidence now ([`crate::locality`]), so this field is no longer a
+    /// requirement and no longer read as a claim of remoteness: `false` was the default for every model
+    /// the application discovered, so it never meant "remote". A stored `true` is honoured as an
+    /// owner's earlier statement where nothing stronger contradicts it, and is written by the reviewed
+    /// setup paths once a model has been verified.
     pub local: bool,
     /// Owner-defined relative price, 0..=5; None means not classified.
     pub price_class: Option<u8>,
     /// Effective context limit for this configured model, not parameter count.
     pub context_tokens: Option<u64>,
+    /// Separately recorded provider context capacity for this binding.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_context_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "TokenPrices::is_empty")]
+    pub prices: TokenPrices,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub peak_prices: Option<PeakPricing>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credit: Option<CreditBalance>,
+    /// Higher values are preferred by cost-aware routes. Explicit ordered routes keep their order.
+    pub priority: i32,
     pub max_output_tokens: Option<u64>,
     pub capabilities: BTreeSet<Capability>,
     /// Human-selected specialties; distinct from verified interface features.
@@ -85,9 +179,56 @@ pub struct ModelProfile {
     /// entry is entirely the owner's, or the provider has not been listed yet.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub observed: Option<ObservedMetadata>,
+    /// What the provider last said about *where its weights are*, when it was ever asked.
+    ///
+    /// This is a different fact from [`Self::observed`] and from the configuration: a listing says which
+    /// models exist, this says where their inference runs, and `None` means the question was never put to
+    /// the provider. It is stored so a settings view can tell "this follows from your configuration" from
+    /// "the provider confirmed it at 12:04" **without** making a request merely to open a window, and so
+    /// the classification always uses the freshest evidence there is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_locality: Option<crate::locality::RuntimeLocality>,
+    /// When a verified removal took this model off the provider (Unix seconds).
+    ///
+    /// The entry itself is kept: it holds the owner's price, quotas, capabilities and route decisions, and a
+    /// reinstall must not have to rediscover them. It is set together with `enabled: false`, so a removed
+    /// model cannot be selected for immediate inference while its history survives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_at: Option<i64>,
 }
 
 impl ModelProfile {
+    /// Keep a separately recorded provider cap when it is narrower than the latest listing.
+    pub fn reported_context_tokens(&self) -> Option<u64> {
+        let listed = self.observed.as_ref().and_then(|seen| seen.context_tokens);
+        self.provider_context_tokens
+            .into_iter()
+            .chain(listed.map(NonZeroU64::get))
+            .min()
+    }
+
+    /// Respect the smaller of the configured limit and the recorded provider capacity.
+    pub fn effective_context_tokens(&self) -> Option<u64> {
+        self.context_tokens
+            .into_iter()
+            .chain(self.reported_context_tokens())
+            .min()
+    }
+
+    pub fn prices_at(&self, now: i64) -> TokenPrices {
+        self.peak_prices
+            .as_ref()
+            .filter(|peak| peak.active(now))
+            .map_or(self.prices, |peak| peak.prices)
+    }
+
+    pub fn remaining_credit(&self, now: i64) -> Option<u64> {
+        self.credit
+            .as_ref()
+            .filter(|credit| (credit.observed_at..credit.valid_until).contains(&now))
+            .map(|credit| credit.remaining_microusd)
+    }
+
     /// Capabilities a workload may rely on: what the owner declared plus what the provider
     /// advertised. Advertised interface features are evidence; price, locality and quotas are not.
     pub fn effective_capabilities(&self) -> BTreeSet<Capability> {
@@ -152,6 +293,8 @@ pub struct RoutingPreference {
     pub task: String,
     /// Ordered catalogue IDs, never implicit cross-provider fallback.
     pub model_ids: Vec<String>,
+    /// Let task eligibility, owner priority, locality and measured rates order this route.
+    pub prefer_lower_cost: bool,
     pub on_exhausted: ExhaustedAction,
     /// Prefer a qualified, explicitly listed equivalent binding on fallback.
     pub prefer_equivalent: bool,
@@ -159,6 +302,23 @@ pub struct RoutingPreference {
     pub fallback_token_budget: Option<u64>,
     /// At the next safe checkpoint, prefer the original binding after recovery.
     pub return_to_primary: bool,
+    /// The owner pinned this route, so an automatic proposal must leave it alone.
+    ///
+    /// A lock is the owner's decision about one responsibility — the one thing an automatic assignment
+    /// may not optimise away. It is stored here, with the route, rather than in a second store: a locked
+    /// route and a route a proposal produced are the same kind of record.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub locked: bool,
+    /// The reasoning setting this route's work should run with, where the provider documents one.
+    ///
+    /// `None` means "no opinion": the model's own preference or the provider's default applies. It is
+    /// never invented for a provider without a documented control (`crate::generation`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<crate::generation::ReasoningSetting>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -174,6 +334,30 @@ pub struct ModelCatalog {
     pub models: Vec<ModelProfile>,
     pub quotas: Vec<TokenQuota>,
     pub routes: Vec<RoutingPreference>,
+}
+
+/// One declared shared-capacity group, and whether its models book against one durable quota.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedQuotaGroup {
+    /// The owner's own name for the group.
+    pub group: String,
+    /// The connections in it, in catalogue order.
+    pub connections: Vec<String>,
+    /// Every model the group offers, with the quotas it books against.
+    pub models: Vec<SharedQuotaModel>,
+    /// True when every model in the group books against the same single quota.
+    ///
+    /// False means the group's usage would be accounted separately per model while the *provider*
+    /// counts it once: the same spend would appear twice in this application's own figures.
+    pub books_together: bool,
+}
+
+/// One model inside a shared-capacity group.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedQuotaModel {
+    pub model_id: String,
+    pub connection_id: String,
+    pub quota_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +381,17 @@ pub enum CatalogError {
 }
 
 impl ModelCatalog {
+    /// Retire the capacity from the old provider listing when a connection is rebound.
+    pub fn retire_listed_context(&mut self, connection_id: &str) {
+        for model in &mut self.models {
+            if model.connection_id == connection_id
+                && let Some(observed) = &mut model.observed
+            {
+                observed.context_tokens = None;
+            }
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.connections.is_empty()
             && self.models.is_empty()
@@ -223,7 +418,10 @@ impl ModelCatalog {
             id: "default".into(),
             kind,
             base_url: url,
+            startup: None,
             account: None,
+            quota_group: None,
+            account_group: None,
             enabled: true,
         };
         connection
@@ -236,6 +434,64 @@ impl ModelCatalog {
     }
 
     /// Validate before any future use by a dispatcher. Does not imply authorization.
+    /// Connections that are declared to share one capacity group, with what each of their models
+    /// draws on.
+    ///
+    /// This is the accounting question the separation of identity asks: two connections that share an
+    /// allowance must book against the *same* durable quota, or the same tokens are counted twice and
+    /// the group looks twice as generous as it is. The function reports the group and the models that
+    /// would book separately; it changes nothing, because which quota a model draws on is the owner's
+    /// configuration and not something this build may quietly rewrite.
+    pub fn shared_quota_groups(&self) -> Vec<SharedQuotaGroup> {
+        let mut groups: std::collections::BTreeMap<String, Vec<&ProviderConnection>> =
+            std::collections::BTreeMap::new();
+        for connection in &self.connections {
+            if let Some(group) = connection
+                .quota_group
+                .as_deref()
+                .filter(|group| !group.trim().is_empty())
+            {
+                groups
+                    .entry(group.to_string())
+                    .or_default()
+                    .push(connection);
+            }
+        }
+        groups
+            .into_iter()
+            .filter(|(_, connections)| connections.len() > 1)
+            .map(|(group, connections)| {
+                let mut models: Vec<SharedQuotaModel> = Vec::new();
+                for connection in &connections {
+                    for model in self
+                        .models
+                        .iter()
+                        .filter(|model| model.connection_id == connection.id)
+                    {
+                        models.push(SharedQuotaModel {
+                            model_id: model.id.clone(),
+                            connection_id: connection.id.clone(),
+                            quota_ids: model.quota_ids.clone(),
+                        });
+                    }
+                }
+                let booked: std::collections::BTreeSet<String> = models
+                    .iter()
+                    .flat_map(|model| model.quota_ids.iter().cloned())
+                    .collect();
+                SharedQuotaGroup {
+                    group,
+                    connections: connections
+                        .iter()
+                        .map(|connection| connection.id.clone())
+                        .collect(),
+                    models,
+                    books_together: booked.len() <= 1,
+                }
+            })
+            .collect()
+    }
+
     pub fn validate(&self) -> Result<(), CatalogError> {
         let mut connections = BTreeSet::new();
         for connection in &self.connections {
@@ -286,16 +542,36 @@ impl ModelCatalog {
             if registry && !connections.contains(model.connection_id.as_str()) {
                 return Err(CatalogError::UnknownConnection);
             }
-            if model
-                .price_class
-                .is_some_and(|price| price > 5 || (price == 0 && !model.local))
+            // A price class outside 0..=5 is not a statement anyone can act on. Class 0 used to mean
+            // "local and free" and was rejected for a model the owner had not marked local; locality is
+            // derived from evidence now, so a zero class on a private-network provider is a legitimate
+            // free model rather than a contradiction. Relaxing this only accepts configurations the old
+            // rule refused; it never accepts a value that used to be valid and is now wrong.
+            if model.price_class.is_some_and(|price| price > 5) {
+                return Err(CatalogError::InvalidPrice);
+            }
+            if model.peak_prices.as_ref().is_some_and(|peak| {
+                peak.start_minute_utc >= 1440
+                    || peak.end_minute_utc > 1440
+                    || peak.start_minute_utc == peak.end_minute_utc
+            }) || model
+                .credit
+                .as_ref()
+                .is_some_and(|credit| credit.observed_at >= credit.valid_until)
             {
                 return Err(CatalogError::InvalidPrice);
             }
             if model.context_tokens == Some(0)
+                || model.provider_context_tokens == Some(0)
                 || model.max_output_tokens == Some(0)
-                || matches!((model.context_tokens, model.max_output_tokens),
-                    (Some(context), Some(output)) if output > context)
+                // A new listing may lower the provider limit. Keep the saved maxima so
+                // admission can apply the new facts without making rediscovery unsaveable.
+                || model.context_tokens
+                    .into_iter()
+                    .chain(model.provider_context_tokens)
+                    .min()
+                    .zip(model.max_output_tokens)
+                    .is_some_and(|(context, output)| output > context)
             {
                 return Err(CatalogError::InvalidContext);
             }
@@ -334,6 +610,53 @@ impl ModelCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_capacity_group_reports_whether_its_models_book_together() {
+        // The accounting question the identity separation asks: a group whose models book against
+        // different quotas would count one provider allowance twice in this application's figures.
+        use crate::providers::ProviderConnection;
+        let connection = |id: &str, group: &str| ProviderConnection {
+            id: id.into(),
+            kind: crate::providers::ProviderKind::DeepSeek,
+            base_url: "https://api.deepseek.com".into(),
+            quota_group: Some(group.into()),
+            ..ProviderConnection::default()
+        };
+        let model = |id: &str, connection: &str, quota: &str| ModelProfile {
+            id: id.into(),
+            connection_id: connection.into(),
+            model_id: id.into(),
+            enabled: true,
+            quota_ids: vec![quota.into()],
+            ..ModelProfile::default()
+        };
+        let catalogue = ModelCatalog {
+            connections: vec![
+                connection("a", "team"),
+                connection("b", "team"),
+                connection("c", "own"),
+            ],
+            models: vec![
+                model("one", "a", "pool"),
+                model("two", "b", "pool"),
+                model("three", "c", "other"),
+            ],
+            ..ModelCatalog::default()
+        };
+        let groups = catalogue.shared_quota_groups();
+        assert_eq!(groups.len(), 1, "a one-member group is not a shared group");
+        let group = &groups[0];
+        assert_eq!(group.group, "team");
+        assert_eq!(group.connections, vec!["a".to_string(), "b".to_string()]);
+        assert!(group.books_together, "both models book against one quota");
+        // Two different quotas inside one group is the state that duplicates accounting.
+        let mut split = catalogue.clone();
+        split.models[1].quota_ids = vec!["second".into()];
+        let groups = split.shared_quota_groups();
+        assert!(!groups[0].books_together);
+        assert_eq!(groups[0].models.len(), 2);
+    }
 
     fn fixture() -> ModelCatalog {
         ModelCatalog {
@@ -385,6 +708,20 @@ mod tests {
     }
 
     #[test]
+    fn a_listed_model_window_drives_auto_and_bounds_a_saved_override() {
+        let mut model: ModelProfile =
+            toml::from_str("[observed]\nobserved_at = 3600\ncontext_tokens = 1048576\n").unwrap();
+        assert_eq!(model.effective_context_tokens(), Some(1_048_576));
+        model.context_tokens = Some(524_288);
+        let saved = toml::to_string(&model).unwrap();
+        let mut reloaded: ModelProfile = toml::from_str(&saved).unwrap();
+        assert_eq!(reloaded.effective_context_tokens(), Some(524_288));
+        reloaded.context_tokens = Some(2_097_152);
+        assert_eq!(reloaded.effective_context_tokens(), Some(1_048_576));
+        assert_eq!(reloaded.context_tokens, Some(2_097_152));
+    }
+
+    #[test]
     fn catalogue_round_trips_in_settings_and_accepts_shared_quotas() {
         let mut settings = crate::config::Settings::default();
         settings.agent.model_catalog = fixture();
@@ -410,8 +747,10 @@ mod tests {
     #[test]
     fn invalid_catalogue_references_and_limits_are_refused() {
         let mut catalog = fixture();
+        // Class 0 is no longer tied to a manual locality flag: locality is derived, so a free model on a
+        // private-network provider is a legitimate configuration rather than a contradiction.
         catalog.models[1].price_class = Some(0);
-        assert_eq!(catalog.validate(), Err(CatalogError::InvalidPrice));
+        assert_eq!(catalog.validate(), Ok(()));
         catalog.models[1].price_class = Some(6);
         assert_eq!(catalog.validate(), Err(CatalogError::InvalidPrice));
         catalog.models[1].price_class = None;
@@ -491,7 +830,10 @@ mod tests {
                 id: "default".into(),
                 kind: crate::providers::ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
+                startup: None,
                 account: Some("home".into()),
+                quota_group: None,
+                account_group: None,
                 enabled: true,
             }],
             models: vec![ModelProfile {
@@ -510,6 +852,8 @@ mod tests {
                     unmapped: ["sparkle-mode".to_string()].into_iter().collect(),
                     parameters: Some("1B".into()),
                     size_bytes: Some(900 * 1024 * 1024),
+                    digest: None,
+                    context_tokens: None,
                 }),
                 ..ModelProfile::default()
             }],

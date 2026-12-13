@@ -297,6 +297,7 @@ mod tests {
             ("Sahara Night", true, false),
             ("Ocean", true, false),
             ("Ember", true, false),
+            ("Midnight Indigo", true, false),
         ] {
             let theme = set.get(name).unwrap_or_else(|| panic!("missing {name}"));
             assert_eq!(theme.colors.len(), Role::ALL.len(), "{name}");

@@ -1,0 +1,1162 @@
+//! Durable payload for the progressive workspace analysis. The file contains
+//! confirmed evidence and task scope. Provider credentials and grants stay with their owners.
+
+mod recovery;
+#[cfg(test)]
+mod tests;
+
+use super::progressive::{ProgressiveSource, RangeFinding};
+use super::{AnalysisUnit, Model, Pin, ProgressiveSession, RangeCoverage};
+use rc_core::checksum::{Algorithm, hash_bytes};
+use rc_core::policy::Policy;
+use rc_core::staged_output::{Directory, join_within};
+use rc_core::workload::{contains_secret, scrub};
+use rc_core::workspace::Workspace;
+use rc_runtime::analysis_sources::SourceUnit;
+use rc_runtime::workspace_synthesis::RangeSpan;
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const BYTE_VERSION: u32 = 1;
+const DOCUMENT_VERSION: u32 = 2;
+const MAX_RECORD_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_FINDING_BYTES: usize = 3 * 4096;
+const DIRECTORY: &str = "workspace-analysis";
+
+pub(super) fn supported() -> bool {
+    cfg!(any(target_os = "linux", windows))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum State {
+    Running,
+    Paused,
+    Interrupted,
+    Complete,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Finding {
+    start: u64,
+    end: u64,
+    text: String,
+    model: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Source {
+    relative: String,
+    /// Size and fingerprint identify the original bytes. Coverage is measured separately.
+    size: u64,
+    fingerprint: String,
+    #[serde(default, skip_serializing_if = "Measure::is_bytes")]
+    measure: Measure,
+    encoding: Option<String>,
+    changed: bool,
+    findings: Vec<Finding>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Measure {
+    #[default]
+    Bytes,
+    Document {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layout: Option<DocumentLayout>,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct DocumentLayout {
+    unit: SourceUnit,
+    total: u32,
+}
+
+/// Layout and revision measured by the worker before a document request is sent.
+pub(crate) struct DocumentAttempt {
+    pub unit: SourceUnit,
+    pub total: u32,
+    pub revision: Arc<str>,
+}
+
+impl DocumentLayout {
+    fn valid(self) -> bool {
+        self.unit != SourceUnit::Bytes && (1..u32::MAX).contains(&self.total)
+    }
+}
+
+impl From<&ProgressiveSource> for Measure {
+    fn from(source: &ProgressiveSource) -> Self {
+        if source.byte_checkpoint().is_some() {
+            Self::Bytes
+        } else {
+            Self::Document { layout: None }
+        }
+    }
+}
+
+impl Measure {
+    fn is_bytes(&self) -> bool {
+        matches!(self, Self::Bytes)
+    }
+
+    fn coverage(self, size: u64) -> Option<(SourceUnit, u64)> {
+        match self {
+            Self::Bytes => Some((SourceUnit::Bytes, size)),
+            Self::Document { layout } => {
+                layout.map(|layout| (layout.unit, u64::from(layout.total)))
+            }
+        }
+    }
+}
+
+fn span_fits(unit: SourceUnit, total: u64, span: RangeSpan) -> bool {
+    span.end <= total
+        && (span.end > span.start || (unit == SourceUnit::Bytes && span.start == 0 && total == 0))
+}
+
+impl Source {
+    fn confirmed(&self) -> u64 {
+        self.findings.last().map_or(0, |range| range.end)
+    }
+
+    fn complete(&self) -> bool {
+        !self.changed
+            && !self.findings.is_empty()
+            && self
+                .measure
+                .coverage(self.size)
+                .is_some_and(|(_, total)| self.confirmed() == total)
+    }
+
+    fn valid_span(&self, start: u64, end: u64) -> bool {
+        self.measure
+            .coverage(self.size)
+            .is_some_and(|(unit, total)| span_fits(unit, total, RangeSpan { start, end }))
+    }
+
+    fn valid(&self) -> bool {
+        if self.fingerprint.len() != 64 || !self.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return false;
+        }
+        if let Measure::Document { layout } = self.measure
+            && (self.encoding.is_some()
+                || layout
+                    .is_some_and(|layout| layout.unit == SourceUnit::Bytes || layout.total == 0))
+        {
+            return false;
+        }
+        let mut next = 0;
+        for (index, range) in self.findings.iter().enumerate() {
+            if range.start != next
+                || !self.valid_span(range.start, range.end)
+                || (range.end == 0 && index != 0)
+                || range.text.is_empty()
+                || range.text.len() > MAX_FINDING_BYTES
+            {
+                return false;
+            }
+            next = range.end;
+        }
+        !self.changed || self.findings.is_empty()
+    }
+
+    /// The journal stores half-open spans. A document label uses its 1-based inclusive positions.
+    fn document_range_label(&self, model: &Model, start: u64, end: u64) -> Option<String> {
+        let Measure::Document {
+            layout: Some(layout),
+        } = self.measure
+        else {
+            return None;
+        };
+        let first = u32::try_from(start).ok()?.checked_add(1)?;
+        Some(model.range_unit_label(layout.unit, first, u32::try_from(end).ok()?))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct PendingRange {
+    source: usize,
+    start: u64,
+    end: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+struct RemoteSelection {
+    model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    binding: Option<Pin>,
+}
+
+impl RemoteSelection {
+    fn for_pass(pass: &ProgressiveSession) -> Option<Self> {
+        let run = pass.remote.as_ref()?;
+        Some(Self {
+            model_id: run
+                .target
+                .resolved
+                .as_ref()
+                .map(|model| model.model_id.clone()),
+            binding: run.composer_binding(),
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Record {
+    version: u32,
+    workspace_id: String,
+    manifest: String,
+    objective: String,
+    #[serde(default)]
+    edits: bool,
+    system: String,
+    last_model: String,
+    cursor: usize,
+    output_tokens: Option<u64>,
+    state: State,
+    sources: Vec<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending: Option<PendingRange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remote: Option<RemoteSelection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_binding: Option<Pin>,
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 80
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+fn workspace_id(workspace: &Workspace) -> Result<&str, String> {
+    workspace
+        .directory
+        .file_name()
+        .and_then(|part| part.to_str())
+        .filter(|id| valid_id(id))
+        .ok_or_else(|| "Invalid workspace identity.".to_owned())
+}
+
+/// A workspace name with one separator, for comparing a record with a manifest.
+fn portable(name: &str) -> String {
+    name.replace('\\', "/")
+}
+
+fn manifest_digest(workspace: &Workspace) -> Result<String, String> {
+    let manifest = serde_json::to_vec(workspace).map_err(|error| error.to_string())?;
+    Ok(hash_bytes(&manifest, Algorithm::Sha256))
+}
+
+fn regular_entry(path: &Path) -> io::Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if meta.file_attributes() & 0x400 != 0 {
+                    return Err(invalid("A linked checkpoint entry is not allowed."));
+                }
+            }
+            if meta.is_file() {
+                Ok(true)
+            } else {
+                Err(invalid("The checkpoint entry must be a regular file."))
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+struct Store {
+    directory: Directory,
+    name: String,
+    // OS locks are released on process exit, including a crash. Keep a stable
+    // lock entry while publishing or discarding a checkpoint.
+    lock: File,
+}
+
+impl Store {
+    fn open(profile: &Path, id: &str) -> io::Result<Self> {
+        if !valid_id(id) {
+            return Err(invalid("Invalid workspace identity."));
+        }
+        let folder = profile.join(DIRECTORY);
+        let mut create = std::fs::DirBuilder::new();
+        create.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            create.mode(0o700);
+        }
+        create.create(&folder)?;
+        let directory = Directory::open(&folder)?;
+        let lock_path = join_within(&folder, &format!("{id}.lock"))?;
+        regular_entry(&lock_path)?;
+        let lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(lock_path)?;
+        lock.try_lock().map_err(io::Error::other)?;
+        Ok(Self {
+            directory,
+            name: format!("{id}.json"),
+            lock,
+        })
+    }
+
+    fn path(&self) -> PathBuf {
+        self.directory.path().join(&self.name)
+    }
+
+    fn save(&self, record: &Record) -> io::Result<()> {
+        let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
+        if bytes.len() as u64 > MAX_RECORD_BYTES {
+            return Err(invalid(
+                "The workspace checkpoint has reached its storage limit.",
+            ));
+        }
+        let previous = regular_entry(&self.path())?;
+        {
+            let mut stage = self.directory.stage()?;
+            stage.file().write_all(&bytes)?;
+            stage.file().sync_all()?;
+            self.directory.commit(&mut stage, &self.name, previous)?;
+            // The staged handle is closed here, deliberately: the commit publishes the staged file
+            // under the record's name, and Windows refuses to open a name while a handle to that
+            // file is still open without delete sharing (`ERROR_SHARING_VIOLATION`, os error 32).
+            // The verification below therefore reads the record only after the stage is gone.
+        }
+        if read_bytes(&self.path())? != bytes {
+            return Err(invalid("The workspace checkpoint could not be verified."));
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        // A child process can briefly inherit the handle before exec. Release
+        // the lock at the end of the store's lifetime even if a duplicate is open.
+        let _ = self.lock.unlock();
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn checkpoint_lock_is_released_when_the_store_drops_with_a_duplicate_handle() {
+    let profile = tempfile::tempdir().unwrap();
+    let id = "workspace";
+    let store = Store::open(profile.path(), id).unwrap();
+    // A concurrent fork can retain this open file description until exec.
+    let inherited = store.lock.try_clone().unwrap();
+    assert!(Store::open(profile.path(), id).is_err());
+    drop(store);
+    let reopened = Store::open(profile.path(), id);
+    drop(inherited);
+    assert!(reopened.is_ok(), "dropping the store must release the lock");
+}
+
+fn read_bytes(path: &Path) -> io::Result<Vec<u8>> {
+    if !regular_entry(path)? {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_RECORD_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_RECORD_BYTES {
+        return Err(invalid(
+            "The workspace checkpoint exceeds its storage limit.",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Walk the store's own steps and report the first failure of each.
+///
+/// This exists because the checkpoint path is the one part of the analysis that touches the
+/// filesystem in a platform-specific way, and a failing test only ever says "could not be saved".
+/// The steps are the real calls, in the real order, with their own error text kept.
+#[cfg(test)]
+pub(super) fn probe(profile: &Path, id: &str) -> Vec<(&'static str, Result<(), String>)> {
+    let mut steps: Vec<(&'static str, Result<(), String>)> = Vec::new();
+    let folder = profile.join(DIRECTORY);
+    let mut create = std::fs::DirBuilder::new();
+    create.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        create.mode(0o700);
+    }
+    steps.push((
+        "create the store directory",
+        create.create(&folder).map_err(|error| error.to_string()),
+    ));
+    let opened = Directory::open(&folder).map_err(|error| error.to_string());
+    let lock_name = format!("{id}.lock");
+    steps.push((
+        "join_within for the lock name",
+        join_within(&folder, &lock_name)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+    ));
+    steps.push((
+        "guarded directory open",
+        opened.as_ref().map(|_| ()).map_err(|error| error.clone()),
+    ));
+    let lock_path = folder.join(&lock_name);
+    steps.push((
+        "regular_entry for the lock",
+        regular_entry(&lock_path)
+            .map(|_| ())
+            .map_err(|error| error.to_string()),
+    ));
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .map_err(|error| error.to_string());
+    steps.push((
+        "open the lock file",
+        lock.as_ref().map(|_| ()).map_err(|error| error.clone()),
+    ));
+    if let Ok(lock) = &lock {
+        steps.push((
+            "try_lock the store",
+            lock.try_lock().map_err(|error| error.to_string()),
+        ));
+    }
+    if let Ok(directory) = &opened {
+        let bytes = b"{\"probe\":true}".to_vec();
+        let staged = directory.stage().map_err(|error| error.to_string());
+        if let Ok(mut stage) = staged {
+            let written = stage
+                .file()
+                .write_all(&bytes)
+                .and_then(|()| stage.file().sync_all())
+                .map_err(|error| error.to_string());
+            steps.push(("stage and flush the record", written));
+            let target = format!("{id}.json");
+            let committed = directory
+                .commit(&mut stage, &target, false)
+                .map_err(|error| error.to_string());
+            steps.push(("commit the record", committed));
+            // Drop the staged handle before reading, exactly as `Store::save` does.
+            drop(stage);
+            steps.push((
+                "read the record back",
+                std::fs::read(folder.join(&target))
+                    .map(|read| {
+                        assert_eq!(read, bytes, "the record round-trips");
+                    })
+                    .map_err(|error| error.to_string()),
+            ));
+        } else if let Err(error) = staged {
+            steps.push(("stage and flush the record", Err(error)));
+        }
+    }
+    steps
+}
+
+pub(super) struct LiveCheckpoint {
+    store: Arc<Store>,
+    record: Record,
+}
+
+/// One confirmed finding: the bytes it was made from and the answer about them.
+pub(super) struct ConfirmedRange {
+    pub span: rc_runtime::workspace_synthesis::RangeSpan,
+    pub report: String,
+}
+
+impl LiveCheckpoint {
+    pub(super) fn remote_selection(&self) -> Option<Option<&str>> {
+        Some(self.record.remote.as_ref()?.model_id.as_deref())
+    }
+
+    pub(super) fn remote_binding(&self) -> Option<&Pin> {
+        self.record.remote.as_ref()?.binding.as_ref()
+    }
+
+    pub(super) fn matches_versions(&self, digests: &[String]) -> bool {
+        self.record.sources.len() == digests.len()
+            && self
+                .record
+                .sources
+                .iter()
+                .zip(digests)
+                .all(|(source, digest)| !source.changed && &source.fingerprint == digest)
+    }
+
+    pub(super) fn verify_document_sources(
+        &self,
+        progress: &ProgressiveSession,
+        policy: &Policy,
+        now: i64,
+    ) -> Result<(), (String, String)> {
+        let sources = &self.record.sources;
+        if progress.sources.len() != sources.len() {
+            return Err((
+                String::new(),
+                "The saved workspace source set changed.".into(),
+            ));
+        }
+        for (source, saved) in progress.sources.iter().zip(sources) {
+            if source.findings.is_empty() {
+                continue;
+            }
+            let bytes = if saved.measure.is_bytes() {
+                saved.confirmed()
+            } else {
+                0
+            };
+            let (digest, prefix) = source
+                .target
+                .checkpoint_identity(policy, now, bytes)
+                .map_err(|error| (source.name.clone(), error))?;
+            let evidence_matches = match saved.measure {
+                Measure::Bytes => {
+                    source
+                        .byte_checkpoint()
+                        .map(|checkpoint| checkpoint.fingerprint())
+                        == Some(&prefix)
+                }
+                Measure::Document {
+                    layout: Some(layout),
+                } => {
+                    source.unit() == Some(layout.unit)
+                        && source.total_units() == u64::from(layout.total)
+                        && source.covered_units() == saved.confirmed()
+                        && source.document_revision() == Some(saved.fingerprint.as_str())
+                }
+                Measure::Document { layout: None } => false,
+            };
+            if saved.changed
+                || saved.relative != source.name
+                || digest != saved.fingerprint
+                || !evidence_matches
+            {
+                return Err((source.name.clone(), rc_core::content_identity::changed()));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn document_ranges(&self) -> Vec<Vec<rc_runtime::workspace_synthesis::RangeSpan>> {
+        self.record
+            .sources
+            .iter()
+            .map(|source| {
+                source
+                    .findings
+                    .iter()
+                    .map(|finding| RangeSpan {
+                        start: finding.start,
+                        end: finding.end,
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// True when this record is about the copies of `workspace`, in the same order.
+    ///
+    /// The findings are only meaningful for the copies they were made from: a record that names
+    /// other files must not be used to edit these ones, even when the counts happen to match.
+    pub(super) fn describes(&self, workspace: &Workspace) -> bool {
+        self.mismatch(workspace).is_none()
+    }
+
+    /// What does not match between this record and `workspace`, for the refusal message.
+    pub(super) fn mismatch(&self, workspace: &Workspace) -> Option<String> {
+        if workspace_id(workspace).as_deref().ok() != Some(self.record.workspace_id.as_str()) {
+            return Some("The analysis belongs to a different workspace.".into());
+        }
+        if self.record.sources.len() != workspace.files.len() {
+            return Some(format!(
+                "the analysis knows {} copies, the workspace has {}",
+                self.record.sources.len(),
+                workspace.files.len()
+            ));
+        }
+        self.record
+            .sources
+            .iter()
+            .zip(&workspace.files)
+            .find_map(|(source, file)| {
+                // Compare portably: an older record may hold a Windows-formatted name, and that
+                // is a spelling difference, not a different file.
+                if portable(&source.relative) != portable(&file.relative) {
+                    Some(format!(
+                        "the analysis names {:?}, the workspace names {:?}",
+                        source.relative, file.relative
+                    ))
+                } else {
+                    None
+                }
+            })
+    }
+
+    /// What was confirmed, per source, with the byte span each finding covers.
+    ///
+    /// The span and the text travel together: a caller that pairs one source's range with
+    /// another source's answer would assemble an edit against the wrong bytes.
+    pub(super) fn byte_findings(&self) -> Vec<Vec<ConfirmedRange>> {
+        self.record
+            .sources
+            .iter()
+            .map(|source| {
+                if !source.measure.is_bytes() {
+                    return Vec::new();
+                }
+                source
+                    .findings
+                    .iter()
+                    .map(|finding| ConfirmedRange {
+                        span: rc_runtime::workspace_synthesis::RangeSpan {
+                            start: finding.start,
+                            end: finding.end,
+                        },
+                        report: finding.text.clone(),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn begin(
+        profile: &Path,
+        workspace: &Workspace,
+        progress: &ProgressiveSession,
+        policy: &Policy,
+        system: &str,
+        model: &str,
+        previous: Option<&Self>,
+    ) -> Result<Self, String> {
+        if contains_secret(&progress.objective) || contains_secret(system) {
+            return Err(
+                "Remove credentials from the task or instructions before saving analysis.".into(),
+            );
+        }
+        let id = workspace_id(workspace)?;
+        let store = match previous {
+            Some(previous) if previous.record.workspace_id == id => previous.store.clone(),
+            _ => Arc::new(Store::open(profile, id).map_err(|error| error.to_string())?),
+        };
+        let now = chrono::Utc::now().timestamp();
+        let sources = progress
+            .sources
+            .iter()
+            .map(|source| {
+                let (fingerprint, _) = source.target.checkpoint_identity(policy, now, 0)?;
+                Ok(Source {
+                    relative: source.name.clone(),
+                    size: source.target.total_bytes(),
+                    fingerprint,
+                    measure: source.into(),
+                    encoding: None,
+                    changed: false,
+                    findings: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if sources.len() != workspace.files.len() {
+            return Err("The workspace analysis must account for every selected copy.".into());
+        }
+        let record = Record {
+            version: Record::version_for(&sources),
+            workspace_id: id.into(),
+            manifest: manifest_digest(workspace)?,
+            objective: progress.objective.clone(),
+            edits: progress.edits,
+            system: system.to_owned(),
+            last_model: scrub(model).0,
+            cursor: 0,
+            output_tokens: None,
+            state: State::Running,
+            sources,
+            pending: None,
+            remote: RemoteSelection::for_pass(progress),
+            local_binding: None,
+        };
+        let checkpoint = Self { store, record };
+        checkpoint.check_remote_versions(progress)?;
+        checkpoint.save()?;
+        Ok(checkpoint)
+    }
+
+    fn save(&self) -> Result<(), String> {
+        self.store
+            .save(&self.record)
+            .map_err(|error| error.to_string())
+    }
+
+    fn check_remote_versions(&self, pass: &ProgressiveSession) -> Result<(), String> {
+        if let Some(versions) = pass
+            .remote
+            .as_ref()
+            .and_then(|run| run.workspace_versions.as_ref())
+            && (versions.len() != self.record.sources.len()
+                || self
+                    .record
+                    .sources
+                    .iter()
+                    .zip(versions)
+                    .any(|(source, version)| {
+                        source.changed || source.fingerprint != version.digest
+                    }))
+        {
+            return Err("The workspace copies changed after disclosure was reviewed.".into());
+        }
+        Ok(())
+    }
+
+    fn resume(&mut self, pass: &ProgressiveSession) -> Result<(), String> {
+        self.check_remote_versions(pass)?;
+        let previous = std::mem::replace(&mut self.record.remote, RemoteSelection::for_pass(pass));
+        if let Err(error) = self.set_state(State::Running) {
+            self.record.remote = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_state(&mut self, state: State) -> Result<(), String> {
+        let previous = self.record.state;
+        let complete = self.record.sources.iter().all(Source::complete);
+        self.record.state = if complete { State::Complete } else { state };
+        if let Err(error) = self.save() {
+            self.record.state = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_range(
+        &mut self,
+        index: usize,
+        span: RangeSpan,
+        document: Option<&DocumentAttempt>,
+    ) -> Result<(), String> {
+        let source = self
+            .record
+            .sources
+            .get_mut(index)
+            .ok_or("Unknown workspace source.")?;
+        let previous_measure = source.measure;
+        let measure = match (previous_measure, document) {
+            (Measure::Bytes, None) => Some(Measure::Bytes),
+            (Measure::Document { layout }, Some(document))
+                if document.revision.strip_prefix("sha256:")
+                    == Some(source.fingerprint.as_str()) =>
+            {
+                let measured = DocumentLayout {
+                    unit: document.unit,
+                    total: document.total,
+                };
+                (measured.valid() && layout.is_none_or(|saved| saved == measured)).then_some(
+                    Measure::Document {
+                        layout: Some(measured),
+                    },
+                )
+            }
+            _ => None,
+        }
+        .ok_or("The source revision or reading unit changed before dispatch.")?;
+        if source.changed
+            || source.complete()
+            || span.start != source.confirmed()
+            || !measure
+                .coverage(source.size)
+                .is_some_and(|(unit, total)| span_fits(unit, total, span))
+        {
+            return Err("The requested range does not match the saved workspace analysis.".into());
+        }
+
+        source.measure = measure;
+        let previous = self.record.pending.replace(PendingRange {
+            source: index,
+            start: span.start,
+            end: span.end,
+        });
+        if let Err(error) = self.save() {
+            self.record.sources[index].measure = previous_measure;
+            self.record.pending = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    fn confirm(
+        &mut self,
+        source_index: usize,
+        current: &ProgressiveSource,
+        finding: &RangeFinding,
+        coverage: &RangeCoverage,
+        output_tokens: u64,
+    ) -> Result<(), String> {
+        let count = self.record.sources.len();
+        let source = self
+            .record
+            .sources
+            .get_mut(source_index)
+            .ok_or("Unknown workspace source.")?;
+        let text = scrub(&finding.report).0;
+        let RangeSpan { start, end } = finding.span;
+        let matches_source = match (source.measure, coverage) {
+            (Measure::Bytes, RangeCoverage::Bytes(checkpoint)) => checkpoint.next_offset() == end,
+            (
+                Measure::Document {
+                    layout: Some(layout),
+                },
+                RangeCoverage::Document {
+                    checkpoint: Some(checkpoint),
+                    revision: Some(revision),
+                    first,
+                    last,
+                    total,
+                },
+            ) => {
+                checkpoint.unit() == layout.unit
+                    && *total == layout.total
+                    && u64::from(checkpoint.covered_units()) == end
+                    && u64::from(*first).checked_sub(1) == Some(start)
+                    && u64::from(*last) == end
+                    && revision.strip_prefix("sha256:") == Some(source.fingerprint.as_str())
+            }
+            _ => false,
+        };
+        if source.changed
+            || source.complete()
+            || start != source.confirmed()
+            || !source.valid_span(start, end)
+            || text.is_empty()
+            || text.len() > MAX_FINDING_BYTES
+            || !matches_source
+            || !self.record.pending.as_ref().is_some_and(|pending| {
+                pending.source == source_index && pending.start == start && pending.end == end
+            })
+        {
+            return Err("Workspace findings do not match the pending range and source.".into());
+        }
+        let model = scrub(&finding.model).0;
+        let old_model = std::mem::replace(&mut self.record.last_model, model.clone());
+        let old_cursor = std::mem::replace(&mut self.record.cursor, (source_index + 1) % count);
+        let old_output = self.record.output_tokens.replace(output_tokens);
+        let pending = self.record.pending.take();
+        let encoding = if source.measure.is_bytes() {
+            current.target.detected_encoding().map(str::to_owned)
+        } else {
+            None
+        };
+        let old_encoding = std::mem::replace(&mut source.encoding, encoding);
+        source.findings.push(Finding {
+            start,
+            end,
+            text,
+            model,
+        });
+        if let Err(error) = self.save() {
+            let source = &mut self.record.sources[source_index];
+            source.findings.pop();
+            source.encoding = old_encoding;
+            self.record.last_model = old_model;
+            self.record.cursor = old_cursor;
+            self.record.output_tokens = old_output;
+            self.record.pending = pending;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) fn invalidate(&mut self, source_index: usize) -> Result<(), String> {
+        let source = self
+            .record
+            .sources
+            .get_mut(source_index)
+            .ok_or("Unknown workspace source.")?;
+        let old = std::mem::take(&mut source.findings);
+        source.changed = true;
+        let pending = if self
+            .record
+            .pending
+            .as_ref()
+            .is_some_and(|range| range.source == source_index)
+        {
+            self.record.pending.take()
+        } else {
+            None
+        };
+        if let Err(error) = self.save() {
+            let source = &mut self.record.sources[source_index];
+            source.findings = old;
+            source.changed = false;
+            if pending.is_some() {
+                self.record.pending = pending;
+            }
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl Model {
+    pub(crate) fn workspace_recovery_supported(&self) -> bool {
+        supported()
+    }
+
+    pub(super) fn workspace_checkpoint_error(&self, reason: &str) -> String {
+        let message = self.tf("workspace.checkpoint.error", &[("reason", reason)]);
+        // The reason is the useful half of this sentence: it names the file, the path or the
+        // platform refusal. A pack (or a test build) that drops the placeholder must not turn a
+        // diagnosis into "something went wrong", so the reason is appended when it is missing.
+        if reason.is_empty() || message.contains(reason) {
+            message
+        } else {
+            format!("{message}: {reason}")
+        }
+    }
+
+    pub(crate) fn workspace_pending_range_notice(&self) -> Option<String> {
+        self.pending_range_notice(&self.chat_session.workspace_checkpoint.as_ref()?.record)
+    }
+
+    fn pending_range_notice(&self, record: &Record) -> Option<String> {
+        let pending = record.pending.as_ref()?;
+        let source = &record.sources[pending.source];
+        if let Some(range) = source.document_range_label(self, pending.start, pending.end) {
+            return Some(self.tf(
+                "workspace.checkpoint.uncertain_document",
+                &[("source", &source.relative), ("range", &range)],
+            ));
+        }
+        Some(self.tf(
+            "workspace.checkpoint.uncertain",
+            &[
+                ("source", &source.relative),
+                ("start", &pending.start.to_string()),
+                ("end", &pending.end.to_string()),
+            ],
+        ))
+    }
+
+    pub(super) fn confirm_workspace_range(
+        &mut self,
+        source_id: rc_runtime::analysis_sources::SourceId,
+        index: usize,
+        finding: &RangeFinding,
+        coverage: &RangeCoverage,
+        output_tokens: u64,
+    ) -> Result<(), String> {
+        let progress = self
+            .chat_session
+            .progressive
+            .as_ref()
+            .ok_or("Workspace analysis is unavailable.")?;
+        let index = index
+            .checked_sub(1)
+            .ok_or("Invalid workspace source order.")?;
+        let source = progress
+            .sources
+            .get(index)
+            .filter(|source| source.id == source_id)
+            .ok_or("Unknown workspace source.")?;
+        self.chat_session
+            .workspace_checkpoint
+            .as_mut()
+            .ok_or("The saved workspace analysis is unavailable.")?
+            .confirm(index, source, finding, coverage, output_tokens)
+    }
+
+    pub(super) fn set_workspace_checkpoint_idle(&mut self, state: State) -> Option<String> {
+        let checkpoint = self.chat_session.workspace_checkpoint.as_mut()?;
+        if checkpoint.record.state != State::Running {
+            return None;
+        }
+        let error = checkpoint.set_state(state).err()?;
+        Some(self.workspace_checkpoint_error(&error))
+    }
+
+    pub(super) fn finish_workspace_checkpoint(&mut self, state: State) {
+        if let Some(message) = self.set_workspace_checkpoint_idle(state) {
+            self.report_error(message);
+        }
+    }
+
+    pub(super) fn record_workspace_binding(&mut self, pin: &Pin) -> Result<(), String> {
+        let Some(checkpoint) = self.chat_session.workspace_checkpoint.as_mut() else {
+            return Ok(());
+        };
+        if checkpoint.record.local_binding.as_ref() == Some(pin) {
+            return Ok(());
+        }
+        let previous = checkpoint.record.local_binding.replace(pin.clone());
+        if let Err(error) = checkpoint.save() {
+            checkpoint.record.local_binding = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(super) fn begin_workspace_checkpoint(
+        &mut self,
+        pass: &mut ProgressiveSession,
+        continuing: bool,
+        model: &str,
+    ) -> Result<(), String> {
+        let Some(workspace) = &pass.workspace else {
+            return Ok(());
+        };
+        if continuing {
+            let checkpoint = self
+                .chat_session
+                .workspace_checkpoint
+                .as_mut()
+                .ok_or("The saved workspace analysis is unavailable.")?;
+            if manifest_digest(workspace)? != checkpoint.record.manifest
+                || pass.sources.iter().map(|source| &source.name).ne(checkpoint
+                    .record
+                    .sources
+                    .iter()
+                    .map(|source| &source.relative))
+            {
+                return Err("The workspace manifest changed.".into());
+            }
+            checkpoint.resume(pass)?;
+            pass.resume_fingerprints = Some(
+                checkpoint
+                    .record
+                    .sources
+                    .iter()
+                    .map(|source| source.fingerprint.clone())
+                    .collect(),
+            );
+            return Ok(());
+        }
+        let policy = self.workspace_text_policy(workspace, chrono::Utc::now().timestamp())?;
+        let profile = self.config_dir();
+        let instructions = if pass.remote.is_some() {
+            ""
+        } else {
+            &self.chat_session.system
+        };
+        let checkpoint = LiveCheckpoint::begin(
+            &profile,
+            workspace,
+            pass,
+            &policy,
+            instructions,
+            model,
+            self.chat_session.workspace_checkpoint.as_ref(),
+        )?;
+        self.chat_session.workspace_checkpoint = Some(checkpoint);
+        Ok(())
+    }
+}
+
+impl Record {
+    fn version_for(sources: &[Source]) -> u32 {
+        if sources.iter().all(|source| source.measure.is_bytes()) {
+            BYTE_VERSION
+        } else {
+            DOCUMENT_VERSION
+        }
+    }
+
+    fn load(path: &Path, id: &str) -> io::Result<Self> {
+        let record: Self = serde_json::from_slice(&read_bytes(path)?).map_err(io::Error::other)?;
+        if !matches!(record.version, BYTE_VERSION | DOCUMENT_VERSION) {
+            return Err(invalid("Unsupported workspace checkpoint version."));
+        }
+        if record.workspace_id != id
+            || record.objective.trim().is_empty()
+            || contains_secret(&record.objective)
+            || contains_secret(&record.system)
+            || record.sources.is_empty()
+            || record.cursor >= record.sources.len()
+            || !record.sources.iter().all(Source::valid)
+            || (record.version == BYTE_VERSION
+                && record
+                    .sources
+                    .iter()
+                    .any(|source| !source.measure.is_bytes()))
+            || (record.state == State::Complete && !record.sources.iter().all(Source::complete))
+            || record.pending.as_ref().is_some_and(|range| {
+                !record.sources.get(range.source).is_some_and(|source| {
+                    !source.changed
+                        && !source.complete()
+                        && range.start == source.confirmed()
+                        && source.valid_span(range.start, range.end)
+                })
+            })
+        {
+            return Err(invalid("The workspace checkpoint is inconsistent."));
+        }
+        Ok(record)
+    }
+
+    fn progress(&self) -> (AnalysisUnit, u64, u64) {
+        let shared = self
+            .sources
+            .first()
+            .and_then(|source| source.measure.coverage(source.size))
+            .map(|(unit, _)| unit);
+        if let Some(unit) = shared {
+            let counts =
+                self.sources
+                    .iter()
+                    .try_fold((0u64, 0u64), |(confirmed, total), source| {
+                        let (source_unit, limit) = source.measure.coverage(source.size)?;
+                        (source_unit == unit).then(|| {
+                            (
+                                confirmed.saturating_add(source.confirmed()),
+                                total.saturating_add(limit),
+                            )
+                        })
+                    });
+            if let Some((confirmed, total)) = counts {
+                return (unit.into(), confirmed, total);
+            }
+        }
+        (
+            AnalysisUnit::Sources,
+            self.sources
+                .iter()
+                .filter(|source| source.complete())
+                .count() as u64,
+            self.sources.len() as u64,
+        )
+    }
+}
+
+/// A summary for the recovery picker. It is historical until a resume revalidates the copies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct WorkspaceRecoveryInfo {
+    pub id: String,
+    pub objective: String,
+    pub confirmed: u64,
+    pub total: u64,
+    pub unit: AnalysisUnit,
+    pub state_key: &'static str,
+    pub error: Option<String>,
+    pub pending_notice: Option<String>,
+}

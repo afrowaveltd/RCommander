@@ -35,27 +35,20 @@ pub struct SystemProxyReport {
     pub notes: Vec<String>,
 }
 
-impl SystemProxyReport {
-    /// A platform without readable static settings.
-    fn unsupported() -> Self {
-        SystemProxyReport {
-            supported: false,
-            auto: AutoProxy::None,
-            http: None,
-            https: None,
-            bypass: String::new(),
-            notes: vec![
-                "this platform's static proxy settings are not read here; the proxy environment values are used instead"
-                    .to_string(),
-            ],
-        }
-    }
-}
-
 /// Read the platform's static proxy settings.
 #[cfg(not(windows))]
 pub fn inspect_system() -> Result<SystemProxyReport, ProxyError> {
-    Ok(SystemProxyReport::unsupported())
+    Ok(SystemProxyReport {
+        supported: false,
+        auto: AutoProxy::None,
+        http: None,
+        https: None,
+        bypass: String::new(),
+        notes: vec![
+            "this platform's static proxy settings are not read here; the proxy environment values are used instead"
+                .to_string(),
+        ],
+    })
 }
 
 /// Read WinHTTP's machine settings and the current user's static settings.

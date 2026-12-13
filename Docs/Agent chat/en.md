@@ -20,9 +20,10 @@ can ask about what you are looking at without switching windows. Open it from
 After an answer finishes, select **Copy code** on a fenced block to copy its
 contents with the original spacing and line breaks. **Copy response** copies
 that message's Markdown. **Copy response to clipboard**, beside **Paste clipboard
-text**, copies the latest answer in Markdown, including original-analysis reports
-from its continuation batches. **Copy incomplete response to clipboard** copies
-the text received so far. The operating system manages the copied text.
+text**, copies the latest answer in Markdown. When original analysis produces a
+consolidated answer, the footer copies that answer. Until then, the incomplete
+response copies confirmed range findings. A failed consolidation leaves those
+findings available to copy. The operating system manages the copied text.
 Review commands before using your terminal, especially
 when the chat flags multiple lines or hidden control characters. Copying is a
 desktop action that works with agent execution denied.
@@ -111,7 +112,32 @@ confirmed byte. You can navigate elsewhere while it runs. The source stays
 pinned and continuation keeps the current chat draft. A changed, replaced,
 deleted, or newly denied source stops progression. To analyze the new version,
 select it and send a new question. Continuation lasts for the current chat
-session. The original stays read-only, and regular Send uses local analysis.
+session. The original stays read-only.
+
+For a selected PDF, RCommander uses Poppler to extract text and reports
+coverage in pages. It checks the PDF's contents against the recorded revision
+before sending page text or using its findings in a chat summary. A detected
+change drops its saved page coverage and findings from the active analysis.
+Other selected sources can finish. Select the revised PDF and start a new
+analysis to include it.
+
+For a selected DOCX or ODT, chat reports coverage by heading-based section.
+For XLSX or ODS it uses named cell ranges, and for PPTX or ODP it uses slide
+numbers. RCommander extracts their text locally. ODS analysis can cite stored
+cell values and formula expressions. It leaves the formulas unevaluated.
+
+While unread content remains, **Summarize what has been read** combines the
+confirmed findings and labels the answer with its verified coverage.
+You can continue reading after a partial answer. The transcript keeps the
+earlier answer with its original coverage. **End analysis** stops further
+reading and synthesis for that question and retains the available findings.
+
+When reading settles, the chat combines the findings into one answer to your
+original question. If one report already covers the only selected source,
+that report is the answer. If consolidation fails, **Retry synthesis** checks
+the sources again and reuses the confirmed findings when the sources and
+provider authorization are still valid. The range reports remain in the
+transcript for inspection.
 
 Marks take precedence over the highlighted file. When you select a new source
 and send another question, the chat shows the exact paths for **Add** or
@@ -119,18 +145,52 @@ and send another question, the chat shows the exact paths for **Add** or
 while the question is open. **Keep existing** remembers the reviewed
 selection. Removing a source from Analysis details removes it from future
 requests and document composition. You can still continue the other sources
-from their confirmed byte positions.
+from their confirmed positions.
 
-For an explicitly reviewed remote analysis, enable remote models in Agent
-settings, configure an HTTPS provider and model, and select **Analyze with
-a remote model** in the analysis controls. Review the provider, endpoint,
-model, question and file paths before choosing **Send to this provider**.
-The provider receives the question, selected file excerpts, their names and
-the reports from earlier excerpts in that analysis. The grant covers one
-question and its continuations for up to 30 minutes and has a request and
-response budget. After changing the question, source set, selected model or
-endpoint, request a new review. **Stop** cancels the running pass. **Revoke
-remote analysis access** closes the grant and stops further transmissions.
+Choose **Send** to analyze the selected files on this device. To use the
+remembered remote model, check **Use a remote model** before sending. The
+confirmation lists the destination, selected files and question. Choose **Yes**
+to send the same task, or **No** to keep the draft. Leave the checkbox clear
+and send again to process it locally. Decline if you are unsure whether the
+material is sensitive.
+
+For original analysis, the provider receives file excerpts and the findings
+needed to continue the same analysis. A small text workspace can be sent in
+one request. For a larger workspace, one approval covers successive batches of
+the reviewed question, including findings needed by later batches. The
+confirmation shows the files, provider, time limit and maximum number of
+requests. Changes to the files, question or destination require a fresh
+review. Resuming after the approval expires or after reopening RCommander
+also asks again before sending more. **Stop** cancels the running request.
+**Revoke remote analysis access** ends approval for further requests.
+
+On Linux and Windows, workspace analysis reads PDF, DOCX/ODT, XLSX/ODS
+and PPTX/ODP working copies using their own pages, sections, sheet ranges or
+slides. It reports text-file coverage in bytes and counts sources when the
+selection has different units. PDF text requires Poppler. Remote review covers
+disclosure of the extracted text. Document reading is available in analysis.
+The workspace edit workflow accepts text copies.
+
+RCommander reads large workspaces in ranges sized for the selected local or
+reviewed remote model. It advances automatically and saves each confirmed
+range. **Pause** lets the active range finish and saves it before pausing. **Stop** cancels the active
+request and keeps the last confirmed range. Use **Continue analysis** to
+resume after a pause, stop or provider interruption. If a copy changes,
+restart the analysis to review the new version. **Create a document** brings
+findings from the workspace copies into one draft. It combines reports by
+file, checks relationships across files and prepares a project summary in
+requests sized for the local model. The draft lists confirmed source ranges
+so you can check the model's findings and assumptions against the copies.
+Review the draft, its source coverage and the destination before saving it.
+
+Progressive workspace analysis saves each confirmed range. After reopening
+RCommander, choose **Agent → Recover workspace analysis** to inspect saved
+findings, resume, restart from the beginning, or discard the saved analysis.
+Resume checks the workspace manifest and the complete contents of its copies
+before it asks a model for more. If a copy changed, restart to analyze the new
+version. Discarding the saved analysis keeps the working copies.
+If a request was interrupted before its result could be saved, RCommander
+shows the affected range. Continuing can resend that range.
 
 Use **Return to chat** to ask follow-up questions about earlier reports in the
 same conversation with a verified local model. The history includes the source
@@ -159,36 +219,44 @@ reads the copy back to prove it, and replaces the file atomically. An existing
 backup is never replaced. If the destination changed or disappeared after the
 review, nothing is overwritten and the review asks again.
 
+## Chat placement
+
+Use **Open chat in a separate window** to move the conversation from its
+panel or workspace window. The separate window supports your desktop's
+window controls. Closing it or choosing **Return chat to RCommander**
+restores the previous placement. Your draft and active requests stay with
+the conversation while you move it.
+
 ## Models
 
-The status row underneath the draft shows the selected or routed model,
-the responding model when reported, and available token counts.
+Use **Provider** and **Model** under the draft to choose the exact connection
+and model for your next question. The model list follows the provider. Chat
+remembers a local choice and a separate remote choice across conversations
+and restarts. Check **Use a remote model** to select the remote provider and
+model. That choice stays active while the application is open, including
+after a Send or a declined disclosure. RCommander starts in local mode when
+you relaunch. The chat shows the request's model while it runs, and the
+identity supplied by Ollama when it answers. If Ollama supplies no identity,
+the answering model is shown as unknown.
 
-With a configured model catalogue, the chat uses the Chat route (or the
-Default route), independently of the legacy model picker. If no enabled,
-resolvable local text model is listed, the first such configured local model is
-added as an effective fallback, without modifying the saved route. Other
-workloads and the owner's explicit preference order are unchanged. Disabled
-models are not enabled automatically and remote egress still requires permission.
+**Automatic** follows the configured route within the selected locality.
+With a specific local model, **Allow model fallback** lets the application
+try another verified local model when the selected one cannot answer. If the
+stored selection becomes unavailable, choose a replacement. Changes to
+the selection apply to new requests. A pending review or continued analysis
+keeps its task's chosen binding.
 
-When only the earlier single-provider settings are configured for Chat, the
-model picker still controls the conversation. Adding a connection for another
-workload keeps the selected local model in service. A catalogue from before
-the connection registry can adopt its saved local connection and use the
-selected text model in Chat while keeping the earlier model limits and choices.
-RCommander ships with **Ollama** support and defaults to a local endpoint.
-The provider address determines where model requests go. Provider, address and
-model live in the settings file:
+The remote choice is a preference. A new remote text request sends the typed
+question. Prior chat, clipboard imports, local files and derived findings
+are withheld. Sharing files requires the separate confirmation listing those
+files. An existing setting permitting ordinary remote chat can cover a new
+typed question while **Use a remote model** is active. One confirmation
+for a file task covers its permitted chunks and synthesis while the grant is
+valid. A denied or revoked transfer cannot proceed under that grant.
 
-```toml
-[agent]
-provider_kind = "ollama"
-provider_url = "http://127.0.0.1:11434"
-model = "qwen3:8b"
-```
-
-When no model is selected the chat says so instead of failing silently; open the
-picker, press *Look for models again* and pick one.
+On a legacy single-provider profile, the **Model** menu can refresh the
+provider's model list. **Model settings** is available from the selectors
+when you need to configure a connection.
 
 ## Optional Strata connection
 
@@ -222,13 +290,77 @@ prefers a direct or low-effort answer where supported. Ordinary chat uses its
 normal defaults until configured.
 
 The working context is RCommander's budget for fitting the input and reserving
-output. It starts at up to 16,384 tokens for file analysis when capacity is
-known, with a conservative budget for unknown capacity. A requested runtime
-context is a separate setting that can reload the model and consume more
-memory. The diagnostics show the reported capacity, the context and generation
-limits used by the last request, and the token reservation for routed calls.
+output. File analysis uses the known working limit or a conservative allowance
+when capacity is unknown. A requested runtime context can reload the model and
+consume more memory.
+
+Open **Generation settings** after a chat request to inspect its context budget when
+RCommander used a known or configured window. The details name the model, the
+source of the limit, the estimated tokens for instructions, the current turn,
+retained history and tools, the reservations, and the remaining room. If the
+request could not fit, the details identify the component that exceeded the
+budget. Provider-reported usage and routed quota reservations have their own
+figures in the same dialog.
+
+For progressive analysis and reviewed requests from **Propose edits…**, the budget is
+available in **Generation settings** and **Analysis details**. It shows the
+working window and its source, the analysis output allowances, and the
+latest prepared range's input bytes for instructions, source text, overlap,
+and continuity. The remaining context estimate uses the analysis reader's
+conservative byte accounting. A consolidation request reports the stage it
+belongs to, its exact input bytes split between the instructions and objective
+framing and the evidence it carries, the output allowance it reserved, and the
+room it left. A reviewed send also shows the prompt text
+and encoded request limits. If no range could be prepared, the budget and
+the typed refusal are still visible, together with what the attempt measured:
+the bytes the instructions already take, the bytes the range wanted to carry,
+the room that was actually left, the minimum a range needs, and the reviewed
+transport room when one applies. A refusal sends nothing.
+
+## Working in a project
+
+**Let the assistant work in this folder** in the file panel's agent menu gives
+one folder to the current task. Review the folder, model and provider endpoint,
+then grant access once. The approved local provider can read, search and
+change files within that folder. Each edit still needs the file's current
+revision. The conversation remains private and bound to that provider after
+you take the project back. Start a new conversation to use another provider.
+
+Every change is anchored: the assistant names the exact text it replaces, the
+text must appear exactly once, and the file must still be the revision it read.
+A verified backup is taken before the write, and the answer includes the diff
+and the new revision.
+
+Running the project is a **separate** decision. When the project declares a
+build or test command in its own manifest (`Cargo.toml`, `Makefile`,
+`package.json`, `pyproject.toml`, `go.mod`), the assistant can ask to run
+exactly that command — at the project root, without a shell and without extra
+arguments — and the ordinary approval dialog names the command line first.
+Allowing a folder for reading and editing does not allow execution, the sandbox
+profile never offers it, and the output is bounded with a deadline.
+**Take the project back** in the same menu revokes the grant. Clearing or
+replacing the conversation, revoking agent grants, and rebuilding the security
+policy also end the grant.
 
 ## MCP tools in chat
+
+**End session** on the MCP settings page, clearing chat, and quitting prompt
+when a live session may contain unsaved work. Choose **Keep working** to save
+in the application first. Finish or stop an active answer before ending
+its session.
+
+When a known Craft app is missing from the gateway, chat offers the official
+ArtCraft Launcher and the app's reviewed release information. **Not now**
+dismisses that offer for this run. After making the app available in the
+Launcher, select **Check app access**. RCommander confirms before reopening a
+live gateway and checks that the application actually publishes tools. You
+can also use F3 to preview supported files locally.
+
+For PdfCraft commands, the gateway can list a command's parameter schema for
+an open document. RCommander checks required parameters, types and bounds
+against that schema and rechecks the same catalogue query before dispatch.
+GridCraft currently supplies parameter descriptions. RCommander uses that
+catalogue to verify command names and availability.
 
 A model that supports tool calling can request tools from the MCP catalogue.
 In routed chat, only a model with the ToolCalling capability receives tool
@@ -238,6 +370,19 @@ records the decision. Before sending a tool call, it checks the configured
 server, compares the live tool definition with the catalogue, and validates
 the arguments. Use **Discover tools** on the **MCP servers** options page to refresh
 a changed definition or a catalogue saved by an older version. See *MCP agents*.
+
+When the catalogue holds more tools than fit in the offered list, or a tool
+whose exact definition is not available here, the assistant also receives two
+small discovery tools: `find_capabilities` searches the catalogue by what a
+tool does and returns short candidates, and `describe_capability` returns one
+exact definition. Searching runs nothing, reveals no file contents and changes
+no answer; a described definition becomes callable in the next round and still
+needs the same trust and policy as any other call. A tool the owner denied is
+never offered that way, and a definition that changed since it was described is
+refused instead of substituted. Searching with no words lists the families the
+catalogue actually has, and a search that matches nothing names them, so the
+useful vocabulary is never a guess. An installation whose tools all fit pays nothing
+for this: the pair is only offered when something is out of reach.
 
 In routed chat, each model round has its own token reservation. The follow-up
 round includes the tool result as data and uses the updated conversation to

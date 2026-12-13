@@ -216,7 +216,11 @@ fn path_row(
     let mut submitted = false;
     // Volume selector: `C: System` on Windows, `DATA (/mnt/data)` elsewhere.
     if !editing {
-        let volumes = rc_core::drive::selector_entries();
+        // Rows carry free space, so they come from the shared reading rather than from a fresh
+        // measure: a network share that has stopped answering must not stall the frame it appears
+        // in. The reading is refreshed on an explicit refresh and when a volume is opened, which are
+        // the moments a changed list is expected.
+        let volumes = model.volume_selector_entries();
         if !volumes.is_empty() {
             let current = model.current_volume(side);
             let current_label = current
@@ -236,6 +240,8 @@ fn path_row(
                     }
                 });
             if let Some(root) = chosen {
+                // The choice itself is the clearest signal that the list may have changed.
+                model.refresh_volumes();
                 actions.push(PanelAction::Volume(root));
             }
         }
@@ -258,10 +264,13 @@ fn path_row(
                 format!("{} {root}", model.t("panel.drives"))
             };
             ui.menu_button(drive_caption, |ui| {
-                #[cfg(target_os = "linux")]
-                let volumes = rc_core::drive::pickable_volumes();
-                #[cfg(not(target_os = "linux"))]
-                let volumes = rc_core::drive::volumes();
+                // One policy for both selectors: the same rows the combo shows, so a volume cannot
+                // be reachable from one control and missing from the other.
+                let volumes: Vec<rc_core::drive::Volume> = model
+                    .volume_selector_rows()
+                    .iter()
+                    .map(|(volume, _)| volume.clone())
+                    .collect();
                 if volumes.is_empty() {
                     ui.label(model.t("panel.no_drives"));
                 }
@@ -350,23 +359,6 @@ fn path_row(
             {
                 model.report_error(error);
             }
-        }
-        // Respect the existing "show parent entry" option. If the user hides
-        // the row (or a provider does not supply it), retain a mouse-accessible
-        // parent action; there is no parent action at a real root.
-        if model.panel(side).location().parent().is_some()
-            && !model
-                .panel(side)
-                .entries()
-                .iter()
-                .any(|entry| entry.name == "..")
-            && ui
-                .small_button(model.t("cmd.up"))
-                .on_hover_text(model.t("cmd.go_up"))
-                .clicked()
-        {
-            model.focus = side;
-            actions.push(PanelAction::Command("cm_GoToParent".to_string()));
         }
         if ui
             .small_button(model.t("cmd.go_root"))
@@ -844,6 +836,38 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
             separator,
         })
     };
+    // Copies of what the row *is*: its name, its full path, and the whole selection. They existed as
+    // commands with no entry point at all, which is the definition of undiscoverable.
+    push(
+        model.t("cmd.copy_name_clip"),
+        "cm_CopyNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_path_clip"),
+        "cm_CopyFullNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.tf("cmd.copy_details_clip", &[]),
+        "cm_CopyDetailsToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_panel_path"),
+        "cm_CopySrcPathToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_other_path"),
+        "cm_CopyTrgPathToClip",
+        Some(Icon::Copy),
+        false,
+    );
     push(
         model.t("cmd.mkdir"),
         "cm_MkDir",
@@ -919,6 +943,34 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
             Some(Icon::List),
             false,
         );
+    }
+    // A panel showing the workload status needs its own way back to the files, exactly as the
+    // chat pane does: the surface must never be a one-way door.
+    if model.any_panel_shows_workload() {
+        push(
+            model.t("agent.pane.files"),
+            "cm_WorkloadFiles",
+            Some(Icon::List),
+            false,
+        );
+    }
+    // The Model Library pane needs its own way back to the files, exactly as the chat and workload
+    // panes do: a management surface must never be a one-way door.
+    // Every management pane needs its own way back to the files: a surface that can only be left by
+    // opening another one is a trap for anyone who does not know the other command exists.
+    for (shown, command) in [
+        (model.any_panel_shows_library(), "cm_LibraryFiles"),
+        (model.any_panel_shows_providers(), "cm_ProvidersFiles"),
+        (model.any_panel_shows_billing(), "cm_BillingFiles"),
+    ] {
+        if shown {
+            push(
+                model.t("agent.pane.files"),
+                command,
+                Some(Icon::List),
+                false,
+            );
+        }
     }
     push(model.t("cmd.secrets"), "cm_Secrets", Some(Icon::Lock), true);
     push(
@@ -1033,6 +1085,26 @@ fn row_menu_items(model: &Model, side: Side, entry: &Entry) -> Vec<MenuItem> {
         Some(Icon::Tags),
         false,
     );
+    // Copies of what the row *is*: its name, its full path, and the whole selection. They existed as
+    // commands with no entry point at all, which is the definition of undiscoverable.
+    push(
+        model.t("cmd.copy_name_clip"),
+        "cm_CopyNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.t("cmd.copy_path_clip"),
+        "cm_CopyFullNamesToClip",
+        Some(Icon::Copy),
+        false,
+    );
+    push(
+        model.tf("cmd.copy_details_clip", &[]),
+        "cm_CopyDetailsToClip",
+        Some(Icon::Copy),
+        false,
+    );
     push(
         model.t("cmd.mkdir"),
         "cm_MkDir",
@@ -1142,6 +1214,25 @@ fn row_menu_items(model: &Model, side: Side, entry: &Entry) -> Vec<MenuItem> {
         (model.t("workspace.process"), "cm_ProcessWithAgent")
     };
     push(workspace_label, workspace_command, Some(Icon::Robot), true);
+    // The project a task may work in: one grant, and the same menu item revokes it.
+    if model.has_developer_scope() {
+        push(
+            model.t("dev.scope.revoke"),
+            "cm_RevokeAgentProject",
+            Some(Icon::Robot),
+            false,
+        );
+    } else if matches!(
+        model.panel(side).location(),
+        rc_core::location::Location::Local(_)
+    ) {
+        push(
+            model.t("dev.scope.grant"),
+            "cm_AgentProject",
+            Some(Icon::Robot),
+            false,
+        );
+    }
     if model.has_workspace() {
         push(
             model.t("workspace.show"),
@@ -1152,6 +1243,18 @@ fn row_menu_items(model: &Model, side: Side, entry: &Entry) -> Vec<MenuItem> {
         push(
             model.t("workspace.review"),
             "cm_ReviewWorkspace",
+            Some(Icon::Sync),
+            false,
+        );
+        push(
+            model.t("workspace.edit"),
+            "cm_EditWorkspace",
+            Some(Icon::Robot),
+            false,
+        );
+        push(
+            model.t("workspace.edits.review"),
+            "cm_ReviewWorkspaceEdits",
             Some(Icon::Sync),
             false,
         );

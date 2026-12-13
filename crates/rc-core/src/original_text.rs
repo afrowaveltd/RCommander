@@ -6,7 +6,18 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// The ordinary bounded tool read: one payload the owner asked to see.
 pub const MAX_TEXT_BYTES: usize = 8192;
+
+/// The ceiling for an application-owned progressive-analysis range.
+///
+/// Progressive analysis is a schedule of requests rather than one payload, and a model with a large
+/// usable window should not be made to work in 8 KiB fragments. This is a *reader* ceiling, not a
+/// target: the analysis budget decides how much a range actually asks for, and every permission,
+/// pinning, encoding and content-identity check below is the same one the ordinary read performs.
+/// The model-facing tool contract stays at [`MAX_TEXT_BYTES`].
+pub const MAX_ANALYSIS_RANGE_BYTES: usize = 128 * 1024;
+
 const ENCODING_SAMPLE_BYTES: u64 = 64 * 1024;
 
 /// The exact original selected for one turn, never a model-supplied arbitrary path.
@@ -293,8 +304,71 @@ impl TextTarget {
         self.validate_path()
     }
 
+    /// Read up to eight signature bytes from the authorized, pinned file.
+    pub fn read_header(&self, policy: &Policy, now: i64) -> Result<([u8; 8], usize), String> {
+        self.validate(policy, now)?;
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        let mut header = [0; 8];
+        let len = self.total_bytes().min(header.len() as u64) as usize;
+        file.seek(SeekFrom::Start(0))
+            .and_then(|_| file.read_exact(&mut header[..len]))
+            .map_err(|error| error.to_string())?;
+        self.validate_path()?;
+        Ok((header, len))
+    }
+
     pub fn read(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
         self.read_range(policy, now, 0, MAX_TEXT_BYTES)
+    }
+
+    /// Fingerprint the entire pinned source and rebuild its confirmed prefix in one pass.
+    /// Recovery uses the full digest so a changed unread suffix is detected too.
+    pub fn checkpoint_identity(
+        &self,
+        policy: &Policy,
+        now: i64,
+        confirmed: u64,
+    ) -> Result<(String, crate::content_identity::ContentFingerprint), String> {
+        use crate::content_identity::{ContentFingerprint, VERIFY_CHUNK, changed};
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+
+        self.validate(policy, now)?;
+        let total = self.total_bytes();
+        if confirmed > total {
+            return Err(changed());
+        }
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        if !same_metadata(
+            &self.metadata,
+            &file.metadata().map_err(|error| error.to_string())?,
+        ) {
+            return Err(changed());
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|error| error.to_string())?;
+        let mut hash = Sha256::new();
+        let mut prefix = ContentFingerprint::new();
+        let mut offset = 0;
+        let mut buffer = vec![0; VERIFY_CHUNK];
+        while offset < total {
+            let count = (total - offset).min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..count])
+                .map_err(|error| error.to_string())?;
+            hash.update(&buffer[..count]);
+            let covered = confirmed.saturating_sub(offset).min(count as u64) as usize;
+            prefix.extend(&buffer[..covered]);
+            offset += count as u64;
+        }
+        drop(file);
+        self.validate_path()?;
+        Ok((format!("{:x}", hash.finalize()), prefix))
     }
 
     /// Re-read what a reader already delivered and compare it with a content fingerprint.
@@ -352,6 +426,54 @@ impl TextTarget {
         Ok(coverage)
     }
 
+    /// Check the exact bytes about to be disclosed against the approved source version.
+    /// Check only overlapping digest blocks. Comparing the request bytes too closes the
+    /// gap between reading the range and checking the pinned file again.
+    pub fn verify_reviewed_range(
+        &self,
+        fingerprint: &crate::content_identity::ContentFingerprint,
+        range: &TextRead,
+        policy: &Policy,
+        now: i64,
+    ) -> Result<(), String> {
+        use crate::content_identity::{VERIFY_CHUNK, changed};
+        use sha2::{Digest, Sha256};
+        use std::io::{Read, Seek, SeekFrom};
+
+        self.validate(policy, now)?;
+        let data = range.original_bytes();
+        let start = range.start_offset;
+        let end = range.next_offset;
+        if fingerprint.bytes() != self.total_bytes()
+            || end > fingerprint.bytes()
+            || end.checked_sub(start) != Some(data.len() as u64)
+        {
+            return Err(changed());
+        }
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| "The original reader is unavailable.")?;
+        let mut buffer = vec![0; VERIFY_CHUNK];
+        for block in fingerprint.blocks_covering(start, end) {
+            let chunk = &mut buffer[..block.length as usize];
+            file.seek(SeekFrom::Start(block.offset))
+                .map_err(|error| error.to_string())?;
+            file.read_exact(chunk).map_err(|error| error.to_string())?;
+            let digest: [u8; 32] = Sha256::digest(&*chunk).into();
+            let low = start.max(block.offset);
+            let high = end.min(block.offset + block.length);
+            if digest != block.digest
+                || chunk[(low - block.offset) as usize..(high - block.offset) as usize]
+                    != data[(low - start) as usize..(high - start) as usize]
+            {
+                return Err(changed());
+            }
+        }
+        drop(file);
+        self.validate_path()
+    }
+
     /// Read a bounded decoded text range from the same authorized, pinned file.
     /// Offsets are original bytes, not UTF-8 output bytes or line numbers.
     /// The caller must track contiguous coverage; EOF alone does not prove
@@ -362,6 +484,33 @@ impl TextTarget {
         now: i64,
         offset: u64,
         maximum_bytes: usize,
+    ) -> Result<TextRead, String> {
+        self.read_bounded(policy, now, offset, maximum_bytes, MAX_TEXT_BYTES)
+    }
+
+    /// Read a bounded range on behalf of the application's own progressive analysis.
+    ///
+    /// The same reader, the same pinned handle, the same policy check and the same coverage
+    /// arithmetic; the only difference is the ceiling the caller's range is validated against. A
+    /// model never chooses this ceiling — the analysis budget does — and a request above
+    /// [`MAX_ANALYSIS_RANGE_BYTES`] is still refused rather than honoured.
+    pub fn read_analysis_range(
+        &self,
+        policy: &Policy,
+        now: i64,
+        offset: u64,
+        maximum_bytes: usize,
+    ) -> Result<TextRead, String> {
+        self.read_bounded(policy, now, offset, maximum_bytes, MAX_ANALYSIS_RANGE_BYTES)
+    }
+
+    fn read_bounded(
+        &self,
+        policy: &Policy,
+        now: i64,
+        offset: u64,
+        maximum_bytes: usize,
+        ceiling: usize,
     ) -> Result<TextRead, String> {
         self.validate(policy, now)?;
         let mut file = self
@@ -375,7 +524,7 @@ impl TextTarget {
             return Err("The selected original changed; send a new request.".into());
         }
         let total_bytes = self.metadata.len();
-        if !(4..=MAX_TEXT_BYTES).contains(&maximum_bytes) || offset > total_bytes {
+        if !(4..=ceiling).contains(&maximum_bytes) || offset > total_bytes {
             return Err("Invalid original text range or byte limit.".into());
         }
         let scent = self.resolve_encoding(&mut file)?;
@@ -473,8 +622,18 @@ fn open_checked(path: &Path) -> Result<File, String> {
         ) -> u32;
     }
     // FILE_FLAG_OPEN_REPARSE_POINT: do not follow a final reparse point.
+    //
+    // FILE_SHARE_DELETE is deliberate. Without it this read handle blocks a rename over the same
+    // name for the life of the handle, so replacing a working copy while its analysis is still open
+    // fails with "Access is denied" — a user cannot promote a reviewed change until the session is
+    // dropped. The handle still refers to the file it opened, and the caller's identity recheck
+    // compares that handle with the path, so a substituted name is still detected.
+    const FILE_SHARE_READ: u32 = 0x0000_0001;
+    const FILE_SHARE_WRITE: u32 = 0x0000_0002;
+    const FILE_SHARE_DELETE: u32 = 0x0000_0004;
     let file = std::fs::OpenOptions::new()
         .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
         .custom_flags(0x00200000)
         .open(path)
         .map_err(|error| error.to_string())?;
@@ -675,6 +834,78 @@ mod tests {
         }
     }
 
+    /// The progressive-analysis entry point reads the same file through the same checks, with one
+    /// difference: the ceiling its caller's budget may reach. The ordinary tool read keeps its own.
+    #[test]
+    fn an_analysis_range_reads_past_the_tool_ceiling_and_stops_at_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.log");
+        let policy = Policy::for_user_profile(None);
+        let body = "řádek přepisu o programování v jazyce C\n".repeat(1_500);
+        assert!(
+            body.len() < MAX_ANALYSIS_RANGE_BYTES,
+            "the fixture must fit one analysis range: {}",
+            body.len()
+        );
+        std::fs::write(&path, &body).unwrap();
+
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        // The ordinary read refuses a range above its own ceiling.
+        assert!(
+            target
+                .read_range(&policy, 0, 0, MAX_TEXT_BYTES + 1)
+                .is_err()
+        );
+        // The analysis read is allowed one, and the returned bytes are the ones asked for.
+        let wide = MAX_TEXT_BYTES * 2;
+        let read = target
+            .read_analysis_range(&policy, 0, 0, wide)
+            .expect("an analysis range above the tool ceiling is allowed");
+        assert!(
+            read.next_offset > MAX_TEXT_BYTES as u64,
+            "the read went past the ordinary tool ceiling: {}",
+            read.next_offset
+        );
+        assert!(read.next_offset <= wide as u64);
+        assert_eq!(read.total_bytes, body.len() as u64);
+        assert!(!read.eof);
+        // The decoded text is a prefix of the original; a boundary that split a character is
+        // trimmed back, so the span and the text agree without inventing bytes.
+        assert_eq!(&body[..read.next_offset as usize], read.text);
+        // The ceiling itself is still a ceiling, and an impossible range is refused.
+        assert!(
+            target
+                .read_analysis_range(&policy, 0, 0, MAX_ANALYSIS_RANGE_BYTES + 1)
+                .is_err()
+        );
+        assert!(target.read_analysis_range(&policy, 0, 0, 3).is_err());
+        // The whole source can be read in one request when the caller's budget allows it.
+        let whole = target
+            .read_analysis_range(&policy, 0, 0, body.len())
+            .expect("the whole source fits the analysis ceiling");
+        assert!(whole.eof);
+        assert_eq!(whole.text, body);
+    }
+
+    /// A range read on the analysis path is still refused when the policy does not permit the read,
+    /// which is the check that must never be weakened to make a larger read possible.
+    #[test]
+    fn an_analysis_range_still_requires_the_read_permission() {
+        let allowed = tempfile::tempdir().unwrap();
+        let path = allowed.path().join("permitted.log");
+        std::fs::write(&path, "a".repeat(20_000)).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        // A policy that grants nothing reaches the same reader and must be refused.
+        let denying = Policy::restrictive();
+        let refused = target.read_analysis_range(&denying, 0, 0, 16_384);
+        assert!(refused.is_err(), "an analysis range must check policy");
+        assert!(
+            target.read_analysis_range(&policy, 0, 0, 16_384).is_ok(),
+            "and the permitted policy still reads"
+        );
+    }
+
     #[test]
     fn subsequent_ranges_recheck_policy_and_original_identity() {
         let dir = tempfile::tempdir().unwrap();
@@ -691,6 +922,32 @@ mod tests {
         );
         std::fs::write(&path, "changed length").unwrap();
         assert!(target.read_range(&policy, 0, first.next_offset, 4).is_err());
+    }
+
+    #[test]
+    fn a_reviewed_range_checks_the_outgoing_bytes_across_fingerprint_blocks() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("report.txt");
+        let boundary = crate::content_identity::VERIFY_CHUNK;
+        std::fs::write(&path, "x".repeat(boundary - 2) + "0123456789").unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let (_, fingerprint) = target
+            .checkpoint_identity(&policy, 0, target.total_bytes())
+            .unwrap();
+        let mut range = target
+            .read_range(&policy, 0, (boundary - 4) as u64, 10)
+            .unwrap();
+        assert_eq!(range.text, "xx01234567");
+        target
+            .verify_reviewed_range(&fingerprint, &range, &policy, 0)
+            .unwrap();
+        range.text.replace_range(0..1, "z");
+        assert!(
+            target
+                .verify_reviewed_range(&fingerprint, &range, &policy, 0)
+                .is_err()
+        );
     }
 
     #[test]

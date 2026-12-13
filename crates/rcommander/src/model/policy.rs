@@ -135,6 +135,7 @@ impl Model {
     /// Rebuild the policy from the settings (called at boot and after the options change).
     pub fn refresh_policy(&mut self) {
         self.chat_stop();
+        self.end_developer_scope("the security policy changed");
         self.verification_gate.cancel();
         let fallback = self
             .panel(self.focus.other())
@@ -281,6 +282,7 @@ impl Model {
                 status: String::new(),
                 bridge_id: Some(id),
                 chat_tool: None,
+                allow_always: true,
             },
         ));
     }
@@ -340,6 +342,7 @@ impl Model {
                         status: String::new(),
                         bridge_id: None,
                         chat_tool: None,
+                        allow_always: true,
                     },
                 ));
                 CommandOutcome::Ok
@@ -614,6 +617,7 @@ impl Model {
     /// Revoke every session grant (the "stop everything" control).
     pub fn revoke_agent_grants(&mut self) -> usize {
         self.chat_stop();
+        let mut revoked = usize::from(self.end_developer_scope("the owner revoked agent grants"));
         let ids: Vec<String> = self
             .policy
             .grants
@@ -621,7 +625,6 @@ impl Model {
             .filter(|grant| grant.id.starts_with("session-"))
             .map(|grant| grant.id.clone())
             .collect();
-        let mut revoked = 0;
         for id in ids {
             if self.policy.revoke(&id) {
                 revoked += 1;

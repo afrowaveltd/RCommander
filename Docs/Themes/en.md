@@ -108,8 +108,9 @@ file keeps working and simply gains colour.
 | **Sahara Night** | midnight blue, gold and violet |
 | **Ocean** | deep teal and pale aqua |
 | **Ember** | terracotta and peach |
+| **Midnight Indigo** | deep indigo, violet cursor and soft lavender text; inspired by the Hermes Agent desktop UI |
 
-The nine additional palettes use all 23 semantic roles explicitly. Their normal
+The ten additional palettes use all 23 semantic roles explicitly. Their normal
 and alternate-row text, file categories, syntax, cursor and marked text, header,
 status and accent pairs target at least 4.5:1; the three new high-contrast
 palettes target at least 7:1 for main text on both row backgrounds. These are

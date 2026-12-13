@@ -35,11 +35,16 @@ fn fixture() -> (tempfile::TempDir, tempfile::TempDir, Model) {
     (left, right, model)
 }
 
+/// The names in the left panel's list, excluding the `..` row.
+///
+/// `..` is a navigation action, not a file in the directory, so a test that asserts what the
+/// directory contains should not have to filter it out at every call site.
 fn names(model: &Model) -> Vec<String> {
     model
         .left
         .entries()
         .iter()
+        .filter(|entry| entry.name != "..")
         .map(|e| e.name.clone())
         .collect()
 }
@@ -59,7 +64,6 @@ fn boot_lists_directories_first_and_sorts_naturally() {
 #[test]
 fn parent_row_enter_navigates_the_selected_panel_and_restores_cursor() {
     let (left, right, mut model) = fixture();
-    model.settings.display.show_parent_entry = true;
     let child = left.path().join("sub");
     model.navigate(Location::local(&child)).unwrap();
     let row = model
@@ -135,7 +139,16 @@ fn boot_survives_a_missing_directory() {
         Location::local("/definitely/not/here"),
         Location::local("/tmp"),
     );
-    assert!(model.left.entries().is_empty());
+    assert!(
+        model.left.entries().iter().all(|entry| entry.name == ".."),
+        "a directory that cannot be read offers nothing but the way back out: {:?}",
+        model.left.entries()
+    );
+    assert_eq!(model.left.cursor_entry().unwrap().name, "..");
+    assert!(
+        model.left.current().is_none(),
+        "the row is not a file target"
+    );
     assert_eq!(model.focus, Side::Left);
 }
 
@@ -214,8 +227,9 @@ fn cursor_movement_and_enter_navigates_into_directories() {
 
 #[test]
 fn go_parent_at_root_reports_an_error() {
-    let (_l, _r, mut model) = fixture();
-    model.navigate(Location::local("/")).unwrap();
+    let (left, _right, mut model) = fixture();
+    let root = left.path().ancestors().last().unwrap();
+    model.navigate(Location::local(root)).unwrap();
     let err = model.go_parent().unwrap_err();
     assert!(err.to_string().contains("root"));
 }
@@ -303,6 +317,10 @@ fn a_zip_archive_can_be_entered_and_listed() {
         names.iter().any(|n| n == "alpha.txt"),
         "archive contents listed: {names:?}"
     );
+    assert_eq!(names.first().map(String::as_str), Some(".."));
+    model.left.set_cursor(0);
+    assert_eq!(model.enter(), CommandOutcome::Ok);
+    assert_eq!(model.left.location(), &Location::local(left.path()));
 }
 
 #[test]
@@ -392,12 +410,15 @@ fn selection_commands_mark_the_expected_entries() {
 #[test]
 fn toggle_and_advance_walks_down_the_list() {
     let (_l, _r, mut model) = fixture();
+    // Home lands on the first real entry; the `..` row sits one step above it.
     model.left.cursor_home();
-    model.left.toggle_and_advance();
-    assert_eq!(model.left.cursor(), 1);
-    assert_eq!(model.left.selected_names(), ["sub"]);
+    assert_eq!(model.left.cursor_entry().unwrap().name, "sub");
+    assert_eq!(model.left.cursor(), 1, "the parent row is row zero");
     model.left.toggle_and_advance();
     assert_eq!(model.left.cursor(), 2);
+    assert_eq!(model.left.selected_names(), ["sub"]);
+    model.left.toggle_and_advance();
+    assert_eq!(model.left.cursor(), 3);
     assert_eq!(model.left.selection.len(), 2);
 }
 
@@ -981,12 +1002,56 @@ fn tree_dialog_collects_nested_directories() {
     assert_eq!(state.root, left.path().to_string_lossy());
 }
 
+/// Write `content` to `path` and pin its modification time to `seconds`.
+///
+/// The directory comparison is a size-and-mtime comparison, and `mtime` has one-second granularity.
+/// A fixture that wrote the two "identical" files at whatever moment the test happened to run made the
+/// assertion depend on the wall clock: two writes a second apart produced different timestamps and the
+/// comparison correctly reported a difference. Pinning the time is what makes the fixture deterministic
+/// without weakening anything the test asserts.
+fn write_at(path: &Path, content: &[u8], seconds: u64) {
+    write(path, content);
+    let file = fs::File::options().write(true).open(path).unwrap();
+    let when = std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+    file.set_times(fs::FileTimes::new().set_modified(when).set_accessed(when))
+        .unwrap();
+}
+
+#[test]
+fn the_directory_comparison_compares_size_and_modification_time() {
+    // The semantics the deterministic fixture below relies on, stated as a test of its own: two files
+    // of the same size are still a difference when their modification times differ. This is the
+    // behaviour that made the original fixture clock-dependent, and pinning it here means a future
+    // change to the comparison is a test failure rather than a flake somewhere else.
+    let (_left_dir, right_dir, mut model) = fixture();
+    write_at(&right_dir.path().join("alpha.txt"), b"aaa", 1_000_000);
+    write_at(&right_dir.path().join("beta.log"), b"bbbb", 1_000_900);
+    write_at(&right_dir.path().join("gamma.txt"), b"ccccc", 1_000_000);
+    // The left side of `alpha.txt` keeps whatever the fixture gave it, so the pair differs in time as
+    // well as in content; `beta.log` is identical in size and differs only in time.
+    model.refresh_all();
+    assert!(model.execute("cm_CompareDirs").is_ok());
+    let Some(Dialog::Compare(state)) = model.top_dialog() else {
+        panic!("expected the comparison dialog");
+    };
+    let beta = state.rows.iter().find(|r| r.name == "beta.log").unwrap();
+    assert_eq!(
+        beta.status, "!=",
+        "equal size with a different modification time is reported as a difference"
+    );
+    assert_eq!(beta.left_size, Some(4));
+    assert_eq!(beta.right_size, Some(4));
+}
+
 #[test]
 fn compare_directories_marks_differences() {
     let (left_dir, right_dir, mut model) = fixture();
     // same name, different content/size, plus a right-only file
     write(&right_dir.path().join("alpha.txt"), b"different size");
-    write(&right_dir.path().join("beta.log"), b"bbbb");
+    // The one file the test expects to be identical gets the same modification time on both sides, so
+    // the assertion does not depend on how long the machine took between the two writes.
+    write_at(&right_dir.path().join("beta.log"), b"bbbb", 1_000_000);
+    write_at(&left_dir.path().join("beta.log"), b"bbbb", 1_000_000);
     write(&right_dir.path().join("right-only.txt"), b"x");
     model.refresh_all();
     assert!(model.execute("cm_CompareDirs").is_ok());
@@ -2755,4 +2820,169 @@ fn every_reset_scope_has_a_label_and_a_hint() {
     assert!(ResetScope::Credentials.destroys_credentials());
     assert!(ResetScope::Everything.destroys_credentials());
     assert!(!ResetScope::Settings.destroys_credentials());
+}
+
+/// The `..` row is the way a commander-style file manager goes up, so these fix its contract: it is
+/// first, it navigates, it is not a file, and it never joins an operation.
+mod parent_row {
+    use super::*;
+
+    /// The row is present by default, first in the list, and it is not one of the entries.
+    #[test]
+    fn the_parent_row_is_first_by_default() {
+        let (left, _right, mut model) = fixture();
+        let child = left.path().join("sub");
+        model.navigate(Location::local(&child)).unwrap();
+        assert_eq!(model.left.entries()[0].name, "..");
+        assert_eq!(
+            model.left.entries()[0].kind,
+            rc_core::entry::EntryKind::Dir,
+            "the row is a directory action, which is what Enter understands"
+        );
+        assert_eq!(
+            model.left.entries().len(),
+            model
+                .left
+                .entries()
+                .iter()
+                .filter(|entry| entry.name != "..")
+                .count()
+                + 1
+        );
+        // The cursor starts on the first real entry, so opening a directory does not arm "go back".
+        assert_eq!(model.left.cursor_entry().unwrap().name, "nested.txt");
+    }
+
+    /// Home and End stay inside the content; one step up from the content reaches the row.
+    #[test]
+    fn the_keyboard_reaches_the_row_and_leaves_it_again() {
+        let (left, _right, mut model) = fixture();
+        let child = left.path().join("sub");
+        model.navigate(Location::local(&child)).unwrap();
+        model.left.cursor_home();
+        assert_eq!(model.left.cursor_entry().unwrap().name, "nested.txt");
+        // Up onto the row, and Enter leaves the directory.
+        model.left.move_cursor(-1, true);
+        assert_eq!(model.left.cursor_entry().unwrap().name, "..");
+        assert_eq!(model.enter(), CommandOutcome::Ok);
+        assert_eq!(model.left.location(), &Location::local(left.path()));
+        // The directory just left is where the cursor returns to.
+        assert_eq!(model.left.cursor_entry().unwrap().name, "sub");
+        // Coming back down from the row lands on the first real entry again.
+        model.navigate(Location::local(&child)).unwrap();
+        model.left.cursor_home();
+        model.left.move_cursor(-1, true);
+        model.left.move_cursor(1, true);
+        assert_eq!(model.left.cursor_entry().unwrap().name, "nested.txt");
+    }
+
+    /// Each panel navigates on its own: the row belongs to the panel it is drawn in.
+    #[test]
+    fn the_row_navigates_the_panel_it_is_in() {
+        let (left, right, mut model) = fixture();
+        fs::create_dir_all(right.path().join("sub")).unwrap();
+        write(&right.path().join("sub/other.txt"), b"other");
+        assert!(
+            model
+                .open_in(Side::Left, Location::local(left.path().join("sub")))
+                .is_ok()
+        );
+        assert!(
+            model
+                .open_in(Side::Right, Location::local(right.path().join("sub")))
+                .is_ok()
+        );
+        assert_eq!(model.left.entries()[0].name, "..");
+        assert_eq!(model.right.entries()[0].name, "..");
+        // Act on the right panel's row, with the focus on the right.
+        model.focus = Side::Right;
+        model.right.cursor_home();
+        model.right.move_cursor(-1, true);
+        assert_eq!(model.enter(), CommandOutcome::Ok);
+        assert_eq!(model.right.location(), &Location::local(right.path()));
+        assert_eq!(
+            model.left.location(),
+            &Location::local(left.path().join("sub")),
+            "the other panel did not move"
+        );
+    }
+
+    /// The row is never a file operation target, never selected, and never counted.
+    #[test]
+    fn the_row_is_excluded_from_selection_and_operations() {
+        let (left, _right, mut model) = fixture();
+        model
+            .navigate(Location::local(left.path().join("sub")))
+            .unwrap();
+        model.left.cursor_home();
+        model.left.move_cursor(-1, true);
+        assert_eq!(model.left.cursor_entry().unwrap().name, "..");
+        assert!(model.left.current().is_none());
+        assert!(
+            model.left.operation_targets().is_empty(),
+            "the row is not a copy or delete target"
+        );
+        // Selecting everything leaves it out, whether or not directories are included.
+        model.left.selection.clear();
+        let entries = model.left.entries().to_vec();
+        model.left.selection.select_all(&entries, true);
+        assert!(
+            !model.left.selection.contains(".."),
+            "bulk selection skips the row"
+        );
+        // And a mark cannot be put on it by name either.
+        model.left.toggle_and_advance();
+        assert!(!model.left.selection.contains(".."));
+    }
+
+    /// Old profiles may contain a false parent-row setting. Navigation still starts with the row.
+    #[test]
+    fn a_legacy_profile_shows_the_parent_row_in_both_panes() {
+        let (left, _right, mut model) = fixture();
+        let child = left.path().join("sub");
+        let empty = left.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        let old = "[display]\nshow_parent_entry = false\nshow_hidden = true\n";
+        model.settings = Settings::from_toml(old).expect("a legacy display profile still loads");
+        model.open_in(Side::Left, Location::local(&child)).unwrap();
+        model.open_in(Side::Right, Location::local(&empty)).unwrap();
+        assert_eq!(model.left.entries()[0].name, "..");
+        let [only] = model.right.entries() else {
+            panic!("the empty directory has only its parent row");
+        };
+        assert_eq!(only.name, "..");
+        assert!(model.settings.display.show_hidden);
+        // Old custom commands remain recognized without hiding the navigation row.
+        assert!(model.execute("cm_ParentRow").is_ok());
+        assert_eq!(model.left.entries()[0].name, "..");
+        assert_eq!(model.right.entries()[0].name, "..");
+    }
+
+    /// At a root the row is absent, because it would have nowhere to go.
+    #[test]
+    fn a_root_has_no_actionable_parent_row() {
+        let (left, _right, mut model) = fixture();
+        let root = left.path().ancestors().last().unwrap();
+        model.navigate(Location::local(root)).unwrap();
+        assert!(
+            !model.left.entries().iter().any(|entry| entry.name == ".."),
+            "no row at a root"
+        );
+        // The row appears again one level down.
+        model.navigate(Location::local(left.path())).unwrap();
+        assert_eq!(model.left.entries()[0].name, "..");
+    }
+
+    /// The row's glyph says "up", not "another directory".
+    #[test]
+    fn the_row_uses_the_up_glyph() {
+        assert_eq!(
+            crate::icons::Icon::for_entry(rc_core::entry::EntryKind::Dir, ".."),
+            crate::icons::Icon::Up
+        );
+        assert_eq!(
+            crate::icons::Icon::for_entry(rc_core::entry::EntryKind::Dir, "sub"),
+            crate::icons::Icon::Folder
+        );
+    }
 }

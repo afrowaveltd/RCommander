@@ -28,8 +28,10 @@ impl Provider for LocalOllama {
         Ok(vec![Model {
             id: "fixture:latest".into(),
             size: Some(1000),
+            digest: None,
             parameters: None,
             capabilities: Vec::new(),
+            context_tokens: None,
         }])
     }
 

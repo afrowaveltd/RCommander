@@ -11,9 +11,14 @@
 pub use http::StreamControl;
 pub use rc_network::http;
 
+mod deepseek;
+mod live_acceptance;
+mod ollama_cloud;
 mod ollama_generation;
 mod openai_chat;
 mod strata;
+pub use deepseek::{Balance, BalanceLine, DeepSeekProvider};
+pub use ollama_cloud::{Balance as CloudBalance, Usage as CloudUsage};
 pub use strata::StrataProvider;
 #[cfg(test)]
 mod strata_tests;
@@ -150,10 +155,19 @@ pub struct Model {
     pub id: String,
     /// Size on disk in bytes, when the provider reports it.
     pub size: Option<u64>,
+    /// The artifact's own revision digest, when the provider reports one.
+    ///
+    /// This is what makes "is this the same model I measured?" answerable: an update that changes the
+    /// artifact changes this, and evidence recorded against the old digest must not be presented as
+    /// evidence about the new one.
+    pub digest: Option<String>,
     /// Parameter count as text (`7B`), when known.
     pub parameters: Option<String>,
     /// What the model can do (`completion`, `tools`, `vision`, `thinking`).
     pub capabilities: Vec<String>,
+    /// Effective context reported by the provider's listing for this exact model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<NonZeroU64>,
 }
 
 /// Advertised capabilities and evidence that the model has local weights.
@@ -409,6 +423,7 @@ impl ChatRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatReply {
     pub content: String,
+    /// Answering model. Ollama leaves this empty when no identity was reported.
     pub model: String,
     /// Why generation stopped (`stop`, `length`, …), when the provider says.
     pub done_reason: Option<String>,
@@ -471,6 +486,107 @@ impl GenerationMetrics {
     }
 }
 
+/// What a provider can be asked to do about its own models.
+///
+/// The adapter-level twin of `rc_core::providers::ProviderKind::model_management`: a kind declares it and
+/// an adapter answers with the same value, so a management surface can decide from a *kind* (no network)
+/// while the execution path still goes through the adapter that implements it. `none` is the default,
+/// which is why a provider that predates this contract simply offers nothing.
+pub use rc_core::providers::ModelManagement;
+
+/// One instruction to install a model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PullRequest {
+    /// The provider's own model identifier, exactly as it must be requested.
+    pub model: String,
+}
+
+/// A frame of a model download, as far as this build understands it.
+///
+/// Ollama's documented pull stream is newline-delimited JSON: a `status` string on every event, and on a
+/// layer-progress event additionally `digest`, `total` and `completed`. Fields are optional here because
+/// a frame without them is legal — and a percentage derived from an unknown total would be the kind of
+/// invented figure this project refuses to show. Failures arrive as `{"error": "..."}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PullEvent {
+    /// A named step with no byte counts, such as the manifest or the final verification.
+    Status { operation: String },
+    /// Byte progress for one layer, when the server reports it.
+    Progress {
+        operation: String,
+        digest: Option<String>,
+        total: Option<u64>,
+        completed: Option<u64>,
+    },
+    /// The server reported a failure in the stream.
+    Failed { message: String },
+}
+
+/// Parse one line of a provider's pull stream.
+///
+/// `Ok(None)` means a line that carries nothing this build understands — a blank keep-alive line, or a
+/// status name from a newer engine. Unknown is tolerated rather than treated as failure: refusing a
+/// download because a server renamed a step would be a self-inflicted outage. `Err` means the line was
+/// not JSON at all, which is a real error worth reporting.
+pub fn parse_pull_line(line: &str) -> Result<Option<PullEvent>, LlmError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let value: serde_json::Value = serde_json::from_str(trimmed).map_err(|error| {
+        LlmError::new(format!(
+            "the pull stream sent a line that is not JSON: {error}"
+        ))
+    })?;
+    let Some(object) = value.as_object() else {
+        return Err(LlmError::new(
+            "the pull stream sent a value that is not an object",
+        ));
+    };
+    if let Some(error) = object.get("error").and_then(|value| value.as_str()) {
+        return Ok(Some(PullEvent::Failed {
+            message: bounded(error),
+        }));
+    }
+    let operation = object
+        .get("status")
+        .and_then(|value| value.as_str())
+        .map(bounded)
+        .unwrap_or_default();
+    let number = |key: &str| object.get(key).and_then(|value| value.as_u64());
+    let total = number("total");
+    let completed = number("completed");
+    if total.is_some() || completed.is_some() {
+        return Ok(Some(PullEvent::Progress {
+            operation: if operation.is_empty() {
+                "downloading".to_string()
+            } else {
+                operation
+            },
+            digest: object
+                .get("digest")
+                .and_then(|value| value.as_str())
+                .map(|digest| bounded(&digest.chars().take(19).collect::<String>())),
+            total,
+            completed,
+        }));
+    }
+    if operation.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(PullEvent::Status { operation }))
+}
+
+/// Keep provider text to a readable length before it reaches a person.
+fn bounded(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= 200 {
+        return trimmed.to_string();
+    }
+    let kept: String = trimmed.chars().take(200).collect();
+    format!("{kept}…")
+}
+
 /// A connection to one model server.
 pub trait Provider: std::fmt::Debug + Send + Sync {
     /// Provider name used in the settings (`ollama`).
@@ -497,6 +613,42 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     }
     /// Ask one question.
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError>;
+
+    /// Which model-management operations this adapter implements.
+    ///
+    /// The default is none: an adapter written before this contract existed offers nothing rather than
+    /// claiming something it cannot do.
+    fn model_management(&self) -> ModelManagement {
+        ModelManagement::none()
+    }
+
+    /// Remove one model through the provider's own interface.
+    ///
+    /// Deliberately not "delete these files": the store belongs to the provider, layers may be shared with
+    /// models that stay, and a build that removed a directory would corrupt both. The default refuses,
+    /// so a provider that has no supported removal simply does not offer one.
+    fn remove_model(&self, _model: &str) -> Result<(), LlmError> {
+        Err(LlmError::new(
+            "this provider does not implement model removal",
+        ))
+    }
+
+    /// Install one model, reporting every frame the provider sends.
+    ///
+    /// `control` carries cancellation through the shared transport, and cancelling closes the connection:
+    /// nothing is deleted, so whatever the provider already stored stays exactly as it is. The caller is
+    /// responsible for verifying the result — a 200 and a `success` frame are not proof that the model is
+    /// installed, which is why `rc_runtime::model_install` asks the listing afterwards.
+    fn pull_model(
+        &self,
+        _request: &PullRequest,
+        _control: &StreamControl,
+        _on_event: &mut dyn FnMut(PullEvent),
+    ) -> Result<(), LlmError> {
+        Err(LlmError::new(
+            "this provider does not implement model installation",
+        ))
+    }
 
     /// Ask the explicitly reviewed provider using only the brokered inference exchange.
     fn chat_reviewed(
@@ -568,6 +720,14 @@ pub fn inference_destination(
             "{}/v1/chat/completions",
             base.strip_suffix("/v1").unwrap_or(base)
         ),
+        // The documented path carries no version segment, and a configured `/v1` suffix is dropped
+        // rather than doubled.
+        ProviderKind::DeepSeek => format!(
+            "{}/chat/completions",
+            base.strip_suffix("/v1").unwrap_or(base)
+        ),
+        // The cloud endpoint speaks the same native protocol as a local server.
+        ProviderKind::OllamaCloud => format!("{base}/api/chat"),
     };
     LogicalDestination::parse(&url).map_err(|error| LlmError::new(error.to_string()))
 }
@@ -638,6 +798,11 @@ pub struct OllamaProvider {
     timeout: Duration,
     generation_timeout: Option<Duration>,
     proxy: http::ProxySettings,
+    /// A credential, when this client talks to the hosted service rather than a local server.
+    ///
+    /// The local API needs none; the cloud endpoint requires it. Keeping it on the same client means
+    /// the cloud connection reuses the native protocol instead of a second implementation of it.
+    api_key: Option<String>,
 }
 
 impl Default for OllamaProvider {
@@ -653,7 +818,34 @@ impl OllamaProvider {
             timeout: DEFAULT_TIMEOUT,
             generation_timeout: None,
             proxy: http::ProxySettings::default(),
+            api_key: None,
         }
+    }
+
+    /// Attach a credential for the hosted service.
+    ///
+    /// The credential is only ever sent over TLS or to this machine: a bearer token on a plaintext
+    /// remote address would be a downgrade this adapter refuses, whatever the owner typed.
+    pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
+        self.api_key = Some(key.into());
+        self
+    }
+
+    /// The request options, including the credential when one applies.
+    fn options(&self) -> Result<http::RequestOptions, LlmError> {
+        let mut options = http::RequestOptions::new();
+        if let Some(key) = &self.api_key {
+            let target = http::Target::parse(&self.base_url).map_err(LlmError::from_http)?;
+            if !target.is_loopback() && !target.is_tls() {
+                return Err(LlmError::new(
+                    "an Ollama credential needs HTTPS, or a loopback fixture",
+                ));
+            }
+            options = options
+                .header("Authorization", &format!("Bearer {key}"))
+                .map_err(LlmError::from_http)?;
+        }
+        Ok(options)
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -677,24 +869,84 @@ impl OllamaProvider {
         provider_client(&self.base_url, &self.proxy)
     }
 
+    /// Read the hosted account's documented balance and quota windows.
+    ///
+    /// The local API has no such endpoint, so this is meaningful only for a cloud connection; a local
+    /// server answers 404 and that becomes a structured error rather than a fabricated reading.
+    pub fn balance(&self) -> Result<crate::CloudBalance, LlmError> {
+        let response = self.get("/api/balance")?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, "/api/balance"));
+        }
+        let value: serde_json::Value = serde_json::from_str(&response.body)
+            .map_err(|_| LlmError::new("the balance answer is not JSON"))?;
+        ollama_cloud::parse_balance(&value).map_err(|error| LlmError::new(error.reason()))
+    }
+
+    /// Read the hosted account's documented usage statistics for one range.
+    pub fn usage(&self, range: &str) -> Result<crate::CloudUsage, LlmError> {
+        let path = format!("/api/usage?range={range}");
+        let response = self.get(&path)?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, &path));
+        }
+        let value: serde_json::Value = serde_json::from_str(&response.body)
+            .map_err(|_| LlmError::new("the usage answer is not JSON"))?;
+        ollama_cloud::parse_usage(&value).map_err(|error| LlmError::new(error.reason()))
+    }
+
     fn get(&self, path: &str) -> Result<http::Response, LlmError> {
+        let options = self.options()?;
+        let budget = http::Budget::new(self.timeout);
+        let limit = budget.response_bytes;
         self.client()?
-            .get(
+            .send(
+                "GET",
                 path,
-                http::Budget::new(self.timeout),
+                None,
+                &options,
+                budget,
                 &StreamControl::default(),
             )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
+            .map_err(LlmError::from_http)
+    }
+
+    /// One request with a body, for the verbs the engine documents beyond GET and POST.
+    fn delete(&self, path: &str, body: &str) -> Result<http::Response, LlmError> {
+        let options = self.options()?;
+        let budget = http::Budget::new(self.timeout);
+        let limit = budget.response_bytes;
+        self.client()?
+            .send(
+                "DELETE",
+                path,
+                Some(body),
+                &options,
+                budget,
+                &StreamControl::default(),
+            )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
             .map_err(LlmError::from_http)
     }
 
     fn post(&self, path: &str, body: &str) -> Result<http::Response, LlmError> {
+        let options = self.options()?;
+        let budget = http::Budget::new(self.timeout);
+        let limit = budget.response_bytes;
         self.client()?
-            .post_json(
+            .send(
+                "POST",
                 path,
-                body,
-                http::Budget::new(self.timeout),
+                Some(body),
+                &options,
+                budget,
                 &StreamControl::default(),
             )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
             .map_err(LlmError::from_http)
     }
 }
@@ -712,6 +964,9 @@ struct TagEntry {
     name: String,
     #[serde(default)]
     size: u64,
+    /// The manifest digest, documented and observed on `/api/tags` for the installed engine.
+    #[serde(default)]
+    digest: String,
     #[serde(default)]
     details: TagDetails,
     #[serde(default)]
@@ -746,6 +1001,8 @@ struct ChatMessageBody {
     #[serde(default)]
     content: String,
     #[serde(default)]
+    thinking: Option<String>,
+    #[serde(default)]
     tool_calls: Vec<RawToolCall>,
 }
 
@@ -776,8 +1033,10 @@ pub fn parse_models(body: &str) -> Result<Vec<Model>, LlmError> {
         .map(|entry| Model {
             id: entry.name,
             size: Some(entry.size).filter(|size| *size > 0),
+            digest: Some(entry.digest.trim().to_string()).filter(|digest| !digest.is_empty()),
             parameters: Some(entry.details.parameter_size).filter(|text| !text.is_empty()),
             capabilities: entry.capabilities,
+            context_tokens: None,
         })
         .collect())
 }
@@ -796,7 +1055,7 @@ pub fn parse_chat(body: &str) -> Result<ChatReply, LlmError> {
         done_reason: response.done_reason,
         prompt_tokens: response.prompt_eval_count,
         answer_tokens: response.eval_count,
-        reasoning: None,
+        reasoning: message.thinking.filter(|text| !text.is_empty()),
         tool_calls: message
             .tool_calls
             .into_iter()
@@ -942,6 +1201,26 @@ impl OllamaProvider {
         }
         serde_json::from_str(&response.body).map_err(|error| LlmError::new(error.to_string()))
     }
+
+    fn loaded_local_context(
+        &self,
+        model: &str,
+        details: &OllamaModelDetails,
+    ) -> Result<Option<u64>, LlmError> {
+        // A proxy can know a cloud model's name and architecture without knowing the
+        // context allocated by the remote runner. /api/ps is evidence for local weights.
+        if !details.has_local_weights() {
+            return Ok(None);
+        }
+        let response = self.get("/api/ps")?;
+        if !response.is_success() {
+            return Err(LlmError::new(format!(
+                "model status returned {}",
+                response.status
+            )));
+        }
+        loaded_context_tokens(&response.body, model)
+    }
 }
 
 impl Provider for OllamaProvider {
@@ -955,6 +1234,83 @@ impl Provider for OllamaProvider {
 
     fn base_url(&self) -> &str {
         &self.base_url
+    }
+
+    fn model_management(&self) -> ModelManagement {
+        // One source for the declaration: an adapter cannot claim more than its kind does, because the
+        // management surfaces decide from the kind before any adapter exists.
+        rc_core::providers::ProviderKind::Ollama.model_management()
+    }
+
+    fn remove_model(&self, model: &str) -> Result<(), LlmError> {
+        let model = model.trim();
+        if model.is_empty() {
+            return Err(LlmError::new("a model identifier is required"));
+        }
+        if self.api_key.is_some() {
+            // The same honesty as the download path: the shared request builder applies no per-request
+            // credentials, so a removal over an authenticated connection would fail confusingly.
+            return Err(LlmError::new(
+                "removing a model over an authenticated Ollama connection is not implemented",
+            ));
+        }
+        let body = serde_json::json!({ "model": model }).to_string();
+        let response = self.delete("/api/delete", &body)?;
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, "/api/delete"));
+        }
+        Ok(())
+    }
+
+    fn pull_model(
+        &self,
+        request: &PullRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(PullEvent),
+    ) -> Result<(), LlmError> {
+        let model = request.model.trim();
+        if model.is_empty() {
+            return Err(LlmError::new("a model identifier is required"));
+        }
+        if self.api_key.is_some() {
+            // The streaming transport applies no per-request headers, so a configured key would silently
+            // not be sent. Refusing is better than a download that fails on authorization and reports it
+            // as a network error the owner cannot act on.
+            return Err(LlmError::new(
+                "installing a model over an authenticated Ollama connection is not implemented",
+            ));
+        }
+        let body = serde_json::json!({ "model": model, "stream": true }).to_string();
+        // A download's *total* duration is the provider's business, not an inference budget: the connect
+        // timeout still applies, and the caller cancels through `control` rather than through a deadline.
+        let mut budget = http::Budget::new(Duration::from_secs(7200));
+        budget.connect_timeout = self.timeout.min(Duration::from_secs(10));
+        let mut failure: Option<String> = None;
+        self.client()?
+            .post_json_stream("/api/pull", &body, budget, control, &mut |line| {
+                match parse_pull_line(line) {
+                    Ok(Some(PullEvent::Failed { message })) => {
+                        // Reported through the callback and kept, because the transport will otherwise
+                        // finish normally: a failed pull is not a successful response.
+                        failure = Some(message.clone());
+                        on_event(PullEvent::Failed { message });
+                    }
+                    Ok(Some(event)) => on_event(event),
+                    // A frame this build does not understand is not a reason to stop a download.
+                    Ok(None) => {}
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        on_event(PullEvent::Failed {
+                            message: error.to_string(),
+                        });
+                    }
+                }
+            })
+            .map_err(LlmError::from_http)?;
+        match failure {
+            Some(message) => Err(LlmError::new(message)),
+            None => Ok(()),
+        }
     }
 
     fn list_models(&self) -> Result<Vec<Model>, LlmError> {
@@ -985,7 +1341,7 @@ impl Provider for OllamaProvider {
             details.has_local_weights(),
         );
         capabilities.effective_context = self
-            .model_context_tokens(model)
+            .loaded_local_context(model, &details)
             .ok()
             .flatten()
             .and_then(NonZeroU64::new)
@@ -1000,9 +1356,20 @@ impl Provider for OllamaProvider {
         validate_generation(request)?;
         let body = chat_body(request);
         let budget = http::Budget::new(self.generation_timeout.unwrap_or(self.timeout));
+        let options = self.options()?;
+        let limit = budget.response_bytes;
         let response = self
             .client()?
-            .post_json("/api/chat", &body, budget, &StreamControl::default())
+            .send(
+                "POST",
+                "/api/chat",
+                Some(&body),
+                &options,
+                budget,
+                &StreamControl::default(),
+            )
+            .map_err(LlmError::from_http)?
+            .complete(limit)
             .map_err(LlmError::from_http)?;
         if !response.is_success() {
             return Err(LlmError::from_response(response, "/api/chat"));
@@ -1011,14 +1378,8 @@ impl Provider for OllamaProvider {
     }
 
     fn model_context_tokens(&self, model: &str) -> Result<Option<u64>, LlmError> {
-        let response = self.get("/api/ps")?;
-        if !response.is_success() {
-            return Err(LlmError::new(format!(
-                "model status returned {}",
-                response.status
-            )));
-        }
-        loaded_context_tokens(&response.body, model)
+        let details = self.show_model(model)?;
+        self.loaded_local_context(model, &details)
     }
 
     fn model_loaded(&self, model: &str) -> Result<Option<bool>, LlmError> {
@@ -1077,8 +1438,9 @@ impl Provider for OllamaProvider {
         control: &StreamControl,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        let reply = self.stream_chat(request, Some(control), Some(access), on_event)?;
-        reviewed_reply(ProviderKind::Ollama, request, reply)
+        // The broker checks the exact outbound model. Ollama can report a
+        // different identifier for the completed request.
+        self.stream_chat(request, Some(control), Some(access), on_event)
     }
 }
 
@@ -1137,7 +1499,7 @@ impl OllamaProvider {
         let body = chat_body_streaming(request);
         let mut reply = ChatReply {
             content: String::new(),
-            model: request.model.clone(),
+            model: String::new(),
             done_reason: None,
             prompt_tokens: None,
             answer_tokens: None,
@@ -1147,21 +1509,31 @@ impl OllamaProvider {
         let mut failure = None;
         let mut complete = false;
         let mut on_line = |line: &str| {
-            if failure.is_some() || control.is_some_and(StreamControl::is_cancelled) {
-                return;
+            if control.is_some_and(StreamControl::is_cancelled) {
+                return Ok(http::LineAction::Stop);
             }
-            match parse_stream_line(line) {
-                Ok(chunk) => {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
-                        on_event(StreamEvent::Activity);
-                        complete |= value.get("done").and_then(|v| v.as_bool()) == Some(true);
-                        if let Some(ns) = value.get("load_duration").and_then(|v| v.as_u64()) {
-                            on_event(StreamEvent::LoadDuration(Duration::from_nanos(ns)));
-                        }
+            match parse_stream_value(line) {
+                Ok(Some(value)) => {
+                    on_event(StreamEvent::Activity);
+                    complete |= value["done"].as_bool() == Some(true);
+                    if let Some(ns) = value["load_duration"].as_u64() {
+                        on_event(StreamEvent::LoadDuration(Duration::from_nanos(ns)));
                     }
-                    if let Some(chunk) = chunk {
+                    let metrics = GenerationMetrics {
+                        prompt_duration: value["prompt_eval_duration"]
+                            .as_u64()
+                            .map(Duration::from_nanos),
+                        generation_duration: value["eval_duration"]
+                            .as_u64()
+                            .map(Duration::from_nanos),
+                        reasoning_tokens: None,
+                    };
+                    if metrics != GenerationMetrics::default() {
+                        on_event(StreamEvent::Metrics(metrics));
+                    }
+                    if let Some(chunk) = stream_chunk(&value) {
                         reply.content.push_str(&chunk.text);
-                        reply.tool_calls.extend(chunk.tool_calls.iter().cloned());
+                        reply.tool_calls.extend(chunk.tool_calls);
                         if let Some(model) = chunk.model {
                             reply.model = model;
                         }
@@ -1177,10 +1549,22 @@ impl OllamaProvider {
                         if !chunk.text.is_empty() {
                             on_event(StreamEvent::Text(&chunk.text));
                         }
+                        if !chunk.reasoning.is_empty() {
+                            on_event(StreamEvent::Reasoning(&chunk.reasoning));
+                            reply
+                                .reasoning
+                                .get_or_insert_with(String::new)
+                                .push_str(&chunk.reasoning);
+                        }
                     }
                 }
-                Err(error) => failure = Some(error),
+                Ok(None) => {}
+                Err(error) => {
+                    failure = Some(error);
+                    return Ok(http::LineAction::Stop);
+                }
             }
+            Ok(http::LineAction::Continue)
         };
         let timeout = self.generation_timeout.unwrap_or(self.timeout);
         let mut budget = http::Budget::new(timeout);
@@ -1190,8 +1574,9 @@ impl OllamaProvider {
             budget.timeout = Duration::from_secs(7200);
         }
         let control = control.unwrap_or(&default_control);
+        let options = self.options()?;
         if let Some(access) = access {
-            let options = http::RequestOptions::new()
+            let options = options
                 .content_type("application/json")
                 .map_err(LlmError::from_http)?;
             reviewed_stream(
@@ -1203,15 +1588,26 @@ impl OllamaProvider {
                 &options,
                 control,
             )?
-            .for_each_line(&mut |line| {
-                on_line(line);
-                Ok(http::LineAction::Continue)
-            })
+            .for_each_line(&mut on_line)
             .map_err(|error| LlmError::new(error.to_string()))?;
         } else {
-            self.client()?
-                .post_json_stream("/api/chat", &body, budget, control, &mut on_line)
+            // The same streaming transport as before, now carrying this client's options so a cloud
+            // connection uses its credential on every path and not only on the unary one.
+            let limit = budget.response_bytes;
+            let mut response = self
+                .client()?
+                .send("POST", "/api/chat", Some(&body), &options, budget, control)
                 .map_err(LlmError::from_http)?;
+            if !response.is_success() {
+                let error = response.complete(limit).map_err(LlmError::from_http)?;
+                return Err(LlmError::from_response(error, "/api/chat"));
+            }
+            response
+                .for_each_line(limit, &mut on_line)
+                .map_err(LlmError::from_http)?;
+        }
+        if control.is_cancelled() {
+            return Err(LlmError::new("request cancelled"));
         }
         if let Some(error) = failure {
             return Err(error);
@@ -1227,6 +1623,7 @@ impl OllamaProvider {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamChunk {
     pub text: String,
+    pub reasoning: String,
     pub model: Option<String>,
     pub done_reason: Option<String>,
     pub prompt_tokens: Option<u64>,
@@ -1237,9 +1634,12 @@ pub struct StreamChunk {
 
 /// Parse one NDJSON line of a `/api/chat` stream.
 ///
-/// Returns `Ok(None)` for a line that carries no text (a keep-alive or a bare `done`), so the
-/// caller can keep streaming without special cases.
+/// Returns `Ok(None)` for a line with no answer data, such as a bare `done`.
 pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
+    Ok(parse_stream_value(line)?.as_ref().and_then(stream_chunk))
+}
+
+fn parse_stream_value(line: &str) -> Result<Option<serde_json::Value>, LlmError> {
     let line = line.trim();
     if line.is_empty() {
         return Ok(None);
@@ -1249,6 +1649,10 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
     if let Some(error) = value.get("error").and_then(|error| error.as_str()) {
         return Err(LlmError::new(error.to_string()));
     }
+    Ok(Some(value))
+}
+
+fn stream_chunk(value: &serde_json::Value) -> Option<StreamChunk> {
     let text = value
         .get("message")
         .and_then(|message| message.get("content"))
@@ -1272,9 +1676,14 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
         .unwrap_or_default();
     let chunk = StreamChunk {
         text,
+        reasoning: value["message"]["thinking"]
+            .as_str()
+            .unwrap_or_default()
+            .into(),
         model: value
             .get("model")
             .and_then(|model| model.as_str())
+            .filter(|model| !model.trim().is_empty())
             .map(|model| model.to_string()),
         done_reason: value
             .get("done_reason")
@@ -1286,10 +1695,17 @@ pub fn parse_stream_line(line: &str) -> Result<Option<StreamChunk>, LlmError> {
         answer_tokens: value.get("eval_count").and_then(|count| count.as_u64()),
         tool_calls,
     };
-    if chunk.text.is_empty() && chunk.done_reason.is_none() && chunk.tool_calls.is_empty() {
-        return Ok(None);
+    if chunk.text.is_empty()
+        && chunk.reasoning.is_empty()
+        && chunk.model.is_none()
+        && chunk.done_reason.is_none()
+        && chunk.prompt_tokens.is_none()
+        && chunk.answer_tokens.is_none()
+        && chunk.tool_calls.is_empty()
+    {
+        return None;
     }
-    Ok(Some(chunk))
+    Some(chunk)
 }
 
 /// The `/api/chat` body asking for a stream.

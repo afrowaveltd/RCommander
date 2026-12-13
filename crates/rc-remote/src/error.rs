@@ -2,6 +2,8 @@
 
 use std::time::Duration;
 
+use crate::ssh::SshFailure;
+
 /// Everything that can go wrong while talking to an FTP, FTPS or SFTP server.
 ///
 /// The variants are chosen so that the GUI can decide what to show without
@@ -55,6 +57,35 @@ pub enum RemoteError {
     /// The server did not answer within the configured timeout.
     #[error("timed out: {0}")]
     Timeout(String),
+
+    /// An SSH or SFTP attempt stopped at a named phase, with the library's own code.
+    ///
+    /// This is deliberately a separate variant from [`RemoteError::Authentication`]:
+    /// a key-exchange mismatch, an unreachable host or a host key awaiting the user's
+    /// decision is not a refused credential and must never consume one of the five
+    /// attempts that precede the authentication lockout. The carried
+    /// [`SshFailure`] also knows the difference itself — see
+    /// [`SshFailure::is_credential_rejection`] — so a caller that only matches on
+    /// this variant still cannot count the wrong thing.
+    // `#[source]` keeps the diagnostic reachable through the error chain, and `{0}`
+    // keeps the same sentence a status bar already shows.
+    #[error("{0}")]
+    Ssh(#[source] Box<SshFailure>),
+}
+
+impl From<SshFailure> for RemoteError {
+    /// Route a diagnostic failure to the variant the rest of the application keys on.
+    ///
+    /// A refused credential is the one cause that belongs to
+    /// [`RemoteError::Authentication`], because that is what the authentication
+    /// throttle counts and what the dialog offers to retype. Everything else keeps
+    /// its diagnostic detail.
+    fn from(failure: SshFailure) -> Self {
+        if failure.is_credential_rejection() {
+            return RemoteError::Authentication(failure.to_string());
+        }
+        RemoteError::Ssh(Box::new(failure))
+    }
 }
 
 impl RemoteError {
@@ -106,6 +137,69 @@ mod tests {
         assert!(!errors[6].is_cancelled());
         assert!(errors[6].is_unsupported());
         assert!(errors[1].to_string().contains("h:21"));
+    }
+
+    #[test]
+    fn only_a_refused_credential_becomes_the_authentication_variant() {
+        use crate::ssh::{SshFailure, SshFailureKind, SshPhase};
+        // The authentication throttle counts `Authentication` and nothing else, so this
+        // mapping is the guarantee that an algorithm mismatch, an unreachable host or a
+        // cancelled identity question cannot lock a user out.
+        let rejected = SshFailure::new(
+            SshFailureKind::CredentialsRejected,
+            SshPhase::UserAuth,
+            "u@h:22",
+        );
+        let mapped: RemoteError = rejected.into();
+        assert!(
+            matches!(mapped, RemoteError::Authentication(_)),
+            "{mapped:?}"
+        );
+
+        for kind in [
+            SshFailureKind::DnsResolution,
+            SshFailureKind::TcpRefused,
+            SshFailureKind::Timeout,
+            SshFailureKind::Greeting,
+            SshFailureKind::KeyExchange,
+            SshFailureKind::HostKeyAlgorithm,
+            SshFailureKind::CipherOrMac,
+            SshFailureKind::HostKeyMissing,
+            SshFailureKind::HostKeyUnknown,
+            SshFailureKind::HostKeyNewType,
+            SshFailureKind::HostKeyChanged,
+            SshFailureKind::TrustStore,
+            SshFailureKind::AuthMethodUnsupported,
+            SshFailureKind::Subsystem,
+            SshFailureKind::ProtocolBroken,
+            SshFailureKind::LocalError,
+        ] {
+            let failure = SshFailure::new(kind, SshPhase::UserAuth, "u@h:22");
+            let mapped: RemoteError = failure.into();
+            assert!(
+                matches!(mapped, RemoteError::Ssh(_)),
+                "{kind:?} must not become an authentication failure: {mapped:?}"
+            );
+            assert!(!mapped.is_cancelled() && !mapped.is_unsupported());
+            assert!(!mapped.to_string().is_empty());
+        }
+    }
+
+    #[test]
+    fn an_ssh_failure_keeps_the_detail_the_user_needs() {
+        use crate::ssh::{SshFailure, SshFailureKind, SshPhase};
+        let mut failure =
+            SshFailure::new(SshFailureKind::KeyExchange, SshPhase::KeyExchange, "u@h:22");
+        failure.code = Some(-5);
+        failure.code_name = Some("LIBSSH2_ERROR_KEX_FAILURE");
+        let error: RemoteError = failure.into();
+        let text = error.to_string();
+        assert!(text.contains("u@h:22"), "{text}");
+        assert!(text.contains("key exchange"), "{text}");
+        assert!(text.contains("-5"), "{text}");
+        assert!(text.contains("LIBSSH2_ERROR_KEX_FAILURE"), "{text}");
+        // `Error` is implemented for the carried diagnostic, so a source chain exists.
+        assert!(std::error::Error::source(&error).is_some());
     }
 
     #[test]

@@ -56,6 +56,7 @@ impl Listing {
             cursor: 0,
         };
         listing.rebuild();
+        listing.cursor = listing.first_real_row();
         Ok(listing)
     }
 
@@ -75,6 +76,7 @@ impl Listing {
             cursor: 0,
         };
         listing.rebuild();
+        listing.cursor = listing.first_real_row();
         listing
     }
 
@@ -121,6 +123,19 @@ impl Listing {
 
     pub fn cursor(&self) -> usize {
         self.cursor
+    }
+
+    /// The row a freshly read listing puts the cursor on.
+    ///
+    /// The `..` row is the way back up, and it is the *first* row, so a listing that started on row
+    /// zero would open a directory with the cursor already on "go back": one Enter would leave again
+    /// instead of opening the first file. The cursor therefore starts on the first real entry and is
+    /// free to move onto `..` from there.
+    fn first_real_row(&self) -> usize {
+        self.entries
+            .iter()
+            .position(|entry| entry.name != "..")
+            .unwrap_or(0)
     }
 
     pub fn set_cursor(&mut self, index: usize) {
@@ -205,6 +220,15 @@ impl Listing {
         self.rebuild();
     }
 
+    /// Show or hide the `..` row.
+    ///
+    /// Rebuilds rather than re-reads: whether the row appears is a property of the listing that is
+    /// already in hand, so toggling it costs nothing and does not disturb the cursor's entry.
+    pub fn set_show_parent(&mut self, show: bool) {
+        self.options.show_parent = show;
+        self.rebuild();
+    }
+
     /// Statistics for the status line: (files, dirs, bytes of all entries).
     pub fn statistics(&self) -> (usize, usize, u64) {
         let mut files = 0;
@@ -242,20 +266,25 @@ impl Listing {
             .cloned()
             .collect();
         sort_entries(&mut visible, &self.spec);
-        if self.options.show_parent {
-            if let Some(parent) = self.location.parent() {
-                visible.insert(
-                    0,
-                    Entry::parent_entry(
-                        parent
-                            .as_path()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_default(),
-                    ),
-                );
-            } else {
-                visible.insert(0, Entry::parent_entry(std::path::PathBuf::new()));
-            }
+        // A root has no parent, and a row that cannot go anywhere is worse than no row: it looks
+        // actionable, is reachable by keyboard, and navigates nowhere. The row is therefore inserted
+        // only where a parent actually exists — including an archive or remote location, whose own
+        // contract decides what "up" means rather than a fabricated local path.
+        if let Some(parent) = self
+            .options
+            .show_parent
+            .then(|| self.location.parent())
+            .flatten()
+        {
+            visible.insert(
+                0,
+                Entry::parent_entry(
+                    parent
+                        .as_path()
+                        .map(|path| path.to_path_buf())
+                        .unwrap_or_default(),
+                ),
+            );
         }
         self.entries = visible;
         if self.cursor >= self.entries.len() {
@@ -416,8 +445,67 @@ mod tests {
         let listing =
             Listing::read(&Location::local(dir.path()), &opts, SortSpec::default()).unwrap();
         assert_eq!(listing.entries()[0].name, "..");
-        assert_eq!(listing.cursor(), 0);
+        // The row is first, but the cursor starts on the first real entry: opening a directory with
+        // the cursor already on "go back" would make the first Enter leave instead of open.
+        assert_eq!(listing.cursor(), 1);
+        assert_eq!(listing.entries()[listing.cursor()].name, "Alpha");
         assert_eq!(listing.real_entries().count(), 5);
+    }
+
+    /// A root has no parent, so it gets no row. A row that navigates nowhere looks like one that
+    /// does and is reachable by keyboard, which is worse than its absence.
+    #[test]
+    fn a_root_gets_no_parent_row() {
+        let opts = ReadOptions {
+            show_parent: true,
+            ..Default::default()
+        };
+        let mut listing = Listing::read(&Location::local("/"), &opts, SortSpec::default())
+            .expect("the root is readable");
+        assert!(
+            !listing.entries().iter().any(|entry| entry.name == ".."),
+            "no parent row at a root"
+        );
+        // And asking for one later does not invent it either.
+        listing.set_show_parent(true);
+        assert!(!listing.entries().iter().any(|entry| entry.name == ".."));
+        // A directory below the root does get one.
+        let dir = fixture();
+        let listing =
+            Listing::read(&Location::local(dir.path()), &opts, SortSpec::default()).unwrap();
+        assert_eq!(listing.entries()[0].name, "..");
+    }
+
+    /// The row survives sorting, masks and hidden-file filters, because it is not one of the things
+    /// those filters are about.
+    #[test]
+    fn the_parent_row_is_independent_of_filters_and_sorting() {
+        let dir = fixture();
+        let opts = ReadOptions {
+            show_parent: true,
+            mask: MaskSet::parse("*.txt").unwrap(),
+            ..Default::default()
+        };
+        let mut listing =
+            Listing::read(&Location::local(dir.path()), &opts, SortSpec::default()).unwrap();
+        assert_eq!(listing.entries()[0].name, "..");
+        for field in [SortField::Name, SortField::Size, SortField::Extension] {
+            listing.resort(SortSpec {
+                field,
+                reversed: true,
+                ..SortSpec::default()
+            });
+            assert_eq!(
+                listing.entries()[0].name,
+                "..",
+                "the row stays first after sorting by {field:?}"
+            );
+        }
+        // Hiding hidden files changes nothing about the row either.
+        listing.set_show_hidden(false);
+        assert_eq!(listing.entries()[0].name, "..");
+        listing.set_show_hidden(true);
+        assert_eq!(listing.entries()[0].name, "..");
     }
 
     #[test]

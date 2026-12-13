@@ -20,9 +20,11 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 Po dokončení odpovědi použijte u bloku **Kopírovat kód**. Zkopíruje se
 obsah bloku včetně původních mezer a konců řádků. **Kopírovat odpověď**
 zkopíruje danou zprávu v Markdownu. **Kopírovat odpověď do schránky** vedle
-volby **Vložit text ze schránky** zkopíruje poslední odpověď včetně výsledků
-ze všech navazujících dávek téže analýzy. **Kopírovat neúplnou odpověď
-do schránky** zkopíruje dosud přijatý text. Zkopírovaný text spravuje
+volby **Vložit text ze schránky** zkopíruje poslední odpověď v Markdownu.
+Po sloučení zjištění z analýzy originálu se zkopíruje výsledná odpověď.
+Do té doby lze přes **Kopírovat neúplnou odpověď do schránky** zkopírovat
+potvrzená zjištění z jednotlivých úseků, i když se je nepodařilo sloučit.
+Zkopírovaný text spravuje
 operační systém. Před vložením do terminálu příkaz
 zkontrolujte, zejména pokud chat upozorní na více řádků nebo skryté řídicí
 znaky. Kopírování funguje i při zakázaném spouštění příkazů agentem.
@@ -107,24 +109,86 @@ Po dávce nebo po zastavení použijte **Pokračovat v analýze**. Při navigaci
 zůstává zdroj připnutý a rozepsaný text se při pokračování zachová. Změna,
 nahrazení, odstranění nebo odepření přístupu postup zastaví. Chcete-li
 analyzovat novou verzi, vyberte ji a odešlete novou otázku. Pokračování
-je dostupné v aktuálním chatu. Originál se pouze čte a běžné odeslání používá místní analýzu.
+je dostupné v aktuálním chatu. Originál se pouze čte.
+
+Z vybraného PDF RCommander získává text pomocí Poppleru a uvádí pokrytí
+ve stránkách. Před odesláním textu stránek nebo použitím jejich zjištění
+ve shrnutí chatu porovnává obsah PDF se zaznamenanou verzí. Zjištěná změna
+vyřadí uložené pokrytí a zjištění z probíhající analýzy. Analýza ostatních
+vybraných zdrojů může pokračovat. Chcete-li zahrnout novou verzi PDF, vyberte
+ji a spusťte novou analýzu.
+
+U vybraných souborů DOCX a ODT chat uvádí pokrytí po sekcích vymezených
+nadpisy. U XLSX a ODS uvádí rozsahy buněk a u PPTX a ODP čísla snímků.
+RCommander získává jejich text místně. Analýza ODS může citovat uložené
+hodnoty buněk i vzorce. Vzorce se při čtení nevyhodnocují.
+
+Dokud zbývá nepřečtený obsah, volba **Shrnout dosud přečtené** sloučí
+potvrzená zjištění a označí odpověď ověřeným rozsahem. Po částečné
+odpovědi lze pokračovat ve čtení. Dřívější odpověď zůstane v chatu se svým
+původním rozsahem. Volba **Ukončit analýzu** zastaví další čtení a slučování
+zjištění pro danou otázku a zachová dostupné výsledky.
+
+Po skončení čtení chat sloučí zjištění do jedné odpovědi na původní otázku.
+Pokud jediná zpráva pokrývá celý jediný vybraný zdroj, použije se přímo jako
+odpověď. Když se sloučení nezdaří, volba **Zkusit syntézu znovu** znovu
+ověří zdroje a využije potvrzená zjištění, pokud jsou zdroje a oprávnění pro
+poskytovatele stále platné. Zprávy z jednotlivých úseků zůstávají v chatu
+k nahlédnutí.
 
 Označené soubory mají přednost před souborem pod kurzorem. Pokud vyberete nový
 zdroj a odešlete další otázku, chat zobrazí přesné cesty pro volby **Přidat**
 a **Nahradit**. Volba platí pro zobrazené cesty i tehdy, když mezitím přejdete
 jinam. Volba **Ponechat stávající** si posouzený výběr zapamatuje. Odebraný
 zdroj se už nepoužije v dalších požadavcích ani při tvorbě dokumentu. V
-analýze ostatních zdrojů můžete pokračovat od potvrzené pozice v bajtech.
+analýze ostatních zdrojů můžete pokračovat od potvrzené pozice.
 
-Pro výslovně schválenou vzdálenou analýzu povolte vzdálené modely v nastavení
-agenta, nastavte poskytovatele s adresou HTTPS a vyberte **Analyzovat vzdáleným
-modelem**. Před odesláním zkontrolujte poskytovatele, cílovou adresu, model,
-otázku a cesty k souborům. Poskytovatel obdrží otázku, úryvky z vybraných
-souborů, jejich názvy a výsledky z předchozích úryvků stejné analýzy. Souhlas
-platí pro jednu otázku a její pokračování nejvýše 30 minut a má přenosové
-limity. Po změně otázky, zdrojů, modelu nebo adresy požádejte o nový souhlas.
-**Zastavit** ukončí aktuální průchod. Volba **Odebrat oprávnění ke vzdálené
-analýze** zruší souhlas a zastaví další přenosy.
+Volbou **Odeslat** spustíte analýzu vybraných souborů na tomto zařízení.
+Chcete-li použít zapamatovaný vzdálený model, před odesláním zaškrtněte
+**Použít vzdálený model**. V potvrzení se zobrazí cíl, vybrané soubory a
+otázka. Volbou **Ano** odešlete tutéž úlohu, volba **Ne** ponechá koncept.
+Chcete-li jej zpracovat místně, odešlete ho s prázdným zaškrtávacím políčkem.
+Pokud si nejste jisti citlivostí údajů, zvolte **Ne**.
+
+Při analýze originálu poskytovatel obdrží úryvky souborů a poznatky potřebné
+k pokračování stejné analýzy. Malý pracovní prostor s textovými soubory lze
+odeslat v jednom požadavku. U většího pracovního prostoru pokrývá jeden souhlas postupné dávky
+potvrzené otázky včetně poznatků, které využijí další dávky. Potvrzení
+zobrazuje soubory, poskytovatele, časový limit a maximální počet požadavků.
+Změny souborů, otázky nebo cíle vyžadují nové potvrzení. Po vypršení
+souhlasu nebo novém spuštění RCommander se před dalším odesláním zeptá
+znovu. Volba **Zastavit** ukončí aktuální požadavek. Volba **Odebrat
+oprávnění ke vzdálené analýze** ukončí platnost souhlasu pro další požadavky.
+
+V Linuxu a Windows čte analýza pracovního prostoru kopie PDF, DOCX/ODT,
+XLSX/ODS a PPTX/ODP po stránkách, oddílech, rozsazích buněk nebo snímcích.
+U textových souborů uvádí pokrytí v bajtech. Když výběr kombinuje různé
+jednotky, počítá zdroje. Čtení textu z PDF vyžaduje Poppler. Potvrzení
+vzdálené analýzy se vztahuje i na získaný text. Dokumenty lze číst při
+analýze. Úpravy v pracovním prostoru pracují s textovými kopiemi.
+
+RCommander čte velké pracovní prostory po úsecích podle kapacity zvoleného
+místního nebo schváleného vzdáleného modelu. Postupuje automaticky a
+ukládá každý potvrzený úsek. Volba **Pozastavit** po dokončení uloží
+právě zpracovávaný úsek a počká před zahájením dalšího. Volba **Zastavit**
+zruší aktuální požadavek a zachová poslední potvrzený úsek. Volbou
+**Pokračovat v analýze** navážete po pozastavení, zastavení nebo přerušení
+spojení s poskytovatelem. Pokud se kopie změní, spusťte analýzu znovu.
+Volba **Vytvořit dokument** spojí výsledky z pracovních kopií do jednoho
+návrhu. Sestaví výsledky pro jednotlivé soubory, zpracuje vztahy mezi nimi
+a připraví souhrn projektu v požadavcích odpovídajících kapacitě místního
+modelu. Návrh uvádí potvrzené rozsahy bajtů, podle kterých můžete ověřit
+závěry a domněnky modelu. Před uložením zkontrolujte návrh, pokrytí zdrojů
+a cíl.
+
+Průběžná analýza pracovního prostoru ukládá každý potvrzený rozsah. Po
+opětovném spuštění zvolte **Agent → Obnovit analýzu pracovního prostoru**.
+Můžete zobrazit uložené výsledky, pokračovat, spustit analýzu od začátku nebo
+ji zahodit. Před pokračováním RCommander ověří pracovní prostor i celý obsah
+kopií. Pokud se kopie změnila, spusťte analýzu znovu. Zahození uložené
+analýzy ponechá pracovní kopie.
+Pokud se požadavek přerušil před uložením výsledku, RCommander ukáže dotčený
+rozsah. Pokračováním se může tento rozsah odeslat znovu.
 
 Volbou **Zpět do chatu** můžete ověřenému místnímu modelu položit doplňující
 otázky k dřívějším výsledkům. Historie obsahuje cestu ke zdroji a rozsahy
@@ -152,36 +216,41 @@ při kontrole: RCommander zapíše ověřenou kopii vedle jako `name.backup`
 a nahradí soubor atomicky. Existující záloha se nikdy nepřepisuje. Změnil-li
 se nebo zmizel cíl po kontrole, nic se nepřepíše a kontrola se zeptá znovu.
 
+## Umístění chatu
+
+Volbou **Otevřít chat v samostatném okně** přesunete konverzaci z panelu
+nebo pracovního okna. Samostatné okno používá ovládání pracovní plochy.
+Zavřením okna nebo volbou **Vrátit chat do RCommanderu** se obnoví předchozí
+umístění. Koncept i probíhající požadavky zůstanou v konverzaci.
+
 ## Modely
 
-Stavový řádek pod konceptem ukazuje přímo vybraný nebo směrovaný model,
-model, který odpověděl, pokud jej poskytovatel uvede, a dostupné počty tokenů.
+V nabídkách **Poskytovatel** a **Model** pod konceptem vyberte připojení a
+model pro příští otázku. Seznam modelů odpovídá zvolenému poskytovateli.
+Chat si nezávisle pamatuje místní a vzdálený model i při změně konverzace nebo
+po restartu. Vzdálený model vyberete po zaškrtnutí **Použít vzdálený
+model**. Tato volba zůstává aktivní po odeslání i po odmítnutí souhlasu.
+Po novém spuštění aplikace je aktivní místní režim. Během zpracování chat
+ukazuje požadovaný model. U odpovědi zobrazuje identifikátor oznámený
+službou Ollama. Pokud jej služba neuvede, zobrazí se, že odpovídající
+model není znám.
 
-Při nastaveném katalogu modelů chat používá trasu Chat (nebo Default) nezávisle
-na původní nabídce jediného modelu. Pokud trasa neobsahuje povolený místní
-textový model s použitelným připojením, první takový model z katalogu se
-přidá jako záložní kandidát bez změny uložené trasy. Ostatní úlohy i pořadí
-výslovně uvedených modelů zůstávají beze změny. Zakázané modely se nezapínají
-a odesílání vzdáleným modelům stále vyžaduje povolení.
+**Automaticky** používá nastavené směrování v rámci zvoleného režimu.
+U konkrétního místního modelu volba **Povolit náhradní model** dovolí zkusit
+jiný ověřený místní model, pokud vybraný nemůže odpovědět. Nedostupný model
+můžete nahradit výběrem jiného. Změny výběru platí pro nové požadavky.
+Rozpracovaná úloha při potvrzení nebo pokračování zachová vybraný model.
 
-Pokud jsou pro chat k dispozici jen původní nastavení jediného poskytovatele,
-konverzace používá model vybraný v nabídce. Přidáním připojení pro jinou úlohu
-zůstává vybraný místní model v provozu. Starší katalog může převzít uložené
-místní připojení a používat vybraný textový model v chatu při zachování limitů
-a dřívějších voleb. RCommander podporuje **Ollamu** a ve výchozím nastavení
-používá místní adresu.
-Adresa poskytovatele určuje, kam se dotazy posílají. Poskytovatel, adresa a model
-jsou v souboru nastavení:
+Vzdálený model se použije pouze při požadavku, pro který je vzdálená analýza
+povolena. U samostatné otázky se odešle její text. Předchozí konverzace,
+text ze schránky, místní soubory a dřívější poznatky zůstanou v zařízení.
+Soubory lze sdílet po potvrzení, které je výslovně vyjmenuje. Pokud nastavení
+již běžný vzdálený chat umožňuje, u zadané otázky stačí zaškrtnout příslušné
+políčko. Platný souhlas pokryje úseky a syntézu téže analýzy.
 
-```toml
-[agent]
-provider_kind = "ollama"
-provider_url = "http://127.0.0.1:11434"
-model = "qwen3:8b"
-```
+Ve starším profilu s jediným poskytovatelem lze v nabídce **Model** obnovit
+seznam modelů. Nastavení připojení je dostupné z obou nabídek.
 
-Když není vybraný žádný model, chat to řekne místo tichého selhání: otevřete
-nabídku modelů, stiskněte *Znovu vyhledat modely* a nějaký vyberte.
 
 ## Volitelné připojení Strata
 
@@ -213,13 +282,78 @@ poskytovatele** nechá rozhodnout server. Analýza souboru upřednostňuje pří
 odpověď nebo nízkou úroveň uvažování tam, kde to model podporuje.
 
 Pracovní kontext je rozpočet, do kterého RCommander vkládá vstup a rezervu pro
-výstup. Pro analýzu souboru nabízí až 16 384 tokenů podle zjištěné kapacity.
-Při neznámé kapacitě používá konzervativní rozpočet. Požadavek na přidělený
-kontext může vyvolat nové načtení modelu a vyžádat více paměti. Diagnostika
-ukáže zjištěnou kapacitu, limity posledního požadavku a rezervaci tokenů pro
-směrované volání.
+výstup. Při analýze souboru se řídí známým pracovním limitem. Při neznámé
+kapacitě používá konzervativní rozpočet. Požadavek na přidělený kontext může
+vyvolat nové načtení modelu a vyžádat více paměti.
+
+Pokud RCommander použil známý nebo nastavený limit kontextu, najdete po pokusu
+o odeslání chatového požadavku jeho rozpočet v okně **Nastavení generování**.
+Zobrazí se model, zdroj limitu, odhady pro instrukce, aktuální výměnu,
+ponechanou historii a nástroje, rezervy a zbývající místo. Pokud se požadavek
+nevešel, okno ukáže, která část překročila rozpočet. Spotřeba hlášená
+poskytovatelem a rezervace kvóty při směrování mají v témže okně vlastní údaje.
+
+Při postupné analýze a schvalování požadavků z volby **Navrhnout úpravy…** je rozpočet
+dostupný v okně **Nastavení generování** i v **Podrobnostech analýzy**.
+Zobrazuje pracovní okno a zdroj jeho limitu, rezervy na výstup a počty bajtů
+v posledním připraveném rozsahu pro instrukce, text zdroje, přesah a návaznost.
+Pro odhad zbývajícího místa používá čtečka konzervativní výpočet v bajtech.
+Požadavek na sloučení zpráv uvádí svou fázi, přesné vstupní bajty rozdělené na
+instrukce s cílem a na podklady, které nese, dále rezervu na výstup a zbývající
+místo. U schváleného přenosu se zobrazí také limity pro vstupní text a zakódovaný
+požadavek. Když rozsah nelze připravit, zůstanou viditelné rozpočet i důvod
+odmítnutí spolu s tím, co pokus naměřil: kolik bajtů už zabírají instrukce,
+kolik chtěl rozsah nést, kolik místa skutečně zbylo, jaké minimum rozsah
+potřebuje a kolik místa zbylo ve schváleném přenosu, pokud se použil.
+Odmítnutý pokus nic neodešle.
+
+## Práce v projektu
+
+Volba **Nechat asistenta pracovat v této složce** v nabídce agenta u panelu
+soubory předá aktuálnímu úkolu jednu složku. Je to jedno rozhodnutí: uvnitř té
+složky smí asistent číst, hledat a měnit soubory, a to bez dalšího dotazu u
+každé úpravy. Vše ostatní zůstává mimo grant — nemůže spustit program, smazat
+soubor ani cokoli poslat z tohoto počítače, a cesta mimo složku se odmítne dřív,
+než se cokoli zapíše.
+
+Před schválením zkontrolujte složku, model a adresu místního poskytovatele.
+Konverzace zůstane soukromá a vázaná na tohoto poskytovatele i po odebrání
+přístupu k projektu. Pro jiného poskytovatele začněte novou konverzaci.
+
+Každá změna je ukotvená: asistent pojmenuje přesný text, který nahrazuje, ten
+musí být v souboru právě jednou a soubor musí být stále tou revizí, kterou
+přečetl. Před zápisem vznikne ověřená záloha a odpověď obsahuje diff i novou
+revizi.
+
+Spuštění projektu je **samostatné** rozhodnutí. Když projekt deklaruje příkaz
+pro build nebo test ve svém manifestu (`Cargo.toml`, `Makefile`, `package.json`,
+`pyproject.toml`, `go.mod`), může asistent požádat o spuštění právě toho
+příkazu — v kořeni projektu, bez shellu a bez dalších argumentů — a obyčejný
+schvalovací dialog nejdřív pojmenuje celý příkaz. Povolení složky pro čtení a
+úpravy nespouští provádění, sandbox profil ho nikdy nenabídne a výstup je
+ohraničený s časovým limitem. Volba **Vzít projekt zpět** ve stejné nabídce
+oprávnění odebere. Oprávnění také končí při vymazání nebo nahrazení konverzace,
+odvolání oprávnění agenta a opětovném načtení bezpečnostních pravidel.
 
 ## Nástroje MCP v chatu
+
+Při ukončení relace na stránce MCP, vymazání chatu nebo ukončení RCommanderu
+se zobrazí potvrzení, pokud v živé relaci mohou být neuložené změny. Volbou
+**Pokračovat v práci** můžete změny nejdřív uložit v aplikaci. Před ukončením
+relace počkejte na odpověď nebo ji zastavte.
+
+Pokud bráně chybí známá aplikace Craft, chat nabídne oficiální ArtCraft Launcher
+a informace o ověřeném vydání. Tlačítko **Teď ne** nabídku pro aktuální běh
+skryje. Jakmile aplikaci zpřístupníte v Launcheru, zvolte **Ověřit přístup**.
+RCommander před znovuotevřením živé brány požádá o potvrzení a ověří, že
+aplikace skutečně nabízí nástroje. Podporované soubory můžete prohlížet i
+místně klávesou F3.
+
+U příkazů PdfCraft může brána vrátit schéma parametrů pro otevřený dokument.
+RCommander podle něj kontroluje povinné hodnoty, jejich typy a rozsahy a před
+spuštěním příkazu ověří stejný dotaz na katalog. GridCraft zatím poskytuje
+textové popisy parametrů. Jeho katalog slouží k ověření názvů a dostupnosti
+příkazů.
 
 Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.
 Při směrování dostane schémata nástrojů pouze model se schopností ToolCalling;
@@ -229,6 +363,19 @@ schválení a rozhodnutí zapíše do auditu. Před odesláním volání zkontro
 nastavení serveru, porovná aktuální definici nástroje s katalogem a ověří
 argumenty. Při změně definice nebo po přechodu ze starší verze zvolte na stránce
 **MCP servery** v nastavení tlačítko **Vyhledat nástroje**. Viz *MCP agenti*.
+
+Pokud katalog obsahuje víc nástrojů, než se vejde do nabídky, nebo nástroj,
+jehož přesná definice tu není k dispozici, dostane asistent navíc dva malé
+vyhledávací nástroje: `find_capabilities` prohledá katalog podle toho, co nástroj
+dělá, a vrátí krátké kandidáty, a `describe_capability` vrátí jednu přesnou
+definici. Hledání nic nespouští, neodhaluje obsah souborů a nemění žádnou
+odpověď; popsaná definice jde zavolat v dalším kole a platí pro ni stejná
+důvěra a pravidla jako pro každé jiné volání. Nástroj, který vlastník zakázal,
+se takto nikdy nenabídne a definice, která se od popsání změnila, se odmítne
+místo aby se nahradila jinou. Hledání bez slov vypíše rodiny, které katalog
+skutečně má, a hledání bez výsledku je pojmenuje, takže užitečná slovní zásoba
+nikdy není hádáním. Instalace, kde se všechny nástroje vejdou, za to
+neplatí nic: dvojice se nabízí jen tehdy, když je něco nedostupné.
 
 Při směrování má každé kolo modelu vlastní rezervaci tokenů. Další kolo dostane
 výsledek nástroje jako data a odhad tokenů vychází z doplněného rozhovoru. Audit

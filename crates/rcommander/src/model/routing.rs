@@ -57,6 +57,7 @@ impl Model {
             let message = self.tf("ai.route.duplicate_id", &[("id", &connection.id)]);
             return Err(message);
         }
+        catalogue.retire_listed_context(&connection.id);
         catalogue.connections.push(connection);
         Ok(())
     }
@@ -170,10 +171,16 @@ impl Model {
         else {
             return Err(self.tf("ai.route.unknown_connection", &[("id", connection_id)]));
         };
-        if connection.kind == providers::ProviderKind::Strata
-            && !connection.looks_local()
-            && !self.settings.agent.allow_remote_models
-        {
+        // A discovery request to a provider this device does not host is a disclosure like any
+        // other, whether the provider is a local Strata server on another machine or a hosted API.
+        let reaches_remote = !connection.looks_local()
+            && matches!(
+                connection.kind,
+                providers::ProviderKind::Strata
+                    | providers::ProviderKind::DeepSeek
+                    | providers::ProviderKind::OllamaCloud
+            );
+        if reaches_remote && !self.settings.agent.allow_remote_models {
             return Err(self.t("ai.strata.remote_denied"));
         }
         let provider = self.provider_for_connection(&connection)?;
@@ -246,7 +253,16 @@ impl Model {
     ) -> rc_runtime::dispatch::ProviderCredentials {
         let mut credentials = rc_runtime::dispatch::ProviderCredentials::default();
         for connection in connections {
-            if connection.kind == providers::ProviderKind::Strata
+            // A credential is looked up by kind, connection and endpoint, so a key stored for one
+            // destination is never offered to another. Only kinds that authenticate are read: a
+            // local inference server has no key to find.
+            let authenticates = matches!(
+                connection.kind,
+                providers::ProviderKind::Strata
+                    | providers::ProviderKind::DeepSeek
+                    | providers::ProviderKind::OllamaCloud
+            );
+            if authenticates
                 && let Ok(slot) = connection.provider_secret_id()
                 && let Ok(Some(key)) = self.secrets.get(&slot)
             {
@@ -261,10 +277,13 @@ impl Model {
         connection: &ProviderConnection,
         key: &str,
     ) -> Result<String, String> {
-        if !connection.looks_local()
-            || key.is_empty()
-            || !key.bytes().all(|byte| byte.is_ascii_graphic())
-        {
+        // A key is accepted for a local endpoint, or for a hosted kind whose URL is HTTPS: the
+        // transport refuses to send a bearer token anywhere else, so accepting it here would only
+        // store a credential that could never be used.
+        let transport_ok = connection.looks_local()
+            || (connection.is_hosted_kind()
+                && connection.base_url.trim_start().starts_with("https://"));
+        if !transport_ok || key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(self.t("ai.strata.key_invalid"));
         }
         let slot = connection
@@ -341,6 +360,8 @@ pub fn observed_from_provider(models: &[rc_llm::Model]) -> Vec<ObservedModel> {
             capabilities: model.capabilities.iter().cloned().collect(),
             parameters: model.parameters.clone(),
             size_bytes: model.size,
+            context_tokens: model.context_tokens,
+            digest: model.digest.clone(),
         })
         .collect()
 }
@@ -695,6 +716,256 @@ pub fn split_list(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// Automatic model assignment (Phase 39.10): the proposal and what confirming it writes.
+///
+/// The whole point is that the owner does not have to reason about context windows, price classes,
+/// quotas and provider availability to get a working configuration. The reasoning happens in
+/// [`rc_core::model_assignment`] — one headless contract, shared with the project lifecycle and the
+/// runtime — and this file only gathers the facts that live in the application: what the ledger has
+/// left, and what the local lifecycle last observed.
+///
+/// Two rules are visible in the shape of this code. Nothing is written by [`Self::propose_assignments`]
+/// — it takes `&self` and returns data, so cancelling a proposal is simply not using it. And confirming
+/// goes through [`Self::set_route_models`], the same validating setter the page uses by hand, so a
+/// confirmed proposal and a typed route are the same kind of record in the same store.
+impl Model {
+    /// Build the proposal and put it in front of the owner, for review.
+    ///
+    /// Nothing is written here: this is the action that *starts* the review. Cancelling the review
+    /// afterwards leaves the catalogue exactly as it was.
+    pub fn open_assignment_review(&mut self) -> CommandOutcome {
+        let proposal = self.propose_assignments();
+        if proposal.is_empty() {
+            let text = self.t("assignment.empty");
+            self.report_error(text.clone());
+            return CommandOutcome::Failed(text);
+        }
+        self.assignment_review = Some(crate::ui::assignment_review::AssignmentReview::new(
+            proposal,
+        ));
+        let text = self.t("assignment.opened");
+        self.report(text);
+        CommandOutcome::Ok
+    }
+
+    /// True while the owner is reviewing a proposal.
+    pub fn assignment_review_open(&self) -> bool {
+        self.assignment_review.is_some()
+    }
+
+    /// Propose an assignment of the available models to the owner's responsibilities.
+    ///
+    /// Reads the catalogue, the quota ledger and the last lifecycle observation. Sends nothing, starts
+    /// nothing and writes nothing.
+    pub fn propose_assignments(&mut self) -> rc_core::model_assignment::Proposal {
+        self.propose_assignments_for(&rc_core::model_assignment::Responsibility::ALL)
+    }
+
+    /// The same proposal, for a chosen set of responsibilities.
+    pub fn propose_assignments_for(
+        &mut self,
+        responsibilities: &[rc_core::model_assignment::Responsibility],
+    ) -> rc_core::model_assignment::Proposal {
+        // The ledger is loaded before the catalogue is borrowed: loading it may touch the disk, and a
+        // proposal must work from the facts it read rather than from a borrow that outlives them.
+        let ledger = self.quota_ledger().ok().flatten();
+        let catalogue = &self.settings.agent.model_catalog;
+        let now = chrono::Local::now().timestamp();
+        // Never wait here: a proposal is drawn from a settings page, and the ledger may be busy with a
+        // model that is generating. A busy ledger means the allowance is *unknown*, which the proposal
+        // already reports as an uncertainty rather than as an empty quota.
+        let locked = ledger.as_ref().and_then(|ledger| match ledger.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        });
+        let remaining = |profile: &rc_core::model_catalog::ModelProfile| -> Option<u64> {
+            let ledger = locked.as_deref()?;
+            let mut tightest: Option<u64> = None;
+            for quota_id in &profile.quota_ids {
+                match ledger.remaining(quota_id, now) {
+                    rc_core::quota::Remaining::Known { tokens, .. } => {
+                        tightest = Some(tightest.map_or(tokens, |current| current.min(tokens)));
+                    }
+                    // An unknown allowance is not an unlimited one: the candidate keeps `None`, and the
+                    // proposal reports the uncertainty instead of guessing.
+                    rc_core::quota::Remaining::Unknown(_) => {}
+                }
+            }
+            tightest
+        };
+        let candidates: Vec<rc_core::model_assignment::Candidate> = catalogue
+            .models
+            .iter()
+            .map(|profile| {
+                let availability = self.assignment_availability(&profile.connection_id);
+                rc_core::model_assignment::Candidate::from_catalogue(catalogue, profile)
+                    .with_quota(remaining(profile))
+                    .with_availability(availability)
+                    .with_reachability(self.assignment_reachability(&profile.connection_id))
+            })
+            .collect();
+        rc_core::model_assignment::propose(
+            &candidates,
+            responsibilities,
+            &rc_core::model_assignment::locks_in(catalogue),
+            now,
+        )
+    }
+
+    /// What the last lifecycle observation said about this connection, as an availability.
+    ///
+    /// A hosted connection is not a local engine: nothing about starting applies to it, and the answer
+    /// is "ready" in the sense that this build has no reason to think otherwise. A local connection the
+    /// lifecycle has observed as stopped is where the difference between an authorized repeat start and
+    /// a reviewed one matters — and it is reported, not acted on.
+    fn assignment_availability(
+        &self,
+        connection_id: &str,
+    ) -> rc_core::model_assignment::Availability {
+        use rc_core::model_assignment::Availability;
+        let Some(connection) = self
+            .settings
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .find(|connection| connection.id == connection_id)
+        else {
+            return Availability::Unavailable;
+        };
+        if connection.is_hosted_kind() || !super::local_service::startable_kind(connection.kind) {
+            return Availability::Ready;
+        }
+        match self.service_states.get(connection_id) {
+            Some(rc_runtime::local_service::ServiceState::Stopped) => {
+                let authorized = connection
+                    .startup
+                    .as_ref()
+                    .is_some_and(|startup| startup.automatic && startup.approved());
+                if authorized {
+                    Availability::StartableAuthorized
+                } else {
+                    Availability::StartableWithReview {
+                        startup_seconds: None,
+                    }
+                }
+            }
+            // Something else answers on that port: starting a second server would fight it.
+            Some(rc_runtime::local_service::ServiceState::Foreign { .. }) => {
+                Availability::Unavailable
+            }
+            // Running, booting, or not yet examined. Not examined is *unknown*, which the reachability
+            // fact reports; it is not evidence that the engine is down.
+            _ => Availability::Ready,
+        }
+    }
+
+    /// What the lifecycle observed about whether this connection answers, when it observed anything.
+    fn assignment_reachability(&self, connection_id: &str) -> Option<bool> {
+        match self.service_states.get(connection_id) {
+            Some(rc_runtime::local_service::ServiceState::Ready { .. }) => Some(true),
+            Some(rc_runtime::local_service::ServiceState::Stopped) => Some(false),
+            Some(rc_runtime::local_service::ServiceState::Foreign { .. }) => Some(true),
+            _ => None,
+        }
+    }
+
+    /// One line naming the work each proposed model would take, for the shared-model case.
+    pub fn assignment_shared_line(&self, proposal: &rc_core::model_assignment::Proposal) -> String {
+        let shared = proposal.shared_models();
+        shared
+            .iter()
+            .filter(|(_, count)| *count > 1)
+            .map(|(model_id, count)| {
+                let roles = proposal
+                    .responsibilities_of(model_id)
+                    .into_iter()
+                    .map(|role| self.t(role.label_key()))
+                    .collect::<Vec<String>>()
+                    .join(", ");
+                self.tf(
+                    "assignment.shared",
+                    &[
+                        ("model", model_id),
+                        ("count", &count.to_string()),
+                        ("roles", &roles),
+                    ],
+                )
+            })
+            .collect::<Vec<String>>()
+            .join(" ")
+    }
+
+    /// Write the reviewed assignments into the catalogue.
+    ///
+    /// `accepted` names the responsibilities the owner confirmed, so an unchecked row changes nothing.
+    /// Each one becomes an ordinary route through the validating setter: the proposal's choice first, its
+    /// eligible alternatives after it, and the route keeps its existing flags. A locked route is skipped
+    /// entirely — the owner already decided it, and a proposal is not allowed to overwrite a lock.
+    pub fn accept_assignments(
+        &mut self,
+        proposal: &rc_core::model_assignment::Proposal,
+        accepted: &[rc_core::model_assignment::Responsibility],
+    ) -> CommandOutcome {
+        let mut catalogue = std::mem::take(&mut self.settings.agent.model_catalog);
+        let mut written = 0usize;
+        let mut refusal: Option<String> = None;
+        for assignment in &proposal.assignments {
+            let role = assignment.requirement.responsibility;
+            if !accepted.contains(&role) || assignment.locked {
+                continue;
+            }
+            let Some(chosen) = &assignment.chosen else {
+                continue;
+            };
+            let mut ids = vec![chosen.model_id.clone()];
+            for alternative in &assignment.alternatives {
+                if !ids.contains(&alternative.model_id) {
+                    ids.push(alternative.model_id.clone());
+                }
+            }
+            let task = role.code().to_string();
+            if !catalogue.routes.iter().any(|route| route.task == task) {
+                match self.add_route(&mut catalogue, &task) {
+                    Ok(()) => {}
+                    Err(message) => {
+                        refusal = Some(message);
+                        continue;
+                    }
+                }
+            }
+            match self.set_route_models(&mut catalogue, &task, &ids.join(", ")) {
+                Ok(()) => {
+                    if let Some(route) =
+                        catalogue.routes.iter_mut().find(|route| route.task == task)
+                    {
+                        route.reasoning = chosen.generation.reasoning.clone();
+                    }
+                    written += 1;
+                }
+                Err(message) => refusal = Some(message),
+            }
+        }
+        self.settings.agent.model_catalog = catalogue;
+        if written > 0 {
+            self.mark_settings_dirty();
+        }
+        match (written, refusal) {
+            (0, Some(message)) => {
+                self.report_error(message.clone());
+                CommandOutcome::Failed(message)
+            }
+            (0, None) => CommandOutcome::None,
+            (count, _) => {
+                let text = self.tf("assignment.saved", &[("count", &count.to_string())]);
+                self.report(text);
+                CommandOutcome::Ok
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,8 +1034,10 @@ mod tests {
         LlmModel {
             id: id.into(),
             size: Some(1_024),
+            digest: None,
             parameters: Some("1B".into()),
             capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
+            context_tokens: None,
         }
     }
 
@@ -879,6 +1152,44 @@ mod tests {
             1,
             "the same binding is not added twice"
         );
+    }
+
+    #[test]
+    fn catalogue_discovery_refreshes_reported_context_without_overwriting_the_owner() {
+        let mut first = listed("tiny:1b", &["completion"]);
+        first.context_tokens = std::num::NonZeroU64::new(1_048_576);
+        first.digest = Some("fixture-one".into());
+        let (mut model, _) = model_listing(vec![first.clone()]);
+        assert_eq!(model.discover_models("default"), CommandOutcome::Ok);
+        let profile = &mut model.settings.agent.model_catalog.models[0];
+        assert_eq!(profile.effective_context_tokens(), Some(1_048_576));
+        assert!(profile.observed.as_ref().unwrap().observed_at > 0);
+        profile.context_tokens = Some(524_288);
+        profile.max_output_tokens = Some(262_144);
+
+        first.context_tokens = std::num::NonZeroU64::new(131_072);
+        first.digest = Some("fixture-two".into());
+        model.ai_provider = Some(Arc::new(ListingProvider {
+            models: vec![first],
+            error: None,
+        }));
+        assert_eq!(model.discover_models("default"), CommandOutcome::Ok);
+        let observed = &model.settings.agent.model_catalog.models[0];
+        assert_eq!(observed.context_tokens, Some(524_288));
+        assert_eq!(observed.max_output_tokens, Some(262_144));
+        assert_eq!(observed.effective_context_tokens(), Some(131_072));
+        assert_eq!(
+            observed.observed.as_ref().unwrap().digest.as_deref(),
+            Some("fixture-two")
+        );
+
+        let mut replacement = model.catalogue_connections()[0].clone();
+        replacement.base_url = "https://replacement.example".into();
+        assert!(model.remove_catalogue_connection("default"));
+        model.add_catalogue_connection(replacement).unwrap();
+        let rebound = &model.settings.agent.model_catalog.models[0];
+        assert_eq!(rebound.reported_context_tokens(), None);
+        assert_eq!(rebound.context_tokens, Some(524_288));
     }
 
     #[test]

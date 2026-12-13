@@ -13,7 +13,8 @@ crate inherited it. That value was not true for the whole workspace:
 | --- | --- | --- | --- |
 | `rcommander` | 1.88 | **1.95** | `egui`/`eframe`/`epaint`/`emath`/`ecolor` 0.37 declare 1.95; `egui-winit`, `egui_glow`, `egui-wgpu`, `kittest` 0.5 likewise |
 | `rc-archive` | 1.93 | 1.93 | `sevenz-rust2` 0.25.0 declares 1.93 (also `zip` 9.8.2 → 1.89) |
-| `rc-network`, `rc-runtime`, `rc-llm`, `rc-agent`, `rc-core`, `rc-remote`, `rc-viewer`, `rc-git`, `rc-help`, `rc-i18n` | 1.88 | 1.88 or lower | `icu_*` 1.88 for `rc-git`; `hashbrown` 0.17.2 → 1.85 and `getrandom` 0.4.3 → 1.85 for `rc-core`/`rc-help`/`rc-i18n` |
+| `rc-viewer` | 1.88 | **1.89** | `zip` 9.8.2 declares 1.89 (added 2026-12-11 to read Word containers) |
+| `rc-network`, `rc-runtime`, `rc-llm`, `rc-agent`, `rc-core`, `rc-remote`, `rc-git`, `rc-help`, `rc-i18n` | 1.88 | 1.88 or lower | `icu_*` 1.88 for `rc-git`; `hashbrown` 0.17.2 → 1.85 and `getrandom` 0.4.3 → 1.85 for `rc-core`/`rc-help`/`rc-i18n` |
 
 So the manifest understated the requirement for the application and the archive
 crate. A user on 1.88 would hit a confusing dependency error instead of a clear
@@ -56,6 +57,25 @@ Measured maxima (dependency closure, workspace members excluded):
    - `rc-archive` → `1.93`
    - `rcommander` keeps `rust-version.workspace = true`.
 3. Nothing else changed: no dependency version, no feature flag, no source.
+
+### 2026-12-11 — `rc-viewer` moves to 1.89
+
+Reading a `.docx` means reading a ZIP container of XML members, and this build
+does that with the two libraries already in the lock rather than a second
+parser: `zip` 9.8.2 (through `rc-archive`) and `quick-xml` 0.41.0 (through the
+application crate). `quick-xml` declares 1.79; **`zip` declares 1.89**, which
+is above what `rc-viewer` claimed.
+
+`rc-viewer`'s manifest now says `rust-version = "1.89"` and its dependency list
+carries the two crates. Nothing else in the workspace moved: the application
+crate already required 1.95, `rc-archive` already required 1.93, and no other
+crate gained a dependency. Measured from the extracted crate manifests under
+`~/.cargo/registry/src/` on 2026-12-11, not from documentation.
+
+The alternative — a separate `rc-office` crate keeping `rc-viewer` at 1.88 —
+was rejected because it would split the document contract's extractors across
+two crates for one MSRV step. See
+[OfficeExtractionDesign-2026-12-11.md](OfficeExtractionDesign-2026-12-11.md).
 
 Rationale for keeping the library crates at 1.88 rather than the measured 1.85:
 1.88 is the value the previous collaborator verified, edition 2024 already floors

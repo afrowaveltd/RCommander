@@ -21,6 +21,7 @@
 //! "why did the model not do that?" after the fact.
 
 use rc_core::audit::{AuditLog, Verdict};
+use rc_core::mcptools::craft::GatewayTool;
 use rc_core::mcptools::{Danger, ToolTrust};
 use rc_core::policy::{Decision as PolicyDecision, Denial, Operation, Policy, Request};
 use serde_json::Value;
@@ -41,10 +42,19 @@ pub struct ToolCallRequest {
     pub reaches_network: bool,
     /// The owner's standing answer for this tool, including the implicit "ask" of an unknown one.
     pub trust: ToolTrust,
+    /// The host received the owner's one-time approval for these exact arguments.
+    pub approved_once: bool,
     /// Which model proposed the call.
     pub model: String,
     /// Provider connection resolved by the dispatcher, when the call came from routed chat.
     pub connection_id: Option<String>,
+    /// The reviewed nested operation a generic gateway call may dispatch.
+    ///
+    /// A gateway such as the Craft one runs another application's tool by name, so its arguments
+    /// alone cannot say what will run. This carries the exact definition a person reviewed, the
+    /// commands this call would run, and the app's own command list when this answer read one; a
+    /// nested call that does not name a reviewed definition is refused.
+    pub nested: Option<rc_core::mcptools::craft::NestedCall>,
 }
 
 impl ToolCallRequest {
@@ -63,8 +73,10 @@ impl ToolCallRequest {
             danger: None,
             reaches_network: false,
             trust: ToolTrust::Ask,
+            approved_once: false,
             model: "model".to_string(),
             connection_id: None,
+            nested: None,
         }
     }
 
@@ -75,6 +87,41 @@ impl ToolCallRequest {
 
     pub fn origin(&self) -> String {
         agent_origin(&self.model, self.connection_id.as_deref())
+    }
+
+    /// The exact scope of a gateway operation, when this call can name one.
+    ///
+    /// A lookup names one app, or one app and tool. A nested call names the reviewed definition it
+    /// may run — which its own arguments cannot express, because the gateway dispatches by name and
+    /// the definition a person approved is held by this application, not by the model. `Err` means
+    /// the call cannot say what it would run, so nothing may be sent.
+    pub fn gateway_scope(&self) -> Result<Option<String>, String> {
+        let Some(tool) = GatewayTool::from_name(&self.tool) else {
+            return Ok(None);
+        };
+        if tool != GatewayTool::Call {
+            return tool
+                .lookup_target(&self.arguments)
+                .map(Some)
+                .map_err(str::to_string);
+        }
+        let Some(nested) = &self.nested else {
+            return Err(
+                "Craft nested execution requires the described definition of the app tool it names; call craft_describe_tool for that app and tool first"
+                    .to_string(),
+            );
+        };
+        // The review has to name this call's app and tool, its arguments have to be the app's own
+        // object, and no timeout may be forwarded.
+        nested
+            .target
+            .app_arguments(&self.arguments)
+            .map_err(str::to_string)?;
+        // Every operation this call would run is named and checked against the app's own list
+        // before anything can be sent. An unchanged definition is not enough: a dispatcher's
+        // definition says which commands are *possible*, not which one this call runs.
+        nested.check()?;
+        Ok(Some(nested.target.scope()))
     }
 }
 
@@ -124,9 +171,37 @@ impl AuditSink for AuditLog {
 
 /// The only thing the broker needs from an MCP client, so the whole authorization path is testable
 /// without a server, a socket or a child process.
+/// What a call will do, when the transport can say so precisely.
+///
+/// A tool that acts on one named path knows both the operation and the resource, and saying so lets
+/// the policy check *that* path instead of guessing an execution from a danger estimate. A transport
+/// that cannot classify a call precisely says nothing, and the broker keeps its conservative
+/// mapping — an undeclared call is never treated as narrower than it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeclaredEffect {
+    /// The operation the call performs on the resource.
+    pub operation: rc_core::policy::Operation,
+    /// The path the operation acts on.
+    pub resource: std::path::PathBuf,
+}
+
 pub trait ToolTransport: Send + Sync {
     /// Run one tool. The broker calls this **only** after it has allowed the call.
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String>;
+
+    /// The effect this exact call declares, when the transport can resolve one.
+    ///
+    /// This is a declaration by the host's own adapter, not a claim by a remote server: it is what
+    /// lets a task-scoped grant cover a path a tool names, instead of every mutating call looking
+    /// like an execution. Returning `None` keeps the danger-based mapping.
+    fn declared_effect(
+        &self,
+        _server: &str,
+        _tool: &str,
+        _arguments: &Value,
+    ) -> Option<DeclaredEffect> {
+        None
+    }
 
     /// Verify and prepare a call after policy allows it, without invoking the tool. The
     /// returned operation can own the same connection used for verification.
@@ -250,9 +325,22 @@ fn profile_label(profile: rc_core::policy::Profile) -> &'static str {
 }
 
 /// A transport shared between an app and its workers.
+///
+/// Every method is forwarded, including the ones added later: a forwarding impl that forgets one
+/// answers the trait's default instead, which is how a declared effect silently became "nothing
+/// declared" for every call the application made.
 impl ToolTransport for std::sync::Arc<dyn ToolTransport> {
     fn call(&self, server: &str, tool: &str, arguments: &Value) -> Result<Value, String> {
         (**self).call(server, tool, arguments)
+    }
+
+    fn declared_effect(
+        &self,
+        server: &str,
+        tool: &str,
+        arguments: &Value,
+    ) -> Option<DeclaredEffect> {
+        (**self).declared_effect(server, tool, arguments)
     }
 
     fn prepare<'a>(&'a self, request: &'a ToolCallRequest) -> Result<PreparedToolCall<'a>, Denial> {
@@ -342,7 +430,33 @@ impl<T: ToolTransport> ToolBroker<T> {
         admit: impl FnOnce() -> Result<(), Denial>,
     ) -> ToolOutcome {
         let now = clock();
-        let operations = operations_for(request.danger, request.reaches_network);
+        let gateway_tool = GatewayTool::from_name(&request.tool);
+        let declared = if gateway_tool.is_some() {
+            None
+        } else {
+            self.transport
+                .declared_effect(&request.server, &request.tool, &request.arguments)
+        };
+        let operations = match &declared {
+            Some(effect) => {
+                let mut operations = vec![effect.operation];
+                if request.reaches_network && !operations.contains(&Operation::Network) {
+                    operations.push(Operation::Network);
+                }
+                operations
+            }
+            // A nested call runs another application's tool, which is execution: the profile
+            // ceiling and the owner's approval gate have to cover it whatever the app's own
+            // definition claims about being a read. The app's own danger estimate is reported with
+            // the question instead of widening or narrowing what is checked.
+            None if request.nested.is_some() && gateway_tool == Some(GatewayTool::Call) => {
+                operations_for(Some(Danger::Mutating), request.reaches_network)
+            }
+            None => operations_for(
+                gateway_tool.map(GatewayTool::danger).or(request.danger),
+                request.reaches_network,
+            ),
+        };
         let label = request.label();
         let mut receipt = ToolReceipt {
             request_id: request.request_id.clone(),
@@ -374,9 +488,23 @@ impl<T: ToolTransport> ToolBroker<T> {
             }
             ToolTrust::Ask | ToolTrust::Allow => {}
         }
+        // The exact scope of a gateway operation, which its own arguments cannot always express.
+        // A gateway tool that cannot name what it would run is refused before anything moves.
+        let gateway_target = match request.gateway_scope() {
+            Ok(target) => target,
+            Err(message) => {
+                let denial = Denial {
+                    reason: rc_core::policy::DenialReason::Denied,
+                    message: message.clone(),
+                };
+                Self::record(audit, request, "tool", Verdict::Denied, &message);
+                return ToolOutcome::Denied { denial, receipt };
+            }
+        };
         // 2. The profile ceiling and hard policy denials cannot be overridden by
         // a tool answer. Check them before offering any approval dialog.
-        let check_policy = |now| Self::check_policy(policy, request, &label, &operations, now);
+        let check_policy =
+            |now| Self::check_policy(policy, request, &label, &operations, declared.as_ref(), now);
         let grant = match check_policy(now) {
             Ok(grant) => grant,
             Err(denial) => {
@@ -384,12 +512,38 @@ impl<T: ToolTransport> ToolBroker<T> {
                 return ToolOutcome::Denied { denial, receipt };
             }
         };
-        if request.trust == ToolTrust::Ask {
-            let question = format!(
+        if !request.approved_once && (request.trust == ToolTrust::Ask || gateway_target.is_some()) {
+            let mut question = format!(
                 "May {} run “{label}” on “{}”?",
                 request.origin(),
                 request.server
             );
+            if let Some(effect) = declared.as_ref()
+                && effect.operation == Operation::Execute
+            {
+                question.push_str(&format!(" It runs “{}”.", effect.resource.display()));
+            }
+            if let Some(target) = &gateway_target {
+                match &request.nested {
+                    Some(nested) => {
+                        question.push_str(&nested.target.question());
+                        question.push_str(&nested.describe_operations());
+                        question.push_str(nested.validation_note());
+                    }
+                    // A description is not an execution, but it is what makes one callable: say so
+                    // now, so nobody approves a definition believing nothing can follow it.
+                    None if GatewayTool::from_name(&request.tool)
+                        == Some(GatewayTool::Describe) =>
+                    {
+                        question.push_str(&format!(
+                            " This lookup may start the Craft app server for “{target}”. Running what it describes needs its own approval."
+                        ));
+                    }
+                    None => question.push_str(&format!(
+                        " This lookup may start the Craft app server for “{target}”."
+                    )),
+                }
+            }
             receipt.verdict = Verdict::NeedsApproval;
             Self::record(
                 audit,
@@ -426,6 +580,7 @@ impl<T: ToolTransport> ToolBroker<T> {
         receipt.verdict = verdict;
         receipt.called = true;
         let note = match &receipt.grant {
+            _ if request.approved_once => "the owner approved this request once".to_string(),
             Some(grant) => format!("permitted by grant {grant}"),
             None => "permitted by the owner's tool permission".to_string(),
         };
@@ -447,6 +602,7 @@ impl<T: ToolTransport> ToolBroker<T> {
         request: &ToolCallRequest,
         label: &str,
         operations: &[Operation],
+        declared: Option<&DeclaredEffect>,
         now: i64,
     ) -> Result<Option<String>, Denial> {
         let mut grant = None;
@@ -462,9 +618,16 @@ impl<T: ToolTransport> ToolBroker<T> {
                     ),
                 });
             }
+            // A declared effect names the resource it acts on, so the grant that must cover this
+            // call is the one for that path. Everything else keeps the previous behaviour: an
+            // undeclared call is checked against its label, which no path grant can cover.
+            let resource = match declared {
+                Some(effect) if effect.operation == operation => effect.resource.clone(),
+                _ => std::path::PathBuf::from(label),
+            };
             let policy_request = Request {
                 operation,
-                resource: Some(std::path::PathBuf::from(label)),
+                resource: Some(resource),
                 destination: None,
                 origin: request.origin(),
             };
@@ -485,13 +648,40 @@ impl<T: ToolTransport> ToolBroker<T> {
         verdict: Verdict,
         note: &str,
     ) {
+        // A gateway decision is correlated with the exact target it was about — one app for a
+        // lookup, and the reviewed definition for a nested call — so a later "was this approved?"
+        // can be answered from the log without the arguments in it.
+        let scoped_note = (operation == "tool")
+            .then(|| request.gateway_scope().ok().flatten())
+            .flatten()
+            .map(|target| {
+                let fingerprint = rc_core::transaction::hash_bytes(target.as_bytes());
+                let kind = match request.nested {
+                    Some(_) => "Craft nested target",
+                    None => "Craft lookup target",
+                };
+                let commands = request
+                    .nested
+                    .as_ref()
+                    .map(|nested| {
+                        nested
+                            .operations
+                            .iter()
+                            .map(|operation| operation.id.as_str())
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|ids| !ids.is_empty())
+                    .map(|ids| format!(" commands [{}]", ids.join(", ")))
+                    .unwrap_or_default();
+                format!("{note} ({kind} {fingerprint}){commands}")
+            });
         audit.record(
             &request.origin(),
             &format!("{operation}:{}", request.tool),
             &request.request_id,
             &format!("mcp:{}", request.server),
             verdict,
-            note,
+            scoped_note.as_deref().unwrap_or(note),
         );
     }
 }
