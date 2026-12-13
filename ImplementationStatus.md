@@ -13,6 +13,82 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — the directory document no longer names a path the deny list protects
+
+The previous entry left one call site passing the empty `DenySet` on purpose, with the reasoning that
+the document is made for the owner from a folder the owner selected, and that `read_selection` already
+reported such a file as *denied* rather than hiding it. Verifying that boundary showed the reasoning
+was half right: the **content** was refused, but the **name** reached `Inventory::report()`, which is
+part of `DirectoryDraft.inventory` — and that draft is the request sent to the model.
+`FileOutcome::Denied` carries no path, so the listing was the only leak, and it was enough.
+
+`survey` now passes `DenySet::of(policy)`. A protected path is not measured at all, the report says
+`Not listed: N path(s) the security policy denies`, and nothing under it reaches the request. The
+owner still learns that something was withheld, and never what.
+
+The same check found a second, smaller defect in the same function: `is_refusal` classified a policy
+refusal by looking for words like *denied* or *policy* in the sentence `TextTarget::capture`
+returns — and the sentence it actually returns, *"Read access to the selected original is not
+granted."*, contains none of them, so a policy decision was reported as a read **failure**. The survey
+now asks the policy for its decision before capturing; `is_refusal` remains only for filesystem
+permission errors, which are refusals for a different reason.
+
+Tests: `a_denied_path_is_not_named_in_the_document_and_is_counted_instead` (no entry, no name in the
+report, no byte in the request, and the count present) and
+`a_file_outside_every_grant_is_reported_as_denied_not_as_missing` (the grant case still says *denied*,
+not *missing*).
+
+## 2026-12-13 — the auth_guard flake: a forked child inherits the lock
+
+The open defect recorded below is closed. It was not a kernel bug, a harness bug or a leaked
+descriptor: `begin_at` took the account lock **twice** in one call, and every child process this
+application starts copies open descriptors into the child.
+
+**How it was found.** A probe at failure time (removed afterwards) printed every `flock` and `close`
+with its path: the failing sequence was, in one thread, `close(<account>.lock)` →
+`openat(<account>.lock)` → `flock(LOCK_EX|LOCK_NB) = EAGAIN`, with `/proc/locks` naming *this*
+process as the holder and no extra descriptor of our own pointing at the file. An `strace -f -y`
+capture of a failing run then showed a `sleep 30` child being forked by the validator tests at that
+exact instant (`execve` attempted three times through the `PATH`). A controlled Rust probe confirmed
+the mechanism: a descriptor inherited across `fork` keeps the open file description — and therefore
+the `flock` — alive until the child reaches its `exec`, measured at ~9 µs on this machine.
+
+**Why it was fatal.** `cleanup()` locked the account's own `.lock` to prune its record, released it,
+and `begin_at()` locked the same file again microseconds later. Any fork landing in that gap left the
+child holding the description, so the second acquisition failed as `Busy` — "another instance is
+authenticating this account" — for an account nobody was authenticating. With `sleep 30` children
+being spawned throughout the suite, that window was hit roughly one run in three at
+`--test-threads=64`, and never when the module ran alone.
+
+**The fix, in two parts.**
+
+* `cleanup` no longer touches the record `begin_at` is about to open (`cleanup(dir, now, own)`), so an
+  attempt takes its account lock exactly once and holds it until it finishes. The record it owns is
+  pruned under that one lock, which also removes an unlock window another process could have used.
+* A refusal is retried briefly before it is believed (`lock_with_retries`; six 2 ms steps for an
+  attempt, three for a prune). `flock` names a descriptor, never a process, so a refusal that clears
+  within a few milliseconds is a child in its `fork`→`exec` window; a genuine concurrent
+  authentication holds the lock for the whole network round trip, measured in seconds, and is still
+  refused after the retries. No test sleeps, no serialisation, and the production path is what
+  changed.
+
+**Tests.** `a_descriptor_inherited_by_a_forked_child_does_not_refuse_a_new_attempt` models the fork
+with `try_clone` — exactly what the kernel gives the child — and drops it after 4 ms; and
+`cleanup_leaves_the_account_the_caller_opens_next` pins the structural half. Both were verified **red**
+against the unfixed code (both fail) and green after.
+
+**Repeated parallel runs.** 70 consecutive green runs of `cargo test -p rc-core --lib` at
+`--test-threads=64` and `128`, including 25 under eight CPU hogs, against ~1 failure in 3 before.
+The whole-suite gates are back to their **default parallelism**, no `--test-threads=1` anywhere:
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace` (three consecutive runs) | 3,706 passed, 0 failed, 30 ignored, each |
+| `cargo test --locked --workspace --all-targets` | 3,683 passed, 0 failed, 30 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 |
+| `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
 ## 2026-12-13 — the workload measurement answers to the same deny list (closes the finding above)
 
 The slice below recorded one deliberate gap: `runtime.inventory`, the deterministic workload
@@ -31,10 +107,10 @@ same `DenySet` now reaches it.
   deliberately not listed.
 * `InventoryTool::new(&Policy)` resolves the set once per run; the workload planner builds it from
   the run's own policy (`run_slice`), so a workload sees the same list the broker does.
-* One call site deliberately passes the empty set: `model::chat::directory::survey`, the document
-  made for the owner from a folder the owner selected, where `read_selection` already reports a
-  protected file as *denied* rather than hiding it. Dropping it from the measurement would make that
-  description look complete. The reason is in the code, not only here.
+* One call site deliberately passed the empty set: `model::chat::directory::survey`, the document
+  made for the owner from a folder the owner selected. **That was re-examined and changed the same
+  day** (see below): the survey's report is part of the request that goes to a model, so a name the
+  deny list protects must not be in it either.
 
 Tests: `inventory::tests::a_denied_folder_is_not_measured_and_its_name_is_not_reported` (a denied
 folder and file, the count, the sentence, no name anywhere in the report, `complete` still true, and

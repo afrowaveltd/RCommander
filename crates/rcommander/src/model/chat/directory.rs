@@ -10,7 +10,7 @@
 
 use rc_core::inventory::{self, Bounds, Filters, Inventory};
 use rc_core::original_text::TextTarget;
-use rc_core::policy::Policy;
+use rc_core::policy::{Decision, Policy, Request};
 use rc_runtime::document_draft::InspectedFile;
 use std::path::{Path, PathBuf};
 
@@ -169,14 +169,18 @@ pub fn survey(
     policy: &Policy,
     now: i64,
 ) -> Result<DirectorySurvey, String> {
-    // No deny set here on purpose: this document is made for the owner, from a folder the owner
-    // selected, and `read_selection` reports a file the policy protects as *denied* rather than
-    // hiding it. A measurement that silently dropped it would make the description look complete.
+    // The measurement feeds a request that travels to a model, so a path the deny list protects is
+    // not measured at all: listing it — even as an excluded or denied entry — would disclose its
+    // name inside the very description the owner asked for. The report says how many paths were
+    // withheld instead (`Inventory::denied`), so the description never claims a tree it did not see.
+    // A file that is merely outside every grant is a different case: it is measured here and
+    // reported as denied by `read_selection`, which keeps "not readable" distinct from "not there".
+    let denials = rc_core::policy::DenySet::of(policy);
     let inventory = inventory::inventory(
         &request.directory,
         request.bounds.clone(),
         request.filters.clone(),
-        &rc_core::policy::DenySet::default(),
+        &denials,
         &|| false,
         &mut |_| {},
     )?;
@@ -207,6 +211,20 @@ fn read_selection(inventory: &Inventory, policy: &Policy, now: i64) -> Directory
             outcomes.push(FileOutcome::Failed("inventory.path_outside_root".into()));
             continue;
         };
+        // A policy decision is a decision, not a failed read: ask the policy instead of reading the
+        // refusal sentence back as text. `is_refusal` below still covers a filesystem permission
+        // error, which is a refusal in the same sense but comes from the operating system.
+        match policy.check(&Request::read(&path, "agent original text"), now) {
+            Decision::Allow { .. } => {}
+            Decision::NeedsApproval { reason } => {
+                outcomes.push(FileOutcome::Denied(reason));
+                continue;
+            }
+            Decision::Deny(denial) => {
+                outcomes.push(FileOutcome::Denied(denial.message));
+                continue;
+            }
+        }
         let target = match TextTarget::capture(&path, policy, now) {
             Ok(target) => target,
             Err(problem) => {
@@ -425,13 +443,65 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_file_is_reported_as_denied_not_as_missing() {
+    fn a_denied_path_is_not_named_in_the_document_and_is_counted_instead() {
+        // The survey's report is part of the request that goes to the model, so a path the deny list
+        // protects must not appear in it even as an excluded entry: the owner denied access to it,
+        // and the model has no business learning that it exists.
         let root = tempfile::tempdir().unwrap();
         fs::create_dir_all(root.path().join("locked")).unwrap();
         fs::write(root.path().join("locked/secret.txt"), b"private").unwrap();
+        fs::write(root.path().join("README.md"), b"public").unwrap();
         let mut policy = Policy::for_user_profile(None);
         policy.deny_paths.push(root.path().join("locked"));
         let survey = survey(&request(root.path()), &policy, 1).unwrap();
+
+        assert_eq!(
+            survey.inventory.denied, 1,
+            "the folder, and nothing under it"
+        );
+        assert!(
+            !survey
+                .inventory
+                .entries
+                .iter()
+                .any(|entry| entry.relative.starts_with("locked")),
+            "entries: {:?}",
+            survey
+                .inventory
+                .entries
+                .iter()
+                .map(|entry| entry.relative.clone())
+                .collect::<Vec<_>>()
+        );
+        let report = survey.inventory.report();
+        assert!(report.contains("Not listed: 1 path(s)"), "{report}");
+        assert!(!report.contains("locked"), "{report}");
+        assert!(!report.contains("secret.txt"), "{report}");
+        assert!(
+            survey
+                .files
+                .iter()
+                .all(|file| !file.relative.starts_with("locked")),
+            "no byte of it reached the request"
+        );
+        assert!(survey.files.iter().any(|file| file.relative == "README.md"));
+        assert!(
+            survey
+                .outcomes
+                .iter()
+                .all(|outcome| !matches!(outcome, FileOutcome::Denied(_))),
+            "a denied path never becomes an entry at all: {:?}",
+            survey.outcomes
+        );
+    }
+
+    #[test]
+    fn a_file_outside_every_grant_is_reported_as_denied_not_as_missing() {
+        // A path that is not on the deny list but that no grant covers is a different fact: it is
+        // measured, and its read is refused out loud rather than skipped silently.
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("README.md"), b"public").unwrap();
+        let survey = survey(&request(root.path()), &Policy::default(), 1).unwrap();
         assert!(
             survey
                 .outcomes

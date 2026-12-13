@@ -29,6 +29,21 @@ window appeared in the X11 window list during the check, because the binary is a
 the window lists here only enumerate X11/XWayland ones — this is a start-up check, not a UI
 verification.
 
+**The gate flake is fixed (same day, next slice).** `auth_guard`'s intermittent `Busy` was not a
+kernel or harness bug: `begin_at` took the account lock twice in one call, and every forked child
+inherits open descriptors until it execs, so the second acquisition met the child's copy. `cleanup`
+now leaves the record the attempt opens, the attempt takes one lock and keeps it, and a refusal is
+retried for a few milliseconds before it is believed. Two tests pin it, both verified red against the
+unfixed code; 70 consecutive parallel runs of `-p rc-core --lib` (64 and 128 threads, 25 of them under
+CPU load) are green against roughly one failure in three before. Full account in
+[ImplementationStatus.md](ImplementationStatus.md).
+
+**The empty `DenySet` in the directory survey was re-examined and removed.** Its report is part of
+the request sent to the model, so a denied path's *name* was reaching the model even though its
+content never did. The survey now passes `DenySet::of(policy)`, and the same check found that a policy
+refusal was being classified as a read failure because `is_refusal` looks for words the refusal
+sentence does not contain.
+
 **An open defect, found while running the gates and not caused by this slice.**
 `cargo test -p rc-core --lib` fails intermittently in `auth_guard`: `Attempt::begin_at` returns
 `Err(Busy)` for a lock the test just released (`crates/rc-core/src/auth_guard.rs`, the shared
