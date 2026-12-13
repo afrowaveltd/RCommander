@@ -13,6 +13,47 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — Project permissions end with the conversation (partial TR task authorization)
+
+Continued from `10eb058` on `development/saturday-workspace-followup`.
+The folder grant uses the existing policy and tool broker. Clearing the
+conversation, importing a transcript, starting a public or workspace
+conversation, restoring a workspace, revoking agent grants or refreshing
+security policy withdraws that grant. The application invalidates the old
+tool rounds before revocation, removes the project tools from the next
+round and records the reason in the audit. A fresh task can grant the folder
+again. Work already admitted to the transport can finish.
+
+The regression reproduced a surviving grant after **Clear chat** at
+`10eb058` with the test applied (0 passed, 1 failed, exit 101). After the
+change the project suite passed, including a real broker refusal of an
+explicitly denied patch with the source file byte-identical.
+
+| Command (isolated profile, Linux x86-64, Rust 1.97.1) | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::developer` | 9 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture` | 6 passed, no skips |
+| `cargo test --locked --workspace` | 3,689 passed, 0 failed, 28 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,666 passed, 0 failed, 28 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, existing `mounted_now` test-only warning |
+
+The installed GridCraft 0.20.0 accepted an absolute `file.save` path outside
+its selected working directory and its CLI read the resulting workbook back.
+Both directories belonged to the same disposable fixture. The app's working
+directory is therefore insufficient confinement for a reusable Craft task
+grant. Craft still requests individual approvals. The six existing live
+Craft cases passed through the real gateway and temporary app list, with no
+test skips.
+
+The native project grant satisfies the lifetime check in the application
+model. Caller and provider binding, per-resource policy checks on recursive
+project reads and reusable Craft authorization remain open. No live model or
+native Windows Craft session was used.
+
+---
+
 ## 2026-12-12 — TR.3 sessions belong to the work, not to one answer (partial)
 
 Continued from `689b148`. The previous slice showed that a connection per call loses the app's

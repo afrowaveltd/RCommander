@@ -5461,14 +5461,14 @@ impl Model {
     /// asked for. The app's server is stopped when its last client goes away.
     pub fn chat_clear(&mut self) -> CommandOutcome {
         self.cancel_chat_job();
-        self.chat_session.clear_conversation();
-        self.exit_original_analysis();
+        self.clear_conversation();
         self.end_mcp_sessions(None);
         CommandOutcome::Ok
     }
 
     /// Clear the transcript and return to a public conversation.
     pub(super) fn clear_conversation(&mut self) {
+        self.end_developer_scope("the conversation ended");
         self.chat_session.clear_conversation();
         self.exit_original_analysis();
     }
@@ -5604,6 +5604,7 @@ impl Model {
             self.chat_session.next_seq += 1;
         }
         self.cancel_chat_job();
+        self.end_developer_scope("a conversation was imported");
         self.chat_session.lines = lines;
         self.chat_session.latest_response = None;
         self.chat_session.model.clear();

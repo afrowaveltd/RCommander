@@ -327,8 +327,9 @@ pro build nebo test ve svém manifestu (`Cargo.toml`, `Makefile`, `package.json`
 příkazu — v kořeni projektu, bez shellu a bez dalších argumentů — a obyčejný
 schvalovací dialog nejdřív pojmenuje celý příkaz. Povolení složky pro čtení a
 úpravy nespouští provádění, sandbox profil ho nikdy nenabídne a výstup je
-ohraničený s časovým limitem. Volba **Vzít projekt zpět** ve stejné nabídce grant okamžitě odebere;
-restart ho nedědí.
+ohraničený s časovým limitem. Volba **Vzít projekt zpět** ve stejné nabídce
+oprávnění odebere. Oprávnění také končí při vymazání nebo nahrazení konverzace,
+odvolání oprávnění agenta a opětovném načtení bezpečnostních pravidel.
 
 ## Nástroje MCP v chatu
 

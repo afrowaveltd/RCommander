@@ -190,6 +190,63 @@ fn a_granted_project_adds_the_developer_tools_and_revoking_removes_them() {
 }
 
 #[test]
+fn ending_the_task_withdraws_its_project_grant_and_invalidates_old_rounds() {
+    type Ending = (&'static str, fn(&mut Model));
+    let endings: [Ending; 5] = [
+        ("clear chat", |model| {
+            assert_eq!(model.chat_clear(), CommandOutcome::Ok);
+        }),
+        ("start a public conversation", |model| {
+            assert_eq!(model.chat_make_public(), CommandOutcome::Ok);
+        }),
+        ("import a conversation", |model| {
+            let transcript = model.config_dir().join("import.md");
+            std::fs::write(&transcript, "## You\n\nAnother task\n").unwrap();
+            assert_eq!(model.chat_import_markdown(&transcript), CommandOutcome::Ok);
+        }),
+        ("revoke agent grants", |model| {
+            assert_eq!(model.revoke_agent_grants(), 1);
+        }),
+        ("refresh security policy", Model::refresh_policy),
+    ];
+    for (ending, end) in endings {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut model = model_in(&root, dir.path());
+        assert_eq!(model.grant_developer_scope(), CommandOutcome::Ok);
+        let old_round = model.tool_round();
+        let grant_id = model.developer_scope().unwrap().grant_id.clone();
+
+        end(&mut model);
+
+        assert!(
+            !model.has_developer_scope(),
+            "{ending} left the tools active"
+        );
+        assert!(
+            model
+                .policy
+                .grants
+                .iter()
+                .all(|grant| grant.id != grant_id || grant.revoked),
+            "{ending} left the grant active"
+        );
+        assert!(
+            model
+                .chat_tools()
+                .iter()
+                .all(|tool| !tool.tool.ends_with("_project_patch")),
+            "{ending} still offers the patch tool"
+        );
+        assert!(
+            old_round.admit(&StreamControl::default()).is_err(),
+            "{ending} still admits a call from an old round"
+        );
+        assert_eq!(model.grant_developer_scope(), CommandOutcome::Ok);
+    }
+}
+
+#[test]
 fn inside_the_granted_project_a_patch_needs_no_second_question() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
@@ -312,20 +369,40 @@ fn a_denied_tool_stays_denied_even_inside_a_granted_project() {
     let mut model = model_in(&root, dir.path());
     model.grant_developer_scope();
     // The owner's own answer about the tool still wins over the project grant.
-    let round = model.tool_round();
-    let mut patched = round.tools.clone();
-    for tool in &mut patched {
-        if tool.tool == "apply_project_patch" {
-            tool.trust = ToolTrust::Deny;
-        }
-    }
-    assert!(patched.iter().any(|tool| tool.trust == ToolTrust::Deny));
-    // A denied tool is not in the offered list at all.
+    let mut round = model.tool_round();
+    let revision = read_revision(&round);
+    round
+        .tools
+        .iter_mut()
+        .find(|tool| tool.tool == "apply_project_patch")
+        .unwrap()
+        .trust = ToolTrust::Deny;
+    let mut events = Vec::new();
+    drive(
+        &round,
+        vec![
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__apply_project_patch",
+                json!({
+                    "path": "src/main.rs",
+                    "revision": revision,
+                    "edits": [{ "find": "let x = 1;", "replace": "let x = 2;" }]
+                }),
+            )]),
+            reply(Vec::new()),
+        ],
+        &mut events,
+    )
+    .unwrap();
     assert!(
-        model
-            .chat_tools()
+        events
             .iter()
-            .all(|tool| tool.tool != "apply_project_patch" || tool.trust != ToolTrust::Deny)
+            .any(|event| event.contains("the owner refused the tool")),
+        "{events:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("src/main.rs")).unwrap(),
+        "fn main() {\n    let x = 1;\n}\n"
     );
 }
 

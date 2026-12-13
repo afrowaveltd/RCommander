@@ -337,8 +337,10 @@ build or test command in its own manifest (`Cargo.toml`, `Makefile`,
 exactly that command — at the project root, without a shell and without extra
 arguments — and the ordinary approval dialog names the command line first.
 Allowing a folder for reading and editing does not allow execution, the sandbox
-profile never offers it, and the output is bounded with a deadline. **Take the project back** in the same menu revokes the
-grant at once; a restart does not inherit it.
+profile never offers it, and the output is bounded with a deadline.
+**Take the project back** in the same menu revokes the grant. Clearing or
+replacing the conversation, revoking agent grants, and rebuilding the security
+policy also end the grant.
 
 ## MCP tools in chat
 

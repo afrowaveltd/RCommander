@@ -211,6 +211,10 @@ impl Model {
             "workspace.note",
             &[("files", &summary), ("directory", &directory_text)],
         );
+        if self.has_developer_scope() {
+            self.cancel_chat_job();
+            self.end_developer_scope("a new workspace conversation started");
+        }
         self.chat_session.lines.clear();
         self.exit_original_analysis();
         self.chat_note(note);

@@ -1,3 +1,27 @@
+## 2026-12-13 — Project permission follows the conversation
+
+Goal was to continue the implementation from `10eb058` on
+`development/saturday-workspace-followup`, with permission to test the
+installed applications. The built-in project's folder grant now ends with the
+conversation and the existing revoke-agent-grants control withdraws it too.
+Opening a new task after revocation requires a fresh folder grant. The old
+round cannot admit another call. EN, CS and AR status copy and EN/CS help
+reflect the lifetime.
+
+The isolated live suite passed with PdfCraft, GridCraft and WordCraft.
+GridCraft 0.20.0 saved a workbook to a sibling of the selected working
+directory in a separate disposable probe. Complete the app-side effect and
+confinement contract before replacing one-call approvals with a reusable
+Craft grant. The next independent TR.3 step is the PdfCraft parameter check.
+Installed PdfCraft 0.23.2 returns an inline object schema in
+`command_list.commands[].params`. For `page.insert_blank`, the listing
+needs the open document's `doc` to report the command enabled. Both direct
+and dispatcher calls reject a missing or invalid `at`. The dispatcher
+accepts unknown keys with a warning, so a direct-tool rule for extra keys
+would change the dispatcher contract.
+
+See the [verification record](ImplementationStatus.md#2026-12-13--project-permissions-end-with-the-conversation-partial-tr-task-authorization).
+
 ## 2026-12-12 — Evening handover: the Craft work runs on real applications
 
 Continued on `development/saturday-workspace-followup` from `02fa558`. Tonight the Craft integration

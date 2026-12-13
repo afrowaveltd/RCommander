@@ -4,7 +4,8 @@
 //! [`rc_core::developer::ProjectScope`], and every call still passes the ordinary policy and broker.
 //! This module is where the scope comes from: one explicit owner action names a folder, and the
 //! grant that makes it usable is a *task-scoped* grant — inside that folder, read and write, for
-//! this run only — instead of the any-root session approval the ordinary dialog would leave behind.
+//! this conversation only — instead of the any-root session approval the ordinary dialog would
+//! leave behind.
 //!
 //! Nothing here widens what a program may do. Execution, deletion, network and publication are not
 //! part of the scope, and a call outside the folder is refused by the scope itself before the
@@ -39,7 +40,7 @@ impl Model {
 
     /// Let the assistant work in the folder this panel is showing.
     ///
-    /// One action, one grant: the folder named, read and write inside it, this run only. The
+    /// One action, one grant: the folder named, read and write inside it, this conversation only. The
     /// transcript says plainly what was allowed and what was not, because a scope that a person
     /// cannot read back is a scope they cannot trust.
     pub fn grant_developer_scope(&mut self) -> CommandOutcome {
@@ -73,8 +74,6 @@ impl Model {
         for root in scope.roots() {
             grant = grant.root(root.clone());
         }
-        // The task ends with this run: a restart must not inherit a write scope nobody re-approved.
-        grant.expires = None;
         self.policy.grant(grant);
         let backups = self.config_dir().join("agent-workspaces").join(format!(
             "dev-{grant_id}",
@@ -108,10 +107,23 @@ impl Model {
 
     /// Take the project back.
     pub fn revoke_developer_scope(&mut self) -> CommandOutcome {
-        let Some(state) = self.developer_scope.take() else {
+        if !self.has_developer_scope() {
             let message = self.t("dev.scope.none");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
+        }
+        self.chat_stop();
+        self.end_developer_scope("the owner revoked this task's project scope");
+        let message = self.t("dev.scope.revoked");
+        self.chat_note(message.clone());
+        self.report_done(message, None);
+        CommandOutcome::Ok
+    }
+
+    /// Withdraw the scope after invalidating the old chat rounds.
+    pub(super) fn end_developer_scope(&mut self, reason: &str) -> bool {
+        let Some(state) = self.developer_scope.take() else {
+            return false;
         };
         self.policy.revoke(&state.grant_id);
         self.audit().record(
@@ -126,13 +138,9 @@ impl Model {
                 .as_str(),
             "",
             rc_core::audit::Verdict::Approved,
-            "the owner revoked this task's project scope",
+            reason,
         );
-        self.chat_stop();
-        let message = self.t("dev.scope.revoked");
-        self.chat_note(message.clone());
-        self.report_done(message, None);
-        CommandOutcome::Ok
+        true
     }
 
     /// The local directory the focused panel shows, which is what "this folder" means.

@@ -309,6 +309,10 @@ impl Model {
         sources: rc_runtime::analysis_sources::AnalysisSourceSet,
         checkpoint: LiveCheckpoint,
     ) {
+        if self.has_developer_scope() {
+            self.cancel_chat_job();
+            self.end_developer_scope("a workspace conversation was restored");
+        }
         self.exit_original_analysis();
         self.chat_session.lines.clear();
         self.chat_session.context_free = false;
