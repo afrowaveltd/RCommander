@@ -641,6 +641,18 @@ impl Model {
         revoked
     }
 
+    /// Take back one target the owner approved for this session, leaving the others in place.
+    ///
+    /// The stop button clears every one of them; this is the narrower answer for a page that
+    /// lists them, so an owner who mistrusts one reviewed definition does not lose the rest.
+    pub fn revoke_agent_scope(&mut self, scope: &str) -> bool {
+        let revoked = self.policy.revoke_scope(scope);
+        if revoked {
+            self.report(self.tf("agent.scope.revoked", &[("scope", scope)]));
+        }
+        revoked
+    }
+
     /// Verify the audit log's hash chain, for the diagnostics page.
     pub fn audit_state(&self) -> ChainState {
         rc_core::audit::verify(self.audit().path())
@@ -700,6 +712,32 @@ mod tests {
         model.set_audit(AuditLog::new(dir.join("audit.log"), true));
         model.refresh_policy();
         model
+    }
+
+    #[test]
+    fn revoking_one_approved_target_leaves_the_others_and_is_reported() {
+        // The page that lists them needs a narrower answer than "revoke everything": an owner who
+        // mistrusts one reviewed definition should not lose the rest of the task's approvals.
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_in(dir.path());
+        model
+            .policy
+            .approve_scope_for_session("pdfcraft/recognize@6f1c");
+        model
+            .policy
+            .approve_scope_for_session("pdfcraft/export@6f1c");
+
+        assert!(model.revoke_agent_scope("pdfcraft/recognize@6f1c"));
+        assert!(model.policy().is_scope_approved("pdfcraft/export@6f1c"));
+        assert!(!model.policy().is_scope_approved("pdfcraft/recognize@6f1c"));
+        assert!(
+            !model.revoke_agent_scope("pdfcraft/recognize@6f1c"),
+            "nothing left to revoke"
+        );
+
+        // The stop button still clears what remains, and counts it.
+        assert_eq!(model.revoke_agent_grants(), 1);
+        assert!(model.policy().scope_approvals().next().is_none());
     }
 
     fn ask_push(model: &mut Model) -> CommandOutcome {

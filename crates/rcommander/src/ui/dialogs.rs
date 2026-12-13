@@ -3465,6 +3465,39 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
             }
         });
     }
+    // The exact targets approved for this session, one line each and revocable one at a time:
+    // they are narrower than an operation approval, and losing all of them to take back one is a
+    // worse answer than showing what was approved.
+    let targets: Vec<String> = model
+        .policy()
+        .scope_approvals()
+        .map(str::to_string)
+        .collect();
+    if !targets.is_empty() {
+        ui.label(
+            egui::RichText::new(model.t("agent.security.scopes"))
+                .strong()
+                .color(palette.accent),
+        );
+        let mut revoke: Option<String> = None;
+        for scope in &targets {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(scope).monospace());
+                if ui
+                    .button(
+                        egui::RichText::new(model.t("agent.security.scopes.revoke"))
+                            .color(palette.warning),
+                    )
+                    .clicked()
+                {
+                    revoke = Some(scope.clone());
+                }
+            });
+        }
+        if let Some(scope) = revoke {
+            model.revoke_agent_scope(&scope);
+        }
+    }
     ui.horizontal(|ui| {
         if ui
             .button(

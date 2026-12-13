@@ -447,6 +447,17 @@ impl Policy {
         self.approved_scopes.contains(scope)
     }
 
+    /// The targets approved for this run, in a stable order, for the page that lets the owner take
+    /// one back without dropping the others.
+    pub fn scope_approvals(&self) -> impl Iterator<Item = &str> {
+        self.approved_scopes.iter().map(String::as_str)
+    }
+
+    /// Take back one approved target; false when it was not approved.
+    pub fn revoke_scope(&mut self, scope: &str) -> bool {
+        self.approved_scopes.remove(scope)
+    }
+
     /// Forget every session approval (the "stop everything" button).
     pub fn clear_session_approvals(&mut self) -> usize {
         let count = self.approved_this_session.len() + self.approved_scopes.len();
@@ -983,10 +994,33 @@ mod tests {
             "a scope is not an operation approval"
         );
 
+        // One target can be taken back on its own; the rest stay approved.
+        let other = "figcraft/rename@7c2d";
+        policy.approve_scope_for_session(other);
+        let mut listed: Vec<&str> = policy.scope_approvals().collect();
+        listed.sort_unstable();
+        let mut expected = vec![approved, other];
+        expected.sort_unstable();
+        assert_eq!(listed, expected);
+        assert!(policy.revoke_scope(approved));
+        assert!(
+            !policy.revoke_scope(approved),
+            "revoking twice is not a second success"
+        );
+        assert!(!policy.is_scope_approved(approved));
+        assert!(
+            policy.is_scope_approved(other),
+            "a neighbour keeps its approval"
+        );
+
         // The stop button clears both kinds, and reports how much it dropped.
         policy.approve_for_session(Operation::Write);
-        assert_eq!(policy.clear_session_approvals(), 2);
-        assert!(!policy.is_scope_approved(approved));
+        assert_eq!(
+            policy.clear_session_approvals(),
+            2,
+            "one scope and one operation"
+        );
+        assert!(!policy.is_scope_approved(other));
         assert!(!policy.is_approved_this_session(Operation::Write));
     }
 
