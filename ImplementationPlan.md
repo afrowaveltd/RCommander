@@ -2320,6 +2320,80 @@ and OS isolation are external to prompts and cannot be overridden by any prompt*
 No API keys or raw credentials are prompt variables. Workspace conventions require
 trust/approval before being loaded as instructions.
 
+#### User-owned prompt profiles and cross-runtime project induction (owner decision, 2026-12-13)
+
+Extend 16.16–17, the Common Conduct Charter, Role-scoped Prompt Stack,
+beginner-first project launch and PEER adapters. Afrowave's working style
+is a transparent recommended default, not a compulsory personality or
+workflow. The user need not learn harness-specific instruction files or
+prompt syntax to start a project, but retains control of RC-authored
+behavioral instructions.
+
+- **PROMPT.1 — User-owned versions and defaults.** Every RC-supplied
+  editable behavioral prompt/fragment, including the common conduct,
+  collaboration, Manager, role and workload defaults, is readable,
+  editable, duplicable and resettable through the existing Prompt Manager.
+  Keep immutable shipped originals and their revision history separate
+  from user-owned versions. Allow multiple named alternatives, a current
+  selection and a separately chosen personal default per applicable
+  prompt/profile, with optional workspace/role/runtime overrides. New
+  work inherits the selected personal default unless explicitly overridden;
+  switching the current selection need not change that default. Support
+  comparison, import/export, save as new revision, undo/revert, restore a
+  previous personal version and restore the shipped default. Restoring
+  factory text must not silently delete other user versions; distinguish
+  resetting the active choice from deleting a custom version. Preserve
+  edits and selections across application updates, offer a visible diff
+  when shipped revisions change, never overwrite a user revision or
+  silently rebase it. No model or network call is required for editing,
+  previewing, selecting, comparing or restoring.
+- **PROMPT.2 — One project instruction source, multiple runtime adapters.**
+  Build a reviewed project brief/convention set during ordinary planning
+  dialogue: goals, communication preference, architecture, toolchain,
+  test/acceptance rules, version control (including projects without Git),
+  documentation, language and handoff requirements. Reuse existing prompt
+  stack and project contracts; choose relevant fragments instead of
+  duplicating a complete prompt per agent. Export/materialize the approved
+  conventions through documented, version-checked interfaces of RC,
+  Hermes, Goose, DeepSeek Harness, Codex, Claude Code and other supported
+  environments. AGENTS.md and CLAUDE.md are example instruction-file
+  conventions, not universal interfaces or a claim that every runtime
+  supports the same instructions. Prefer supported additive instructions
+  or project-scoped files as appropriate; inspect actual discovery,
+  precedence and scope rules before implementing each adapter. Preserve
+  upstream runtime instructions and user-authored files; preview a diff,
+  detect conflicts and propose an explicit merge rather than blindly
+  overwrite. One canonical project revision remains the source of truth
+  for RC-managed content, with provenance of exported sections, exact
+  version/hash and visible drift/unsupported features. Do not copy
+  secrets, private context or tool grants into instruction files.
+- **PROMPT.3 — Effective instructions and controlled evolution.** Show
+  an understandable source/precedence tree and the actual RC-composed
+  text with relevant substitutions before dispatch; distinguish known
+  external additions from unknown vendor-controlled prompts. Provide
+  per-task selection/pinning, restore previous profile and a visible
+  proposed project-rule update from agent findings. Apply approved changes
+  at explicit safe handoff/next task or supported revision boundary, not
+  silently alter an in-flight accepted contract. Keep project acceptance
+  and verification requirements versioned; any material change needs
+  owner approval. User editing of behavioral prompts is not a means to
+  alter enforced broker permissions, OS isolation, provider rules or
+  runtime safety/verification gates. Explain this distinction in ordinary
+  language rather than hiding editable defaults behind advanced settings.
+
+**DoD:** use existing prompt resource/resolver/editor and PEER contracts;
+no second prompt store. Test named versions, independent current/personal/
+shipped defaults, per-project/role overrides, effective composition,
+update preserving custom content, reset without deletion, exact round-trip
+and offline UI; old settings and ordinary chat remain compatible.
+Test new project with no user knowledge of instruction files, existing
+repository with conflicting user files, approved revision export and drift,
+different runtime discovery/precedence, unsupported external interface,
+safe handoff and resume with pinned versions, no secret/grant leakage and
+no policy bypass. Verify actual installed adapter behavior separately
+from fixtures. EN/CS/AR UI and EN/CS help. All steps are planned; no
+implementation or external runtime support is claimed here.
+
 **Workload Manager.** A workload is a versioned declarative work profile, not just
 one prompt: manifest, task templates/workflows, required and optional tool capabilities,
 provider/model preferences, input/output schemas, validators, budget, desired permission
