@@ -1,3 +1,42 @@
+## 2026-12-13 — The recommendation reads this machine (STAB.1, adaptive half)
+
+The capacity contract decided whether to ask an engine for a window; this decides how much, from facts.
+Nothing here is a second mechanism: the recommendation is one value computed from the shared contract
+and delivered through `GenerationLimits.recommended_runtime_context`, where the owner's setting still
+wins and the architecture still caps.
+
+**What was added.** `rc_core::hardware::DeviceMemoryFacts` reads the kernel's `amdgpu` counters once and
+reports `Unavailable` with a reason elsewhere; it is a tier beside system RAM, never a limit.
+`rc_core::generation::{ModelMemory, recommend_window}` turn four facts — architecture ceiling, the
+model's derived cache cost per token, the free memory in both tiers, and the source volume the
+operation expects — into advice with a basis (`Measured`/`Assumed`/`Constrained`) and named reasons.
+The Ollama adapter derives the cache cost from the model's own `block_count`, `attention.head_count_kv`
+and head width (160 KiB/token for granite 4.1 8B, which the runner's own figure confirms) and reads
+the weight size from the listing. The analysis details draw one line — *Recommended for this machine: N
+tokens (reasons)* — in EN, CS and AR.
+
+**Measured here.** granite4.1:8b, 15 KB file: the recommendation is 32,768 with a stated estimate of
+12.6 GB against 112 GB available, the request carries 32,768, `/api/ps` confirms it, and the turn
+finishes in 2 calls and 20 s with both originals promoted. The first run of the slice reported
+`Assumed / unknown_model`; reading the size from the listing turned it into `Measured`, which is the
+honesty the owner asked for.
+
+**One gap, recorded rather than hidden.** For an *edit* turn the source volume does not reach the plan —
+the worker prepares the sources after the plan is built — so a 100 KB file stayed at 32,768 where the
+data term would ask for 65,536. The mechanism and its tests are in place; wiring the volume for that
+call site is the next small step, and the 100 KB run above says so.
+
+**Tests.** Ten pure-function contract tests (small and large documents, the architecture cap, a tight
+machine, a machine without a card, unknown model cost, unreadable memory, no per-request control, and
+the value reaching the engine through the shared limits), an adapter test over real metadata shape,
+and the device facts' measured-or-explained test.
+
+**Gates.** fmt and clippy clean; workspace **3,763 passed / 0 failed / 33 ignored**; all-targets
+**3,740 / 0 / 33**; release build and the Windows GNU check exit 0.
+
+**Next.** Wire the source volume for the edit call site; weigh how many models an owner keeps loaded;
+the 512K/1M-class example needs a provider that offers that capacity.
+
 ## 2026-12-13 — One capacity contract, measured before and after against a real engine
 
 The owner's Edit-with-AI report is fixed at the decision that caused it. The previous handoff recorded

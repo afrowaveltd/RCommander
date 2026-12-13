@@ -334,6 +334,27 @@ fn live_edit_small_and_large_files_are_reviewed_before_promotion() {
     {
         eprintln!("live edit allocation: the runner reports {allocated:?} tokens allocated");
     }
+    if let Some(context) = model.chat_analysis_context()
+        && let Some(advice) = &context.recommendation
+    {
+        let reasons: Vec<&str> = advice.reasons.iter().map(|reason| reason.code()).collect();
+        eprintln!(
+            "live edit recommendation: {} tokens ({:?}); reasons {:?}; estimated {} bytes, \
+             available {:?} bytes, model {} B/token",
+            advice.tokens,
+            advice.basis,
+            reasons,
+            advice
+                .estimated_bytes
+                .map(|bytes| bytes.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            advice.available_bytes,
+            advice
+                .kv_bytes_per_token
+                .map(|bytes| bytes.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+        );
+    }
     if let Some(budget) = model.chat_analysis_budget() {
         eprintln!(
             "live edit budget: window {} tokens, output cap {} tokens, range {} B, overlap {} B, \

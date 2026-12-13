@@ -1340,6 +1340,18 @@ impl Provider for OllamaProvider {
             &details.thinking,
             details.has_local_weights(),
         );
+        // `/api/show` describes the architecture but not the files; the listing states the size the
+        // engine holds. A recommendation that has to guess what the weights occupy is worse than one
+        // that reads it, and this is the same read-only listing the model picker already uses.
+        if capabilities.memory.weights_bytes.is_none()
+            && capabilities.memory.kv_bytes_per_token.is_some()
+            && let Ok(models) = self.list_models()
+            && let Some(found) = models.iter().find(|candidate| {
+                candidate.id == model || format!("{}:latest", candidate.id) == model
+            })
+        {
+            capabilities.memory.weights_bytes = found.size;
+        }
         capabilities.effective_context = self
             .loaded_local_context(model, &details)
             .ok()

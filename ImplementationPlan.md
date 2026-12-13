@@ -155,6 +155,16 @@ conservative fallback is marked as an assumption rather than presented as
 verified. Asking for a window costs memory and prefill, so only a document
 operation does it; a conversation keeps the conservative default.
 
+**STAB.1 — the recommendation reads the machine (owner direction, 2026-12-13).** The recommendation
+is no longer one constant: `rc_core::generation::recommend_window` combines the model's own cache
+cost per token (derived from its architecture metadata), the size its weights occupy, the memory
+available in **both** tiers — system RAM and device memory, the latter never a ceiling — and the
+source volume the operation expects to read. It may plan to use a stated share of what is free; the
+owner's own number still wins, the architecture still caps, and every missing input yields the
+shared conservative constant with a named reason rather than an invented figure. A machine with no
+dedicated card is a supported case, not a degraded one, and the result is always advice: it is
+requested through `GenerationLimits.recommended_runtime_context`, never written into a preference.
+
 **STAB.2 — Windows SFTP.** Build on the existing OpenSSL MSVC change,
 `SshFailure::report`, explicit HostTrust flow and auth guard. The documented
 windows-test-52 artifact is a compiled candidate, not native endpoint

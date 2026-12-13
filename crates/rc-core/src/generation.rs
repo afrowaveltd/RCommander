@@ -53,6 +53,224 @@ pub enum WorkingContextSource {
     Architecture,
 }
 
+/// Cache bytes one token of source text occupies, before the model's own per-token cost applies.
+///
+/// Four bytes per token is the usual conservative ratio for prose and code; a source that is mostly
+/// identifiers or non-Latin script costs more, which makes a *larger* recommendation, never a smaller
+/// one for the data half of the calculation.
+pub const BYTES_PER_SOURCE_TOKEN: u64 = 4;
+
+/// Tokens a request needs beside its source: framing, tools, history and the answer.
+pub const RECOMMENDATION_RESERVE_TOKENS: u64 = 4_096;
+
+/// The smallest window worth asking for. Below this the analysis reads fragments whose reports cost
+/// more than the fragments themselves, which is the situation this whole recommendation replaces.
+pub const MIN_RECOMMENDABLE_CONTEXT: u64 = 4_096;
+
+/// Share of the memory available now that a recommendation may plan to use, in percent.
+///
+/// The rest belongs to the desktop, the browser, the other models an owner keeps loaded, and to the
+/// engine's own transient allocations during prefill. A recommendation that claimed all of it would be
+/// a promise about a machine nobody is using.
+pub const RECOMMENDATION_MEMORY_SHARE_PERCENT: u64 = 70;
+
+/// Why a recommendation came out the way it did. Stable codes, translated by the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecommendationReason {
+    /// The model's own architecture maximum capped it.
+    ArchitectureCeiling,
+    /// The source the operation expects to read did not need more.
+    DataVolume,
+    /// This machine's free memory capped it.
+    MemoryFit,
+    /// The model's own cost is unknown, so nothing is estimated.
+    UnknownModelCost,
+    /// This machine's memory could not be read, so nothing is estimated.
+    UnknownMachineMemory,
+    /// The model's architecture maximum is unknown, so no ceiling can be promised.
+    UnknownArchitecture,
+    /// The engine offers no per-request allocation control.
+    NoRuntimeControl,
+    /// Every input was available and the estimate was computed.
+    Estimated,
+}
+
+impl RecommendationReason {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::ArchitectureCeiling => "context.reason.architecture",
+            Self::DataVolume => "context.reason.data",
+            Self::MemoryFit => "context.reason.memory",
+            Self::UnknownModelCost => "context.reason.unknown_model",
+            Self::UnknownMachineMemory => "context.reason.unknown_machine",
+            Self::UnknownArchitecture => "context.reason.unknown_architecture",
+            Self::NoRuntimeControl => "context.reason.no_runtime_control",
+            Self::Estimated => "context.reason.estimated",
+        }
+    }
+}
+
+/// How much of the recommendation rests on measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecommendationBasis {
+    /// The model's cost and this machine's memory were both known.
+    Measured,
+    /// One of the two was missing, so the value is the shared conservative constant.
+    Assumed,
+    /// Both were known, but the machine cannot serve the shared constant.
+    Constrained,
+}
+
+/// What the application recommends asking an engine for, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextRecommendation {
+    /// The window to request when the owner stated none.
+    pub tokens: NonZeroU64,
+    pub basis: RecommendationBasis,
+    pub reasons: Vec<RecommendationReason>,
+    /// Estimated memory this window needs, when both inputs were known. An estimate, never a reading.
+    pub estimated_bytes: Option<u64>,
+    /// System memory available when the recommendation was made, with device memory beside it.
+    pub available_bytes: Option<u64>,
+    /// What the model's architecture says one token of context costs, when it said anything.
+    pub kv_bytes_per_token: Option<u64>,
+}
+
+/// The facts one recommendation is made from.
+pub struct RecommendationInput<'a> {
+    /// The model's architecture maximum, when the provider reported one.
+    pub architecture: Option<NonZeroU64>,
+    pub memory: ModelMemory,
+    /// This machine's memory, as the operating system reported it.
+    pub system: &'a crate::hardware::MemoryFacts,
+    /// This machine's device memory, when the driver exposes it.
+    pub device: &'a crate::hardware::DeviceMemoryFacts,
+    /// Source bytes this operation expects to read, when the caller knows them.
+    ///
+    /// Progressive reading does not need a window big enough for the whole file; it needs one big
+    /// enough for a range, the notes it carries and the answer, which is what this figure is turned
+    /// into. `None` means "unknown", and then only memory and the ceiling decide.
+    pub data_bytes: Option<u64>,
+    /// Whether the engine documents a per-request allocation control at all.
+    pub can_request: bool,
+}
+
+/// Recommend a window for one operation, from the model's own cost and this machine's memory.
+///
+/// The rule is "as much as this operation can use and this machine can serve", not "as much as
+/// possible": a small source keeps the shared conservative window, a large source may ask for more
+/// when the memory is there, and a machine without the memory asks for less. Every missing input
+/// turns the answer into the stated conservative constant rather than an invented number.
+pub fn recommend_window(input: RecommendationInput<'_>) -> ContextRecommendation {
+    use RecommendationBasis::{Assumed, Constrained, Measured};
+    use RecommendationReason::*;
+    let mut reasons = Vec::new();
+    let conservative = NonZeroU64::new(RECOMMENDED_WORKING_CONTEXT).expect("nonzero");
+    let system_available = input.system.available_bytes;
+    let device_available = input.device.available_bytes;
+    let available = match (system_available, device_available) {
+        (Some(system), Some(device)) => Some(system.saturating_add(device)),
+        (Some(system), None) => Some(system),
+        (None, Some(device)) => Some(device),
+        (None, None) => None,
+    };
+    let unknown = |reasons: Vec<RecommendationReason>, extra: RecommendationReason| {
+        let mut reasons = reasons;
+        reasons.push(extra);
+        ContextRecommendation {
+            tokens: conservative,
+            basis: Assumed,
+            reasons,
+            estimated_bytes: None,
+            available_bytes: None,
+            kv_bytes_per_token: input.memory.kv_bytes_per_token,
+        }
+    };
+    if !input.can_request {
+        return unknown(reasons, NoRuntimeControl);
+    }
+    let (Some(kv_bytes_per_token), Some(weights)) =
+        (input.memory.kv_bytes_per_token, input.memory.weights_bytes)
+    else {
+        return unknown(reasons, UnknownModelCost);
+    };
+    let Some(available) = available else {
+        return unknown(reasons, UnknownMachineMemory);
+    };
+    let Some(architecture) = input.architecture else {
+        return unknown(reasons, UnknownArchitecture);
+    };
+
+    // What this operation would actually use: a range, the notes carried with it, and the answer.
+    // Rounded up to the next preset so the request matches a value the owner's own selector offers.
+    let data = input
+        .data_bytes
+        .map(|bytes| bytes / BYTES_PER_SOURCE_TOKEN * 2 + RECOMMENDATION_RESERVE_TOKENS);
+    let wanted = data
+        .map(|tokens| next_preset(tokens.max(RECOMMENDED_WORKING_CONTEXT)))
+        .unwrap_or(RECOMMENDED_WORKING_CONTEXT);
+    if data.is_some_and(|tokens| tokens <= RECOMMENDED_WORKING_CONTEXT) {
+        reasons.push(DataVolume);
+    }
+
+    // What this machine can serve: the allowance, less the weights and the engine's overhead, spent
+    // on cache. Both memory tiers count, because an engine that spills onto the CPU still works. When
+    // the weights alone fill the allowance the model is already tight for this machine, and the
+    // honest answer is the smallest usable window rather than a fraction of a token.
+    let allowance = available / 100 * RECOMMENDATION_MEMORY_SHARE_PERCENT;
+    let overhead = weights / 100 * crate::hardware::RUNTIME_OVERHEAD_PERCENT
+        + crate::hardware::RUNTIME_ALLOWANCE_BYTES;
+    let cache_room = allowance.saturating_sub(weights.saturating_add(overhead));
+    let fits = (cache_room / kv_bytes_per_token).max(MIN_RECOMMENDABLE_CONTEXT);
+
+    let chosen = wanted.min(architecture.get()).min(fits);
+    if wanted > as_u64(architecture) {
+        reasons.push(ArchitectureCeiling);
+    }
+    if fits < wanted && fits < as_u64(architecture) {
+        reasons.push(MemoryFit);
+    }
+    let tokens = NonZeroU64::new(chosen.max(1)).expect("nonzero");
+    let basis = if chosen >= RECOMMENDED_WORKING_CONTEXT {
+        Measured
+    } else {
+        Constrained
+    };
+    if basis == Measured {
+        reasons.push(Estimated);
+    }
+    let need_per_token = kv_bytes_per_token;
+    let estimated_bytes = Some(
+        weights
+            .saturating_add(overhead)
+            .saturating_add(need_per_token.saturating_mul(as_u64(tokens))),
+    );
+    ContextRecommendation {
+        tokens,
+        basis,
+        reasons,
+        estimated_bytes,
+        available_bytes: Some(available),
+        kv_bytes_per_token: Some(kv_bytes_per_token),
+    }
+}
+
+fn as_u64(tokens: NonZeroU64) -> u64 {
+    tokens.get()
+}
+
+/// The next preset at or above `tokens`.
+///
+/// The recommendation is expressed in the same powers of two the owner's selector offers, so a
+/// suggestion can be compared with a setting instead of being a number nobody can pick.
+fn next_preset(tokens: u64) -> u64 {
+    let mut preset = 4_096;
+    while preset < tokens && preset < u64::MAX / 2 {
+        preset *= 2;
+    }
+    preset.max(MIN_RECOMMENDABLE_CONTEXT)
+}
+
 /// Whether the adapter can prove that a capability is supported for this model.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Support<T> {
@@ -62,10 +280,26 @@ pub enum Support<T> {
     Available(T),
 }
 
+/// What one model costs in memory, as far as its own metadata can establish.
+///
+/// Both figures are things a provider can state: the size of the files it holds and the bytes of
+/// cache one token of context costs. When either is missing the estimate that uses it is refused
+/// rather than guessed — a recommendation built from an invented number is worse than the shared
+/// conservative one, because it looks measured.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ModelMemory {
+    /// What the model's own files occupy, when the provider reported a size.
+    pub weights_bytes: Option<u64>,
+    /// Cache bytes one token of context costs, derived from the model's architecture metadata.
+    pub kv_bytes_per_token: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GenerationCapabilities {
     /// Architecture maximum, which alone cannot establish effective capacity.
     pub architecture_context: Option<NonZeroU64>,
+    /// What this model costs in memory, from the provider's own metadata.
+    pub memory: ModelMemory,
     pub effective_context: Option<ContextCapacity>,
     /// Allowed range for a native per-request allocation control, if implemented.
     pub runtime_context: Support<RangeInclusive<NonZeroU64>>,
@@ -159,6 +393,12 @@ pub struct GenerationLimits {
     pub direct_answers: bool,
     /// Whether this operation may ask the engine for a window of its own.
     pub request_runtime_context: RuntimeContextRequest,
+    /// What this workload recommends asking for, when it computed a recommendation.
+    ///
+    /// `None` means "use the shared conservative constant". A workload with the machine's memory and
+    /// the model's own cost in hand (see [`recommend_window`]) puts its answer here; the owner's own
+    /// configured window still takes precedence, and the architecture still caps it.
+    pub recommended_runtime_context: Option<NonZeroU64>,
 }
 
 impl GenerationLimits {
@@ -418,6 +658,7 @@ fn requested_allocation(
     };
     let wanted = owner_working_context
         .map(NonZeroU64::get)
+        .or_else(|| limits.recommended_runtime_context.map(NonZeroU64::get))
         .unwrap_or(RECOMMENDED_WORKING_CONTEXT);
     let ceiling = [
         capabilities.architecture_context.map(NonZeroU64::get),

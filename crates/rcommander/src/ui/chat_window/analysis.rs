@@ -383,6 +383,30 @@ pub(super) fn budget(ui: &mut egui::Ui, model: &Model) {
         .wrap(),
     );
     super::generation::context_heading(ui, model, &context.model, budget.context, context.source);
+    // What the application recommended for this turn, beside the window that was resolved. The two
+    // are different facts — the advice and the decision — and a reader who sees only the second cannot
+    // tell a machine that is tight from a model that is small.
+    if let Some(recommendation) = &context.recommendation {
+        let reasons: Vec<String> = recommendation
+            .reasons
+            .iter()
+            .map(|reason| model.t(reason.code()))
+            .collect();
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "workspace.budget.recommendation",
+                    &[
+                        ("tokens", &recommendation.tokens.get().to_string()),
+                        ("reasons", &reasons.join(" · ")),
+                    ],
+                ))
+                .small()
+                .color(crate::theme::Palette::for_model(model).hidden),
+            )
+            .wrap(),
+        );
+    }
     if let Some(bytes) = budget.prompt_byte_limit() {
         ui.label(model.tf(
             "workspace.budget.transport",

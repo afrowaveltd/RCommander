@@ -620,3 +620,261 @@ fn a_recommended_allocation_is_not_shrunk_by_a_conversational_default() {
         Some(WorkingContextSource::RuntimeAllocation)
     );
 }
+
+// ---------------------------------------------------------------------------------------------------
+// Adaptive recommendation (STAB.1): how much window this machine can serve well for this operation.
+//
+// Not "the maximum": the recommendation combines the model's own cost per token, this machine's free
+// memory in both tiers, and how much source the operation expects to read. Every degraded input is
+// named instead of being smoothed over, and the result is only ever used when the owner stated
+// nothing.
+// ---------------------------------------------------------------------------------------------------
+
+use rc_core::hardware::{DeviceMemoryFacts, MemoryFacts};
+
+fn gigabyte(share: f64) -> u64 {
+    (share * 1024.0 * 1024.0 * 1024.0) as u64
+}
+
+/// A model whose KV cache costs 160 KiB per token (granite 8B measured on this machine's tooling).
+fn granite_memory() -> ModelMemory {
+    ModelMemory {
+        weights_bytes: Some(gigabyte(6.2)),
+        kv_bytes_per_token: Some(160 * 1024),
+    }
+}
+
+fn plenteous() -> (MemoryFacts, DeviceMemoryFacts) {
+    (
+        MemoryFacts::known(Some(gigabyte(100.0)), Some(gigabyte(125.0))),
+        DeviceMemoryFacts::known(Some(gigabyte(8.0)), Some(gigabyte(7.0))),
+    )
+}
+
+#[test]
+fn a_small_document_does_not_buy_a_window_it_cannot_use() {
+    // 15 KB of source needs about 8,000 tokens including reserves, so the shared recommendation stands
+    // and a much bigger window would cost memory and prefill for nothing.
+    let (system, device) = plenteous();
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(15_000),
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(RECOMMENDED_WORKING_CONTEXT));
+    assert_eq!(recommendation.basis, RecommendationBasis::Measured);
+    assert!(
+        recommendation
+            .reasons
+            .contains(&RecommendationReason::DataVolume)
+    );
+    // The estimate is stated so a reader can compare it with what the runner then allocates.
+    let estimate = recommendation.estimated_bytes.expect("an estimate");
+    assert!(estimate > gigabyte(6.0), "weights alone: {estimate}");
+    assert_eq!(recommendation.available_bytes, Some(gigabyte(107.0)));
+}
+
+#[test]
+fn a_large_document_asks_for_more_and_still_fits_this_machine() {
+    // 100 KB needs ~55,000 tokens for range, notes and answer, which rounds up to the next preset
+    // 65,536. The fit term does not bind here, so the data decides.
+    let (system, device) = plenteous();
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(102_400),
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(65_536));
+    assert_eq!(recommendation.basis, RecommendationBasis::Measured);
+}
+
+#[test]
+fn the_architecture_still_caps_a_large_document() {
+    // A 4 MB source would like a much bigger window than the model can hold.
+    let (system, device) = plenteous();
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(32_768)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(4 * 1024 * 1024),
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(32_768));
+    assert!(
+        recommendation
+            .reasons
+            .contains(&RecommendationReason::ArchitectureCeiling)
+    );
+}
+
+#[test]
+fn a_machine_without_room_recommends_less_and_says_why() {
+    // 5 GB of system memory and no device: the estimates for 65,536 cost ~16 GB, so the fit term
+    // binds. A recommendation smaller than the shared constant is still a recommendation, and the
+    // basis says it was memory that decided.
+    let system = MemoryFacts::known(Some(gigabyte(4.5)), Some(gigabyte(16.0)));
+    let device = DeviceMemoryFacts::unavailable("no device counters");
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(102_400),
+        can_request: true,
+    });
+    assert!(
+        recommendation.tokens.get() < 65_536,
+        "the window must shrink to what the machine can hold: {}",
+        recommendation.tokens
+    );
+    assert!(recommendation.tokens.get() >= 4_096, "still usable");
+    assert!(
+        recommendation
+            .reasons
+            .contains(&RecommendationReason::MemoryFit),
+        "{:?}",
+        recommendation.reasons
+    );
+    assert!(
+        matches!(
+            recommendation.basis,
+            RecommendationBasis::Measured | RecommendationBasis::Constrained
+        ),
+        "{:?}",
+        recommendation.basis
+    );
+}
+
+#[test]
+fn a_machine_without_a_card_uses_its_memory_and_says_the_device_is_unknown() {
+    // The no-dedicated-GPU case the owner asked about: the device figure is missing, the system
+    // figure is not, and the answer must still be usable rather than refusing to recommend.
+    let system = MemoryFacts::known(Some(gigabyte(30.0)), Some(gigabyte(32.0)));
+    let device = DeviceMemoryFacts::unavailable("no device counters");
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(102_400),
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(65_536));
+    assert_eq!(recommendation.basis, RecommendationBasis::Measured);
+    assert_eq!(recommendation.available_bytes, Some(gigabyte(30.0)));
+}
+
+#[test]
+fn a_model_whose_cost_is_unknown_gets_the_stated_conservative_value() {
+    // No KV figure and no weight figure: nothing can be estimated, so the shared constant applies and
+    // the reason names what was missing. No false precision.
+    let (system, device) = plenteous();
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: ModelMemory::default(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(102_400),
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(RECOMMENDED_WORKING_CONTEXT));
+    assert_eq!(recommendation.basis, RecommendationBasis::Assumed);
+    assert!(
+        recommendation
+            .reasons
+            .contains(&RecommendationReason::UnknownModelCost)
+    );
+    assert_eq!(recommendation.estimated_bytes, None);
+}
+
+#[test]
+fn a_machine_whose_memory_cannot_be_read_gets_the_stated_conservative_value() {
+    let system = MemoryFacts::unavailable("this build cannot read memory here");
+    let device = DeviceMemoryFacts::unavailable("no device counters");
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(102_400),
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(RECOMMENDED_WORKING_CONTEXT));
+    assert_eq!(recommendation.basis, RecommendationBasis::Assumed);
+    assert!(
+        recommendation
+            .reasons
+            .contains(&RecommendationReason::UnknownMachineMemory)
+    );
+    assert_eq!(recommendation.available_bytes, None);
+}
+
+#[test]
+fn an_engine_without_a_per_request_control_is_not_recommended_one() {
+    let (system, device) = plenteous();
+    let recommendation = recommend_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: Some(102_400),
+        can_request: false,
+    });
+    assert_eq!(recommendation.tokens, tokens(RECOMMENDED_WORKING_CONTEXT));
+    assert_eq!(recommendation.basis, RecommendationBasis::Assumed);
+    assert!(
+        recommendation
+            .reasons
+            .contains(&RecommendationReason::NoRuntimeControl)
+    );
+}
+
+#[test]
+fn a_computed_recommendation_is_what_the_engine_is_asked_for() {
+    // The recommendation travels through the same limits the resolver already honours, so a machine
+    // that can serve 65,536 asks for 65,536 instead of the shared constant, and the architecture still
+    // caps it. This is the only channel: no second mechanism.
+    let capabilities = local_model(131_072, None);
+    let limits = GenerationLimits {
+        request_runtime_context: RuntimeContextRequest::Recommended,
+        recommended_runtime_context: Some(tokens(65_536)),
+        unknown_context_budget: Some(tokens(4_096)),
+        ..GenerationLimits::default()
+    };
+    let resolved = resolve_generation(&capabilities, &limits, Preferences::default()).unwrap();
+    assert_eq!(resolved.requested_runtime_context, Some(tokens(65_536)));
+    assert_eq!(resolved.working_context, Some(tokens(65_536)));
+
+    // A recommendation above the architecture is clamped, not promised.
+    let limits = GenerationLimits {
+        recommended_runtime_context: Some(tokens(262_144)),
+        ..limits
+    };
+    let resolved = resolve_generation(&capabilities, &limits, Preferences::default()).unwrap();
+    assert_eq!(resolved.requested_runtime_context, Some(tokens(131_072)));
+
+    // The owner's own number still wins over any recommendation.
+    let preferences = owner_window(131_072);
+    let resolved = resolve_generation(
+        &capabilities,
+        &limits,
+        Preferences {
+            request: None,
+            model_task: None,
+            model: Some(&preferences),
+        },
+    )
+    .unwrap();
+    assert_eq!(resolved.requested_runtime_context, Some(tokens(131_072)));
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::Owner)
+    );
+}

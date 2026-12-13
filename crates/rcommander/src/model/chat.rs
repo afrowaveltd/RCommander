@@ -3038,6 +3038,11 @@ impl Model {
                 self.abort_chat_request(&message);
                 return CommandOutcome::Failed(message);
             }
+            let source_bytes = self
+                .chat_session
+                .progressive
+                .as_ref()
+                .and_then(progressive::ProgressiveSession::source_bytes);
             let generation_plan = binding.map(|binding| {
                 GenerationPlan::new(
                     self,
@@ -3046,6 +3051,7 @@ impl Model {
                     None,
                     progressive.is_some().then_some(MAX_RETRY_OUTPUT),
                 )
+                .reading(source_bytes)
             });
             let reviewed_plan = generation_plan.as_ref().filter(|_| remote.is_some());
             let reviewed_context = reviewed_plan.and_then(GenerationPlan::working_context_limit);
@@ -3076,6 +3082,7 @@ impl Model {
             let local_required = self.t("workspace.read_local_only");
             let pass = progressive.clone().map(|session| ProgressivePass {
                 operation: analysis_operation,
+                recommendation: None,
                 session,
                 context_limit: reviewed_context,
                 retry_output_tokens: MAX_RETRY_OUTPUT,
@@ -3995,6 +4002,7 @@ impl Model {
         let refusals = generation::ContextRefusalWords::new(self);
         let pass = progressive.map(|session| ProgressivePass {
             operation: analysis_operation,
+            recommendation: None,
             session,
             context_limit: generation_plan.working_context_limit(),
             retry_output_tokens: generation::analysis_ceiling(entry.max_output_tokens),

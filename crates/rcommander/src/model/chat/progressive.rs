@@ -475,6 +475,27 @@ pub(super) struct ProgressiveSession {
 }
 
 impl ProgressiveSession {
+    /// Bytes this turn expects to read, when every source states bytes.
+    ///
+    /// The recommendation turns this into a window big enough for a range, its notes and the answer —
+    /// not for the whole file, because progressive reading does not hold a file at once. A set that
+    /// mixes documents and bytes has no single honest total, so it reports `None` and the
+    /// recommendation rests on memory and the ceiling alone.
+    pub(super) fn source_bytes(&self) -> Option<u64> {
+        let mut total = 0u64;
+        for source in &self.sources {
+            match &source.reader {
+                SourceReader::Bytes(_) => {
+                    total = total.saturating_add(source.target.total_bytes());
+                }
+                SourceReader::Document(_) => return None,
+            }
+        }
+        Some(total)
+    }
+}
+
+impl ProgressiveSession {
     pub fn new(
         snapshot: SourceSnapshot,
         objective: String,
@@ -560,6 +581,12 @@ pub(super) enum AnalysisOperation {
 pub(super) struct ProgressivePass {
     pub operation: AnalysisOperation,
     pub session: ProgressiveSession,
+    /// What the application recommended for this turn, when it made a recommendation.
+    ///
+    /// Carried to the budget diagnostic so the reader can see the advice, the reason it was given and
+    /// what was actually resolved — three different facts, which is the whole point of distinguishing
+    /// them.
+    pub recommendation: Option<rc_core::generation::ContextRecommendation>,
     pub context_limit: Option<(u64, WorkingContextSource)>,
     pub retry_output_tokens: u64,
     pub minimum_output_tokens: u64,
@@ -642,6 +669,7 @@ impl ProgressivePass {
                     .context_limit
                     .map_or(WorkingContextSource::Fallback, |(_, source)| source),
                 budget,
+                recommendation: self.recommendation.clone(),
                 range: None,
                 refusal: None,
                 stage,

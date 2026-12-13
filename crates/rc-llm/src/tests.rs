@@ -703,6 +703,39 @@ fn ollama_generation_uses_discovered_controls_and_distinct_context_evidence() {
 }
 
 #[test]
+fn ollama_derives_the_cache_cost_from_the_models_own_architecture() {
+    // The figures Ollama reports for granite 4.1 8B: 40 layers, 32 heads, 8 KV heads, 4,096 wide,
+    // which is 128 per head. Two vectors per layer and KV head at two bytes is 160 KiB per token —
+    // what the runner's own memory figure agrees with at 131,072 tokens.
+    let server = FakeServer::start(vec![(
+        "/api/show".into(),
+        200,
+        r#"{"details":{"format":"gguf"},"model_info":{"general.architecture":"granite","granite.context_length":131072,"granite.block_count":40,"granite.attention.head_count":32,"granite.attention.head_count_kv":8,"granite.embedding_length":4096}}"#.into(),
+    )]);
+    let provider = OllamaProvider::new(server.base_url);
+    let capabilities = provider.generation_capabilities("fixture").unwrap();
+    assert_eq!(
+        capabilities.architecture_context,
+        std::num::NonZeroU64::new(131_072)
+    );
+    assert_eq!(
+        capabilities.memory.kv_bytes_per_token,
+        Some(160 * 1024),
+        "the model's own numbers, not a constant"
+    );
+    // A model whose metadata does not state the layers, the KV heads or the width cannot be
+    // derived, and the answer says so instead of guessing a cache size.
+    let server = FakeServer::start(vec![(
+        "/api/show".into(),
+        200,
+        r#"{"details":{"format":"gguf"},"model_info":{"general.architecture":"mystery","mystery.context_length":8192}}"#.into(),
+    )]);
+    let provider = OllamaProvider::new(server.base_url);
+    let capabilities = provider.generation_capabilities("fixture").unwrap();
+    assert_eq!(capabilities.memory.kv_bytes_per_token, None);
+}
+
+#[test]
 fn ollama_proxy_does_not_assign_a_loaded_runner_context_to_a_cloud_alias() {
     let server = FakeServer::start(vec![
         (

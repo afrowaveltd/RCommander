@@ -1,5 +1,73 @@
 # Implementation Status
 
+## 2026-12-13 — the recommendation now reads the machine (STAB.1, adaptive half)
+
+The capacity contract decided *whether* to ask an engine for a window; this decides *how much*, from
+facts rather than a constant, and it survives machines that are not this one.
+
+**What was added — no second mechanism.**
+
+* `rc_core::hardware::DeviceMemoryFacts` reads the kernel's own `amdgpu` counters
+  (`mem_info_vram_{total,used}`) once, and reports `Unavailable` with a reason on any machine it cannot
+  ask. It is a *tier*, never a limit: the recommendation spends device memory and system memory
+  together.
+* `rc_core::generation::{ModelMemory, recommend_window, ContextRecommendation}` derive the model's own
+  cache cost and turn four facts into advice: the architecture ceiling, the model's cost per token,
+  the memory available in both tiers, and the source this operation expects to read. Every degraded
+  input yields the shared conservative constant with a **named reason** (`unknown_model`,
+  `unknown_machine`, `unknown_architecture`, `no_runtime_control`) instead of an invented number.
+* `GenerationCapabilities.memory` carries what the adapter learned; the Ollama adapter derives
+  `kv_bytes_per_token` from the model's own `block_count`, `attention.head_count_kv` and head width
+  (160 KiB/token for granite 4.1 8B, which the runner's own memory figure confirms), and reads the
+  weight size from the listing when `/api/show` does not state it. No constant decides a model's cost.
+* The recommendation travels through the existing `GenerationLimits.recommended_runtime_context`, so
+  the owner's setting still wins, the architecture still caps, and both the direct path and the
+  dispatcher see the same answer. `AnalysisContextDiagnostics` carries it beside the resolved window,
+  and the analysis details draw one line: *Recommended for this machine: N tokens (reasons)*, EN/CS/AR
+  in both locale trees.
+
+**The rules, stated.** The recommendation is what the operation can use and this machine can serve: a
+small source keeps the conservative 32,768, a large source may ask for more when memory allows
+(rounded to the presets the owner's selector offers), and a tight machine asks for less — down to a
+4,096-token floor rather than a fraction of a token. It may plan to use 70% of the memory available
+now, leaving the rest to the desktop, the other models an owner keeps loaded and the engine's own
+prefill spikes. No dedicated card is required: with no device reading the system figure is used and the
+answer says so.
+
+**Tests.** Ten pure-function tests in `rc-core/tests/generation.rs` cover the small document, the large
+document, the architecture cap, a tight machine, a machine without a card, an unknown model cost, an
+unreadable machine, an engine with no per-request control, and the recommendation reaching the engine
+through the shared limits. `rc-llm` gained `ollama_derives_the_cache_cost_from_the_models_own_
+architecture` (real metadata shape; an under-described model reports `None`). `rc-core::hardware`
+gained the device facts, including a real-reading test that asserts "measured or explained, never
+invented".
+
+**Measured on this machine** (Ollama 0.40.21, granite4.1:8b, 8.8B, architecture 131,072):
+
+| Large file | Recommendation | Requested / allocated | Budget / range | Calls | Time | Outcome |
+| --- | --- | --- | --- | --- | --- | --- |
+| 15 KB / 800 lines | 32,768 **Measured**, estimate 12.6 GB of 112 GB available | 32,768 / 32,768 | 32,768 / 16 KiB | 2 | 20 s | complete, both originals promoted |
+| 100 KB / 5,000 lines | 32,768 **Measured** (the volume hint did not reach the plan — see below) | 32,768 / 32,768 | 32,768 / 16 KiB | 8 | 318 s | all 102,851 B read; the edit itself refused, and the refusal now names the range: “the proposed anchor “set mode=old” was not found inside the confirmed range 81920..98304” |
+
+The first run of this slice reported `Assumed / unknown_model` because the weight size was missing;
+teaching the adapter to read it from the listing changed the same run to `Measured` with a stated
+estimate, which is exactly the honesty the owner asked for rather than a number that appeared from
+nowhere.
+
+**One measured gap, stated plainly.** For an *edit* turn the source volume does not reach the plan:
+`ProgressiveSession::source_bytes` is prepared by the worker, and the plan is built before those
+sources exist, so the recommendation falls back to "memory and model" and stayed at 32,768 for a 100 KB
+file where the data term would have asked for 65,536 (the configuration that completed the same file
+in the previous slice when the owner set it explicitly). The mechanism is implemented and tested at
+the contract level; wiring the volume for this call site is the next small step, and it is recorded
+rather than hidden because the run above is what it produced.
+
+**Still open.** The recommendation does not weigh *how many* models an owner keeps loaded (the
+available figure already reflects it at the moment of asking), and a hosted provider cannot be asked
+for a window at all, so its budget remains the conservative assumption. The 512K/1M-class acceptance
+example still needs a provider that offers that capacity.
+
+
 ## 2026-12-13 — one capacity contract: the window a request asks for is the window it budgets in (STAB.1)
 
 The owner's report — Edit with AI exhausting context on a large-window model — reproduced against a
