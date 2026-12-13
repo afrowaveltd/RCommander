@@ -22,6 +22,13 @@ the policy per file already. What remains is not a deny-list hole: the reusable 
 (binding verified identity, configuration, file effects and task resources through the broker), then
 the rest of STAB.5 and STAB.6 attribution.
 
+**Start-up check.** The release binary was run against an isolated profile
+(`RCOMMANDER_CONFIG_DIR` in the scratch directory, so the owner's profile was untouched) on this
+machine's Wayland session: it starts, writes `settings.toml`, and stays alive with no output. No
+window appeared in the X11 window list during the check, because the binary is a Wayland client and
+the window lists here only enumerate X11/XWayland ones — this is a start-up check, not a UI
+verification.
+
 **An open defect, found while running the gates and not caused by this slice.**
 `cargo test -p rc-core --lib` fails intermittently in `auth_guard`: `Attempt::begin_at` returns
 `Err(Busy)` for a lock the test just released (`crates/rc-core/src/auth_guard.rs`, the shared
