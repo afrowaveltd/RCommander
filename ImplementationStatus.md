@@ -67,6 +67,12 @@ available figure already reflects it at the moment of asking), and a hosted prov
 for a window at all, so its budget remains the conservative assumption. The 512K/1M-class acceptance
 example still needs a provider that offers that capacity.
 
+**Gates.** `cargo fmt --all --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,763 passed, 0 failed, 33 ignored**; all-targets **3,740 / 0 / 33**; `cargo build
+--locked --workspace --release` and `cargo check --locked --workspace --target
+x86_64-pc-windows-gnu` exit 0; `rc-i18n` 68 + 5 + 10 and `i18n_keys` 5; the two locale trees are
+byte-identical.
+
 
 ## 2026-12-13 — one capacity contract: the window a request asks for is the window it budgets in (STAB.1)
 
