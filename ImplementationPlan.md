@@ -7784,6 +7784,92 @@ quota exhaustion, concurrent workspace isolation and no unauthorized
 credential use; opt-in real Linux/Windows integration after mocks pass.
 Keep optional adapter independent of base file-manager operation.
 
+### Open peer-runtime interoperability: Hermes, Goose and any compatible agent (owner decision, 2026-12-13)
+
+Extend Phase 26.1–26.6 and HERM.2/HERM.8, the shared Agent Pool,
+Blackboard, Meeting Rooms and durable workload contracts. The owner
+explicitly wants Hermes Agent, Goose, DeepSeek Harness, Codex and other
+compatible agent environments to be first-class optional collaborators,
+not just inspiration or inference endpoints. No mandatory replacement
+of the user's preferred harness, provider, model or desktop client.
+
+**PEER.1 — Common ACP adapter and compatibility catalogue.** Evaluate
+Agent Client Protocol (ACP) as a reusable external runtime adapter,
+separate from MCP (tool/resource access) and raw model APIs. Implement
+the supported negotiated ACP version and capabilities against the
+Phase 26 AgentRuntime contract. Reuse typed lifecycle/events, approvals,
+provider identity, project scopes, budgets, cancellation and provenance.
+Register adapters with stable identity, exact compatible executable or
+endpoint, protocol/version range, capability flags, verified readiness,
+official documentation and attribution. Do not equate protocol
+compatibility with support for every lifecycle operation, tool event,
+approval mode, remote-control feature or cost statistic. Prefer the
+standard contract; use optional vendor extensions only for demonstrated
+gaps. Preserve the existing DeepSeek Harness and Codex reference adapters.
+
+**PEER.2 — Hermes Agent reference peer.** Upstream programmatic integration
+documentation describes ACP over stdio, the TUI gateway JSON-RPC interface
+and an OpenAI-compatible HTTP API:
+https://github.com/NousResearch/hermes-agent/blob/main/website/docs/developer-guide/programmatic-integration.md
+(2026-12-13 research, verify against the exact installed release before
+coding). Evaluate ACP first for common lifecycle integration, then the
+documented gateway/API for missing supported controls. HTTP chat-only
+compatibility is not proof of full runtime control; distinguish opaque
+completion from observed tool events, interactive approvals and durable
+jobs. The installed Hermes desktop is a practical live reference;
+do not scrape its GUI or undocumented session files. Keep independent
+profiles, original session ownership and native skill/tool behavior.
+No requirement to embed Hermes Desktop or its UI in RC.
+
+**PEER.3 — Goose reference peer.** Goose documents building clients over
+ACP: https://goose-docs.ai/docs/gdk/acp/ and its architecture at
+https://github.com/aaif-goose/goose/blob/main/documentation/docs/goose-architecture/goose-architecture.md.
+Use the same ACP adapter when conformance permits, with reviewed
+Goose-specific optional extensions. This is separate from the existing
+PCX.1 reuse of declarative inference-provider connectors; neither implies
+the other. Verify both local startup and authorized remote attachment
+where supported. No assumption of identical model catalogs or tool grants.
+
+**PEER.4 — Bidirectional collaboration, not mere chat forwarding.**
+RC may invite a configured external peer to a shared office, submit a
+task envelope (goal, acceptance criteria, project/worktree, permitted
+resources, deadline/budget, task and parent IDs), receive messages,
+questions, progress, evidence and artifacts, and hand off work at a
+verified checkpoint. Conversely an authorized external agent may use
+scoped RC MCP tools and submit tasks to the RC office through a reviewed
+collaboration interface. Consider an RC ACP server only after the native
+runtime contract is verified and the protocol's server role is appropriate;
+do not confuse ACP client/server with agent-to-agent messaging. Provide
+adapters to the existing shared office message/task contracts instead of
+a second coordinator. External peers keep their own persona, model,
+history, native tools and local policy; share only explicitly scoped
+messages/artifacts. Distinguish runtime, provider, model, worker identity
+and host in UI and accounting. The same DeepSeek model may run in native
+RC, Hermes and DeepSeek Harness with different tools and state.
+
+**PEER.5 — Interoperability acceptance.** Start with deterministic ACP
+fixtures and unsupported/malformed protocol cases; then opt-in real
+installed Hermes and Goose, existing Codex/DeepSeek adapters when ready.
+Exercise a mixed-runtime office with independent developer/reviewer
+roles, task handoff, scoped tool delegation, human answers/approvals,
+quota exhaustion and replacement, cancellation, lost session, duplicate
+event and uncertain effect reconciliation. Keep permissions, credentials,
+billing, budgets and transcript ownership separate. RC approval governs
+RC-mediated effects; do not claim confinement over an external harness
+with unrestricted native tools. Require verified external enforcement
+or explicit separately authorized environment scope; never silently
+weaken a hard restriction or bypass provider limits. Preserve no-AI
+base file manager operation, optional local/remote adapters, EN/CS/AR
+UI, EN/CS help, linked upstream author attribution (PCX.7), and actual
+platform/version evidence. A new compatible harness should normally
+need registration and conformance tests, not a bespoke orchestration
+subsystem. No unsupported capability marked ready.
+
+All PEER steps are planned, not implemented or live-tested. Research
+identified upstream documentation; exact protocol details, version,
+licensing and installed-runtime behavior remain implementation gates.
+Do not interrupt the current accepted security/Craft work.
+
 ### MCP and independent roles
 
 Expose approved RC tools through Phase 8 stdio MCP first; secure HTTP
