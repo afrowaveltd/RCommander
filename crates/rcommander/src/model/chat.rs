@@ -5799,6 +5799,7 @@ impl Model {
 mod tests {
     mod analysis_budget;
     mod document_pages;
+    mod live_editing;
     mod remote_workspace;
     mod selection;
     mod workspace_editing;

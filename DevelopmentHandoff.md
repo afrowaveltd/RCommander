@@ -1,3 +1,50 @@
+## 2026-12-13 — Edit with AI measured against a real local engine, and what the numbers show
+
+The colleague's queue left STAB.1's owner-facing half open: reproduce the Edit-with-AI path with a
+small and a large file, not just analysis. This adds that acceptance and runs it against the engines
+installed on this machine.
+
+**What was added.** `crates/rcommander/src/model/chat/tests/live_editing.rs`, opt-in and ignored,
+drives the application's own path end to end — `process_with_agent`, `chat_send_workspace_edits`, the
+edit review, promotion — with the **real** `rc_llm::OllamaProvider`, a temporary project and a small
+plus a configurable large file. `RCOMMANDER_LIVE_EDIT=1` authorizes it, `_MODEL` names the model, and
+`_URL`, `_LARGE_LINES`, `_BUDGET_SECONDS`, `_WORKING_CONTEXT`, `_MAX_GENERATED` adjust the run. It
+asserts coverage-before-edit, that the review is an *edits* review, that applying it changes only the
+copies, and that promotion writes them; a timeout is reported as a result with the progress line, not
+as a panic. The procedure is documented beside the paid-provider one in
+[Docs/LiveProviderAcceptance.md](Docs/LiveProviderAcceptance.md).
+
+**Measured here** (Ollama 0.40.21 on loopback, fresh temporary project each run):
+
+| Model | Large file | Calls | Time | In/out tokens | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| `qwen3.8:latest` | 3.6 KB / 200 lines | 6 | 217 s | — | whole chain, promotion wrote both files |
+| `granite4.1:8b` | 15 KB / 800 lines | 99 | 754 s | 53.6k / 9.3k | read every byte, edit **refused**: “anchor not found inside the confirmed range” |
+| `granite4.1:8b` + stated 32K profile | 15 KB / 800 lines | 25 | 192 s | 22.1k / 2.0k | same refusal, ranges unchanged |
+| `granite4.1:8b` | 100 KB / 5,000 lines | 207 | 1,800 s (budget) | 111k / 22k | **did not finish**: 29,107 of 102,851 bytes read |
+
+**The finding.** In the direct-provider path the analysis budget falls back to
+`rc_runtime::analysis_budget::FALLBACK_CONTEXT` (4,096 tokens): `chat.rs:3042` builds the generation
+plan with `context: None`, and `GenerationPlan::resolve` returns early when no generation profile
+matches the binding, so every request ran with `runtime context requested None`, an output cap of 768
+tokens and 2–3 KB prompts. One provider call per small range is the consequence — and, on any file
+larger than one range, an edit review refused with a message about anchors rather than about capacity.
+A 58-byte file goes through the whole chain, which is why the existing fixtures (all small) never
+showed it.
+
+**Stated limits.** The harness exercises the *direct* path; which path the owner's GUI takes for their
+own profile (manual `chat_model.binding` → dispatcher → catalogue capacity) is not established here,
+and the finding is claimed for the direct path only. The next slice should make that path ask the
+provider for the window or refuse honestly when it cannot know it — it changes a budget, so it gets its
+own verified pass.
+
+**Gates.** fmt and clippy clean; workspace **3,741 passed / 0 failed / 33 ignored**; all-targets
+**3,718 / 0 / 33**; release build and the Windows GNU check exit 0. The ignored count rose by exactly
+one: this slice adds evidence, not behaviour.
+
+**Next.** The capacity plumbing above (direct path), then STAB.4's OCR/native-Windows items and
+STAB.2's native Windows evidence from the owner's endpoint.
+
 ## 2026-12-13 — Closing the preview during a document open cancels the worker
 
 The reader API already took a cancellation flag and `DocumentText` already set it on drop, but the

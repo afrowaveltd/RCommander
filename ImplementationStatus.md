@@ -1,5 +1,66 @@
 # Implementation Status
 
+## 2026-12-13 — the Edit-with-AI path measured against a real local engine (partial STAB.1)
+
+STAB.1's owner-facing half is "reproduce the owner's Edit with AI path (not just analysis) through a
+small file and a large file". This slice builds that acceptance and runs it against the engines on
+this machine, so the numbers below are **local live** evidence rather than fixture evidence.
+
+**What was added.** `crates/rcommander/src/model/chat/tests/live_editing.rs` — an opt-in, ignored test
+that drives the application's own path (`process_with_agent` → `chat_send_workspace_edits` → the
+review → promotion) with the **real** `rc_llm::OllamaProvider`, a temporary project, and a small plus
+a large file. It is gated by `RCOMMANDER_LIVE_EDIT=1`, `RCOMMANDER_LIVE_EDIT_MODEL=<model>` and
+optionally `_URL`, `_LARGE_LINES`, `_BUDGET_SECONDS`, `_WORKING_CONTEXT`, `_MAX_GENERATED`; without the
+gate it prints why it did nothing. It asserts, in order: every range was read before an edit was
+proposed, the review exists and is an *edits* review, applying it changes only the copies, and
+promotion (a separate decision) writes the proposed text. Its evidence line reports what the
+application asked of the engine — requested runtime context, output cap, prompt bytes, stop reasons,
+token totals — because that is the difference between "the model said no" and "the application asked
+for something the runner cannot hold".
+
+**The procedure is documented** in [Docs/LiveProviderAcceptance.md](Docs/LiveProviderAcceptance.md)
+beside the paid-provider procedure, with the variable table and the statement that a timeout is a
+result, not a bug.
+
+**Measured, on this machine, Ollama 0.40.21 on loopback.** Three runs, each a fresh temporary project:
+
+| Model | Large file | Calls | Wall time | Tokens in / out | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| `qwen3.8:latest` (27B) | 3,593 B / 200 lines | 6 | 217 s | — | full chain: copies edited, promotion wrote both files |
+| `granite4.1:8b` | 14,993 B / 800 lines | 99 | 754 s | 53,579 / 9,256 | analysis read every byte, then the edit was **refused**: “The proposed anchor was not found inside the confirmed range” |
+| `granite4.1:8b` | 14,993 B / 800 lines, profile stated (context 32,768) | 25 | 192 s | 22,128 / 2,046 | same refusal; ranges unchanged |
+| `granite4.1:8b` | 102,793 B / 5,000 lines | 207 | 1,800 s (budget) | 111,243 / 22,235 | **did not finish**: 29,107 of 102,851 bytes read |
+
+**The finding, measured rather than inferred.** In the direct-provider path the analysis runs on
+`rc_runtime::analysis_budget::FALLBACK_CONTEXT` (4,096 tokens): `chat.rs:3042` builds the generation
+plan with `context: None`, and `GenerationPlan::resolve` returns early when no generation profile
+matches the binding, so nothing constrains the pass and the budget falls back. Every request in the
+runs above reported `runtime context requested None` and an output cap of 768 tokens, and the prompt
+bytes were 2,079–3,195 on calls that read a fraction of the file. Two consequences follow directly:
+
+* reading a real file costs one provider call per small range — 25–99 calls for 15 KB, and a 100 KB
+  file was still a quarter read after 30 minutes;
+* an edit review on a file larger than one range is refused with *“The proposed anchor was not found
+  inside the confirmed range”*: the anchor lives in one range, the model repeats it in each report,
+  and the application correctly refuses an anchor it cannot confirm — so the user sees a failed edit
+  with a message about an anchor, not about capacity.
+
+A small file (58 B, one range) goes through the entire chain including promotion, which is why the
+fixtures — all of which use small files — never showed this.
+
+**What this does not establish.** Which generation path the owner's GUI takes for their own profile
+(a manual `chat_model.binding` routes through the dispatcher, where capacity comes from the catalogue,
+not from this plan). The harness exercises the **direct** path, and the finding is stated for that
+path only. Making the direct path ask the provider for the window, or refuse honestly when it cannot
+know it, is the next STAB.1 slice; it changes a budget, so it needs its own verified pass rather than
+being folded into a harness.
+
+**Gates.** `cargo fmt --all --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` 3,741 passed, 0 failed, 33 ignored (the new test is the extra ignore); all-targets 3,718 /
+0 / 33; release build and the Windows GNU check exit 0. Nothing in the application's behaviour
+changed: this slice adds acceptance evidence and one ignored test.
+
+
 ## 2026-12-13 — closing the preview during a document open cancels the worker (partial STAB.4)
 
 The shared readers already accept a cancellation flag, and the text preview already set that flag
