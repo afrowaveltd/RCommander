@@ -22,11 +22,20 @@ new one (four lookups, three questions, three calls); policy tests for exactness
 Gates: workspace 3,710 passed / 0 failed / 30 ignored; all-targets 3,687 / 0 / 30; release
 build and the Windows GNU all-targets check exit 0; `fmt --check` and `clippy -D warnings` clean.
 
-Not in this slice, and the next steps in the same thread: a nested definition still has to be
-described inside the answer that binds it (a target approved for the session is not yet enough to run
-a *later* nested call without a fresh description — `reviewed_nested` only looks at this answer's
-reviews); there is no per-target list in the security page yet; and nothing about the scope survives
-a restart by design, so a long-lived task is the unit of memory.
+**Revocation, second half, same day.** The security page lists the approved targets and revokes one
+at a time (`Policy::scope_approvals`/`revoke_scope`, `Model::revoke_agent_scope`, one line per target
+with its own button above the session section). The scope string is shown as the tool printed it,
+because that is what identifies the decision. Test:
+`revoking_one_approved_target_leaves_the_others_and_is_reported`.
+
+Not in this thread, and the next step: a nested definition still has to be described inside the
+answer that binds it — `reviewed_nested` only looks at this answer's reviews, so an approved target
+does not yet let a *later* nested call run without a fresh description. That is the one functional
+gap left, and it is a small slice: keep the reviewed targets in the session next to the scopes, seed
+`nested_reviews` from them at the start of each loop, and store a target only on a "for the session"
+answer. It is safe to reuse because `verify_nested` already re-describes the tool on the dispatch
+connection and refuses a definition that changed (`live != *reviewed`), so reuse cannot outlive a
+change in the app. Nothing about the scope survives a restart, by design.
 
 ## 2026-12-13 — Account guard fixed, branch integrated into main, and what comes next
 

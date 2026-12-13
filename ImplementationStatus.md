@@ -101,10 +101,19 @@ that definition, and the same app and tool with one more property in the schema 
 * `rc-core::policy::tests::a_scope_approved_for_the_task_is_remembered_by_its_exact_name` and
   `…a_scope_approval_survives_a_copy_but_not_a_rebuild_from_settings`.
 
-What this slice does **not** do: a nested call is still reviewed per answer (the definition must be
-described in the same answer that binds it), the scope does not survive a restart, and there is no
-list of approved targets in the security page yet — the stop button clears them, but the owner cannot
-see them one by one. Both are recorded as the next steps of the same thread.
+**Revocation, second half.** The stop button already cleared every scope, but the owner could not see
+what was approved, and taking back one reviewed definition meant losing the rest of the task's
+approvals. The security page now lists them: `Policy::scope_approvals` and `revoke_scope` in the core,
+`Model::revoke_agent_scope` (which reports the target it dropped) in the application, and one line per
+target with its own **Revoke** button above the existing session section. The scope string is shown
+as the tool printed it — `app`, `app/tool`, `app/tool@fingerprint` — because that is what identifies
+the decision; nothing is prettified into something the owner cannot match to a question they answered.
+Test: `revoking_one_approved_target_leaves_the_others_and_is_reported` pins the narrower revoke and
+that the stop button still counts what remains.
+
+What this thread still does **not** do: a nested call is still reviewed per answer (the definition
+must be described in the same answer that binds it), and the scope does not survive a restart by
+design. The first is the next step of the same thread; the second is the decision, not a gap.
 
 ## 2026-12-13 — the auth_guard flake: a forked child inherits the lock
 
