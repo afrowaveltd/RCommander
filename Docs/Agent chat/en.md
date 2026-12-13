@@ -344,6 +344,11 @@ policy also end the grant.
 
 ## MCP tools in chat
 
+**End session** on the MCP settings page, clearing chat, and quitting prompt
+when a live session may contain unsaved work. Choose **Keep working** to save
+in the application first. Finish or stop an active answer before ending
+its session.
+
 For PdfCraft commands, the gateway can list a command's parameter schema for
 an open document. RCommander checks required parameters, types and bounds
 against that schema and rechecks the same catalogue query before dispatch.

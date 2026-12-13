@@ -409,9 +409,12 @@ impl McpSessions {
             .held
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(session) = held.live.get(server)
-            && session.configuration == configuration
-        {
+        if let Some(session) = held.live.get(server) {
+            if session.configuration != configuration {
+                return Err(rc_agent::McpError::Transport(
+                    "the existing MCP session may hold unsaved work. End it before using the changed configuration".into(),
+                ));
+            }
             session.last_used.store(
                 chrono::Utc::now().timestamp(),
                 std::sync::atomic::Ordering::Release,
@@ -421,9 +424,6 @@ impl McpSessions {
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             return Ok((session.client.clone(), false));
         }
-        // A session for another configuration is a different peer; closing it here is what keeps
-        // "the same connection" from meaning "the previous configuration's connection".
-        held.live.remove(server);
         let client = open()?;
         let client = std::sync::Arc::new(std::sync::Mutex::new(client));
         held.live.insert(
@@ -1187,7 +1187,7 @@ impl Model {
     ///
     /// The app's own server is stopped when its last client goes away, so this is the deliberate
     /// end of the work: anything the app has not saved is lost with it.
-    pub fn end_mcp_sessions(&mut self, server: Option<&str>) -> usize {
+    pub(super) fn end_mcp_sessions(&mut self, server: Option<&str>) -> usize {
         let ended = self.mcp_sessions.end(server);
         if ended > 0 {
             self.report(match server {
@@ -1196,6 +1196,66 @@ impl Model {
             });
         }
         ended
+    }
+
+    pub(crate) fn request_mcp_session_end(
+        &mut self,
+        action: super::dialogs::McpSessionEnd,
+    ) -> super::CommandOutcome {
+        use super::{CommandOutcome, Dialog, dialogs::McpSessionEnd};
+        // A worker can obtain a connection during preparation, before a tool call is admitted.
+        // Let it finish or stop before deciding what live work the action would close.
+        if self.chat_is_running()
+            && (!self.settings.agent.clients.is_empty() || !self.mcp_sessions().is_empty())
+        {
+            let error = self.t("mcp.session.wait_to_end");
+            self.report_error(&error);
+            return CommandOutcome::Failed(error);
+        }
+        let has_session = self.mcp_sessions().iter().any(|session| match &action {
+            McpSessionEnd::Server(server) => session.server == *server,
+            McpSessionEnd::ClearChat | McpSessionEnd::Quit => true,
+        });
+        if has_session {
+            if !matches!(self.top_dialog(), Some(Dialog::McpSessionEnd(_))) {
+                self.open_dialog(Dialog::McpSessionEnd(action));
+            }
+            return CommandOutcome::Ok;
+        }
+        self.finish_mcp_session_end(action)
+    }
+
+    pub(crate) fn confirm_mcp_session_end(&mut self) -> super::CommandOutcome {
+        let Some(super::Dialog::McpSessionEnd(action)) = self.top_dialog().cloned() else {
+            return super::CommandOutcome::None;
+        };
+        if self.chat_is_running() {
+            let error = self.t("mcp.session.wait_to_end");
+            self.report_error(&error);
+            return super::CommandOutcome::Failed(error);
+        }
+        self.close_top_dialog();
+        self.finish_mcp_session_end(action)
+    }
+
+    fn finish_mcp_session_end(
+        &mut self,
+        action: super::dialogs::McpSessionEnd,
+    ) -> super::CommandOutcome {
+        use super::{CommandOutcome, dialogs::McpSessionEnd};
+        match action {
+            McpSessionEnd::ClearChat => self.clear_chat_after_session_review(),
+            McpSessionEnd::Server(server) => {
+                self.cancel_chat_job();
+                self.end_mcp_sessions(Some(&server));
+                CommandOutcome::Ok
+            }
+            McpSessionEnd::Quit => {
+                self.cancel_chat_job();
+                self.end_mcp_sessions(None);
+                CommandOutcome::Quit
+            }
+        }
     }
 
     /// Build the round context handed to the worker thread.

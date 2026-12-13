@@ -13,6 +13,26 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — Confirm before closing live MCP work (TR.3)
+
+Continued from `bd059c8`. Clearing chat, ending a named session from MCP
+settings and closing the main window now use the same confirmation. Keeping
+the session open preserves the transcript and allows a save. The model asks
+the owner to finish or stop an active answer before closing its connections.
+A changed server configuration holds the previous session open until the
+owner can end it explicitly.
+
+The regression on the previous code failed because clearing chat dropped the
+live session immediately (exit 101). The stdio suite passed 22 tests after the
+change. Seven opt-in Craft cases passed on Linux with the installed apps.
+The GridCraft case opened a workbook, declined the close, edited it in the
+same session and saved it. The standalone CLI read back all three columns.
+Commands used an isolated profile with Rust 1.97.1. The native window
+close gesture and forced process termination have separate behavior and
+were not part of live Craft acceptance.
+
+---
+
 ## 2026-12-13 — PdfCraft dispatcher checks command parameters (partial TR.3)
 
 Continued from `6f2ffb2` on `development/saturday-workspace-followup`.

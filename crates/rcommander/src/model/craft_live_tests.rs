@@ -829,6 +829,13 @@ fn live_craft_keeps_a_workbook_open_across_messages() {
         "the table really is in the open workbook"
     );
     assert_eq!(live.model.mcp_sessions().len(), 1, "one live session");
+    // Keep working through the same session when clearing the chat would lose this workbook.
+    assert_eq!(live.model.chat_clear(), CommandOutcome::Ok);
+    assert!(matches!(
+        live.model.close_top_dialog(),
+        Some(crate::model::Dialog::McpSessionEnd(_))
+    ));
+    assert_eq!(live.model.mcp_sessions().len(), 1);
 
     // Message 2: the same document, without reopening it — the point of the session. Each message
     // is still its own decision, so the tools it uses are described again; what is *not* repeated is

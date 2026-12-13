@@ -1531,8 +1531,19 @@ fn a_second_message_continues_the_app_session_and_clearing_the_chat_ends_it() {
         model.mcp_server_summary(&record)
     );
 
+    // The conversation can still save work after the owner declines to close it.
+    assert_eq!(model.chat_clear(), CommandOutcome::Ok);
+    assert!(
+        model.has_dialog(),
+        "closing a live session requires confirmation"
+    );
+    assert_eq!(model.mcp_sessions().len(), 1);
+    model.close_top_dialog();
+    assert_eq!(model.mcp_sessions().len(), 1);
+
     // Clearing the conversation ends the work: the session goes and the next message starts fresh.
-    assert_eq!(model.end_mcp_sessions(None), 1);
+    assert_eq!(model.chat_clear(), CommandOutcome::Ok);
+    assert_eq!(model.confirm_mcp_session_end(), CommandOutcome::Ok);
     assert!(model.mcp_sessions().is_empty());
     run_scripted(
         &mut model,
@@ -1544,6 +1555,25 @@ fn a_second_message_continues_the_app_session_and_clearing_the_chat_ends_it() {
         "a cleared conversation does not inherit the session: {:?}",
         peer.requests()
     );
+    use crate::model::dialogs::McpSessionEnd;
+    assert_eq!(
+        model.request_mcp_session_end(McpSessionEnd::Server("notes".into())),
+        CommandOutcome::Ok
+    );
+    assert!(matches!(
+        model.close_top_dialog(),
+        Some(crate::model::Dialog::McpSessionEnd(McpSessionEnd::Server(
+            _
+        )))
+    ));
+    assert_eq!(model.mcp_sessions().len(), 1);
+    assert_eq!(
+        model.request_mcp_session_end(McpSessionEnd::Quit),
+        CommandOutcome::Ok
+    );
+    assert_eq!(model.mcp_sessions().len(), 1);
+    assert_eq!(model.confirm_mcp_session_end(), CommandOutcome::Quit);
+    assert!(model.mcp_sessions().is_empty());
 }
 
 #[test]

@@ -20,6 +20,8 @@ pub enum DialogAction {
     Run,
     Command(String),
     OpenOptions(OptionsTab),
+    EndMcpSession(String),
+    ConfirmMcpSessionEnd,
 }
 
 /// Draw the topmost dialog, if any, and apply the user's decision.
@@ -110,6 +112,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::LoadSelection(state) => load_selection(ui, model, state),
             Dialog::LanguagePicker => language_picker(ui, model),
             Dialog::About => about(ui, model),
+            Dialog::McpSessionEnd(action) => mcp_session_end(ui, model, action),
             Dialog::Confirm {
                 message,
                 action: confirm_action,
@@ -143,6 +146,14 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             model.open_options_on(tab);
             DialogAction::None
         }
+        DialogAction::EndMcpSession(server) => {
+            model.request_mcp_session_end(McpSessionEnd::Server(server));
+            DialogAction::None
+        }
+        DialogAction::ConfirmMcpSessionEnd => match model.confirm_mcp_session_end() {
+            CommandOutcome::Quit => DialogAction::Command("rc_Quit".into()),
+            _ => DialogAction::None,
+        },
         other => other,
     }
 }
@@ -859,6 +870,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::Synchronize(_) => "cmd.sync_dirs",
         Dialog::LanguagePicker => return "Language (Ctrl+L)".to_string(),
         Dialog::About => "cmd.about",
+        Dialog::McpSessionEnd(_) => "mcp.session.end.title",
         Dialog::Confirm { title_key, .. } => title_key.as_str(),
         Dialog::Progress(state) => state.title_key.as_str(),
         Dialog::HostTrust(state) => state.title_key(),
@@ -2971,8 +2983,10 @@ fn action_label(action: rc_core::model_catalog::ExhaustedAction) -> String {
 /// instantly and a server that is not running still shows what it published last time — with the
 /// reason it cannot be reached now. The trust level is the page's real control; the per-tool
 /// answers below it are the finer-grained one.
-fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> Option<String> {
     let palette = crate::theme::Palette::for_model(model);
+    let live_sessions = model.mcp_sessions();
+    let mut end = None;
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .id_salt("mcp_page_scroll")
@@ -3038,6 +3052,13 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                     }
                     if ui.button(model.t("mcp.discover.button")).clicked() {
                         discover = Some(server.server.clone());
+                    }
+                    if live_sessions
+                        .iter()
+                        .any(|session| session.server == server.server)
+                        && ui.button(model.t("mcp.session.end")).clicked()
+                    {
+                        end = Some(server.server.clone());
                     }
                 });
                 ui.label(
@@ -3161,6 +3182,7 @@ fn mcp_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 );
             }
         });
+    end
 }
 
 fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
@@ -3608,6 +3630,7 @@ fn options(
         }
     });
     ui.separator();
+    let mut end_mcp_session = None;
     settings_body(ui, state.tab.key(), |ui| match state.tab {
         OptionsTab::Display => {
             ui.checkbox(
@@ -3765,7 +3788,7 @@ fn options(
             models_page(ui, model, state);
         }
         OptionsTab::Mcp => {
-            mcp_page(ui, model, state);
+            end_mcp_session = mcp_page(ui, model, state);
         }
         OptionsTab::Dangerous => {
             dangerous_page(ui, model, state);
@@ -3785,6 +3808,9 @@ fn options(
                 });
         }
     });
+    if let Some(server) = end_mcp_session {
+        return DialogAction::EndMcpSession(server);
+    }
     let (ok, cancel) = settings_buttons(ui, model, keys);
     if cancel {
         return DialogAction::Close;
@@ -6385,6 +6411,26 @@ fn host_trust(
         if ui.button(cancel).clicked() {
             model.answer_host_trust(rc_remote::HostTrustDecision::Cancel);
             result = DialogAction::Close;
+        }
+    });
+    result
+}
+
+fn mcp_session_end(ui: &mut egui::Ui, model: &Model, action: &McpSessionEnd) -> DialogAction {
+    let target = match action {
+        McpSessionEnd::Server(server) => model.tf("mcp.session.end.server", &[("server", server)]),
+        McpSessionEnd::ClearChat => model.t("mcp.session.end.clear"),
+        McpSessionEnd::Quit => model.t("mcp.session.end.quit"),
+    };
+    ui.label(target);
+    ui.label(model.t("mcp.session.end.unsaved"));
+    let mut result = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("mcp.session.end.keep")).clicked() {
+            result = DialogAction::Close;
+        }
+        if ui.button(model.t("mcp.session.end.confirm")).clicked() {
+            result = DialogAction::ConfirmMcpSessionEnd;
         }
     });
     result

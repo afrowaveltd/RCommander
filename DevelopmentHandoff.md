@@ -1,3 +1,14 @@
+## 2026-12-13 — Live MCP sessions prompt before closing
+
+The session confirmation protects work through the MCP settings page,
+Clear chat and the main-window close request. Declining preserves the
+live connection. A real GridCraft workbook still saved after the owner
+declined to clear chat mid-task. A changed connection configuration
+requires explicit closure of the previous live session.
+
+The acquisition flow can now ask before recycling a gateway to read the
+Launcher registry again. See the [verification record](ImplementationStatus.md#2026-12-13--confirm-before-closing-live-mcp-work-tr3).
+
 ## 2026-12-13 — PdfCraft command validation on the installed suite
 
 Continued the Craft reference integration from `6f2ffb2` on

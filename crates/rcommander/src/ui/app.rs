@@ -1602,7 +1602,16 @@ impl eframe::App for RCommanderApp {
         let ctx = &ctx;
         self.apply_theme(ctx);
         self.pending_command = None;
-        self.persist_settings(ctx.input(|input| input.viewport().close_requested()));
+        let close_requested = ctx.input(|input| input.viewport().close_requested());
+        let may_close = close_requested
+            && self
+                .model
+                .request_mcp_session_end(crate::model::dialogs::McpSessionEnd::Quit)
+                == CommandOutcome::Quit;
+        if close_requested && !may_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        self.persist_settings(may_close);
         // Text requested by the clipboard commands goes to the system clipboard.
         if !self.model.clipboard.is_empty() {
             let parts = std::mem::take(&mut self.model.clipboard);

@@ -5460,6 +5460,10 @@ impl Model {
     /// application running for a conversation nobody is looking at would be a resource nobody
     /// asked for. The app's server is stopped when its last client goes away.
     pub fn chat_clear(&mut self) -> CommandOutcome {
+        self.request_mcp_session_end(super::dialogs::McpSessionEnd::ClearChat)
+    }
+
+    pub(super) fn clear_chat_after_session_review(&mut self) -> CommandOutcome {
         self.cancel_chat_job();
         self.clear_conversation();
         self.end_mcp_sessions(None);

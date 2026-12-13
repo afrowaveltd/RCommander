@@ -106,6 +106,8 @@ pub enum Dialog {
     LanguagePicker,
     /// About box.
     About,
+    /// Ask before ending a connection that may hold unsaved work.
+    McpSessionEnd(McpSessionEnd),
     /// Generic confirmation (used by the view layer).
     Confirm {
         title_key: String,
@@ -2072,6 +2074,13 @@ pub enum ConfirmAction {
     MakeChatPublic,
     /// Start the local inference service whose exact command the owner just reviewed (LIS.4).
     StartLocalService,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum McpSessionEnd {
+    Server(String),
+    ClearChat,
+    Quit,
 }
 
 /// Progress of a long running operation shown in a modal dialog.

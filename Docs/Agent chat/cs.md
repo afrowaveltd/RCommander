@@ -333,6 +333,11 @@ odvolání oprávnění agenta a opětovném načtení bezpečnostních pravidel
 
 ## Nástroje MCP v chatu
 
+Při ukončení relace na stránce MCP, vymazání chatu nebo ukončení RCommanderu
+se zobrazí potvrzení, pokud v živé relaci mohou být neuložené změny. Volbou
+**Pokračovat v práci** můžete změny nejdřív uložit v aplikaci. Před ukončením
+relace počkejte na odpověď nebo ji zastavte.
+
 U příkazů PdfCraft může brána vrátit schéma parametrů pro otevřený dokument.
 RCommander podle něj kontroluje povinné hodnoty, jejich typy a rozsahy a před
 spuštěním příkazu ověří stejný dotaz na katalog. GridCraft zatím poskytuje
