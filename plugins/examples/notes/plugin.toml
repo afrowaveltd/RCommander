@@ -20,6 +20,8 @@ description = "Every Markdown note in a folder, as a two-column panel"
 # name = "quick-xml"
 # author = "Johann Tuffe"
 # url = "https://github.com/tafia/quick-xml"
+# license = "MIT"
+# provenance = "https://github.com/tafia/quick-xml/tree/v0.41.0"
 
 [source]
 name = "Notes"

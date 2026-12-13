@@ -22,6 +22,8 @@ description = "Every note as a folder of plain files"
 name = "quick-xml"
 author = "Johann Tuffe"
 url = "https://github.com/tafia/quick-xml"
+license = "MIT"
+provenance = "https://github.com/tafia/quick-xml/tree/v0.41.0"
 
 [[plugin.credits]]
 name = "chrono"
@@ -86,6 +88,23 @@ fn the_page_shows_each_declared_credit_as_its_own_link() {
     let harness = page(model_with(CREDITED).1);
     let heading = harness.state().t("plugins.credits");
     harness.get_by_label(&heading);
+}
+
+#[test]
+fn a_credit_states_its_licence_and_source_beside_the_link() {
+    // STAB.6's record shape: licence and provenance are shown beside the credit when the plugin
+    // declares them, and the second credit here declares neither, so the page adds nothing for it.
+    let (_dir, model) = model_with(CREDITED);
+    let harness = page(model);
+    harness.get_by_label("· MIT");
+    let source = format!("· {}", harness.state().t("plugins.credit.source"));
+    let links = harness.query_all_by_label(&source).count();
+    assert_eq!(
+        links, 1,
+        "only the credit that declares provenance links it"
+    );
+    // The source link is a second link, not a replacement for the official page.
+    harness.get_by_label("quick-xml — Johann Tuffe");
 }
 
 #[test]

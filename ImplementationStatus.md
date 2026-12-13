@@ -1,5 +1,72 @@
 # Implementation Status
 
+## 2026-12-13 — a credit can state its licence and its source (STAB.6, second slice)
+
+STAB.6's record shape is `name, author(s), official URL, license/provenance where applicable`. The
+first slice built the first three; this one adds the remaining two to `rc_core::plugin::Credit`, so a
+plugin can state the licence of the work it is built on and link the exact revision it came from.
+
+**What changed.** `Credit` carries `license: Option<String>` and `provenance: Option<String>`, written
+as `license = "…"` and `provenance = "…"` in a `[[plugin.credits]]` table. Both are optional because
+not every credit can state them honestly — a credited service may not be the plugin's own licensed
+code, and a tool it merely reaches has no source revision to point at. When declared they are
+validated, not trusted:
+
+* `license` is trimmed and must be 1–`MAX_CREDIT_LICENSE` (64) printable characters. Internal spaces
+  are allowed, so an SPDX expression such as `Apache-2.0 OR MIT` fits; control characters are not.
+* `provenance` goes through the same web-URL rule as the official page (`https`/`http`, a host, no
+  whitespace or control characters, at most `MAX_CREDIT_URL`), so `file:`, `javascript:` and a
+  hostless string are refused. The two rules are one function, deliberately: two link checks would
+  drift.
+* An **explicitly empty** value is refused, not read as absence; the message names the credit's
+  position, its name and the field. A credit written without either key parses exactly as before and
+  claims neither fact.
+
+**Where it is seen.** The plugins page draws `· MIT` beside the credit link and, when provenance is
+declared, a second localized `· source` hyperlink to that exact URL, with the URL on hover. Nothing
+is fetched or resolved; both are inert manifest data. The new label is `plugins.credit.source` in
+EN/CS/AR, in both locale trees.
+
+**Tests, with the red evidence.**
+
+* `rc-core::plugin::tests::a_credit_may_state_a_licence_and_where_the_work_came_from` — two fields
+  parse in order with their edges trimmed; a credit without them claims `None`; the empty licence,
+  an embedded tab, the empty provenance and five non-web links are refused. Verified red by replacing
+  the licence parse with `None`, which failed the first assertion (`left: None, right: Some("MIT")`).
+* `rcommander::model::plugins::tests::the_manager_page_receives_the_credits_a_plugin_declares` — the
+  summary the page reads now carries both facts for the real manifest file.
+* `rcommander::ui::dialogs::plugins_tests::a_credit_states_its_licence_and_source_beside_the_link` —
+  the rendered page draws `· MIT` and exactly one `· source` link (the second credit declares
+  neither, so the page adds nothing for it) while the official credit link stays. Verified red by
+  removing the rendering block; the label query then failed.
+* The existing credit tests still pass unchanged: multiple credits, the eight refusals for the
+  official link, the bounds, the no-credit default and the working switch.
+
+**Documentation.** `Docs/Plugins/en.md` and `cs.md` show both keys, state the bounds and the rule,
+and say plainly that a declared credit supplements — never replaces — the upstream licence and NOTICE
+files. The shipped example manifest carries both keys in its commented template, still crediting
+nobody.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; `cargo clippy --locked --workspace
+--all-targets -- -D warnings` exit 0; `cargo test --locked --workspace` **3,731 passed, 0 failed, 32
+ignored**; `cargo test --locked --workspace --all-targets` **3,708 passed, 0 failed, 32 ignored**;
+`cargo build --locked --workspace --release` and `cargo check --locked --workspace --target
+x86_64-pc-windows-gnu` exit 0. Focused: `rc-core::plugin` 24, `rcommander::model::plugins` 26,
+`rcommander::ui::dialogs::plugins_tests` 5, `rc-i18n` 68 + 5 + 10.
+
+**Real window.** The release binary was started against an isolated profile on an Xvfb X11 display
+(`DISPLAY=:109`, `WAYLAND_DISPLAY` unset): it creates its 1100×700 window titled with both panel
+paths, renders both panels with their `..` parent row, the drives row and the status line, and stays
+alive until the timeout. A screenshot was captured and inspected; it shows the intact two-pane
+layout. This profile has no plugins, so its status says "No plugins found" — the credit row itself is
+verified by the rendered harness, which runs the same widget code.
+
+**Deliberately not done.** No real plugin ships a credit yet: the record is complete, and its first
+consumer is the first third-party plugin. The `Docs/ThirdParty/` completeness check for a bundled
+dependency (the other half the handoff named) is still open, and no full dependency licence audit is
+claimed. The licence label is not interpreted, compared with a policy or treated as proof of
+compliance; it is the credited project's own statement, shown beside the link.
+
 ## 2026-12-13 — an approval names its gateway, not only its target (finding closed)
 
 The finding recorded in the previous slice is fixed. A session scope approval was a bare string, so

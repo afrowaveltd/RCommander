@@ -140,8 +140,14 @@ pub struct PluginInfo {
 ///
 /// This exists because a plugin is somebody else's work, and the page that lists it is where that
 /// belongs (STAB.6, and the standing principle in AGENTS.md). The record is inert — nothing is
-/// fetched, resolved or executed — and the URL is refused at parse time unless it is a web page, so
-/// the only thing a view can do with a credit is show a link to the official project.
+/// fetched, resolved or executed — and the URLs are refused at parse time unless they are web
+/// pages, so the only thing a view can do with a credit is show a link to the official project.
+///
+/// The licence and provenance are optional because not every credit can state them honestly: a
+/// plugin may credit a service whose licence is not its own, or a tool it reaches without carrying
+/// any of its code. When they are declared they must be checkable — a licence label a person can
+/// read, and a link to the exact upstream revision rather than a home page — because a legal notice
+/// nobody can follow is worse than none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Credit {
     /// The tool or project being credited, named the way its own project names it.
@@ -150,6 +156,16 @@ pub struct Credit {
     pub author: String,
     /// The official project page: `https` (or `http`) only, with a host.
     pub url: String,
+    /// The licence the credited work is distributed under, as its own project states it.
+    ///
+    /// A short label such as `MIT` or `Apache-2.0 OR MIT`; this application does not interpret it,
+    /// compare it with a policy or claim that the plugin complies with it.
+    pub license: Option<String>,
+    /// The exact upstream source the plugin is built from, when it names one.
+    ///
+    /// Different from [`Self::url`]: the official page answers "what is this project", provenance
+    /// answers "which revision of it". A view links it, so it follows the same web-page rule.
+    pub provenance: Option<String>,
 }
 
 /// How many credits one manifest may declare.
@@ -163,6 +179,12 @@ pub const MAX_CREDIT_TEXT: usize = 120;
 
 /// Longest official link a credit may carry.
 pub const MAX_CREDIT_URL: usize = 400;
+
+/// Longest licence label a credit may carry.
+///
+/// Long enough for an SPDX expression such as `Apache-2.0 OR MIT`, short enough that it stays a
+/// label beside the credit rather than a paragraph.
+pub const MAX_CREDIT_LICENSE: usize = 64;
 
 fn credit_error(why: impl std::fmt::Display) -> ManifestError {
     ManifestError::BadCredit(why.to_string())
@@ -203,10 +225,41 @@ fn parse_credits(raw: &[RawCredit]) -> Result<Vec<Credit>, ManifestError> {
                 abbreviate(url)
             )));
         };
+        let license = match credit.license.as_deref() {
+            None => None,
+            Some(declared) => {
+                let declared = declared.trim();
+                if declared.is_empty()
+                    || declared.chars().count() > MAX_CREDIT_LICENSE
+                    || declared.chars().any(char::is_control)
+                {
+                    return Err(credit_error(format!(
+                        "credit {position} (“{name}”) declares “license” as “{}”, which is not 1–{MAX_CREDIT_LICENSE} printable characters",
+                        abbreviate(declared)
+                    )));
+                }
+                Some(declared.to_string())
+            }
+        };
+        let provenance = match credit.provenance.as_deref() {
+            None => None,
+            Some(declared) => {
+                let declared = declared.trim();
+                let Some(link) = web_url(declared) else {
+                    return Err(credit_error(format!(
+                        "credit {position} (“{name}”) declares “provenance” as “{}”, which is not an https:// link to the exact source",
+                        abbreviate(declared)
+                    )));
+                };
+                Some(link)
+            }
+        };
         credits.push(Credit {
             name: name.to_string(),
             author: author.to_string(),
             url,
+            license,
+            provenance,
         });
     }
     Ok(credits)
@@ -217,6 +270,15 @@ fn parse_credits(raw: &[RawCredit]) -> Result<Vec<Credit>, ManifestError> {
 /// Only `https` and `http` with a host are accepted: an attribution that points at `file:` or
 /// `javascript:` is not an attribution, and a person clicking a credit must land on the project.
 fn official_url(url: &str) -> Option<String> {
+    web_url(url)
+}
+
+/// Any `https`/`http` link with a host that a view may offer.
+///
+/// The official page and the provenance share this rule: both are clickable, so neither may be a
+/// local path, a script URL or a credential trick. The check is deliberately identical rather than
+/// close — two link rules would drift.
+fn web_url(url: &str) -> Option<String> {
     if url.is_empty() || url.len() > MAX_CREDIT_URL {
         return None;
     }
@@ -378,6 +440,12 @@ struct RawCredit {
     author: String,
     #[serde(default)]
     url: String,
+    /// `None` when the key is absent; `Some("")` when it was written empty, which is refused
+    /// rather than read as "no licence" — a declared field with no value is a mistake to fix.
+    #[serde(default)]
+    license: Option<String>,
+    #[serde(default)]
+    provenance: Option<String>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -830,11 +898,15 @@ allow = ["view"]
                     name: "quick-xml".into(),
                     author: "Johann Tuffe".into(),
                     url: "https://github.com/tafia/quick-xml".into(),
+                    license: None,
+                    provenance: None,
                 },
                 Credit {
                     name: "chrono".into(),
                     author: "chronotope".into(),
                     url: "https://github.com/chronotope/chrono".into(),
+                    license: None,
+                    provenance: None,
                 },
             ]
         );
@@ -889,6 +961,66 @@ allow = ["view"]
                 other => panic!("{why} must be refused, got {other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn a_credit_may_state_a_licence_and_where_the_work_came_from() {
+        // STAB.6's record shape is name, author, official page, licence/provenance where
+        // applicable. The two extra facts are optional, but when written they are validated like
+        // the official link: a licence is a short printable label, provenance is a web link, and
+        // an empty declared value is a mistake rather than an absence.
+        let text = format!(
+            "{GOOD}\n[[plugin.credits]]\nname = \"quick-xml\"\nauthor = \"Johann Tuffe\"\nurl = \"https://github.com/tafia/quick-xml\"\nlicense = \" MIT \"\nprovenance = \"https://github.com/tafia/quick-xml/tree/v0.41.0\"\n"
+        );
+        let credit = &parse(&text, "notes").unwrap().plugin.credits[0];
+        assert_eq!(credit.license.as_deref(), Some("MIT"));
+        assert_eq!(
+            credit.provenance.as_deref(),
+            Some("https://github.com/tafia/quick-xml/tree/v0.41.0")
+        );
+
+        // A credit written without either key parses and claims neither fact.
+        let plain = parse(
+            &credited(
+                "quick-xml",
+                "Johann Tuffe",
+                "https://github.com/tafia/quick-xml",
+            ),
+            "notes",
+        )
+        .unwrap();
+        assert!(plain.plugin.credits[0].license.is_none());
+        assert!(plain.plugin.credits[0].provenance.is_none());
+
+        for (field, value, why) in [
+            ("license", "\"\"", "an empty licence"),
+            ("license", "\"M\\tIT\"", "a control character"),
+            ("provenance", "\"\"", "an empty provenance"),
+            ("provenance", "\"file:///etc/passwd\"", "a file link"),
+            ("provenance", "\"javascript:alert(1)\"", "a script link"),
+            ("provenance", "\"https://\"", "no host"),
+            ("provenance", "\"github.com/tafia/quick-xml\"", "no scheme"),
+        ] {
+            let broken = format!(
+                "{GOOD}\n[[plugin.credits]]\nname = \"quick-xml\"\nauthor = \"Johann Tuffe\"\nurl = \"https://github.com/tafia/quick-xml\"\n{field} = {value}\n"
+            );
+            match parse(&broken, "notes") {
+                Err(ManifestError::BadCredit(message)) => assert!(
+                    message.contains("credit 1") && message.contains(field),
+                    "the refusal names the credit and the field ({why}): {message}"
+                ),
+                other => panic!("{why} must be refused, got {other:?}"),
+            }
+        }
+
+        let long_license = "x".repeat(MAX_CREDIT_LICENSE + 1);
+        let broken = format!(
+            "{GOOD}\n[[plugin.credits]]\nname = \"quick-xml\"\nauthor = \"Johann Tuffe\"\nurl = \"https://github.com/tafia/quick-xml\"\nlicense = \"{long_license}\"\n"
+        );
+        assert!(matches!(
+            parse(&broken, "notes"),
+            Err(ManifestError::BadCredit(_))
+        ));
     }
 
     #[test]

@@ -112,6 +112,8 @@ drives — say so, and the plugin page shows it under the plugin with a link a p
 name = "quick-xml"                                  # the tool, named as its own project names it
 author = "Johann Tuffe"                             # the person or project that made it
 url = "https://github.com/tafia/quick-xml"          # its official page
+license = "MIT"                                     # optional: the licence, as that project states it
+provenance = "https://github.com/tafia/quick-xml/tree/v0.41.0"  # optional: the exact source
 ```
 
 Up to eight credits are accepted, each with a name and an author of at most 120 characters and an
@@ -119,6 +121,14 @@ official `https://` (or `http://`) link with a host of at most 400 characters. A
 web page — `file:`, `javascript:`, anything without a host — refuses the whole manifest with a
 message that names the credit, because an attribution nobody can follow is worse than none. Nothing
 is fetched: a credit is a label and a link, never a request.
+
+`license` and `provenance` are optional and are shown beside the credit when you declare them.
+`license` is a short label of at most 64 printable characters (an SPDX expression such as
+`Apache-2.0 OR MIT` fits); `provenance` is a second web link, of the same form and limit as the
+official one, pointing at the exact source or revision the plugin is built from. They are refused
+when malformed rather than dropped silently, and neither is interpreted: the application does not
+check the licence against a policy, and a declared credit never replaces the upstream licence and
+NOTICE files.
 
 This is how third-party work stays visible without anybody having to remember it — see
 `Docs/ThirdParty/` for the license and provenance notes that ship beside the code.

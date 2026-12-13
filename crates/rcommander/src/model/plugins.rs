@@ -1212,7 +1212,7 @@ code = "cs"
         );
 
         let credited = format!(
-            "{MANIFEST}\n[[plugin.credits]]\nname = \"quick-xml\"\nauthor = \"Johann Tuffe\"\nurl = \"https://github.com/tafia/quick-xml\"\n"
+            "{MANIFEST}\n[[plugin.credits]]\nname = \"quick-xml\"\nauthor = \"Johann Tuffe\"\nurl = \"https://github.com/tafia/quick-xml\"\nlicense = \"MIT\"\nprovenance = \"https://github.com/tafia/quick-xml/tree/v0.41.0\"\n"
         );
         std::fs::write(notes.join("plugin.toml"), &credited).unwrap();
         model.load_plugins();
@@ -1222,6 +1222,8 @@ code = "cs"
                 name: "quick-xml".into(),
                 author: "Johann Tuffe".into(),
                 url: "https://github.com/tafia/quick-xml".into(),
+                license: Some("MIT".into()),
+                provenance: Some("https://github.com/tafia/quick-xml/tree/v0.41.0".into()),
             }]
         );
 

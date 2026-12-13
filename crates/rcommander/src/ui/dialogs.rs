@@ -3302,6 +3302,24 @@ fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
                         egui::RichText::new(format!("{} — {}", credit.name, credit.author)).small(),
                         &credit.url,
                     );
+                    // The two facts STAB.6's record shape adds, each shown only when the plugin's
+                    // own manifest states it. The licence stays a label the author wrote; the
+                    // provenance is a second link, so it is easy to see which revision is meant.
+                    if let Some(license) = &credit.license {
+                        ui.label(
+                            egui::RichText::new(format!("· {license}"))
+                                .small()
+                                .color(palette.hidden),
+                        );
+                    }
+                    if let Some(provenance) = &credit.provenance {
+                        ui.hyperlink_to(
+                            egui::RichText::new(format!("· {}", model.t("plugins.credit.source")))
+                                .small(),
+                            provenance,
+                        )
+                        .on_hover_text(provenance);
+                    }
                 }
             });
         }

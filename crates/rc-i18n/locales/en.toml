@@ -75,6 +75,7 @@ authors = ["RCommander contributors"]
 "plugins.capabilities.readonly" = "Read-only: its rows can be looked at and opened; nothing can be copied, deleted or changed"
 "plugins.capabilities.writable" = "Can change things: this plugin declares operations that modify its own data"
 "plugins.credits" = "Credits:"
+"plugins.credit.source" = "source"
 "plugins.problems" = "Could not be loaded"
 "cmd.view_short" = "Brief view"
 "cmd.view_long" = "Full view"

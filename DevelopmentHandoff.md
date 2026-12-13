@@ -1,3 +1,57 @@
+## 2026-12-13 — A credit can state its licence and where it came from
+
+STAB.6's record shape is `name, author(s), official URL, license/provenance where applicable`. The
+previous slice built the first three fields; this one completes the record on
+`development/saturday-workspace-followup`, started from `17c08bb` with a clean tree.
+
+**What changed.** `rc_core::plugin::Credit` gained `license: Option<String>` and
+`provenance: Option<String>`, declared as `license = "…"` and `provenance = "…"` in a
+`[[plugin.credits]]` table. Both are optional: a plugin may credit a service whose licence is not its
+own code, or a tool it reaches without carrying a revision. Both are validated when written:
+
+* `license` is trimmed and must be 1–64 printable characters. Internal spaces are allowed, so
+  `Apache-2.0 OR MIT` fits; control characters and an explicitly empty value are refused.
+* `provenance` uses the same web-URL rule as the official page — `https`/`http`, a host, no
+  whitespace or control characters, at most 400 characters — so `file:` and `javascript:` are
+  refused. One shared function, because two link rules would drift.
+* A refusal names the credit's position, its name and the field. A credit without either key parses
+  unchanged and claims neither.
+
+**In the page.** The plugins page draws `· MIT` beside the credit and a second localized `· source`
+hyperlink to the provenance, with the URL on hover. Nothing is fetched; both are inert manifest data.
+The label is EN/CS/AR in both locale trees.
+
+**Tests, with red evidence.** The core test
+`a_credit_may_state_a_licence_and_where_the_work_came_from` parses the two fields, checks the absent
+default, and refuses the empty licence, an embedded tab, the empty provenance and five non-web links;
+it failed with `left: None, right: Some("MIT")` when the licence parse was temporarily replaced with
+`None`. The model test now carries both facts to the page. The rendered test
+`a_credit_states_its_licence_and_source_beside_the_link` draws `· MIT` and exactly one `· source`
+link, while the second credit declares neither extra fact and adds nothing; it failed when the
+rendering block was temporarily removed. Existing credit tests (multiple credits, eight official-link
+refusals, bounds, no-credit default, working switch) still pass.
+
+**Docs and example.** `Docs/Plugins/en.md` and `cs.md` show both keys, the bounds and the rule, and
+state that a declared credit supplements — never replaces — the upstream licence and NOTICE files.
+The example manifest carries both keys in its commented template and still credits nobody.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+workspace tests **3,731 passed, 0 failed, 32 ignored**; all-targets **3,708 / 0 / 32**; release build
+and the Windows GNU check exit 0. Focused: `rc-core::plugin` 24, `rcommander::model::plugins` 26,
+`rcommander::ui::dialogs::plugins_tests` 5, `rc-i18n` 68 + 5 + 10.
+
+**Real window.** The release binary ran against an isolated profile on Xvfb (`DISPLAY=:109`,
+`WAYLAND_DISPLAY` unset): its 1100×700 window appears with both panel paths in the title, both panels
+render with their `..` parent row, the drives row and the status line, and it stays alive until the
+timeout. The captured screenshot was inspected; the layout is intact. This profile has no plugins, so
+the credit row itself is covered by the rendered harness rather than the screenshot.
+
+**Next.** The other half STAB.6 named: a `Docs/ThirdParty/` completeness check so a bundled
+dependency with a licence obligation is a test rather than a habit — the records exist for quick-xml
+only, and the repository still makes no full dependency-licence claim. Then a real plugin that
+credits what it is built on, and STAB.7's Pabaru plugin. STAB.1/STAB.3/STAB.4 remain the queue ahead
+of optional work; STAB.2 still needs the owner's native Windows endpoint evidence.
+
 ## 2026-12-13 — An approval names its gateway, and the window shows it
 
 The finding the previous entry recorded is closed, with the analysis it came with. A session scope
