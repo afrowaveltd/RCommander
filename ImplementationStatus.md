@@ -54,6 +54,11 @@ workbook still open in message two, and the saved file read back by a **differen
 | `cargo test --locked --workspace --all-targets` | 3,665 passed, 0 failed, 28 ignored |
 | `cargo fmt --all --check`, `cargo clippy … -D warnings`, MCP page and i18n suites | exit 0 |
 
+Hosted verification passed on `a6a8ad9`
+([run 49042981715](https://github.com/afrowaveltd/RCommander/actions/runs/49042981715)): Linux
+workspace, Windows authentication guard and Windows test build succeeded; the optional SFTP and
+snapshot jobs were skipped by design.
+
 **The cost this exposes.** Continuing work re-asks: the reviews, the per-call approvals and the app's
 command list are per answer, so the three-message workflow needed **16 approvals**. That is safe and
 honest — every message is its own decision — but it is exactly what the plan's task-scoped
