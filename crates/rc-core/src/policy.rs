@@ -399,6 +399,15 @@ pub struct Policy {
     /// session grants clears it, so the stop button also stops these.
     #[serde(default, skip_serializing)]
     pub approved_this_session: BTreeSet<Operation>,
+    /// Exact scopes the owner approved for this task, as the tool itself names them.
+    ///
+    /// An operation approval says "may write" or "may execute"; this says something narrower and
+    /// more useful about a gateway: *this reviewed definition*, or *this app's lookups*, and no
+    /// other. The scope a Craft nested call produces carries the fingerprint of the definition a
+    /// person read, so an app that changes its tool produces a different scope and is asked about
+    /// again — revocation by construction rather than by a second mechanism.
+    #[serde(default, skip_serializing)]
+    pub approved_scopes: BTreeSet<String>,
 }
 
 impl Policy {
@@ -417,6 +426,7 @@ impl Policy {
             .collect(),
             preapproved: BTreeMap::new(),
             approved_this_session: BTreeSet::new(),
+            approved_scopes: BTreeSet::new(),
         }
     }
 
@@ -425,10 +435,23 @@ impl Policy {
         self.approved_this_session.insert(operation);
     }
 
+    /// Allow one exact scope — a reviewed definition, or one app's lookups — for the rest of this
+    /// run. It is remembered by the name the tool itself produced, never by a model's spelling of
+    /// it, so approving one definition cannot approve a neighbour.
+    pub fn approve_scope_for_session(&mut self, scope: impl Into<String>) -> bool {
+        self.approved_scopes.insert(scope.into())
+    }
+
+    /// True when this exact scope was approved for this run.
+    pub fn is_scope_approved(&self, scope: &str) -> bool {
+        self.approved_scopes.contains(scope)
+    }
+
     /// Forget every session approval (the "stop everything" button).
     pub fn clear_session_approvals(&mut self) -> usize {
-        let count = self.approved_this_session.len();
+        let count = self.approved_this_session.len() + self.approved_scopes.len();
         self.approved_this_session.clear();
+        self.approved_scopes.clear();
         count
     }
 
@@ -679,6 +702,7 @@ impl Policy {
                 .collect(),
             preapproved: BTreeMap::new(),
             approved_this_session: BTreeSet::new(),
+            approved_scopes: BTreeSet::new(),
         };
         for entry in &agent.preapproved {
             if let Some(operation) = parse_operation(&entry.operation) {
@@ -928,6 +952,54 @@ mod tests {
                 .is_denied(),
             "…/../.. must not reach outside the root"
         );
+    }
+
+    #[test]
+    fn a_scope_approved_for_the_task_is_remembered_by_its_exact_name() {
+        // An operation approval says "may run"; a scope approval says "this reviewed definition".
+        // Approving one must never approve a neighbour, and the stop button must revoke both.
+        let mut policy = Policy::for_user_profile(None);
+        let approved = "pdfcraft/recognize@6f1c";
+        assert!(policy.approve_scope_for_session(approved));
+        assert!(policy.is_scope_approved(approved));
+        assert!(
+            !policy.is_scope_approved("pdfcraft/recognize@9ab2"),
+            "a changed definition"
+        );
+        assert!(
+            !policy.is_scope_approved("pdfcraft"),
+            "the app is not the definition"
+        );
+        assert!(
+            !policy.is_scope_approved("figcraft/rename@6f1c"),
+            "another app"
+        );
+        assert!(
+            !policy.is_scope_approved("pdfcraft/export@6f1c"),
+            "another tool"
+        );
+        assert!(
+            !policy.is_approved_this_session(Operation::Write),
+            "a scope is not an operation approval"
+        );
+
+        // The stop button clears both kinds, and reports how much it dropped.
+        policy.approve_for_session(Operation::Write);
+        assert_eq!(policy.clear_session_approvals(), 2);
+        assert!(!policy.is_scope_approved(approved));
+        assert!(!policy.is_approved_this_session(Operation::Write));
+    }
+
+    #[test]
+    fn a_scope_approval_survives_a_copy_but_not_a_rebuild_from_settings() {
+        // A round is built from a copy of the policy; the approval has to travel with it, and a
+        // fresh policy built from settings must not inherit it (an approval belongs to one run).
+        let mut policy = Policy::for_user_profile(None);
+        policy.approve_scope_for_session("pdfcraft/recognize@6f1c");
+        let copy = policy.clone();
+        assert!(copy.is_scope_approved("pdfcraft/recognize@6f1c"));
+        let rebuilt = Policy::from_settings(&crate::config::Agent::default(), &[]);
+        assert!(!rebuilt.is_scope_approved("pdfcraft/recognize@6f1c"));
     }
 
     #[test]

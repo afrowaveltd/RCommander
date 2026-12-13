@@ -512,7 +512,17 @@ impl<T: ToolTransport> ToolBroker<T> {
                 return ToolOutcome::Denied { denial, receipt };
             }
         };
-        if !request.approved_once && (request.trust == ToolTrust::Ask || gateway_target.is_some()) {
+        // A target the owner already approved for this task is not a question again. The scope is
+        // the tool's own name for it — an app for a lookup, `app/tool@fingerprint` for a reviewed
+        // definition — so a changed definition, another app or another tool is a different string
+        // and reaches the question below.
+        let scope_approved = gateway_target
+            .as_deref()
+            .is_some_and(|scope| policy.is_scope_approved(scope));
+        if !request.approved_once
+            && !scope_approved
+            && (request.trust == ToolTrust::Ask || gateway_target.is_some())
+        {
             let mut question = format!(
                 "May {} run “{label}” on “{}”?",
                 request.origin(),
@@ -580,6 +590,9 @@ impl<T: ToolTransport> ToolBroker<T> {
         receipt.verdict = verdict;
         receipt.called = true;
         let note = match &receipt.grant {
+            _ if scope_approved => {
+                "permitted by the definition the owner approved for this task".to_string()
+            }
             _ if request.approved_once => "the owner approved this request once".to_string(),
             Some(grant) => format!("permitted by grant {grant}"),
             None => "permitted by the owner's tool permission".to_string(),

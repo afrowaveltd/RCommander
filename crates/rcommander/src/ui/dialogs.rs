@@ -5321,12 +5321,18 @@ fn agent_approval(
             action = DialogAction::Close;
         }
         // The permanent answer is the red one: it is the only click that changes the settings.
+        // A gateway question is answered for one exact target and for this session only, so the
+        // button says that instead of promising a permanent setting.
+        let always_key = if state.task_scope {
+            "agent.approval.allow_target_session"
+        } else {
+            "agent.approval.allow_always"
+        };
         if state.allow_always
             && ui
                 .add(
                     egui::Button::new(
-                        egui::RichText::new(model.t("agent.approval.allow_always"))
-                            .color(palette.warning),
+                        egui::RichText::new(model.t(always_key)).color(palette.warning),
                     )
                     .fill(palette.status_background),
                 )
@@ -5882,22 +5888,37 @@ fn always_confirmation(
             .strong()
             .color(palette.warning),
     );
-    let scope_key = if state.chat_tool.is_some() {
-        "agent.tool.always_scope"
+    if state.task_scope {
+        // One target, this session, memory only: say exactly that, because the permanent wording
+        // below would be a promise this answer does not make.
+        for key in [
+            "agent.always.scope_target_session",
+            "agent.always.persistence_session",
+            "agent.always.revocable_session",
+        ] {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("•").color(palette.hidden));
+                ui.label(model.t(key));
+            });
+        }
     } else {
-        pending.always_scope_key()
-    };
-    for key in [scope_key, "agent.always.persistence"] {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new("•").color(palette.hidden));
-            ui.label(model.t(key));
-        });
+        let scope_key = if state.chat_tool.is_some() {
+            "agent.tool.always_scope"
+        } else {
+            pending.always_scope_key()
+        };
+        for key in [scope_key, "agent.always.persistence"] {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new("•").color(palette.hidden));
+                ui.label(model.t(key));
+            });
+        }
+        ui.label(
+            egui::RichText::new(model.t("agent.always.revocable"))
+                .small()
+                .color(palette.hidden),
+        );
     }
-    ui.label(
-        egui::RichText::new(model.t("agent.always.revocable"))
-            .small()
-            .color(palette.hidden),
-    );
     ui.separator();
     ui.label(
         egui::RichText::new(model.tf(

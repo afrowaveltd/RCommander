@@ -313,6 +313,12 @@ pub struct AgentApprovalState {
     pub chat_tool: Option<u64>,
     /// Whether this action supports storing a standing approval.
     pub allow_always: bool,
+    /// True when the standing approval is the *target* for this session, not a permanent setting.
+    ///
+    /// A gateway question — Craft's lookups and its reviewed definitions — is answered for an exact
+    /// target the tool itself named, kept in memory for the session and never written to settings.
+    /// The confirmation screen says which of the two the button will do.
+    pub task_scope: bool,
 }
 
 /// The New Workload dialog: the owner's objective, the proposal and the decision.

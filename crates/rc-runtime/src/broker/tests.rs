@@ -72,6 +72,129 @@ fn mutating_call() -> ToolCallRequest {
 }
 
 #[test]
+fn a_scope_approved_for_the_task_is_not_asked_again() {
+    // TR.3's reusable grant: the owner approves one exact target — here the lookups for one app —
+    // and the same request stops asking. The scope is the one the tool itself produced, so a
+    // different app, and a definition whose fingerprint changed, still reach the question.
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = audit(&dir);
+    let broker = ToolBroker::new(RecordingTransport::answering(serde_json::json!({})));
+    let request = ToolCallRequest {
+        danger: Some(Danger::ReadOnly),
+        trust: ToolTrust::Allow,
+        ..ToolCallRequest::new(
+            "craft-lookup",
+            "craft",
+            "craft_find_tools",
+            serde_json::json!({"app": "pdfcraft", "query": "OCR"}),
+        )
+    };
+    let scope = request.gateway_scope().unwrap().unwrap();
+    assert_eq!(scope, "pdfcraft");
+
+    // Nothing approved: it asks.
+    assert!(matches!(
+        broker.call(&permissive(), &mut log, &request, 1_795_780_800),
+        ToolOutcome::NeedsApproval { .. }
+    ));
+
+    // The owner approves this exact scope for the task; the same call now runs without a question.
+    let mut policy = permissive();
+    policy.approve_scope_for_session(&scope);
+    let outcome = broker.call(&policy, &mut log, &request, 1_795_780_800);
+    let ToolOutcome::Ran { receipt, .. } = outcome else {
+        panic!("an approved scope must run, got {outcome:?}");
+    };
+    assert_eq!(broker.transport().call_count(), 1);
+    assert_eq!(receipt.verdict, rc_core::audit::Verdict::Approved);
+
+    // Another app is another decision, and so is another tool of the same app.
+    for (tool, arguments) in [
+        (
+            "craft_find_tools",
+            serde_json::json!({"app": "figcraft", "query": "OCR"}),
+        ),
+        (
+            "craft_describe_tool",
+            serde_json::json!({"app": "pdfcraft", "tool": "recognize"}),
+        ),
+    ] {
+        let request = ToolCallRequest {
+            danger: Some(Danger::ReadOnly),
+            trust: ToolTrust::Allow,
+            ..ToolCallRequest::new("craft-other", "craft", tool, arguments)
+        };
+        assert!(
+            matches!(
+                broker.call(&policy, &mut log, &request, 1_795_780_800),
+                ToolOutcome::NeedsApproval { .. }
+            ),
+            "a scope approval must not widen to a neighbour: {tool}"
+        );
+    }
+
+    // The definition case, which is the one that matters: approve `app/tool@fingerprint`, then hand
+    // the same app and tool a definition whose schema changed. The fingerprint moves with it, so
+    // the call is a different decision and asks.
+    let definition = |schema: serde_json::Value| {
+        serde_json::json!({
+            "name": "recognize",
+            "description": "does something",
+            "inputSchema": schema,
+            "annotations": {"readOnlyHint": true},
+        })
+    };
+    let reviewed = rc_core::mcptools::craft::NestedTarget::review(
+        "pdfcraft",
+        "recognize",
+        &definition(
+            serde_json::json!({"type": "object", "properties": {"page": {"type": "integer"}}}),
+        ),
+    )
+    .unwrap();
+    let mut policy = permissive();
+    policy.approve_scope_for_session(reviewed.scope());
+    let nested = |target: rc_core::mcptools::craft::NestedTarget| ToolCallRequest {
+        danger: Some(Danger::ReadOnly),
+        trust: ToolTrust::Allow,
+        nested: Some(rc_core::mcptools::craft::NestedCall::direct(target)),
+        ..ToolCallRequest::new(
+            "craft-nested",
+            "craft",
+            "craft_call_tool",
+            serde_json::json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 1}}),
+        )
+    };
+    assert!(
+        matches!(
+            broker.call(&policy, &mut log, &nested(reviewed.clone()), 1_795_780_800),
+            ToolOutcome::Ran { .. }
+        ),
+        "the exact definition the owner approved runs"
+    );
+    let changed = rc_core::mcptools::craft::NestedTarget::review(
+        "pdfcraft",
+        "recognize",
+        &definition(
+            serde_json::json!({"type": "object", "properties": {"page": {"type": "integer"}, "dpi": {"type": "integer"}}}),
+        ),
+    )
+    .unwrap();
+    assert_ne!(
+        changed.scope(),
+        reviewed.scope(),
+        "a changed schema moves the scope"
+    );
+    assert!(
+        matches!(
+            broker.call(&policy, &mut log, &nested(changed), 1_795_780_800),
+            ToolOutcome::NeedsApproval { .. }
+        ),
+        "a definition that changed is asked about again"
+    );
+}
+
+#[test]
 fn craft_discovery_with_standing_trust_still_asks_to_start_the_named_app() {
     let dir = tempfile::tempdir().unwrap();
     let mut log = audit(&dir);

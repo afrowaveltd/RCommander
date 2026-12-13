@@ -1,3 +1,33 @@
+## 2026-12-13 — One reviewed Craft target, approved once for the session
+
+The Craft grant thread's first slice is done. What changed, in one paragraph: a gateway question can
+now be answered **for one exact target and this session**, and the same target stops asking. The
+target is the string the tool itself produced — `app` for a lookup, `app/tool` for a description,
+`app/tool@fingerprint` for a reviewed definition — so a changed definition, another app or another
+tool is a different string and asks again. Nothing about it is permanent: the approval lives in
+`Policy.approved_scopes` (memory only), the stop button clears it with the other session approvals,
+and a policy rebuilt from settings starts empty.
+
+Before this, the only memorable answer was permanent *tool* trust, which for `craft_call_tool` means
+trust in a generic dispatcher — so the dialog hid "always" for every gateway question and an
+"always" answer was read as a refusal. That is why the feature had to touch the dialog too: the
+button now says *Allow this target for the session…* and the confirmation screen states the three
+facts that matter (one exact target, memory only, gone after a restart) instead of the permanent
+wording it shows for tool trust.
+
+Verification: broker test (asks → approved → runs; neighbour app and changed fingerprint still ask)
+verified red before the change; app test ("always" records the scope, next round does not ask)
+verified red by suppressing the event; the stdio gateway test updated from the old contract to the
+new one (four lookups, three questions, three calls); policy tests for exactness, copy and rebuild.
+Gates: workspace 3,710 passed / 0 failed / 30 ignored; all-targets 3,687 / 0 / 30; release
+build and the Windows GNU all-targets check exit 0; `fmt --check` and `clippy -D warnings` clean.
+
+Not in this slice, and the next steps in the same thread: a nested definition still has to be
+described inside the answer that binds it (a target approved for the session is not yet enough to run
+a *later* nested call without a fresh description — `reviewed_nested` only looks at this answer's
+reviews); there is no per-target list in the security page yet; and nothing about the scope survives
+a restart by design, so a long-lived task is the unit of memory.
+
 ## 2026-12-13 — Account guard fixed, branch integrated into main, and what comes next
 
 **Done this session, in order.**

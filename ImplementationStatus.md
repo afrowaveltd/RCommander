@@ -52,6 +52,60 @@ report, no byte in the request, and the count present) and
 `a_file_outside_every_grant_is_reported_as_denied_not_as_missing` (the grant case still says *denied*,
 not *missing*).
 
+## 2026-12-13 — one reviewed Craft target approved for the session (TR.3, first slice)
+
+The gateway asked a question for every lookup and for every nested call, because the only answer
+that could be remembered was **permanent trust in the tool** — and for `craft_call_tool` that would
+have been trust in a generic dispatcher, so `allow_always` was switched off for every gateway
+question and "always" on a lookup was read as a refusal. TR.3 asks for the other kind of memory: the
+owner approves *one verified target*, and the same target does not ask again until the session ends.
+
+**What the tree already had, and what was added.** `NestedTarget::scope()` already produces
+`app/tool@fingerprint` — the definition a person read, fingerprinted — and `GatewayTool::lookup_target`
+produces `app` for a lookup and `app/tool` for a description. Those strings were already used for
+audit correlation. The slice makes them the key of a session approval:
+
+* `Policy.approved_scopes` with `approve_scope_for_session`, `is_scope_approved`, and clearing inside
+  `clear_session_approvals`, so the stop button still revokes everything. It is session-only
+  (`serde(skip_serializing)`), and a policy rebuilt from settings starts empty.
+* `broker::call_controlled` skips the question when the exact scope is approved, and audits the run
+  as *permitted by the definition the owner approved for this task*. The deny list, the profile
+  ceiling and the gateway's own validation all still run first — a scope approval is consulted where
+  the question would have been, not before the checks that can refuse.
+* `run_tool_loop` treats "always" on a gateway call as *that target, this session*: it records the
+  scope locally (so a repeat later in the same answer does not ask) and emits `ChatEvent::ScopeApproved`,
+  which the model applies to its policy (so every later round in the task does not ask). "Once" and
+  "refused" remember nothing.
+* The approval dialog can now offer that answer for a gateway question, with `task_scope` set: the
+  button says *Allow this target for the session…*, and the confirmation screen says the answer is one
+  exact target, kept in memory, gone after a restart — instead of the permanent wording it shows for
+  tool trust.
+
+**Why a fingerprint in the key matters.** An app that changes a tool it already described produces a
+different scope, so it is asked about again without a second mechanism and without trusting a
+name-matching dispatcher. The broker test proves exactly that: approving `pdfcraft/recognize@A` runs
+that definition, and the same app and tool with one more property in the schema (`@B`) asks.
+
+**Tests, all red before the change where they could be.**
+
+* `rc-runtime::broker::tests::a_scope_approved_for_the_task_is_not_asked_again` — the lookup asks,
+  runs once approved, and a different app or a changed definition still asks; verified red before the
+  broker change.
+* `rcommander::model::toolchat::tests::one_craft_answer_approved_for_the_task_stops_the_next_question`
+  — "always" records `pdfcraft`, runs the lookup, and a second round built from the updated policy
+  asks nothing; verified red by suppressing the event.
+* `rcommander::model::toolchat::stdio_tests::craft_lookup_asks_for_each_app_on_the_same_gateway` —
+  the existing stdio test, updated from "a lookup can never remember anything" to the new rule: four
+  lookups, three questions (once and denied are not remembered; the other app in between still asks),
+  three calls on the peer.
+* `rc-core::policy::tests::a_scope_approved_for_the_task_is_remembered_by_its_exact_name` and
+  `…a_scope_approval_survives_a_copy_but_not_a_rebuild_from_settings`.
+
+What this slice does **not** do: a nested call is still reviewed per answer (the definition must be
+described in the same answer that binds it), the scope does not survive a restart, and there is no
+list of approved targets in the security page yet — the stop button clears them, but the owner cannot
+see them one by one. Both are recorded as the next steps of the same thread.
+
 ## 2026-12-13 — the auth_guard flake: a forked child inherits the lock
 
 The open defect recorded below is closed. It was not a kernel bug, a harness bug or a leaked

@@ -283,6 +283,7 @@ impl Model {
                 bridge_id: Some(id),
                 chat_tool: None,
                 allow_always: true,
+                task_scope: false,
             },
         ));
     }
@@ -343,6 +344,7 @@ impl Model {
                         bridge_id: None,
                         chat_tool: None,
                         allow_always: true,
+                        task_scope: false,
                     },
                 ));
                 CommandOutcome::Ok

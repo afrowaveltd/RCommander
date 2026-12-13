@@ -405,6 +405,12 @@ fn craft_lookup_asks_for_each_app_on_the_same_gateway() {
             "notes__craft_find_tools",
             json!({"app": "pdfcraft", "query": "OCR"}),
         ),
+        // The fourth lookup names the app the owner approved for the task with "always", so it
+        // must not ask again — that is the reusable grant, on a real stdio peer.
+        rc_llm::ToolCall::new(
+            "notes__craft_find_tools",
+            json!({"app": "pdfcraft", "query": "OCR"}),
+        ),
     ]
     .into_iter();
     let mut questions = Vec::new();
@@ -439,7 +445,10 @@ fn craft_lookup_asks_for_each_app_on_the_same_gateway() {
                     else {
                         panic!("expected the one-time approval dialog");
                     };
-                    assert!(!dialog.allow_always);
+                    // A lookup may now be allowed for the session — but only as the exact
+                    // target it named, which the dialog says instead of promising a setting.
+                    assert!(dialog.allow_always);
+                    assert!(dialog.task_scope, "the answer is a target for this session");
                     assert_eq!(
                         dialog.pending.operation,
                         rc_core::policy::Operation::Execute
@@ -469,11 +478,23 @@ fn craft_lookup_asks_for_each_app_on_the_same_gateway() {
         },
     )
     .expect("the tool loop reaches its final answer");
+    // Three questions for four lookups: "once" and "denied" are not remembered, and the app
+    // approved for the task is still asked about when the *other* app is named in between.
     assert_eq!(questions.len(), 3);
     assert!(questions[0].contains("pdfcraft"));
     assert!(questions[1].contains("gridcraft/grid.info"));
     assert!(questions[2].contains("pdfcraft"));
-    assert_eq!(peer.requests(), ["initialize", "tools/list", "tools/call"]);
+    // The approved lookups ran, the denied one did not, and the repeated pdfcraft lookup ran
+    // without a question of its own.
+    let calls = peer
+        .requests()
+        .iter()
+        .filter(|request| *request == "tools/call")
+        .count();
+    assert_eq!(
+        calls, 3,
+        "three approved lookups, and no call for the denied one"
+    );
 }
 
 /// One note tool among `total`, so most of them cannot be offered.

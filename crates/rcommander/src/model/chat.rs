@@ -1289,6 +1289,12 @@ pub(crate) enum ChatEvent {
         reply: super::toolchat::ToolApprovalReply,
     },
     ToolDefinitionStale(super::toolchat::OfferedTool),
+    /// The owner approved one exact gateway target for the rest of the task: an app's lookups, or
+    /// one reviewed definition (`app/tool@fingerprint`). The model records it in its policy, so
+    /// every later round in this task sees the same answer.
+    ScopeApproved {
+        scope: String,
+    },
     ToolApprovalVerified {
         offered: super::toolchat::OfferedTool,
         confirmation: String,
@@ -4514,6 +4520,13 @@ impl Model {
                     {
                         line.local_context = true;
                     }
+                }
+                Ok(ChatEvent::ScopeApproved { scope }) => {
+                    // The owner approved this exact target for the task. Remembering it in the
+                    // policy is what makes every later round in this task stop asking; the broker
+                    // already records the decision and its scope, so nothing is re-audited here.
+                    self.policy.approve_scope_for_session(&scope);
+                    changed = true;
                 }
                 Ok(ChatEvent::Probe(loaded)) => {
                     if !job.initial_probe {

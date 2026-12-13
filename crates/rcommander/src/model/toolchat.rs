@@ -1413,7 +1413,10 @@ impl Model {
                 status: String::new(),
                 bridge_id: None,
                 chat_tool: Some(id),
-                allow_always: gateway_tool.is_none(),
+                // A gateway question can be answered for this session too, but the answer is the
+                // exact target it names, not a permanent setting: that is what the dialog says.
+                allow_always: true,
+                task_scope: gateway_tool.is_some(),
             },
         ));
         true
@@ -1674,6 +1677,10 @@ where
     // definition that was described. Held here rather than in the model: a review authorizes one
     // answer, and nothing about it survives the request that produced it.
     let mut nested_reviews: Vec<ReviewedNested> = Vec::new();
+    // Scopes the owner approved for the task during this answer. The model persists them (a round
+    // is built from a copy of the policy), and this set makes the approval effective for the rest
+    // of the answer too, so one task does not ask twice for the same reviewed definition.
+    let mut approved_scopes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
@@ -1803,8 +1810,15 @@ where
                 )
             };
             check_chat_authorization(round, &mut audit, &origin)?;
+            // A target already approved for this task does not ask again, in this answer or the
+            // next: the broker reads the policy, and this covers the case where the approval was
+            // given a moment ago and the round's policy predates it.
+            if let Ok(Some(scope)) = request.gateway_scope()
+                && approved_scopes.contains(&scope)
+            {
+                request.approved_once = true;
+            }
             let mut outcome = call_tool(&mut audit, &request);
-            let craft_lookup = GatewayTool::from_name(&request.tool).is_some();
             let mut permanent_confirmation = None;
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {
                 // A human answer authorizes this request. The UI handles permanent tool trust.
@@ -1820,21 +1834,25 @@ where
                 let answer = wait_for_answer(&receiver, control, deadline, emit);
                 check_chat_authorization(round, &mut audit, &origin)?;
                 match answer {
-                    Some(answer)
-                        if answer.approves()
-                            && (!craft_lookup || answer.decision == ApprovalDecision::Once) =>
-                    {
+                    Some(answer) if answer.approves() => {
                         if control.is_cancelled() {
                             return Err(RoundError::Message("request cancelled".to_string()));
                         }
                         request.trust = ToolTrust::Allow;
-                        request.approved_once = craft_lookup;
-                        outcome = call_tool(&mut audit, &request);
-                        if answer.decision == ApprovalDecision::Always
-                            && called.server != original::SERVER
-                        {
-                            permanent_confirmation = Some(answer.confirmation);
+                        request.approved_once = true;
+                        // "Always" on a gateway call approves the exact target the tool named — an
+                        // app for a lookup, `app/tool@fingerprint` for a reviewed definition — for
+                        // the rest of the task. It is never a permanent answer, and it cannot widen:
+                        // a different app, tool or definition is a different string.
+                        if answer.decision == ApprovalDecision::Always {
+                            if let Ok(Some(scope)) = request.gateway_scope() {
+                                approved_scopes.insert(scope.clone());
+                                emit(ChatEvent::ScopeApproved { scope });
+                            } else if called.server != original::SERVER {
+                                permanent_confirmation = Some(answer.confirmation);
+                            }
                         }
+                        outcome = call_tool(&mut audit, &request);
                     }
                     Some(_) => {
                         request.trust = ToolTrust::Deny;
@@ -2300,6 +2318,117 @@ mod tests {
             tool_calls: Vec::new(),
             reasoning: None,
         }
+    }
+
+    /// A model whose settings publish the Craft gateway, as the application does for a real
+    /// gateway: one server, its four wire tools, and no standing trust.
+    fn model_with_craft(dir: &std::path::Path) -> Model {
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir),
+            Location::local(dir),
+        );
+        model.config_dir_override = Some(dir.to_path_buf());
+        model.set_audit(rc_core::audit::AuditLog::new(dir.join("audit.log"), true));
+        let mut record = rc_core::mcptools::ServerRecord {
+            server: "craft".into(),
+            ..rc_core::mcptools::ServerRecord::default()
+        };
+        record.merge(vec![
+            (
+                "craft_find_tools".into(),
+                "Find tools in one Craft app".into(),
+                "{}".into(),
+            ),
+            (
+                "craft_describe_tool".into(),
+                "Describe one tool in a Craft app".into(),
+                "{}".into(),
+            ),
+        ]);
+        model.settings.agent.mcp_servers.push(record);
+        model.policy = rc_core::policy::Policy::for_user_profile(None);
+        model
+    }
+
+    #[test]
+    fn one_craft_answer_approved_for_the_task_stops_the_next_question() {
+        // TR.3: the owner approves a reviewed target once for this task. The answer names the
+        // exact scope the tool produced — here the app's lookups — and a later round built from the
+        // updated policy must not ask about the same target again.
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_with_craft(dir.path());
+        let transport = RecordingTransport::answering(json!({"tools": []}));
+        let first = round(&model, transport.clone());
+        let mut messages = vec![Message::user("look in pdfcraft")];
+        let mut scopes: Vec<String> = Vec::new();
+        let mut questions = 0;
+        let mut emit = |event: ChatEvent| {
+            match event {
+                ChatEvent::ToolQuestion { reply, .. } => {
+                    questions += 1;
+                    // "Always" with the confirmation word: an approval for the task, not a call.
+                    assert!(reply.send(ApprovalDecision::Always, "yes"));
+                }
+                ChatEvent::ScopeApproved { scope } => scopes.push(scope),
+                _ => {}
+            }
+        };
+        let mut requests = 0;
+        let result = run_tool_loop(
+            &first,
+            &mut messages,
+            &StreamControl::default(),
+            &mut emit,
+            &mut |_: &[Message], _: &[ToolSpec]| {
+                requests += 1;
+                if requests == 1 {
+                    let mut reply = ask("craft__craft_find_tools");
+                    reply.tool_calls[0].arguments = json!({"app": "pdfcraft", "query": "OCR"});
+                    Ok(reply)
+                } else {
+                    Ok(answer())
+                }
+            },
+        );
+        // The lookup is answered, and the scope that was approved is the one the tool named.
+        assert!(result.is_ok());
+        assert_eq!(questions, 1, "one question for one reviewed target");
+        assert_eq!(scopes, vec!["pdfcraft".to_string()]);
+        assert_eq!(transport.call_count(), 1);
+
+        // What the model's event handler does with it.
+        for scope in &scopes {
+            model.policy.approve_scope_for_session(scope);
+        }
+        // The next round, built from the updated policy, asks nothing for the same target.
+        let second = round(&model, transport.clone());
+        let mut again = 0;
+        let mut emit_second = |event: ChatEvent| {
+            if matches!(event, ChatEvent::ToolQuestion { .. }) {
+                again += 1;
+            }
+        };
+        let mut requests = 0;
+        run_tool_loop(
+            &second,
+            &mut messages,
+            &StreamControl::default(),
+            &mut emit_second,
+            &mut |_: &[Message], _: &[ToolSpec]| {
+                requests += 1;
+                if requests == 1 {
+                    let mut reply = ask("craft__craft_find_tools");
+                    reply.tool_calls[0].arguments = json!({"app": "pdfcraft", "query": "OCR"});
+                    Ok(reply)
+                } else {
+                    Ok(answer())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(again, 0, "the approved target is not asked about twice");
+        assert_eq!(transport.call_count(), 2);
     }
 
     #[test]
