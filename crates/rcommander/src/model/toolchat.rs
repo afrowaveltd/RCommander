@@ -1689,7 +1689,8 @@ where
     // Scopes the owner approved for the task during this answer. The model persists them (a round
     // is built from a copy of the policy), and this set makes the approval effective for the rest
     // of the answer too, so one task does not ask twice for the same reviewed definition.
-    let mut approved_scopes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut approved_scopes: std::collections::BTreeSet<rc_core::policy::ScopeKey> =
+        std::collections::BTreeSet::new();
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
@@ -1828,7 +1829,10 @@ where
             // next: the broker reads the policy, and this covers the case where the approval was
             // given a moment ago and the round's policy predates it.
             if let Ok(Some(scope)) = request.gateway_scope()
-                && approved_scopes.contains(&scope)
+                && approved_scopes.contains(&rc_core::policy::ScopeKey::new(
+                    request.server.as_str(),
+                    scope,
+                ))
             {
                 request.approved_once = true;
             }
@@ -1862,15 +1866,19 @@ where
                         // later answer needs no fresh description.
                         if answer.decision == ApprovalDecision::Always {
                             if let Ok(Some(scope)) = request.gateway_scope() {
-                                approved_scopes.insert(scope.clone());
+                                approved_scopes.insert(rc_core::policy::ScopeKey::new(
+                                    request.server.as_str(),
+                                    scope.clone(),
+                                ));
                                 emit(ChatEvent::ScopeApproved {
+                                    server: request.server.clone(),
                                     scope,
                                     reviewed: request.nested.as_ref().map(|nested| {
-                                        craft::ReviewedTarget {
+                                        Box::new(craft::ReviewedTarget {
                                             server: request.server.clone(),
                                             target: nested.target.clone(),
                                             catalogue: nested.catalogue.clone(),
-                                        }
+                                        })
                                     }),
                                 });
                             } else if called.server != original::SERVER {
@@ -2417,10 +2425,15 @@ mod tests {
                     // "Always" with the confirmation word: an approval for the task, not a call.
                     assert!(reply.send(ApprovalDecision::Always, "yes"));
                 }
-                ChatEvent::ScopeApproved { scope, reviewed } => {
+                ChatEvent::ScopeApproved {
+                    server,
+                    scope,
+                    reviewed,
+                } => {
                     // A lookup approves an app, not a definition: nothing of the app's own data
-                    // travels with it.
+                    // travels with it. The gateway is part of the answer.
                     assert!(reviewed.is_none(), "a lookup holds no definition");
+                    assert_eq!(server, "craft", "the approval names its gateway");
                     scopes.push(scope);
                 }
                 _ => {}
@@ -2451,7 +2464,7 @@ mod tests {
 
         // What the model's event handler does with it.
         for scope in &scopes {
-            model.policy.approve_scope_for_session(scope);
+            model.policy.approve_scope_for_session("craft", scope);
         }
         // The next round, built from the updated policy, asks nothing for the same target.
         let second = round(&model, transport.clone());

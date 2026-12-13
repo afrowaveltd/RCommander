@@ -104,12 +104,46 @@ impl Peer {
 
     /// A peer publishing exactly these tools, all trusted for reading.
     pub(in crate::model) fn start_with(definitions: Vec<Value>) -> (Self, Model) {
+        let peer = Self::publishing(definitions);
+        let path = peer.dir.path().to_path_buf();
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(&path),
+            Location::local(&path),
+        );
+        model.set_audit(rc_core::audit::AuditLog::new(path.join("audit.log"), true));
+        peer.attach(&mut model, "notes");
+        // The discovery this fixture just performed is not part of what a test asserts about: the
+        // log starts empty, exactly as before the peer could be attached by name.
+        std::fs::write(path.join("requests"), "").unwrap();
+        std::fs::write(path.join("calls"), "").unwrap();
+        (peer, model)
+    }
+
+    /// A peer whose tools are published but which no model knows about yet.
+    ///
+    /// Useful for a test that needs two gateways in one model: the gateway's identity is only in
+    /// the configured server name, so the same fixture can be attached twice under two names and
+    /// each connection is its own peer.
+    pub(in crate::model) fn publishing(definitions: Vec<Value>) -> Self {
         let peer = Self {
             dir: tempfile::tempdir().unwrap(),
         };
-        let path = peer.dir.path();
+        let path = peer.dir.path().to_path_buf();
+        std::fs::write(path.join("requests"), "").unwrap();
+        std::fs::write(path.join("calls"), "").unwrap();
+        std::fs::create_dir_all(path.join("answers")).unwrap();
+        std::fs::create_dir_all(path.join("described_by_tool")).unwrap();
+        peer.publish(definitions);
+        peer.describe(&json!({"name": "recognize", "inputSchema": {"type": "object"}}));
+        peer
+    }
+
+    /// Configure this peer as the server `name` of `model`, discover it, and trust its own tools.
+    pub(in crate::model) fn attach(&self, model: &mut Model, name: &str) {
+        let path = self.dir.path();
         let entry = McpServerConfig {
-            name: "notes".into(),
+            name: name.to_string(),
             transport: "stdio".into(),
             command: "/bin/sh".into(),
             args: vec![
@@ -126,32 +160,28 @@ impl Peer {
             ],
             ..Default::default()
         };
-        let mut settings = Settings::default();
-        settings.agent.clients.push(entry);
-        let mut model = Model::for_test(settings, Location::local(path), Location::local(path));
-        model.set_audit(rc_core::audit::AuditLog::new(path.join("audit.log"), true));
-        let names: Vec<String> = definitions
-            .iter()
-            .filter_map(|tool| tool["name"].as_str().map(str::to_string))
-            .collect();
-        peer.publish(definitions);
+        model.settings.agent.clients.push(entry);
         assert!(matches!(
-            model.discover_mcp_server("notes"),
+            model.discover_mcp_server(name),
             CommandOutcome::Ok
         ));
-        for name in names {
-            if GatewayTool::from_name(&name).is_none() {
+        let names: Vec<String> = model
+            .mcp_catalogue(name)
+            .map(|catalogue| {
+                catalogue
+                    .tools
+                    .iter()
+                    .map(|tool| tool.name.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for tool in names {
+            if GatewayTool::from_name(&tool).is_none() {
                 model
-                    .set_mcp_tool_trust("notes", &name, ToolTrust::Allow, "")
+                    .set_mcp_tool_trust(name, &tool, ToolTrust::Allow, "")
                     .unwrap();
             }
         }
-        std::fs::write(path.join("requests"), "").unwrap();
-        std::fs::write(path.join("calls"), "").unwrap();
-        std::fs::create_dir_all(path.join("answers")).unwrap();
-        std::fs::create_dir_all(path.join("described_by_tool")).unwrap();
-        peer.describe(&json!({"name": "recognize", "inputSchema": {"type": "object"}}));
-        (peer, model)
     }
 
     /// Make the gateway describe exactly this app tool definition, as `craft_describe_tool` does.
@@ -787,11 +817,11 @@ fn run_scripted_rounds(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) ->
 /// continuation of the first instead of a fresh run.
 fn user_profile_with_approvals(policy: &rc_core::policy::Policy) -> rc_core::policy::Policy {
     let mut profile = rc_core::policy::Policy::for_user_profile(None);
-    for scope in policy.scope_approvals() {
-        profile.approve_scope_for_session(scope);
+    for key in policy.scope_approvals() {
+        profile.approve_scope_for_session(key.server.clone(), key.scope.clone());
     }
-    for (scope, held) in policy.reviewed_targets() {
-        profile.approve_target_for_session(scope, held.clone());
+    for (_key, held) in policy.reviewed_targets() {
+        profile.approve_target_for_session(held.clone());
     }
     profile
 }
@@ -845,20 +875,30 @@ fn run_scripted_answering(
                 ));
                 model.prune_tool_dialogs();
             }
-            ChatEvent::ScopeApproved { scope, reviewed } => {
+            ChatEvent::ScopeApproved {
+                server,
+                scope,
+                reviewed,
+            } => {
                 // What the window does with the report: the approval outlives this answer, and so
                 // does the definition the owner read when the answer covered one.
                 match &reviewed {
                     Some(reviewed) => {
                         model
                             .policy
-                            .approve_target_for_session(scope.as_str(), reviewed.clone());
+                            .approve_target_for_session((**reviewed).clone());
                     }
                     None => {
-                        model.policy.approve_scope_for_session(scope.as_str());
+                        model
+                            .policy
+                            .approve_scope_for_session(server.as_str(), scope.as_str());
                     }
                 }
-                events.push(ChatEvent::ScopeApproved { scope, reviewed });
+                events.push(ChatEvent::ScopeApproved {
+                    server,
+                    scope,
+                    reviewed,
+                });
             }
             event => events.push(event),
         },
@@ -974,6 +1014,22 @@ fn a_nested_call_runs_the_definition_that_was_described_and_checked_again() {
     );
 }
 
+/// The model's description call of one app tool, through the named gateway.
+fn describe_call_on(server: &str, app: &str, tool: &str) -> rc_llm::ToolCall {
+    rc_llm::ToolCall::new(
+        format!("{server}__craft_describe_tool"),
+        json!({"app": app, "tool": tool}),
+    )
+}
+
+/// The model's nested call of one app tool, through the named gateway.
+fn nested_call_on(server: &str, app: &str, tool: &str, arguments: Value) -> rc_llm::ToolCall {
+    rc_llm::ToolCall::new(
+        format!("{server}__craft_call_tool"),
+        json!({"app": app, "tool": tool, "arguments": arguments}),
+    )
+}
+
 /// The model's description call for one app tool.
 fn describe_call(app: &str, tool: &str) -> rc_llm::ToolCall {
     rc_llm::ToolCall::new(
@@ -1019,14 +1075,22 @@ fn a_target_approved_for_the_task_is_bound_in_the_next_answer_without_a_descript
         &[ApprovalDecision::Once, ApprovalDecision::Always],
     );
     assert_eq!(first.questions.len(), 2, "{:?}", first.questions);
-    let held: Vec<String> = model.policy.scope_approvals().map(str::to_string).collect();
+    let held: Vec<(String, String)> = model
+        .policy
+        .scope_approvals()
+        .map(|key| (key.server.clone(), key.scope.clone()))
+        .collect();
     assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(
+        held[0].0, "notes",
+        "the approval names the gateway that answered"
+    );
     assert!(
-        held[0].starts_with("pdfcraft/recognize@"),
+        held[0].1.starts_with("pdfcraft/recognize@"),
         "the approval names the definition a person read: {held:?}"
     );
     assert!(
-        model.policy.reviewed_target(&held[0]).is_some(),
+        model.policy.reviewed_target("notes", &held[0].1).is_some(),
         "the definition itself is kept beside the approval"
     );
 
@@ -1079,6 +1143,97 @@ fn a_target_approved_for_the_task_is_bound_in_the_next_answer_without_a_descript
     assert!(
         last.contains("approved for this task"),
         "the reuse is reported as the task approval it is: {notes:?}"
+    );
+}
+
+#[test]
+fn a_second_gateway_asks_for_the_same_definition_the_first_was_approved_for() {
+    // Two configured gateways are two peers, even when both publish the same app, tool and
+    // definition — which is exactly what the scope string names. An answer a person gave about one
+    // installation must not silence the question about another, so the approval is keyed by the
+    // gateway as well, and the second answer has to be asked.
+    let first = Peer::publishing(gateway_definitions());
+    let second = Peer::publishing(gateway_definitions());
+    first.describe(&recognize_definition());
+    second.describe(&recognize_definition());
+    let path = first.dir.path().to_path_buf();
+    let mut model = Model::for_test(
+        Settings::default(),
+        Location::local(&path),
+        Location::local(&path),
+    );
+    model.set_audit(rc_core::audit::AuditLog::new(path.join("audit.log"), true));
+    first.attach(&mut model, "craft");
+    second.attach(&mut model, "craft-scratch");
+
+    let approved = run_scripted_answering(
+        &mut model,
+        vec![
+            vec![describe_call_on("craft", "pdfcraft", "recognize")],
+            vec![nested_call_on(
+                "craft",
+                "pdfcraft",
+                "recognize",
+                json!({"page": 1}),
+            )],
+        ],
+        &[ApprovalDecision::Once, ApprovalDecision::Always],
+    );
+    assert_eq!(approved.questions.len(), 2, "{:?}", approved.questions);
+    let held: Vec<String> = model
+        .policy
+        .scope_approvals()
+        .map(|key| key.to_string())
+        .collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(
+        held[0].starts_with("craft · pdfcraft/recognize@"),
+        "{held:?}"
+    );
+
+    // The other gateway publishes the same thing, and its turn must still be a question: this
+    // answer describes the tool through it (as a model would), and asks.
+    let other = run_scripted_answering(
+        &mut model,
+        vec![
+            vec![describe_call_on("craft-scratch", "pdfcraft", "recognize")],
+            vec![nested_call_on(
+                "craft-scratch",
+                "pdfcraft",
+                "recognize",
+                json!({"page": 1}),
+            )],
+        ],
+        &[ApprovalDecision::Once],
+    );
+    assert_eq!(
+        other.questions.len(),
+        2,
+        "another gateway is another decision: {:?}",
+        other.questions
+    );
+    assert!(
+        model
+            .policy
+            .reviewed_targets()
+            .all(|(key, _)| key.server != "craft-scratch"),
+        "the second gateway holds nothing it was not given"
+    );
+    // Both connections really ran their own call, so the question was about a live peer and not a
+    // refusal that happened to look like one.
+    let dispatched = |peer: &Peer| {
+        peer.calls()
+            .into_iter()
+            .filter(|(tool, arguments)| {
+                tool == "craft_call_tool" && arguments["tool"] == json!("recognize")
+            })
+            .count()
+    };
+    assert_eq!(dispatched(&first), 1, "the approved gateway ran its call");
+    assert_eq!(
+        dispatched(&second),
+        1,
+        "… and so did the other, after its own answer"
     );
 }
 

@@ -1293,12 +1293,18 @@ pub(crate) enum ChatEvent {
     /// one reviewed definition (`app/tool@fingerprint`). The model records it in its policy, so
     /// every later round in this task sees the same answer.
     ScopeApproved {
+        /// The gateway that would have been used. An approval names it, because two configured
+        /// gateways are two peers and one answer must not cover the other.
+        server: String,
         scope: String,
         /// The reviewed definition the approval covers, when the target was one. It is kept beside
         /// the approval so a later answer can bind a nested call to the definition a person read
         /// instead of asking for a fresh description; it is never authorization, and the transport
         /// re-describes the tool on the dispatch connection before anything runs.
-        reviewed: Option<rc_core::mcptools::craft::ReviewedTarget>,
+        ///
+        /// Boxed because a definition is the largest thing this enum can carry (a schema, a
+        /// fingerprint and the app's command list) and every other event would pay for it.
+        reviewed: Option<Box<rc_core::mcptools::craft::ReviewedTarget>>,
     },
     ToolApprovalVerified {
         offered: super::toolchat::OfferedTool,
@@ -4526,7 +4532,11 @@ impl Model {
                         line.local_context = true;
                     }
                 }
-                Ok(ChatEvent::ScopeApproved { scope, reviewed }) => {
+                Ok(ChatEvent::ScopeApproved {
+                    server,
+                    scope,
+                    reviewed,
+                }) => {
                     // The owner approved this exact target for the task. Remembering it in the
                     // policy is what makes every later round in this task stop asking; the broker
                     // already records the decision and its scope, so nothing is re-audited here.
@@ -4535,10 +4545,12 @@ impl Model {
                     // description — re-checked against the app before it runs, never trusted.
                     match reviewed {
                         Some(reviewed) => {
-                            self.policy.approve_target_for_session(&scope, reviewed);
+                            // The reviewed target carries its own gateway; the scope and the server
+                            // come from it together, so the two can never name different peers.
+                            self.policy.approve_target_for_session(*reviewed);
                         }
                         None => {
-                            self.policy.approve_scope_for_session(&scope);
+                            self.policy.approve_scope_for_session(&server, &scope);
                         }
                     }
                     changed = true;

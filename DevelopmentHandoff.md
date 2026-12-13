@@ -1,3 +1,51 @@
+## 2026-12-13 — An approval names its gateway, and the window shows it
+
+The finding the previous entry recorded is closed, with the analysis it came with. A session scope
+approval was a bare string, so two configured Craft gateways were one decision: the same
+`app/tool@fingerprint` approved through one silenced the question about the other, and held
+definitions keyed by scope alone would have collided.
+
+**What changed.** `rc_core::policy::ScopeKey { server, scope }` keys both `approved_scopes` and
+`reviewed_targets`; `approve_target_for_session` takes **only** the reviewed target and derives both
+halves from it, so an approval and the definition it covers cannot name different peers.
+`broker::check_policy` asks with `request.server`, `ChatEvent::ScopeApproved` carries the server (and
+boxes the definition, because it is the largest thing that enum can carry), and
+`Model::revoke_agent_scope(server, scope)` reports the peer beside the target. The supersede rule is
+per `(server, app, tool)`: a newer definition replaces the older one of the *same* peer and leaves the
+other gateway's definition alone. Both sets are now `serde(skip)`: no settings round-trip may read or
+write a session approval. The security page draws the gateway above each target and revokes by the
+pair.
+
+**Verification, this time in three layers — and two of them are the real thing.**
+
+* *Decision*: `rc-core::policy` and `rc-runtime::broker` tests, each verified **red** by making
+  `is_scope_approved` ignore the server — the identical target through `craft-scratch` then reached no
+  question and the broker test failed on it.
+* *Two real gateways*: `live_craft_two_real_gateways_are_two_decisions` starts two `craft-ai-mcp`
+  processes, each with its own `apps.json` naming the installed PdfCraft, approves
+  `pdfcraft/doc_open` through the first for the session, and then asks the second — 2 questions in
+  each answer, both really opening the document through their own peer. The whole live module ran
+  again: **10 passed, 0 failed**.
+* *In the window*: three rendered tests call the real widget code through `egui_kittest`
+  (`ui::dialogs::plugins_tests`: the credit links, the no-credit default, the switch beside them, and
+  the security page's per-gateway rows with a revoke that bites), and two more drive the **whole
+  application** in `tests/ui_smoke.rs` — `cm_Config` opens the options dialog, the Plugins tab shows
+  the credit link, the Security tab shows the same target twice with both gateway names.
+* *Start-up on a real display*: the release binary was launched against an isolated profile on an
+  Xvfb X11 display (`WINIT_X11` via `DISPLAY=:99`, `WAYLAND_DISPLAY` unset): it creates its 1100×700
+  window titled with both panel paths and stays alive. What the pages contain is verified by the
+  harness, which runs the same widget code; this environment has no image-capable reviewer, so no
+  screenshot was interpreted.
+
+Gates: fmt and clippy clean, workspace 3,729 passed / 0 failed / 32 ignored, all-targets 3,706 / 0 /
+32, release build and the Windows GNU check exit 0.
+
+**Next.** The Craft grant thread is now consistent end to end: per-gateway approvals, reusable
+definitions, revocation, and every decision audited with the peer it belongs to. What is left of
+TR.3 is breadth (the remaining STAB.5 research work and STAB.6's license/provenance half), and the
+queue items ahead of optional work are STAB.1 (shared model capacity) and STAB.3/STAB.4; STAB.2 still
+needs native Windows evidence from the owner's endpoint.
+
 ## 2026-12-13 — A plugin's third-party credits are metadata, validated and shown
 
 STAB.6's first slice, on `development/saturday-workspace-followup` after the Craft reuse work. A

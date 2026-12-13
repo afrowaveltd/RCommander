@@ -5919,3 +5919,100 @@ fn the_removal_review_draws_its_evidence_and_removes_nothing_until_confirmed() {
         before
     );
 }
+
+/// STAB.6 in the running application: a plugin's own metadata becomes a credit link on the page a
+/// person opens to manage plugins, and the page still switches the plugin on and off.
+#[test]
+fn the_plugins_page_shows_a_credit_the_plugin_declares() {
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let notes = profile.path().join("plugins").join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    write(
+        &notes.join("plugin.toml"),
+        r#"
+[plugin]
+id = "notes"
+name = "Notes"
+version = "1.0"
+description = "Every note as a folder of plain files"
+
+[[plugin.credits]]
+name = "quick-xml"
+author = "Johann Tuffe"
+url = "https://github.com/tafia/quick-xml"
+
+[source]
+name = "Notes"
+list = ["notes-index", "--json"]
+key = "id"
+
+[[source.columns]]
+id = "title"
+label = "Title"
+field = "title"
+
+[source.capabilities]
+allow = ["view"]
+"#,
+    );
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    app.model.load_plugins();
+    assert_eq!(
+        app.model.plugin_entries().len(),
+        1,
+        "the fixture plugin loads"
+    );
+    app.model.execute("cm_Config");
+    let mut harness = harness(app);
+    if let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    {
+        state.tab = rcommander::model::dialogs::OptionsTab::Plugins;
+    }
+    harness.run();
+    // The credit is the name and author the plugin declared, and the link goes to the project.
+    harness
+        .root()
+        .get_by_label("quick-xml — Johann Tuffe")
+        .click_accesskit();
+    harness.run();
+    // Nothing was fetched or executed by drawing it, and the plugin is still the one listed.
+    assert_eq!(harness.state().model.plugin_entries().len(), 1);
+    assert_eq!(
+        harness.state().model.plugin_entries()[0].credits[0].url,
+        "https://github.com/tafia/quick-xml"
+    );
+}
+
+/// The security page lists an approved target together with the gateway it was approved through.
+#[test]
+fn the_security_page_shows_which_gateway_an_approval_belongs_to() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model
+        .policy
+        .approve_scope_for_session("craft", "pdfcraft/recognize@6f1c");
+    app.model
+        .policy
+        .approve_scope_for_session("craft-scratch", "pdfcraft/recognize@6f1c");
+    app.model.execute("cm_Config");
+    let mut harness = harness(app);
+    if let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    {
+        state.tab = rcommander::model::dialogs::OptionsTab::Security;
+    }
+    harness.run();
+    // The same target twice, because it was approved through two peers; both names are drawn.
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label("pdfcraft/recognize@6f1c")
+            .count(),
+        2,
+        "one row per gateway"
+    );
+    harness.root().get_by_label("craft-scratch");
+}

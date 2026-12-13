@@ -6,6 +6,8 @@ use egui::{Context, RichText};
 use rc_core::config::SavedConnection;
 
 #[cfg(test)]
+mod plugins_tests;
+#[cfg(test)]
 mod responsiveness_tests;
 #[cfg(test)]
 mod search_mode_tests;
@@ -3504,11 +3506,13 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
     }
     // The exact targets approved for this session, one line each and revocable one at a time:
     // they are narrower than an operation approval, and losing all of them to take back one is a
-    // worse answer than showing what was approved.
-    let targets: Vec<String> = model
+    // worse answer than showing what was approved. Each line names the gateway too: with two
+    // gateways configured the same target can be approved through one and not the other, and the
+    // target itself stays exactly as the tool printed it.
+    let targets: Vec<(String, String)> = model
         .policy()
         .scope_approvals()
-        .map(str::to_string)
+        .map(|key| (key.server.clone(), key.scope.clone()))
         .collect();
     if !targets.is_empty() {
         ui.label(
@@ -3516,9 +3520,10 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
                 .strong()
                 .color(palette.accent),
         );
-        let mut revoke: Option<String> = None;
-        for scope in &targets {
+        let mut revoke: Option<(String, String)> = None;
+        for (server, scope) in &targets {
             ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(server).small().color(palette.hidden));
                 ui.label(egui::RichText::new(scope).monospace());
                 if ui
                     .button(
@@ -3527,12 +3532,12 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
                     )
                     .clicked()
                 {
-                    revoke = Some(scope.clone());
+                    revoke = Some((server.clone(), scope.clone()));
                 }
             });
         }
-        if let Some(scope) = revoke {
-            model.revoke_agent_scope(&scope);
+        if let Some((server, scope)) = revoke {
+            model.revoke_agent_scope(&server, &scope);
         }
     }
     ui.horizontal(|ui| {

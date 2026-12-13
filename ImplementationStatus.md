@@ -1,5 +1,59 @@
 # Implementation Status
 
+## 2026-12-13 — an approval names its gateway, not only its target (finding closed)
+
+The finding recorded in the previous slice is fixed. A session scope approval was a bare string, so
+with two Craft gateways configured the same `app/tool@fingerprint` approved through one silenced the
+question about the other — two peers collapsed into one decision, and the held definitions would have
+collided in a map keyed by scope alone.
+
+**What changed.** `rc_core::policy::ScopeKey { server, scope }` is now the key of both
+`approved_scopes` and `reviewed_targets`, and `Display` renders it as `server · scope` for the one
+place that shows both. `approve_scope_for_session(server, scope)`, `is_scope_approved(server, scope)`,
+`revoke_scope(server, scope)` and `reviewed_target(server, scope)` all take the pair;
+`approve_target_for_session(reviewed)` takes **only** the reviewed target and derives both halves from
+it, so a caller cannot approve one target while holding another's definition.
+`broker::check_policy` asks with `request.server`, `ChatEvent::ScopeApproved` carries the server, and
+`Model::revoke_agent_scope(server, scope)` reports the peer beside the target. The supersede rule is
+per `(server, app, tool)`: a newer definition replaces the older one **of the same peer** and leaves
+the other gateway's definition alone. The session-only statement is now `serde(skip)` on both sets,
+because neither direction of a settings round-trip may read or write a session approval.
+
+**Tests, each verified red by making `is_scope_approved` ignore the server.**
+
+* `rc-core::policy::tests::an_approved_definition_is_held_with_its_scope_and_revoked_with_it` and
+  `::a_newer_definition_of_the_same_app_tool_supersedes_the_older_definition` — a neighbour gateway
+  neither inherits the approval nor loses its own definition.
+* `rc-runtime::broker::tests::a_scope_approved_for_the_task_is_not_asked_again` — the identical target
+  through `craft-scratch` reaches the question and sends nothing to that gateway.
+* `rcommander::model::policy::tests::revoking_one_approved_target_leaves_the_others_and_is_reported` —
+  revoking through the first gateway leaves the second's approval of the same target in place and
+  takes the first gateway's held definition with it.
+* `rcommander::model::toolchat::stdio_tests::a_second_gateway_asks_for_the_same_definition_the_first_was_approved_for`
+  — two real stdio peers publishing the same gateway tools: the approved one runs, the other is asked
+  and then runs, and it holds nothing it was not given.
+* **Live, against two real gateways**: `live_craft_two_real_gateways_are_two_decisions` starts two
+  `craft-ai-mcp` processes, each with its own `apps.json` naming the installed PdfCraft, approves
+  `pdfcraft/doc_open` through the first for the session, and then asks the second — 2 questions in
+  each answer, both really opening the document.
+
+**Felt in the window, not only in the model.** Three rendered tests run the real widget code through
+`egui_kittest`: `ui::dialogs::plugins_tests::{the_page_shows_each_declared_credit_as_its_own_link,
+a_plugin_that_declares_no_credit_draws_no_credit_row, the_switch_still_works_beside_the_credits,
+the_security_page_names_the_gateway_of_each_approved_target}` render the two pages directly, and two
+more (`tests/ui_smoke.rs::the_plugins_page_shows_a_credit_the_plugin_declares`,
+`::the_security_page_shows_which_gateway_an_approval_belongs_to`) drive the **whole application**:
+`cm_Config` opens the options dialog, the Plugins tab shows the credit link, the Security tab shows
+the same target twice with both gateway names, and clicking the first revoke button takes back
+exactly that row.
+
+**Start-up on a real display.** The release binary was run against an isolated profile on an Xvfb
+X11 display: it starts, creates its 1100×700 window titled with both panel paths, and stays alive
+with no output. That is a start-up and rendering-path check; what the pages contain is verified by
+the headless harness above, which runs the same widget code. No screenshot was interpreted — this
+environment has no image-capable reviewer, and the harness is the stronger evidence.
+
+
 ## 2026-12-13 — a plugin's third-party credits are declared metadata (STAB.6, first slice)
 
 STAB.6 asks for two things: third-party work named in the views where it is used, and that credit

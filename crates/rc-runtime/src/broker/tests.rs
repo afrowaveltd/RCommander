@@ -100,13 +100,43 @@ fn a_scope_approved_for_the_task_is_not_asked_again() {
 
     // The owner approves this exact scope for the task; the same call now runs without a question.
     let mut policy = permissive();
-    policy.approve_scope_for_session(&scope);
+    policy.approve_scope_for_session("craft", &scope);
     let outcome = broker.call(&policy, &mut log, &request, 1_795_780_800);
     let ToolOutcome::Ran { receipt, .. } = outcome else {
         panic!("an approved scope must run, got {outcome:?}");
     };
     assert_eq!(broker.transport().call_count(), 1);
     assert_eq!(receipt.verdict, rc_core::audit::Verdict::Approved);
+
+    // Another *gateway* is another decision even for the exact same target: two configured
+    // gateways are two peers, and the question a person answered named one of them.
+    let elsewhere = ToolCallRequest {
+        danger: Some(Danger::ReadOnly),
+        trust: ToolTrust::Allow,
+        ..ToolCallRequest::new(
+            "craft-scratch-lookup",
+            "craft-scratch",
+            "craft_find_tools",
+            serde_json::json!({"app": "pdfcraft", "query": "OCR"}),
+        )
+    };
+    assert_eq!(
+        elsewhere.gateway_scope().unwrap().as_deref(),
+        Some(scope.as_str()),
+        "the target string is identical; only the peer differs"
+    );
+    assert!(
+        matches!(
+            broker.call(&policy, &mut log, &elsewhere, 1_795_780_800),
+            ToolOutcome::NeedsApproval { .. }
+        ),
+        "an approval for one gateway must not answer for another"
+    );
+    assert_eq!(
+        broker.transport().call_count(),
+        1,
+        "and nothing was sent to the other gateway"
+    );
 
     // Another app is another decision, and so is another tool of the same app.
     for (tool, arguments) in [
@@ -153,7 +183,7 @@ fn a_scope_approved_for_the_task_is_not_asked_again() {
     )
     .unwrap();
     let mut policy = permissive();
-    policy.approve_scope_for_session(reviewed.scope());
+    policy.approve_scope_for_session("craft", reviewed.scope());
     let nested = |target: rc_core::mcptools::craft::NestedTarget| ToolCallRequest {
         danger: Some(Danger::ReadOnly),
         trust: ToolTrust::Allow,
