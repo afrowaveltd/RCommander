@@ -1,3 +1,22 @@
+## 2026-12-13 — PdfCraft command validation on the installed suite
+
+Continued the Craft reference integration from `6f2ffb2` on
+`development/saturday-workspace-followup`. `rc-core::mcptools::craft`
+captures the command catalogue's published parameter schema and the
+approved listing query. The chat transport validates PdfCraft's
+`command_run` parameters, then rechecks the same document-specific catalogue
+and refuses a changed schema before dispatch. The stdio fixture checks
+changed definitions and an unrelated tool returning catalogue-shaped data.
+The live test edits a disposable one-page PDF and Poppler finds two pages
+in the copy. Older GridCraft workflows still use the app's command IDs and
+availability.
+
+TR.3's next independent exit gate is the missing-application offer with
+decline and a verified readiness check. The separate reusable-grant path
+still needs verified effect confinement in GridCraft. Native project
+authorization still needs provider binding and per-resource checks on
+recursive reads. See the [verification record](ImplementationStatus.md#2026-12-13--pdfcraft-dispatcher-checks-command-parameters-partial-tr3).
+
 ## 2026-12-13 — Project permission follows the conversation
 
 Goal was to continue the implementation from `10eb058` on

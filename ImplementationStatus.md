@@ -13,6 +13,58 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — PdfCraft dispatcher checks command parameters (partial TR.3)
+
+Continued from `6f2ffb2` on `development/saturday-workspace-followup`.
+Installed PdfCraft 0.23.2 publishes a JSON Schema and the implementing tool
+in its `command_list` response. The list reports `page.insert_blank` as
+unavailable without an open document ID in the query, even when a document
+is already open. Direct and dispatched calls agreed on required arguments,
+types and the lower page bound. The dispatcher accepted an extra key and
+returned a warning. GridCraft 0.20.0 supplied parameter prose in its list.
+
+The chat loop binds the catalogue to the approved listing tool and the
+arguments that produced it. It can use the catalogue for a dispatcher
+described later in the same answer. The transport checks PdfCraft command
+parameters with the existing offline JSON Schema validator and binds
+document-specific entries to the listed document. It preserves PdfCraft's
+extra-key warnings. Before dispatch it checks the listing tool definition
+again, reruns the same query on the dispatch connection and rejects changes
+to the command's availability, parameter schema or implementing tool. The
+general dispatcher still needs the ordinary broker approval. Only
+`command_list` and `list_commands` results are used for catalogue rechecks.
+
+The first live regression failed because its script exceeded the four-tool-
+round ceiling. With the script corrected, the unmodified code produced zero
+host-side refusals where the test required three (exit 101). With the
+installed gateway and PdfCraft, RCommander now refuses missing, wrongly
+typed and out-of-range parameters, plus a mismatched document ID.
+The valid command produced one extra page and the expected extra-key
+warning. Poppler read two pages in the saved file. A stdio fixture changes
+the schema between the approval and dispatch and observes zero command
+calls. Another fixture proves an unrelated tool returning catalogue-shaped
+data runs only the one time the owner approved it.
+
+| Command (isolated profile, Linux x86-64, Rust 1.97.1) | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib mcptools` | 28 passed |
+| `cargo test --locked -p rc-runtime --lib broker` | 31 passed |
+| `cargo test --locked -p rcommander --lib stdio_tests` | 22 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture` | 7 passed, no skips |
+| `cargo test --locked --workspace` | 3,691 passed, 0 failed, 29 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,668 passed, 0 failed, 29 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with the same test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` as the preceding slice |
+
+The app's own schema and runtime checks still govern state-dependent bounds.
+GridCraft's catalogue checks command IDs and availability. The gateway
+protocol still uses consecutive requests for recheck and dispatch, so the
+peer can change between them. The real Craft evidence is Linux x86-64.
+The missing-application offer and reusable Craft grants remain open.
+
+---
+
 ## 2026-12-13 — Project permissions end with the conversation (partial TR task authorization)
 
 Continued from `10eb058` on `development/saturday-workspace-followup`.
@@ -37,7 +89,7 @@ explicitly denied patch with the source file byte-identical.
 | `cargo test --locked --workspace --all-targets` | 3,666 passed, 0 failed, 28 ignored |
 | `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
-| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, existing `mounted_now` test-only warning |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` |
 
 The installed GridCraft 0.20.0 accepted an absolute `file.save` path outside
 its selected working directory and its CLI read the resulting workbook back.

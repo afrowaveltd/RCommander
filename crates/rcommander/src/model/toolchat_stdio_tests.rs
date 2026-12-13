@@ -1174,6 +1174,7 @@ fn a_dispatcher_call_runs_only_a_command_the_app_lists_and_checks_it_again() {
             "craft_describe_tool", // the list's own definition, re-checked before its call
             "craft_call_tool",     // … and the list itself
             "craft_describe_tool", // the dispatcher's definition, re-checked before the command
+            "craft_describe_tool", // the listing tool's definition, re-checked before reuse
             "craft_call_tool",     // the list read again, on the same session, before the command
             "craft_call_tool",     // the command
         ],
@@ -1295,6 +1296,158 @@ fn a_command_the_app_stopped_listing_between_the_review_and_the_call_is_refused(
             .any(|reason| reason.contains("publishes no command")),
         "{refused:?}"
     );
+}
+
+#[test]
+fn a_nested_result_cannot_turn_an_unrelated_tool_into_a_catalogue_lookup() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe_tool("execute_command", &dispatcher_definition());
+    peer.describe_tool(
+        "create_report",
+        &json!({"name": "create_report", "inputSchema": {"type": "object"}}),
+    );
+    peer.answer("create_report", &gridcraft_catalogue());
+    let run = run_scripted_rounds(
+        &mut model,
+        vec![
+            ["execute_command", "create_report"]
+                .into_iter()
+                .map(|tool| {
+                    rc_llm::ToolCall::new(
+                        "notes__craft_describe_tool",
+                        json!({"app": "gridcraft", "tool": tool}),
+                    )
+                })
+                .collect(),
+            vec![
+                rc_llm::ToolCall::new(
+                    "notes__craft_call_tool",
+                    json!({"app": "gridcraft", "tool": "create_report", "arguments": {}}),
+                ),
+                rc_llm::ToolCall::new(
+                    "notes__craft_call_tool",
+                    json!({
+                        "app": "gridcraft",
+                        "tool": "execute_command",
+                        "arguments": {"command": "cell.set", "params": {"cell": "B2", "input": 4}},
+                    }),
+                ),
+            ],
+        ],
+    );
+    let report_calls = peer
+        .calls()
+        .into_iter()
+        .filter(|(tool, args)| tool == "craft_call_tool" && args["tool"] == "create_report")
+        .count();
+    assert_eq!(report_calls, 1, "the owner approved one report");
+    assert!(
+        run.questions
+            .last()
+            .unwrap()
+            .contains("has not read the app's command list"),
+        "{:?}",
+        run.questions
+    );
+}
+
+#[test]
+fn a_changed_pdfcraft_parameter_schema_refuses_a_previously_reviewed_command() {
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe_tool(
+        "command_run",
+        &json!({
+            "name": "command_run",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"id": {"type": "string"}, "params": {"type": "object"}},
+                "required": ["id"]
+            }
+        }),
+    );
+    peer.describe_tool(
+        "command_list",
+        &json!({
+            "name": "command_list",
+            "inputSchema": {"type": "object", "properties": {"doc": {"type": "integer"}}}
+        }),
+    );
+    let catalogue = |minimum| {
+        json!({"commands": [{
+            "id": "page.insert_blank",
+            "tool": "page_insert_blank",
+            "enabled": true,
+            "params": {
+                "type": "object",
+                "properties": {"doc": {"type": "integer"}, "at": {"type": "integer", "minimum": minimum}},
+                "required": ["doc", "at"]
+            }
+        }]})
+    };
+    peer.answer("command_list", &catalogue(1));
+    model.policy = rc_core::policy::Policy::for_user_profile(None);
+    let round = model.tool_round();
+    let query = json!({"app": "pdfcraft", "tool": "command_list", "arguments": {"doc": 7}});
+    let mut next = vec![
+        rc_llm::ToolCall::new(
+            "notes__craft_describe_tool",
+            json!({"app": "pdfcraft", "tool": "command_list"}),
+        ),
+        rc_llm::ToolCall::new("notes__craft_call_tool", query.clone()),
+        rc_llm::ToolCall::new(
+            "notes__craft_describe_tool",
+            json!({"app": "pdfcraft", "tool": "command_run"}),
+        ),
+        rc_llm::ToolCall::new(
+            "notes__craft_call_tool",
+            json!({
+                "app": "pdfcraft",
+                "tool": "command_run",
+                "arguments": {"id": "page.insert_blank", "params": {"doc": 7, "at": 1}}
+            }),
+        ),
+    ]
+    .into_iter();
+    let mut events = Vec::new();
+    run_tool_loop(
+        &round,
+        &mut Vec::new(),
+        &StreamControl::default(),
+        &mut |event| match event {
+            ChatEvent::ToolQuestion {
+                question, reply, ..
+            } => {
+                if question.contains("page.insert_blank") {
+                    peer.answer("command_list", &catalogue(2));
+                }
+                assert!(reply.send(ApprovalDecision::Once, ""));
+            }
+            event => events.push(event),
+        },
+        |_, _| {
+            Ok(ChatReply {
+                content: String::new(),
+                model: "fixture".into(),
+                done_reason: None,
+                prompt_tokens: None,
+                answer_tokens: None,
+                tool_calls: next.next().into_iter().collect(),
+                reasoning: None,
+            })
+        },
+    )
+    .unwrap();
+    let app_calls: Vec<_> = peer
+        .calls()
+        .into_iter()
+        .filter(|(tool, _)| tool == "craft_call_tool")
+        .map(|(_, arguments)| arguments)
+        .collect();
+    assert_eq!(app_calls, [query.clone(), query]);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        ChatEvent::Tool(ToolNote::Refused {reason, ..}) if reason.contains("parameter schema changed")
+    )));
 }
 
 #[test]

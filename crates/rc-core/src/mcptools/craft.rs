@@ -918,19 +918,32 @@ pub struct CommandEntry {
     pub label: String,
     /// False when the app says the command cannot run now (a disabled ribbon button).
     pub enabled: bool,
+    /// Schema of the app tool that implements this command, when the catalogue supplies it.
+    parameters: Option<CommandParameters>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandParameters {
+    pub tool: String,
+    pub schema: Value,
+}
+
+/// The approved catalogue call and the exact arguments that produced the listing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandListSource {
+    pub target: NestedTarget,
+    pub arguments: Value,
 }
 
 /// The commands one app publishes, read from its own listing tool.
 ///
-/// This is **another application's data**, kept only to answer one question: does the command this
-/// call names exist, and can it run? It never authorizes anything. The danger of an operation still
-/// comes from this application's own estimate of the command's id, and a missing or unreadable
-/// catalogue simply means the call cannot be checked — not that it is allowed.
+/// The app's data can describe availability and parameters. Authorization comes from the broker.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandCatalogue {
     /// The app tool that published it, so a later call can read it again.
     pub tool: String,
     pub commands: Vec<CommandEntry>,
+    pub source: Option<CommandListSource>,
 }
 
 /// Why a command this call names cannot run.
@@ -956,6 +969,26 @@ impl CatalogueMiss {
 }
 
 impl CommandCatalogue {
+    /// Bind a catalogue to the listing tool that returned it.
+    pub fn from_call(
+        target: &NestedTarget,
+        arguments: &Value,
+        result: &Value,
+    ) -> Result<Self, &'static str> {
+        if !matches!(target.tool.as_str(), "command_list" | "list_commands")
+            || target.dispatch.is_some()
+        {
+            return Err("only a Craft command listing tool can supply a catalogue");
+        }
+        let arguments = target.app_arguments(arguments)?;
+        let mut catalogue = Self::parse(&target.tool, result)?;
+        catalogue.source = Some(CommandListSource {
+            target: target.clone(),
+            arguments,
+        });
+        Ok(catalogue)
+    }
+
     /// Read a catalogue from what an app's listing tool returned.
     ///
     /// Two shapes are accepted because the apps differ: a bare array of commands, or an object
@@ -997,6 +1030,13 @@ impl CommandCatalogue {
                 // Only an explicit `false` means "cannot run": a list that says nothing about
                 // availability is not read as a refusal to describe it.
                 enabled: item.get("enabled").and_then(Value::as_bool) != Some(false),
+                parameters: match (item.get("tool").and_then(Value::as_str), item.get("params")) {
+                    (Some(tool), Some(schema @ Value::Object(_))) => Some(CommandParameters {
+                        tool: tool.to_string(),
+                        schema: schema.clone(),
+                    }),
+                    _ => None,
+                },
             });
         }
         commands.sort_by(|left, right| left.id.cmp(&right.id));
@@ -1004,10 +1044,11 @@ impl CommandCatalogue {
         Ok(CommandCatalogue {
             tool: tool.to_string(),
             commands,
+            source: None,
         })
     }
 
-    /// The exact list this catalogue was read from, for binding one decision to one list.
+    /// The command identities and availability, independent of catalogue order.
     pub fn fingerprint(&self) -> String {
         let canonical = self
             .commands
@@ -1042,6 +1083,14 @@ impl CommandCatalogue {
             .find(|command| command.id == id)
             .map(|command| command.label.as_str())
             .filter(|label| !label.is_empty())
+    }
+
+    pub fn parameters(&self, id: &str) -> Option<&CommandParameters> {
+        self.commands
+            .iter()
+            .find(|command| command.id == id)?
+            .parameters
+            .as_ref()
     }
 }
 
@@ -1127,6 +1176,15 @@ impl NestedCall {
     pub fn validation_note(&self) -> &'static str {
         match (&self.catalogue, self.target.dispatch.is_some()) {
             (_, false) => "",
+            (Some(list), true)
+                if self.target.names("pdfcraft", "command_run")
+                    && self
+                        .operations
+                        .iter()
+                        .any(|op| list.parameters(&op.id).is_some()) =>
+            {
+                " The app's command list and published parameter schema are checked again just before the call."
+            }
             (Some(_), true) => " The app's own command list is checked again just before the call.",
             (None, true) => {
                 " This answer has not read the app's command list, so the command cannot be checked before it runs."

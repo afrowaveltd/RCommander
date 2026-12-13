@@ -524,6 +524,88 @@ fn live_craft_refuses_calls_it_never_reviewed_and_arguments_the_app_never_sees()
 
 #[test]
 #[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_validates_pdfcraft_command_params_for_the_open_document() {
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["pdfcraft"]) else {
+        return;
+    };
+    live.write_text("command.txt", "RCommander command schema evidence.\n");
+    let Some(pdf) = live.text_pdf("command.txt", "command.pdf") else {
+        eprintln!("skipped: could not create the fixture PDF using WordCraft");
+        return;
+    };
+    let saved = live.output().join("inserted-page.pdf");
+    let insert = |params| {
+        call(
+            "pdfcraft",
+            "command_run",
+            serde_json::json!({"id": "page.insert_blank", "params": params}),
+        )
+    };
+    let run = run_live(
+        &mut live.model,
+        vec![
+            vec![
+                describe("pdfcraft", "doc_open"),
+                describe("pdfcraft", "command_list"),
+                describe("pdfcraft", "doc_save"),
+            ],
+            vec![
+                call("pdfcraft", "doc_open", serde_json::json!({"path": pdf})),
+                call(
+                    "pdfcraft",
+                    "command_list",
+                    serde_json::json!({"doc": 1, "filter": "page.insert_blank"}),
+                ),
+                describe("pdfcraft", "command_run"),
+            ],
+            vec![
+                insert(serde_json::json!({"doc": 1})),
+                insert(serde_json::json!({"doc": 1, "at": "2"})),
+                insert(serde_json::json!({"doc": 1, "at": 0})),
+                insert(serde_json::json!({"doc": 2, "at": 2})),
+                insert(serde_json::json!({"doc": 1, "at": 2, "extra": true})),
+            ],
+            vec![call(
+                "pdfcraft",
+                "doc_save",
+                serde_json::json!({"doc": 1, "path": saved}),
+            )],
+        ],
+    );
+    let refusals = refused_reasons(&run);
+    assert_eq!(refusals.len(), 4, "{refusals:?}");
+    assert!(
+        refusals[..3]
+            .iter()
+            .all(|reason| reason.contains("page.insert_blank") && reason.contains("schema")),
+        "{refusals:?}"
+    );
+    assert!(refusals[3].contains("command list for the requested document"));
+    let applied = ran_with(&run, "warnings");
+    assert_eq!(applied["pages"], 2);
+    assert!(applied["warnings"][0].as_str().unwrap().contains("extra"));
+    let info = std::process::Command::new("pdfinfo")
+        .arg(&saved)
+        .output()
+        .expect("poppler pdfinfo checks the saved artifact");
+    assert!(info.status.success());
+    let info = String::from_utf8_lossy(&info.stdout);
+    assert!(
+        info.lines()
+            .any(|line| line.split_whitespace().eq(["Pages:", "2"])),
+        "{info}"
+    );
+    eprintln!(
+        "live evidence: four invalid PdfCraft commands refused and two saved pages verified by poppler"
+    );
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
 fn live_craft_checks_a_real_dispatcher_command_against_the_apps_own_list() {
     if !enabled() {
         eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");

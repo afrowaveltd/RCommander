@@ -333,6 +333,12 @@ odvolání oprávnění agenta a opětovném načtení bezpečnostních pravidel
 
 ## Nástroje MCP v chatu
 
+U příkazů PdfCraft může brána vrátit schéma parametrů pro otevřený dokument.
+RCommander podle něj kontroluje povinné hodnoty, jejich typy a rozsahy a před
+spuštěním příkazu ověří stejný dotaz na katalog. GridCraft zatím poskytuje
+textové popisy parametrů. Jeho katalog slouží k ověření názvů a dostupnosti
+příkazů.
+
 Model s podporou volání nástrojů může požádat o nástroj z katalogu MCP.
 Při směrování dostane schémata nástrojů pouze model se schopností ToolCalling;
 textový model může dál odpovídat na běžné otázky.

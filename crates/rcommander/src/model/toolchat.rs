@@ -628,8 +628,9 @@ impl ToolTransport for McpToolTransport {
             validate_arguments(
                 &nested.target.definition,
                 &app_arguments,
-                "the reviewed Craft app tool",
+                "reviewed Craft app tool",
             )?;
+            validate_nested_command_arguments(nested)?;
             let mut guard = lock_client(&client);
             verify_nested(&mut guard, &nested.target)?;
             verify_nested_commands(&mut guard, nested)?;
@@ -710,13 +711,8 @@ fn verify_nested(
     Ok(())
 }
 
-/// Read the app's command list again on this connection, and refuse a command that vanished.
-///
-/// The dispatcher's own definition says which commands are *possible*; the catalogue says which
-/// ones exist and can run. Checking only the definition would let an app that restarted between
-/// the review and the call answer with a command list nobody read — the same stale-definition
-/// problem, one level down. A call whose command list was never read has nothing to compare, and
-/// the question already said so; it is not refused here, because the person approves the command.
+/// Recheck the approved listing query on the dispatch connection. Availability can depend on the
+/// query's document ID, as it does in PdfCraft.
 fn verify_nested_commands(
     client: &mut rc_agent::McpClient,
     nested: &craft::NestedCall,
@@ -727,13 +723,20 @@ fn verify_nested_commands(
     if nested.operations.is_empty() {
         return Ok(());
     }
+    let source = reviewed.source.as_ref().ok_or_else(|| {
+        mcp_denial(
+            DenialReason::StaleNestedDefinition,
+            "the Craft command list has no reviewed source",
+        )
+    })?;
+    verify_nested(client, &source.target)?;
     let result = client
         .call_tool(
             craft::CALL_TOOL,
             serde_json::json!({
-                "app": nested.target.app,
-                "tool": reviewed.tool,
-                "arguments": {},
+                "app": source.target.app,
+                "tool": source.target.tool,
+                "arguments": source.arguments,
             }),
         )
         .map_err(|error| {
@@ -761,6 +764,51 @@ fn verify_nested_commands(
             return Err(mcp_denial(
                 DenialReason::StaleNestedDefinition,
                 &miss.message(&live.tool),
+            ));
+        }
+        if nested.target.names("pdfcraft", "command_run")
+            && reviewed.parameters(&operation.id) != live.parameters(&operation.id)
+        {
+            return Err(mcp_denial(
+                DenialReason::StaleNestedDefinition,
+                &format!(
+                    "Craft command “{}” parameter schema changed. Read the app's command list again.",
+                    operation.id
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_nested_command_arguments(nested: &craft::NestedCall) -> Result<(), Denial> {
+    let Some(catalogue) = &nested.catalogue else {
+        return Ok(());
+    };
+    if !nested.target.names("pdfcraft", "command_run") {
+        return Ok(());
+    }
+    for operation in &nested.operations {
+        let Some(parameters) = catalogue.parameters(&operation.id) else {
+            continue;
+        };
+        let mut schema = parameters.schema.clone();
+        if let Some(fields) = schema.as_object_mut() {
+            // PdfCraft's dispatcher accepts extra keys and reports them as warnings.
+            fields.remove("additionalProperties");
+        }
+        let label = format!("Craft command “{}”", operation.id);
+        validate_json_arguments(&schema, &operation.params, &label)?;
+        if let Some(listed_doc) = catalogue
+            .source
+            .as_ref()
+            .and_then(|source| source.arguments.get("doc"))
+            && let Some(requested_doc) = operation.params.get("doc")
+            && listed_doc != requested_doc
+        {
+            return Err(mcp_denial(
+                DenialReason::Denied,
+                &format!("{label} requires a command list for the requested document"),
             ));
         }
     }
@@ -810,22 +858,27 @@ fn validate_arguments(
     arguments: &Value,
     what: &str,
 ) -> Result<(), Denial> {
-    let invalid_schema = || {
-        mcp_denial(
-            DenialReason::Denied,
-            &format!("{what} input schema is invalid or unsupported"),
-        )
-    };
-    let schema =
-        serde_json::from_str::<Value>(&definition.input_schema).map_err(|_| invalid_schema())?;
+    let schema = serde_json::from_str::<Value>(&definition.input_schema)
+        .map_err(|_| invalid_argument_schema(what))?;
+    validate_json_arguments(&schema, arguments, what)
+}
+
+fn invalid_argument_schema(what: &str) -> Denial {
+    mcp_denial(
+        DenialReason::Denied,
+        &format!("{what} input schema is invalid or unsupported"),
+    )
+}
+
+fn validate_json_arguments(schema: &Value, arguments: &Value, what: &str) -> Result<(), Denial> {
     let validator = jsonschema::options()
         .offline()
-        .build(&schema)
-        .map_err(|_| invalid_schema())?;
+        .build(schema)
+        .map_err(|_| invalid_argument_schema(what))?;
     if !arguments.is_object() || !validator.is_valid(arguments) {
         return Err(mcp_denial(
             DenialReason::Denied,
-            "arguments do not match the MCP tool input schema",
+            &format!("arguments do not match the {what} input schema"),
         ));
     }
     Ok(())
@@ -1711,7 +1764,7 @@ where
                     review_described(&mut nested_reviews, &called, &call.arguments, &result);
                     // An app's own command list, when that is what it just returned, becomes what
                     // a dispatcher call's commands are checked against.
-                    review_command_list(&mut nested_reviews, &called, &call.arguments, &result);
+                    review_command_list(&mut nested_reviews, &request, &result);
                 }
                 ToolOutcome::Denied { denial, .. } => {
                     let note = ToolNote::Refused {
@@ -1796,12 +1849,11 @@ fn review_described(
     let Ok(reviewed) = craft::NestedTarget::review(&app, &tool, result) else {
         return;
     };
-    // A definition reviewed again for the same app tool keeps the command list this answer read:
-    // describing it twice must not make its commands unchecked.
+    // Keep the app's command list when a tool is described before or after that list was read.
     let catalogue = reviews
         .iter()
-        .find(|held| held.server == called.server && held.target.names(&app, &tool))
-        .and_then(|held| held.catalogue.clone());
+        .filter(|held| held.server == called.server && held.target.app == app)
+        .find_map(|held| held.catalogue.clone());
     reviews.retain(|held| !(held.server == called.server && held.target.names(&app, &tool)));
     if reviews.len() >= MAX_NESTED_REVIEWS {
         reviews.remove(0);
@@ -1815,35 +1867,19 @@ fn review_described(
 
 /// Remember the command list an app's own listing tool just returned.
 ///
-/// The list is another application's data: it is parsed strictly, bounded, and used only to answer
-/// "does this command exist, and can it run now?" for a call the owner is asked about anyway. An
-/// answer that is not a command list binds nothing.
-fn review_command_list(
-    reviews: &mut [ReviewedNested],
-    called: &OfferedTool,
-    arguments: &Value,
-    result: &Value,
-) {
-    // Only a nested call can publish one, and only for the app it named.
-    if GatewayTool::from_name(&called.tool) != Some(GatewayTool::Call) {
-        return;
-    }
-    let Value::Object(wire) = arguments else {
+/// Only an approved listing tool can supply the query the transport may repeat.
+fn review_command_list(reviews: &mut [ReviewedNested], request: &ToolCallRequest, result: &Value) {
+    let Some(nested) = &request.nested else {
         return;
     };
-    let (Some(app), Some(tool)) = (
-        wire.get("app").and_then(Value::as_str),
-        wire.get("tool").and_then(Value::as_str),
-    ) else {
+    let Ok(catalogue) =
+        craft::CommandCatalogue::from_call(&nested.target, &request.arguments, result)
+    else {
         return;
     };
-    let Ok(catalogue) = craft::CommandCatalogue::parse(tool, result) else {
-        return;
-    };
-    let app = app.trim().to_ascii_lowercase();
     for held in reviews
         .iter_mut()
-        .filter(|held| held.server == called.server && held.target.app == app)
+        .filter(|held| held.server == request.server && held.target.app == nested.target.app)
     {
         held.catalogue = Some(catalogue.clone());
     }

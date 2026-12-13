@@ -344,6 +344,12 @@ policy also end the grant.
 
 ## MCP tools in chat
 
+For PdfCraft commands, the gateway can list a command's parameter schema for
+an open document. RCommander checks required parameters, types and bounds
+against that schema and rechecks the same catalogue query before dispatch.
+GridCraft currently supplies parameter descriptions. RCommander uses that
+catalogue to verify command names and availability.
+
 A model that supports tool calling can request tools from the MCP catalogue.
 In routed chat, only a model with the ToolCalling capability receives tool
 schemas; a text-only model can still answer ordinary questions.
