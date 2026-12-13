@@ -15,9 +15,9 @@ bounded at five seconds.
 
 **Scope.** The held opener is a stand-in; the real readers honour the same flag (PDF through the
 pinned snapshot, DOCX/XLSX/PPTX in their open paths, ODF in its XML reader), and the reader suites
-pin cancellation for the snapshot, PDF, DOCX, XLSX and PPTX. ODF checks the flag but has no dedicated
-cancellation test. This proves the application close reaches the worker and a held open observes it;
-it does not race a real file, and it adds no OCR or provider call.
+pin cancellation for the snapshot and every format, including a cancelled OpenDocument open. This
+proves the application close reaches the worker and a held open observes it; it does not race a real
+file, and it adds no OCR or provider call.
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,741 passed,
 0 failed, 32 ignored**; all-targets **3,718 / 0 / 32**; release build and the Windows GNU check exit 0.

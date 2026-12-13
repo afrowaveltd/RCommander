@@ -20,9 +20,9 @@ own flag is set”*; restoring it passes.
 
 **Honest scope.** The held opener is a test stand-in. The real readers honour the same flag — PDF
 through the pinned snapshot, DOCX/XLSX/PPTX in their open paths, ODF in its XML reader — and the
-reader suites pin cancellation for the snapshot, PDF, DOCX, XLSX and PPTX (ODF checks the flag but
-has no dedicated cancellation test). This slice proves the application close reaches the worker and a
-held open observes it; it does not race a real file, and it does not add OCR or a provider call.
+reader suites pin cancellation for the snapshot and every format, including a cancelled
+OpenDocument open. This slice proves the application close reaches the worker and a held open
+observes it; it does not race a real file, and it does not add OCR or a provider call.
 
 **Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
 `cargo test --locked --workspace` **3,741 passed, 0 failed, 32 ignored**; all-targets **3,718 / 0 /
