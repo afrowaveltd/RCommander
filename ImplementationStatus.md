@@ -49,10 +49,10 @@ the provider merely to draw a row.
 `cargo test --locked --workspace` **3,740 passed, 0 failed, 32 ignored**; all-targets **3,717 / 0 /
 32**; release build and the Windows GNU check exit 0; `rc-i18n` 68 + 5 + 10 and `i18n_keys` 5.
 
-**Still open in STAB.1.** No probe runs by itself: the owner presses **Check**, which is the consent
-for the read-only request and the reason the record is trustworthy. Model-specific cloud metadata is
-still only what a provider publishes; the complete diagnostic and acceptance coverage across every
-path, and the owner's live edit acceptance, remain open.
+**Still open in STAB.1.** No probe runs by itself: the owner presses **Check model capabilities**,
+which is the consent for the read-only request and the reason the record is trustworthy. Model-specific
+cloud metadata is still only what a provider publishes; the complete diagnostic and acceptance
+coverage across every path, and the owner's live edit acceptance, remain open.
 
 ## 2026-12-13 — the catalogue says where its context figure came from (partial STAB.1)
 

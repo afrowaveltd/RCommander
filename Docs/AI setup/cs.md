@@ -95,8 +95,8 @@ je obecně dovoleno, nikdy ne to, co udělal konkrétní požadavek. Soukromé s
 schránky se posuzují zvlášť a nadále vyžadují model, u kterého byly místní váhy ověřeny
 pro daný požadavek.
 
-**Zkontrolovat** v nastavení generování položí poskytovateli jeden dotaz pouze pro čtení
-a oznámí, co lze změřit. Výsledek zůstává u modelu v **Modelech a trasách** s datem
+**Ověřit možnosti modelu** v nastavení generování položí poskytovateli jeden dotaz pouze pro
+čtení a oznámí, co lze změřit. Výsledek zůstává u modelu v **Modelech a trasách** s datem
 kontroly: architektonické maximum modelu, efektivní okno hlášené runtime a strop výstupu,
 když ho poskytovatel uvádí. I kontrola, která nic nehlásí, zaznamená, že proběhla. Záznam
 je doklad, ne nastavení: nikdy nezvyšuje limit a změněný artefakt nebo přesměrované

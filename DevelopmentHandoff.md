@@ -16,7 +16,8 @@ omitting absent facts and saying `nothing was reported` for an empty answer.
 **Invalidation, because evidence belongs to what was measured.** A rebound connection clears the
 record with its listing; a changed artifact digest in discovery clears it and reports the model as
 `replaced`; a failed check leaves the previous successful record rather than erasing it. No probe
-runs on its own: the owner presses **Check**, which is the consent for the read-only request.
+runs on its own: the owner presses **Check model capabilities**, which is the consent for the
+read-only request.
 
 **Tests and red evidence.** Six new tests: the settings round-trip now includes a probe; core
 validation and rebind retirement; digest-change retirement; the dialog hook; the store's
