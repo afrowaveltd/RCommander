@@ -222,6 +222,12 @@ pub struct Inventory {
     /// The canonical root used for containment checks.
     resolved_root: PathBuf,
     pub entries: Vec<Entry>,
+    /// How many paths the policy's deny list kept out of the walk.
+    ///
+    /// They are not entries: an entry names a path, and the names are what the owner chose not to
+    /// share. A measurement that listed them with `excluded: …` would disclose inside one report
+    /// exactly what the deny list exists to withhold, so the count is all a caller gets.
+    pub denied: usize,
     pub stopped: Option<Stopped>,
     /// True when every reachable entry inside the bounds was described.
     pub complete: bool,
@@ -312,7 +318,11 @@ impl Inventory {
         ));
         text.push_str(&format!(
             "Coverage: {}.\n",
-            if self.complete {
+            if self.complete && self.denied > 0 {
+                // `complete` still means "the walk was not cut short"; the sentence must not claim
+                // that a protected folder was described when it was deliberately not listed.
+                "every entry inside the bounds that the policy allows was described"
+            } else if self.complete {
                 "every entry inside the bounds was described"
             } else {
                 "PARTIAL — the walk stopped before the tree was exhausted"
@@ -325,6 +335,14 @@ impl Inventory {
                     Stopped::Cancelled => "the owner cancelled it",
                     Stopped::Limit => "a bound was reached",
                 }
+            ));
+        }
+        if self.denied > 0 {
+            // Counted, never named, and said out loud: a measurement that silently omitted a
+            // protected folder would read as a tree that does not contain it.
+            text.push_str(&format!(
+                "Not listed: {} path(s) the security policy denies. Their names are not reported.\n",
+                self.denied
             ));
         }
         let summary = self.exclusion_summary();
@@ -389,6 +407,7 @@ pub fn inventory(
     root: &Path,
     bounds: Bounds,
     filters: Filters,
+    denied: &crate::policy::DenySet,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(&Progress),
 ) -> Result<Inventory, String> {
@@ -409,6 +428,7 @@ pub fn inventory(
         root: root.to_path_buf(),
         resolved_root: resolved_root.clone(),
         entries: Vec::new(),
+        denied: 0,
         stopped: None,
         complete: true,
         bounds: bounds.clone(),
@@ -461,6 +481,12 @@ pub fn inventory(
             }
             let name = child.file_name();
             let child_relative = relative.join(&name);
+            // A denied path is not described, not counted as visited, and not descended into. The
+            // absolute spelling is canonical: the root was canonicalised and no link is followed.
+            if denied.denies(&resolved_root.join(&child_relative)) {
+                inventory.denied += 1;
+                continue;
+            }
             counters.visited += 1;
             let entry = describe(&child, &child_relative, depth + 1, &filters, &mut counters);
             let descend = entry.kind == Kind::Directory && entry.excluded.is_none();
@@ -623,6 +649,7 @@ fn stable_order(left: &std::ffi::OsStr, right: &std::ffi::OsStr) -> std::cmp::Or
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy::DenySet;
     use std::fs;
 
     fn tree() -> tempfile::TempDir {
@@ -639,7 +666,85 @@ mod tests {
     }
 
     fn run(root: &Path, bounds: Bounds, filters: Filters) -> Inventory {
-        inventory(root, bounds, filters, &|| false, &mut |_| {}).unwrap()
+        inventory(
+            root,
+            bounds,
+            filters,
+            &DenySet::default(),
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap()
+    }
+
+    /// The same walk, with a policy's deny list.
+    fn walk_denying(root: &Path, denied: &DenySet) -> Inventory {
+        inventory(
+            root,
+            Bounds::default(),
+            Filters::default(),
+            denied,
+            &|| false,
+            &mut |_| {},
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_denied_folder_is_not_measured_and_its_name_is_not_reported() {
+        // The measurement is what a model reads: a denied folder that appeared as an entry, even as
+        // an excluded one, would hand over the name the deny list exists to withhold.
+        let root = tree();
+        fs::create_dir_all(root.path().join("secrets")).unwrap();
+        fs::write(root.path().join("secrets/key.pem"), b"PRIVATE").unwrap();
+        fs::write(root.path().join("secrets/notes.txt"), b"private notes").unwrap();
+        fs::write(root.path().join("credentials.env"), b"TOKEN=1").unwrap();
+        let denied = DenySet::resolved([
+            root.path().join("secrets"),
+            root.path().join("credentials.env"),
+        ]);
+
+        let measured = walk_denying(root.path(), &denied);
+        assert_eq!(measured.denied, 2, "the folder and the file, each once");
+        assert!(
+            !measured
+                .entries
+                .iter()
+                .any(|entry| entry.relative.starts_with("secrets")),
+            "the denied folder is not described at all: {:?}",
+            measured
+                .entries
+                .iter()
+                .map(|entry| entry.relative.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !measured
+                .entries
+                .iter()
+                .any(|entry| entry.relative == Path::new("credentials.env"))
+        );
+        // Nothing was read out of the folder, and the count is visible in the report.
+        assert_eq!(measured.candidates().count(), 6, "the six allowed files");
+        let report = measured.report();
+        assert!(report.contains("Not listed: 2 path(s)"), "{report}");
+        assert!(
+            report.contains("that the policy allows"),
+            "the coverage line must not claim the denied folder was described: {report}"
+        );
+        assert!(!report.contains("secrets"), "{report}");
+        assert!(!report.contains("credentials"), "{report}");
+        assert!(measured.complete, "a denial is not an incomplete walk");
+
+        // Without the deny list the same tree measures them, so the set is what changed the answer.
+        let open = walk_denying(root.path(), &DenySet::default());
+        assert_eq!(open.denied, 0);
+        assert!(
+            open.entries
+                .iter()
+                .any(|entry| entry.relative == Path::new("credentials.env"))
+        );
+        assert!(open.candidates().count() > measured.candidates().count());
     }
 
     #[test]
@@ -825,6 +930,7 @@ mod tests {
             root.path(),
             Bounds::default(),
             Filters::default(),
+            &DenySet::default(),
             &|| true,
             &mut |_| {},
         )
@@ -842,6 +948,7 @@ mod tests {
             root.path(),
             Bounds::default(),
             Filters::default(),
+            &DenySet::default(),
             &|| false,
             &mut |progress| seen.push(progress.clone()),
         )
@@ -941,6 +1048,7 @@ mod tests {
                 &file,
                 Bounds::default(),
                 Filters::default(),
+                &DenySet::default(),
                 &|| false,
                 &mut |_| {}
             )
@@ -951,6 +1059,7 @@ mod tests {
                 Path::new("relative"),
                 Bounds::default(),
                 Filters::default(),
+                &DenySet::default(),
                 &|| false,
                 &mut |_| {}
             )
@@ -961,6 +1070,7 @@ mod tests {
                 &root.path().join("..").join("elsewhere"),
                 Bounds::default(),
                 Filters::default(),
+                &DenySet::default(),
                 &|| false,
                 &mut |_| {}
             )

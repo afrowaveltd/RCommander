@@ -14,7 +14,7 @@ use crate::executor::{AuthDecision, Authorizer, OperationRequest, Tool, ToolResu
 use crate::inventory::{self, Bounds, Filters};
 use crate::knowledge::Privacy;
 use crate::original_text::TextTarget;
-use crate::policy::{Decision, Operation, Policy, Request};
+use crate::policy::{Decision, DenySet, Operation, Policy, Request};
 use crate::staged_output::Directory;
 use std::path::{Path, PathBuf};
 
@@ -188,7 +188,20 @@ impl Tool for SystemTool {
 }
 
 /// Measures one directory within explicit bounds.
-pub struct InventoryTool;
+pub struct InventoryTool {
+    /// The paths the policy protects, resolved once for this run. A measurement that walked through
+    /// them would name what the owner denied, so the count of what it did not list travels with the
+    /// report instead.
+    denials: DenySet,
+}
+
+impl InventoryTool {
+    pub fn new(policy: &Policy) -> Self {
+        Self {
+            denials: DenySet::of(policy),
+        }
+    }
+}
 
 impl Tool for InventoryTool {
     fn capability(&self) -> &str {
@@ -211,7 +224,7 @@ impl Tool for InventoryTool {
             extensions: arguments.extensions.clone(),
             exclusions: vec![".git".into(), "target".into(), "node_modules".into()],
         };
-        match inventory::inventory(root, bounds, filters, &|| false, &mut |_| {}) {
+        match inventory::inventory(root, bounds, filters, &self.denials, &|| false, &mut |_| {}) {
             Ok(measured) => {
                 let detail = format!(
                     "{} entries, {} readable file(s), {} byte(s), complete: {}",
@@ -504,7 +517,7 @@ mod tests {
         std::fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
         std::fs::create_dir_all(dir.path().join("sub")).unwrap();
         std::fs::write(dir.path().join("sub/b.txt"), b"beta").unwrap();
-        let result = InventoryTool.run(&OperationRequest {
+        let result = InventoryTool::new(&Policy::default()).run(&OperationRequest {
             step: "s".into(),
             operation: "o".into(),
             intent: "measure".into(),
@@ -525,6 +538,41 @@ mod tests {
             }
             other => panic!("expected a measurement, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_inventory_tool_leaves_out_a_denied_folder_and_says_how_many_it_skipped() {
+        // The workload's measurement is a model-facing report: it must say that something was not
+        // listed, and must not say what.
+        let dir = private_dir();
+        std::fs::write(dir.path().join("a.txt"), b"alpha").unwrap();
+        std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
+        std::fs::write(dir.path().join("secrets/key.pem"), b"PRIVATE").unwrap();
+
+        let mut policy = Policy::for_user_profile(None);
+        policy.deny_paths.push(dir.path().join("secrets"));
+        let request = OperationRequest {
+            step: "s".into(),
+            operation: "o".into(),
+            intent: "measure".into(),
+            capability: CAPABILITY_INVENTORY.into(),
+            input: format!("path={};depth=2", dir.path().display()),
+        };
+        let ToolResult::Done { detail, .. } = InventoryTool::new(&policy).run(&request) else {
+            panic!("expected a measurement");
+        };
+        assert!(detail.contains("a.txt"), "{detail}");
+        assert!(detail.contains("Not listed: 1 path(s)"), "{detail}");
+        assert!(!detail.contains("secrets"), "{detail}");
+        assert!(!detail.contains("key.pem"), "{detail}");
+
+        // Without the policy's deny list the same folder is measured, so the policy is what stopped it.
+        let ToolResult::Done { detail, .. } =
+            InventoryTool::new(&Policy::for_user_profile(None)).run(&request)
+        else {
+            panic!("expected a measurement");
+        };
+        assert!(detail.contains("key.pem"), "{detail}");
     }
 
     #[test]

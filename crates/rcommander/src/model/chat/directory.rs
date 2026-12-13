@@ -169,10 +169,14 @@ pub fn survey(
     policy: &Policy,
     now: i64,
 ) -> Result<DirectorySurvey, String> {
+    // No deny set here on purpose: this document is made for the owner, from a folder the owner
+    // selected, and `read_selection` reports a file the policy protects as *denied* rather than
+    // hiding it. A measurement that silently dropped it would make the description look complete.
     let inventory = inventory::inventory(
         &request.directory,
         request.bounds.clone(),
         request.filters.clone(),
+        &rc_core::policy::DenySet::default(),
         &|| false,
         &mut |_| {},
     )?;

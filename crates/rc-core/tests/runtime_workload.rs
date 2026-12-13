@@ -239,9 +239,10 @@ fn assert_workload_resumes(capacity_warning: bool) {
         artifact_directory: artifact_directory.clone(),
         artifact_name: "report.md".into(),
     };
+    let mut inventory = InventoryTool::new(&policy);
     let mut tools: [&mut dyn Tool; 4] = [
         &mut SystemTool,
-        &mut InventoryTool,
+        &mut inventory,
         &mut InspectTool::new(&policy, Privacy::Local),
         &mut ArtifactTool,
     ];

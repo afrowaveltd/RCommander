@@ -13,6 +13,82 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — the workload measurement answers to the same deny list (closes the finding above)
+
+The slice below recorded one deliberate gap: `runtime.inventory`, the deterministic workload
+capability, listed names inside an authorized root by depth without consulting the deny list. The
+same `DenySet` now reaches it.
+
+* `rc_core::inventory::inventory` takes the set. A denied child is not described, not counted as
+  visited and not descended into — so its name is not read and cannot reach the report or the model —
+  and `Inventory::denied` counts it.
+* `Inventory::report` says so in words: `Not listed: N path(s) the security policy denies. Their
+  names are not reported.` A measurement that silently dropped a protected folder would read as a
+  tree that does not contain it; one that listed it as `excluded:` would hand over the name. The
+  line is the honest middle, and `complete` stays true because a denial is a decision, not a bound.
+  The coverage line changes with it: with a denial it reads *every entry inside the bounds that the
+  policy allows was described*, because the old sentence would have claimed a folder that was
+  deliberately not listed.
+* `InventoryTool::new(&Policy)` resolves the set once per run; the workload planner builds it from
+  the run's own policy (`run_slice`), so a workload sees the same list the broker does.
+* One call site deliberately passes the empty set: `model::chat::directory::survey`, the document
+  made for the owner from a folder the owner selected, where `read_selection` already reports a
+  protected file as *denied* rather than hiding it. Dropping it from the measurement would make that
+  description look complete. The reason is in the code, not only here.
+
+Tests: `inventory::tests::a_denied_folder_is_not_measured_and_its_name_is_not_reported` (a denied
+folder and file, the count, the sentence, no name anywhere in the report, `complete` still true, and
+the same tree measured without the set shows them) and
+`runtime_tools::tests::the_inventory_tool_leaves_out_a_denied_folder_and_says_how_many_it_skipped`
+(through the capability the planner calls, with and without the policy).
+
+Because of the flake described below, the workspace gates below were run with `--test-threads=1`;
+the numbers are the whole suite, and the parallel runs of the same binaries fail only in `auth_guard`.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked --workspace -- --test-threads=1` | 3,703 passed, 0 failed, 30 ignored |
+| `cargo test --locked --workspace --all-targets -- --test-threads=1` | 3,680 passed, 0 failed, 30 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, existing test-only warnings in `workload_exec` |
+| `cargo fmt --all --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+
+**An open defect this slice found and did not fix.** While running the gates, `-p rc-core --lib`
+failed intermittently in `auth_guard` — `Result::unwrap()` on `Err(Busy)` from `Attempt::begin_at`,
+in tests that had just released their lock. Evidence, gathered with a temporary probe that has since
+been removed:
+
+* It reproduces on the **base commit** `b9b6522` as well: with `--test-threads=64`, five of ten runs
+  failed, so it is not caused by this slice.
+* `flock(LOCK_EX|LOCK_NB)` returned `EWOULDBLOCK` while `/proc/locks` showed the holder to be **this
+  same process**, on the same inode the test had just created in its own `tempdir()`.
+* A standalone Rust probe (64 threads × 300 cycles of lock / fail-on-second-description / release /
+  re-lock) produced no failures, so the pattern itself is sound; and a Python probe
+  (`fcntl.flock`, same directory, same thread count) produced none either.
+* The failing tests are `five_failures_in_window_block_for_fifteen_minutes_across_instances` and
+  `rolling_window_is_not_reset_by_success_or_network_errors`; both fail at the shared `attempt()`
+  helper, i.e. on a *fresh* lock, not on the intentional race assertion.
+
+What it means is not yet known: either the test harness shares a lock file between tests in a way
+that has not been identified, or a released `flock` is not seen as released by another description in
+this environment. The second would matter in production — the guard would refuse a legitimate
+connection with `Busy` — so it is recorded as a defect with a reproduction, not as a flake to ignore.
+Reproduce with `cargo test --locked -p rc-core --lib -- --test-threads=64` (roughly one run in three
+on this machine).
+
+One hypothesis was tested and rejected: the six `auth_guard` tests were serialised behind a test-local
+mutex, on the theory that they share a process-wide lock namespace, and the suite still failed five of
+twenty runs at 64 threads. The interference therefore comes from outside that module or from within a
+single test, and the mutex was reverted rather than kept as a plausible-looking non-fix. `strace -f -y`
+does show the failing `flock` returning `EAGAIN` on a path in the failing test's own `tempdir()`, with
+several open descriptions on that path — the next step is to pair those descriptors with their
+`openat`/`close` events, which needs `-e trace=openat` in the same capture.
+
+Also honest: one `-p rcommander --lib` run reported one failure while the machine was compiling other
+crates; four further runs passed 1,001/1,001. Not reproduced.
+
+---
+
 ## 2026-12-13 — a project read answers to the owner's deny list (partial TR.2 / task-scoped authorization)
 
 Continued from `b9b6522` on `development/saturday-workspace-followup`. The folder grant made a

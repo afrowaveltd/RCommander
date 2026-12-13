@@ -1048,7 +1048,7 @@ fn run_slice<B: Backend>(
     asker: &Asker<'_>,
 ) -> (StopReason, Option<AskRecord>) {
     let mut system = SystemTool;
-    let mut inventory = InventoryTool;
+    let mut inventory = InventoryTool::new(&spec.policy);
     let mut inspect = InspectTool::new(&spec.policy, spec.privacy);
     let mut artifact = ArtifactTool;
     let mut tools: Vec<&mut dyn Tool> = vec![&mut system, &mut inventory, &mut inspect];

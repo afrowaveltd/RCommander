@@ -1,3 +1,50 @@
+## 2026-12-13 — The deny list reaches the workload measurement too
+
+The finding recorded in the entry below — `runtime.inventory` listing names inside an authorized
+root without the deny list — is closed with the same primitive.
+[ImplementationStatus.md](ImplementationStatus.md)
+
+`rc_core::inventory::inventory` now takes the `DenySet`. A denied child is not described, not
+visited and not descended into, so its name is never read; the result counts it (`denied`) and the
+report says `Not listed: N path(s) the security policy denies. Their names are not reported.`
+`complete` stays true, because a denial is a decision and not a bound. `InventoryTool::new(&Policy)`
+resolves the set once per run and `run_slice` builds it from the run's own policy, so a workload and
+the broker answer from one list.
+
+One call site keeps the empty set on purpose: the directory document in
+`model::chat::directory::survey` is made for the owner from a folder the owner selected, and its
+reader already reports a protected file as *denied*. Removing it from the measurement would make the
+description look complete. The comment in the code carries that reason.
+
+**What is still open in this thread.** `Inventory::exclusion_summary` still names *exclusion keys*
+(`kind`, `bytes`, …) and never paths, so it is unaffected. The workload's *inspect* step reads through
+the policy per file already. What remains is not a deny-list hole: the reusable Craft task grant
+(binding verified identity, configuration, file effects and task resources through the broker), then
+the rest of STAB.5 and STAB.6 attribution.
+
+**An open defect, found while running the gates and not caused by this slice.**
+`cargo test -p rc-core --lib` fails intermittently in `auth_guard`: `Attempt::begin_at` returns
+`Err(Busy)` for a lock the test just released (`crates/rc-core/src/auth_guard.rs`, the shared
+`attempt()` helper). It reproduces on the base commit `b9b6522` — five of ten runs at
+`--test-threads=64` — and `/proc/locks` names this same process as the holder of an inode that
+belongs to the test's own `tempdir()`. A standalone Rust probe and a Python `fcntl.flock` probe with
+the same concurrency show no failures, so the syscall pattern is sound and the harness is the
+suspect. It matters in production if a released `flock` can be seen as still held: the guard would
+refuse a legitimate connection. Reproduce with
+`cargo test --locked -p rc-core --lib -- --test-threads=64`.
+
+Two dead ends are worth recording so they are not repeated. `/proc/self/task/*/fd` answers with the
+process-wide table in this container, so it cannot attribute a descriptor to a thread. And serialising
+the six `auth_guard` tests behind a test-local mutex did **not** fix it — five failures in twenty runs
+— so the interference is not between those tests; the mutex was reverted rather than kept.
+
+The next step is `strace -f -y -e trace=openat,flock,close` over a failing run and pairing each
+`flock` on a failing descriptor with its `openat` and `close`: the earlier capture already showed
+`EAGAIN` on a lock path inside the failing test's own `tempdir()` with several open descriptions on
+it. This is the next debugging item, ahead of the Craft grant, because a suite that fails one run in
+three cannot certify anything — the gates above were therefore run with `--test-threads=1`, where the
+same binaries are green.
+
 ## 2026-12-13 — The deny list reaches inside a granted project
 
 Continued on `development/saturday-workspace-followup` from `b9b6522`. The handoff's next
