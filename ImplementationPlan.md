@@ -1825,7 +1825,7 @@ interruption of active Craft/security work.
 
 ### Hermes Agent research and reusable workstation capabilities (owner direction, 2026-12-13)
 
-**Planned follow-up HERM.0–HERM.9.** Owner's practical Hermes Desktop use
+**Planned follow-up HERM.0–HERM.10.** Owner's practical Hermes Desktop use
 and screenshots motivate these additions. Retain native Rust/egui RC and
 provider neutrality; no mandatory Hermes, Python harness, Electron or
 paid service. Extend existing contracts rather than duplicate registries,
@@ -1966,6 +1966,50 @@ Hermes version or verified RC implementation.
   outputs before claiming success; retain relevant evidence with scope
   and retention policy. Test local and remote artifacts, stale/missing
   versions, sensitive content, independent readback and failed export.
+
+- **HERM.10 — Native retrospective and continuous procedural improvement
+  (owner decision, 2026-12-13; extends HERM.5, 16.16–21, CAT and
+  25.12).** On completion of a coherent task, including a failed or
+  blocked task with useful evidence, run a concise self-improvement
+  review by default (user may disable or invoke manually). Record what
+  worked, what failed, reproducible causes, and what should change;
+  distinguish observations, hypotheses and verified procedures. This is
+  improvement of the agent's reusable instructions, not model training.
+  Reuse the skill and prompt library: create a new skill, add a reference
+  document or revise an existing skill when the evidence warrants it.
+  The default permits versioned updates to the agent's own writable
+  local procedural skill layer; project/shared changes follow the
+  existing review, Git and publication rules. Do not edit factory
+  originals, silently overwrite the user's own selected prompts, or
+  treat learned claims as verified facts. No forced changes on a
+  successful task with no new lesson. Separate project knowledge,
+  personal preferences, host/environment facts, session state and
+  transferable methods; keep host-specific paths and authentication
+  troubleshooting out of shared knowledge unless reviewed and useful.
+  Recheck environment-dependent observations before reuse.
+  Present a compact activity entry ("Self-improvement review") listing
+  created/updated skills and references, with a readable rationale,
+  evidence links, author/runtime, timestamp, diff and version history.
+  Users can read, edit, select, disable, compare, restore a previous
+  version or reset to factory defaults. Reuse evidence across eligible
+  models and workers; offer opt-in reviewed skill export/import and
+  sharing through the community catalogue where available. Evaluate
+  interoperability with upstream Agent Skills packages and Hermes
+  skills; do not assume semantic compatibility or auto-execute scripts.
+  A retrospective cannot change security policy, permission grants,
+  protected system instructions, budgets, credentials or administrator
+  restrictions; it cannot publish private information or authorize its
+  own expansion. Treat imported skills and learned instructions as
+  untrusted data within existing policy.
+  **DoD:** a controlled task with a reproducible failure and verified
+  correction produces a useful review and versioned skill/reference;
+  a second eligible model can retrieve and apply that skill. Test
+  no-change review, false/unsupported lessons, conflicting user edits,
+  local versus shared scope, secret redaction, malicious instructions,
+  immutable security boundaries, restart persistence, version selection,
+  rollback, disabled mode and actual cross-runtime skill interchange
+  where supported. Show the real changes in the activity UI, not merely
+  an agent's assertion that it learned. No mandatory external runtime.
 
 All slices are planned, with test-first acceptance and native Linux/Windows
 evidence where applicable. EN/CS/AR UI, EN/CS help, accessible controls,
@@ -10179,6 +10223,39 @@ server. Do not invent a direct call interface or treat a natural-language
 request as an exact deterministic tool invocation. Preserve native-only
 tools and optional peer-specific features without reducing all runtimes
 to the lowest common denominator.
+
+**PEER.7 — Optional delegation to complete agent systems and reuse of
+proven workflows (owner decision, 2026-12-13; Phase 41/HERM.10).**
+Treat Hermes and other compatible external systems as selectable workers
+in the existing office/assignment UI, not merely model providers or
+one-off inspiration. A human or authorized coordinating agent may
+assign a whole task or a bounded subtask to an eligible external peer,
+using the user's normal project, selected runtime/profile, settings and
+approved capacity. The peer may use its own native tools, procedural
+skills, memory and self-improvement mechanisms within the actual
+authorized execution boundary; RC need not reproduce those mechanisms
+inside the peer or prescribe every internal step. Native RC retains
+its own procedural-improvement support even with no peers installed.
+Use existing capability matching, task selection, structured handoff,
+progress, review, Git checkpoint and cancellation contracts; return
+the result and evidence to the same shared office. No special trust,
+mandatory dependency, automatic installation or paid usage because a
+peer is free to install or has helped develop RC. Separate software
+license from provider/model costs; verify upstream license, version,
+platform and documented API before integration. Credit Hermes Agent by
+Nous Research with a visible linked attribution to the official project
+(https://github.com/NousResearch/hermes-agent) wherever it is integrated;
+preserve license/provenance and offer useful improvements upstream when
+appropriate. Optional peer-specific functionality may be exposed
+without making it a requirement for other workers.
+**DoD:** compare native and installed-peer execution of a bounded
+assignment, verify actual artifacts and checkpoints, surface the peer's
+identity, readiness, costs/limits and enforcement level, support human
+questions, cancellation and safe handover; prove an unavailable peer
+does not break native workflows. Verify skill import/export with a
+non-sensitive reviewed fixture and report unsupported features.
+Do not advance the current Craft/authorization workload or change the
+accepted release scope merely because this follow-up is recorded.
 
 All PEER steps are planned, not implemented or live-tested. Research
 identified upstream documentation; exact protocol details, version,
