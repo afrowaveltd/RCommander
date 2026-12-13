@@ -316,6 +316,10 @@ každé úpravy. Vše ostatní zůstává mimo grant — nemůže spustit progra
 soubor ani cokoli poslat z tohoto počítače, a cesta mimo složku se odmítne dřív,
 než se cokoli zapíše.
 
+Před schválením zkontrolujte složku, model a adresu místního poskytovatele.
+Konverzace zůstane soukromá a vázaná na tohoto poskytovatele i po odebrání
+přístupu k projektu. Pro jiného poskytovatele začněte novou konverzaci.
+
 Každá změna je ukotvená: asistent pojmenuje přesný text, který nahrazuje, ten
 musí být v souboru právě jednou a soubor musí být stále tou revizí, kterou
 přečetl. Před zápisem vznikne ověřená záloha a odpověď obsahuje diff i novou

@@ -1,3 +1,16 @@
+## 2026-12-13 — Project access follows the reviewed provider
+
+Continued from `3bafc0d` on `development/saturday-workspace-followup`.
+The folder grant now lives in the exact provider's tool round, and the
+conversation stays with that provider even after access to the folder is
+revoked. The normal workflow reviews the provider, endpoint, connection and
+folder before granting access. Direct and routed tests use two connections
+with the same model name. The unapproved connection receives no request.
+The project runner also keeps its own execution approval.
+
+The remaining authorization work is per-resource checks on recursive reads
+and a reusable Craft task grant. See the [verification record](ImplementationStatus.md#2026-12-13--project-grants-bind-to-a-reviewed-local-provider).
+
 ## 2026-12-13 — Missing Craft applications have a manual offer
 
 Chat offers official installation options for five known Craft apps when

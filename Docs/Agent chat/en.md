@@ -320,11 +320,11 @@ transport room when one applies. A refusal sends nothing.
 ## Working in a project
 
 **Let the assistant work in this folder** in the file panel's agent menu gives
-one folder to the current task. It is one decision, made once: inside that
-folder the assistant may read, search and change files, and it does so without
-asking again for each edit. Everything else stays outside the grant — it cannot
-run a program, delete a file, or send anything off this machine, and a path
-outside the folder is refused before anything is written.
+one folder to the current task. Review the folder, model and provider endpoint,
+then grant access once. The approved local provider can read, search and
+change files within that folder. Each edit still needs the file's current
+revision. The conversation remains private and bound to that provider after
+you take the project back. Start a new conversation to use another provider.
 
 Every change is anchored: the assistant names the exact text it replaces, the
 text must appear exactly once, and the file must still be the revision it read.

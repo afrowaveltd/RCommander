@@ -146,6 +146,8 @@ const MAX_REASONING_BYTES: usize = 32 * 1024;
 /// The chat panel's state.
 #[derive(Default)]
 pub struct ChatSession {
+    /// The reviewed provider allowed to receive this project's conversation.
+    pub(super) project_pin: Option<Pin>,
     pub lines: Vec<ChatLine>,
     /// Text being typed.
     pub input: String,
@@ -251,6 +253,31 @@ impl Pin {
             id: model.model_id.clone(),
             binding: GenerationBinding::routed(model),
             fallback,
+        }
+    }
+
+    pub(super) fn binding(&self) -> &GenerationBinding {
+        match self {
+            Self::Direct(binding) | Self::Routed { binding, .. } => binding,
+        }
+    }
+
+    pub(super) fn same_target(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Routed {
+                    id: a,
+                    binding: left,
+                    ..
+                },
+                Self::Routed {
+                    id: b,
+                    binding: right,
+                    ..
+                },
+            ) => a == b && left == right,
+            (Self::Direct(left), Self::Direct(right)) => left == right,
+            _ => false,
         }
     }
 }
@@ -518,7 +545,7 @@ impl ChatSession {
             text: text.into(),
             streaming: false,
             response_id: None,
-            local_context: self.read_original,
+            local_context: self.read_original || self.project_pin.is_some(),
         });
         self.lines.len() - 1
     }
@@ -528,6 +555,7 @@ impl ChatSession {
     /// Privacy is a property of what the conversation contains. Once nothing is left, nothing
     /// private is left either.
     pub fn clear_conversation(&mut self) {
+        self.project_pin = None;
         self.lines.clear();
         self.last_usage = None;
         self.last_receipt = None;
@@ -569,7 +597,7 @@ impl ChatSession {
             text: String::new(),
             streaming: true,
             response_id: self.latest_response.as_ref().map(|response| response.id),
-            local_context: local_context || self.read_original,
+            local_context: local_context || self.read_original || self.project_pin.is_some(),
         });
         self.lines.len() - 1
     }
@@ -2410,7 +2438,7 @@ impl Model {
             .as_ref()
             .map_or(turn.local_only, |pass| pass.local_only);
         let remote = approved_remote.or_else(|| progressive.as_ref()?.remote.clone());
-        let pin = if remote.is_some() {
+        let mut pin = if remote.is_some() {
             None
         } else {
             progressive
@@ -2418,6 +2446,21 @@ impl Model {
                 .and_then(|pass| pass.pin.clone())
                 .or_else(|| turn.pin.clone())
         };
+        if let Some(project_pin) = self.chat_session.project_pin.clone() {
+            if remote.is_some()
+                || self.chat_session.remote_model_selected
+                || pin.as_ref().map_or_else(
+                    || {
+                        self.developer_provider_pin()
+                            .is_none_or(|selected| !project_pin.same_target(&selected))
+                    },
+                    |selected| !project_pin.same_target(selected),
+                )
+            {
+                return self.project_provider_changed();
+            }
+            pin = Some(project_pin);
+        }
         if let Some(Pin::Routed { id, binding, .. }) = &pin
             && !rc_core::providers::resolve(&self.effective_catalogue(), id)
                 .is_ok_and(|model| GenerationBinding::routed(&model) == *binding)
@@ -2671,7 +2714,9 @@ impl Model {
             |run| run.target.resolved.is_some(),
         );
         let panel_aware = !clipboard_turn
-            && ((!self.chat_session.context_free && !self.has_workspace())
+            && ((self.chat_session.project_pin.is_none()
+                && !self.chat_session.context_free
+                && !self.has_workspace())
                 || original_round.is_some());
         // Automatic offering is optional: ordinary chat must still work with no
         // selection, denied files or cloud models.
@@ -3002,7 +3047,11 @@ impl Model {
             } else {
                 None
             };
-            let mut round = original_round.unwrap_or_else(|| self.tool_round());
+            let mut round = original_round.unwrap_or_else(|| {
+                self.tool_round_for_binding(
+                    generation::direct_binding(provider.as_ref(), &model).as_ref(),
+                )
+            });
             round.model.clone_from(&model);
             if local_only_task {
                 round.tools.retain(|tool| !tool.reaches_network);
@@ -3715,7 +3764,10 @@ impl Model {
         let clipboard_turn = history.clipboard_turn;
         let workspace_turn = history.workspace_turn;
         let panel_aware = !clipboard_turn
-            && ((!self.chat_session.context_free && !self.has_workspace()) || read_original);
+            && ((self.chat_session.project_pin.is_none()
+                && !self.chat_session.context_free
+                && !self.has_workspace())
+                || read_original);
         // A private conversation must be answered on this machine. The router is told so before
         // it selects a connection, so there is no path on which a remote provider is chosen and
         // the turn then silently proceeds.
@@ -3897,7 +3949,9 @@ impl Model {
         } else {
             None
         };
-        let mut round = original_round.unwrap_or_else(|| self.tool_round());
+        let mut round = original_round.unwrap_or_else(|| {
+            self.tool_round_for_binding(Some(&GenerationBinding::routed(&resolved)))
+        });
         round.model.clone_from(&entry.model_id);
         if history.local_only_task {
             round.tools.retain(|tool| !tool.reaches_network);
@@ -5616,6 +5670,7 @@ impl Model {
         }
         self.cancel_chat_job();
         self.end_developer_scope("a conversation was imported");
+        self.chat_session.project_pin = None;
         self.chat_session.lines = lines;
         self.chat_session.latest_response = None;
         self.chat_session.model.clear();
@@ -6954,6 +7009,53 @@ mod tests {
     /// that relied on the old flag would be asserting against a lie.
     fn routed_model(local: bool, pool: u64) -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
         routed_model_with(local, pool, Some(8_192), Some(256))
+    }
+
+    #[test]
+    fn a_routed_project_keeps_its_reviewed_connection_even_with_an_equal_model_name() {
+        let (mut model, calls, _profile) = routed_model(true, 100_000);
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut alternate_connection = catalogue.connections[0].clone();
+        alternate_connection.id = "other-connection".into();
+        // Even identical endpoints can have different connection credentials and policy.
+        catalogue.connections.push(alternate_connection);
+        let mut alternate_model = catalogue.models[0].clone();
+        alternate_model.id = "other-model".into();
+        alternate_model.connection_id = "other-connection".into();
+        catalogue.models.push(alternate_model);
+        catalogue.routes[0].model_ids.push("other-model".into());
+        assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+        assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+        assert_eq!(
+            model.developer_scope().unwrap().binding.connection(),
+            Some("default")
+        );
+        model.chat().input = "Continue the project".into();
+        assert_eq!(model.chat_send_from(None), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        assert_eq!(
+            model
+                .chat_session
+                .last_receipt
+                .as_ref()
+                .unwrap()
+                .connection_id,
+            "default"
+        );
+
+        assert_eq!(
+            model.set_model_selection(crate::model::chat_recovery::ModelSelection::Only(
+                "other-model".into()
+            )),
+            CommandOutcome::Ok
+        );
+        model.chat().input = "Continue at the other connection".into();
+        assert!(matches!(
+            model.chat_send_from(None),
+            CommandOutcome::Failed(_)
+        ));
+        assert_eq!(calls.lock().unwrap().len(), 1);
     }
 
     /// The same fixture with the model's own capacity stated, so a test can describe a capable

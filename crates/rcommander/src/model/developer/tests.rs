@@ -32,11 +32,38 @@ fn model_in(root: &std::path::Path, profile: &std::path::Path) -> Model {
         Location::local(root),
     );
     model.config_dir_override = Some(profile.to_path_buf());
+    model.settings.agent.model = "project-fixture".into();
+    model.set_ai_provider(Some(std::sync::Arc::new(rc_llm::OllamaProvider::new(
+        "http://127.0.0.1:11434",
+    ))));
     model.set_audit(rc_core::audit::AuditLog::new(
         profile.join("audit.log"),
         true,
     ));
     model
+}
+
+fn grant_project(model: &mut Model) -> CommandOutcome {
+    let outcome = model.request_developer_scope();
+    if outcome == CommandOutcome::Ok {
+        assert!(
+            !model.has_developer_scope(),
+            "the review must wait for the owner"
+        );
+        model.confirm_developer_scope()
+    } else {
+        outcome
+    }
+}
+
+fn project_round(model: &Model) -> ToolRound {
+    model.tool_round_for_binding(
+        model
+            .chat_session
+            .project_pin
+            .as_ref()
+            .map(super::Pin::binding),
+    )
 }
 
 fn reply(calls: Vec<ToolCall>) -> ChatReply {
@@ -87,22 +114,123 @@ fn drive(
 }
 
 #[test]
+fn a_project_grant_is_private_and_never_ambient_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = model_in(&root, dir.path());
+    assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
+    assert!(
+        model.chat_is_private(),
+        "the project folder enters private history"
+    );
+    let scope = model.developer_scope().unwrap();
+    assert!(
+        model
+            .policy
+            .grants
+            .iter()
+            .all(|grant| grant.id != scope.grant.id)
+    );
+}
+
+#[test]
+fn a_provider_with_the_same_model_name_at_another_endpoint_has_no_project_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = model_in(&root, dir.path());
+    assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
+    let scope = model.developer_scope().unwrap().clone();
+    let approved = project_round(&model);
+    assert!(
+        approved
+            .tools
+            .iter()
+            .any(|tool| tool.tool == "apply_project_patch")
+    );
+    assert!(
+        approved
+            .policy
+            .grants
+            .iter()
+            .any(|grant| grant.id == scope.grant.id)
+    );
+    let replacement = rc_core::generation::GenerationBinding::new(
+        None,
+        "ollama",
+        "http://127.0.0.1:11435",
+        scope.binding.name(),
+    )
+    .unwrap();
+    for round in [
+        model.tool_round(),
+        model.tool_round_for_binding(Some(&replacement)),
+    ] {
+        assert!(
+            round
+                .tools
+                .iter()
+                .all(|tool| tool.tool != "apply_project_patch")
+        );
+        assert!(
+            round
+                .policy
+                .grants
+                .iter()
+                .all(|grant| grant.id != scope.grant.id)
+        );
+    }
+
+    model.set_ai_provider(Some(std::sync::Arc::new(rc_llm::OllamaProvider::new(
+        replacement.endpoint(),
+    ))));
+    model.chat().input = "Continue the project".into();
+    assert!(matches!(
+        model.chat_send_from(None),
+        CommandOutcome::Failed(_)
+    ));
+    assert!(!model.chat_is_running());
+    assert_eq!(model.chat().input, "Continue the project");
+    assert!(!model.chat_markdown().contains(&root.display().to_string()));
+    assert_eq!(model.revoke_developer_scope(), CommandOutcome::Ok);
+    assert!(matches!(
+        model.chat_send_from(None),
+        CommandOutcome::Failed(_)
+    ));
+    assert_eq!(model.chat_clear(), CommandOutcome::Ok);
+    assert!(!model.chat_is_private());
+    assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
+    assert_eq!(model.developer_scope().unwrap().binding, replacement);
+}
+
+#[test]
+fn switching_provider_during_review_requires_a_new_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = model_in(&root, dir.path());
+    assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+    model.set_ai_provider(Some(std::sync::Arc::new(rc_llm::OllamaProvider::new(
+        "http://127.0.0.1:11435",
+    ))));
+    assert!(matches!(
+        model.confirm_developer_scope(),
+        CommandOutcome::Failed(_)
+    ));
+    assert!(!model.has_developer_scope());
+    assert!(!model.chat_is_private());
+}
+
+#[test]
 fn the_owner_grants_one_folder_and_the_grant_says_exactly_what_it_covers() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
     let mut model = model_in(&root, dir.path());
     assert!(!model.has_developer_scope());
-    assert_eq!(model.grant_developer_scope(), CommandOutcome::Ok);
+    assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
     assert!(model.has_developer_scope());
 
     let scope = model.developer_scope().expect("a scope");
     assert_eq!(scope.scope.roots(), std::slice::from_ref(&root));
-    let grant = model
-        .policy
-        .grants
-        .iter()
-        .find(|grant| grant.id == scope.grant_id)
-        .expect("the grant exists");
+    let grant = &scope.grant;
     // Read and write inside the folder, and nothing else.
     assert!(grant.operations.contains(&Operation::Read));
     assert!(grant.operations.contains(&Operation::Write));
@@ -120,7 +248,7 @@ fn the_owner_grants_one_folder_and_the_grant_says_exactly_what_it_covers() {
     assert_eq!(grant.roots, std::slice::from_ref(&root));
     // Granting twice is refused instead of silently replacing the scope.
     assert!(matches!(
-        model.grant_developer_scope(),
+        grant_project(&mut model),
         CommandOutcome::Failed(_)
     ));
 }
@@ -137,9 +265,9 @@ fn a_granted_project_adds_the_developer_tools_and_revoking_removes_them() {
         .collect();
     assert!(!before.iter().any(|name| name == "apply_project_patch"));
 
-    model.grant_developer_scope();
-    let after: Vec<String> = model
-        .chat_tools()
+    grant_project(&mut model);
+    let after: Vec<String> = project_round(&model)
+        .tools
         .into_iter()
         .map(|tool| tool.tool)
         .collect();
@@ -155,34 +283,24 @@ fn a_granted_project_adds_the_developer_tools_and_revoking_removes_them() {
         );
     }
     // The patch tool is offered as what it is, not as a read.
-    let patch = model
-        .chat_tools()
+    let patch = project_round(&model)
+        .tools
         .into_iter()
         .find(|tool| tool.tool == "apply_project_patch")
         .expect("offered");
     assert_eq!(patch.danger, Some(rc_core::mcptools::Danger::Mutating));
     assert!(!patch.reaches_network);
 
-    let revoked_id = model.developer_scope().expect("a scope").grant_id.clone();
+    let old_round = project_round(&model);
     assert_eq!(model.revoke_developer_scope(), CommandOutcome::Ok);
     assert!(!model.has_developer_scope());
-    let after: Vec<String> = model
-        .chat_tools()
+    let after: Vec<String> = project_round(&model)
+        .tools
         .into_iter()
         .map(|tool| tool.tool)
         .collect();
     assert!(!after.iter().any(|name| name == "apply_project_patch"));
-    // And the grant is revoked, not merely forgotten.
-    // This task's grant is revoked. A pre-existing sandbox grant still covers the folder because
-    // the panel was already showing it — revocation removes this task's write scope, not the
-    // owner's standing configuration.
-    let task_grant = model
-        .policy
-        .grants
-        .iter()
-        .find(|grant| grant.id == revoked_id)
-        .expect("the grant is kept for the audit log");
-    assert!(task_grant.revoked);
+    assert!(old_round.admit(&StreamControl::default()).is_err());
     assert!(matches!(
         model.revoke_developer_scope(),
         CommandOutcome::Failed(_)
@@ -213,9 +331,9 @@ fn ending_the_task_withdraws_its_project_grant_and_invalidates_old_rounds() {
         let dir = tempfile::tempdir().unwrap();
         let root = project(dir.path());
         let mut model = model_in(&root, dir.path());
-        assert_eq!(model.grant_developer_scope(), CommandOutcome::Ok);
-        let old_round = model.tool_round();
-        let grant_id = model.developer_scope().unwrap().grant_id.clone();
+        assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
+        let old_round = project_round(&model);
+        let grant_id = model.developer_scope().unwrap().grant.id.clone();
 
         end(&mut model);
 
@@ -242,7 +360,7 @@ fn ending_the_task_withdraws_its_project_grant_and_invalidates_old_rounds() {
             old_round.admit(&StreamControl::default()).is_err(),
             "{ending} still admits a call from an old round"
         );
-        assert_eq!(model.grant_developer_scope(), CommandOutcome::Ok);
+        assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
     }
 }
 
@@ -251,8 +369,8 @@ fn inside_the_granted_project_a_patch_needs_no_second_question() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
     let mut model = model_in(&root, dir.path());
-    model.grant_developer_scope();
-    let mut round = model.tool_round();
+    grant_project(&mut model);
+    let mut round = project_round(&model);
     round.approval_timeout = std::time::Duration::from_millis(50);
     let mut events = Vec::new();
 
@@ -298,8 +416,8 @@ fn outside_the_granted_project_the_scope_refuses_before_any_write() {
     let outside = dir.path().join("outside.txt");
     std::fs::write(&outside, "keep me").unwrap();
     let mut model = model_in(&root, dir.path());
-    model.grant_developer_scope();
-    let mut round = model.tool_round();
+    grant_project(&mut model);
+    let mut round = project_round(&model);
     round.approval_timeout = std::time::Duration::from_millis(50);
     let mut events = Vec::new();
 
@@ -334,7 +452,7 @@ fn without_a_project_there_are_no_developer_tools_at_all() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
     let model = model_in(&root, dir.path());
-    let round = model.tool_round();
+    let round = project_round(&model);
     assert!(
         round
             .tools
@@ -367,9 +485,9 @@ fn a_denied_tool_stays_denied_even_inside_a_granted_project() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
     let mut model = model_in(&root, dir.path());
-    model.grant_developer_scope();
+    grant_project(&mut model);
     // The owner's own answer about the tool still wins over the project grant.
-    let mut round = model.tool_round();
+    let mut round = project_round(&model);
     let revision = read_revision(&round);
     round
         .tools
@@ -415,12 +533,11 @@ fn running_a_project_command_is_its_own_effect_and_executes_project_code() {
     // The default test profile is the sandbox, which offers no execution at all; the owner's own
     // profile is what makes a project command possible in the first place.
     model.policy.profile = rc_core::policy::Profile::User;
-    model.grant_developer_scope();
+    grant_project(&mut model);
     // Reading and writing the folder does not grant execution: it is a separate decision, and the
     // owner makes it for this run. A real project gets its command list from its own manifests;
     // this fixture supplies a reviewed one, so the test needs no toolchain installed.
     assert!(!model.policy.is_approved_this_session(Operation::Execute));
-    model.policy.approve_for_session(Operation::Execute);
     model.developer_commands = Some(vec![rc_core::developer::ProjectCommand {
         id: "fixture-test",
         program: "/bin/sh",
@@ -428,7 +545,26 @@ fn running_a_project_command_is_its_own_effect_and_executes_project_code() {
         declared_by: "fixture",
     }]);
 
-    let mut round = model.tool_round();
+    let command = || {
+        vec![
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__run_project_command",
+                json!({ "command": "fixture-test" }),
+            )]),
+            reply(Vec::new()),
+        ]
+    };
+    let mut unapproved = project_round(&model);
+    unapproved.approval_timeout = std::time::Duration::from_millis(10);
+    let mut questions = Vec::new();
+    drive(&unapproved, command(), &mut questions).unwrap();
+    assert!(
+        questions.iter().any(|event| event == "question"),
+        "{questions:?}"
+    );
+    assert!(!root.join("ran.txt").exists());
+    model.policy.approve_for_session(Operation::Execute);
+    let mut round = project_round(&model);
     round.approval_timeout = std::time::Duration::from_millis(50);
     let runner = round
         .tools
@@ -439,18 +575,7 @@ fn running_a_project_command_is_its_own_effect_and_executes_project_code() {
     assert!(!runner.reaches_network);
 
     let mut events = Vec::new();
-    let reply = drive(
-        &round,
-        vec![
-            reply(vec![ToolCall::new(
-                "rcommander_builtin__run_project_command",
-                json!({ "command": "fixture-test" }),
-            )]),
-            reply(Vec::new()),
-        ],
-        &mut events,
-    )
-    .expect("the answer completes");
+    let reply = drive(&round, command(), &mut events).expect("the answer completes");
     assert!(reply.tool_calls.is_empty());
     assert!(
         !events.iter().any(|event| event == "question"),
@@ -482,8 +607,8 @@ fn a_sandbox_profile_cannot_run_a_project_command_at_all() {
     let mut model = model_in(&root, dir.path());
     // The default test profile is the sandbox: it shares a folder and offers no execution.
     assert_eq!(model.policy.profile, rc_core::policy::Profile::Sandbox);
-    model.grant_developer_scope();
-    let mut round = model.tool_round();
+    grant_project(&mut model);
+    let mut round = project_round(&model);
     round.approval_timeout = std::time::Duration::from_millis(50);
     let mut events = Vec::new();
     drive(

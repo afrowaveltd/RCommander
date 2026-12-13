@@ -215,6 +215,7 @@ impl Model {
             self.cancel_chat_job();
             self.end_developer_scope("a new workspace conversation started");
         }
+        self.chat_session.project_pin = None;
         self.chat_session.lines.clear();
         self.exit_original_analysis();
         self.chat_note(note);

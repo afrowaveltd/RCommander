@@ -313,6 +313,7 @@ impl Model {
             self.cancel_chat_job();
             self.end_developer_scope("a workspace conversation was restored");
         }
+        self.chat_session.project_pin = None;
         self.exit_original_analysis();
         self.chat_session.lines.clear();
         self.chat_session.context_free = false;

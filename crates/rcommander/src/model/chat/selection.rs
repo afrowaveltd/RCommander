@@ -12,6 +12,43 @@ pub(super) struct TurnSelection {
 }
 
 impl Model {
+    pub(in crate::model) fn developer_provider_pin(&self) -> Option<Pin> {
+        if self.chat_session.remote_model_selected {
+            return None;
+        }
+        let manual = self
+            .chat_preference(false)
+            .and_then(|preference| match preference {
+                ChatPreference::Manual { id, binding, .. } => Some((id, binding)),
+                ChatPreference::Automatic => None,
+            });
+        if let Some((id, expected)) = manual
+            && expected.connection().is_some()
+        {
+            let resolved = rc_core::providers::resolve(&self.effective_catalogue(), id).ok()?;
+            return (resolved.local
+                && super::generation::is_loopback(&resolved)
+                && GenerationBinding::routed(&resolved) == *expected)
+                .then(|| Pin::routed(&resolved, false));
+        }
+        if manual.is_none() && self.routing_enabled() {
+            return self
+                .chat_generation_models()
+                .into_iter()
+                .find(|model| model.local && super::generation::is_loopback(model))
+                .map(|model| Pin::routed(&model, false));
+        }
+        let provider = self.ai_provider()?;
+        let name = manual
+            .map(|(_, binding)| binding.name())
+            .or_else(|| self.ai_model())?;
+        let binding = super::generation::direct_binding(provider.as_ref(), name)?;
+        (manual.is_none_or(|(_, expected)| *expected == binding)
+            && super::generation::direct_locality(provider.as_ref(), name).is_on_device()
+            && self.legacy_chat_binding_current(&binding))
+        .then_some(Pin::Direct(binding))
+    }
+
     pub(super) fn legacy_chat_binding_current(&self, binding: &GenerationBinding) -> bool {
         let Some(provider) = self.ai_provider() else {
             return false;
@@ -37,6 +74,9 @@ impl Model {
         input: &str,
     ) -> Result<TurnSelection, CommandOutcome> {
         let remote = self.chat_session.remote_model_selected;
+        if remote && self.chat_session.project_pin.is_some() {
+            return Err(self.project_provider_changed());
+        }
         let pin = self.preference_pin(remote)?;
         if remote {
             let target = self.next_remote_target(input, pin.as_ref())?;

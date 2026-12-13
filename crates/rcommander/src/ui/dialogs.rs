@@ -22,6 +22,7 @@ pub enum DialogAction {
     OpenOptions(OptionsTab),
     EndMcpSession(String),
     ConfirmMcpSessionEnd,
+    ConfirmDeveloperScope,
 }
 
 /// Draw the topmost dialog, if any, and apply the user's decision.
@@ -113,6 +114,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::LanguagePicker => language_picker(ui, model),
             Dialog::About => about(ui, model),
             Dialog::McpSessionEnd(action) => mcp_session_end(ui, model, action),
+            Dialog::DeveloperScopeReview(review) => developer_scope_review(ui, model, review),
             Dialog::Confirm {
                 message,
                 action: confirm_action,
@@ -154,6 +156,10 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             CommandOutcome::Quit => DialogAction::Command("rc_Quit".into()),
             _ => DialogAction::None,
         },
+        DialogAction::ConfirmDeveloperScope => {
+            model.confirm_developer_scope();
+            DialogAction::None
+        }
         other => other,
     }
 }
@@ -871,6 +877,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::LanguagePicker => return "Language (Ctrl+L)".to_string(),
         Dialog::About => "cmd.about",
         Dialog::McpSessionEnd(_) => "mcp.session.end.title",
+        Dialog::DeveloperScopeReview(_) => "dev.scope.review",
         Dialog::Confirm { title_key, .. } => title_key.as_str(),
         Dialog::Progress(state) => state.title_key.as_str(),
         Dialog::HostTrust(state) => state.title_key(),
@@ -6411,6 +6418,37 @@ fn host_trust(
         if ui.button(cancel).clicked() {
             model.answer_host_trust(rc_remote::HostTrustDecision::Cancel);
             result = DialogAction::Close;
+        }
+    });
+    result
+}
+
+fn developer_scope_review(
+    ui: &mut egui::Ui,
+    model: &Model,
+    review: &crate::model::developer::DeveloperScopeReview,
+) -> DialogAction {
+    let binding = review.binding();
+    ui.label(model.tf(
+        "dev.scope.review_details",
+        &[
+            ("folder", &review.folder().display().to_string()),
+            ("model", binding.name()),
+            ("provider", binding.provider()),
+            ("endpoint", binding.endpoint()),
+        ],
+    ));
+    if let Some(connection) = binding.connection() {
+        ui.label(model.tf("dev.scope.connection", &[("connection", connection)]));
+    }
+    ui.label(model.t("dev.scope.limits"));
+    let mut result = DialogAction::None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("dialog.cancel")).clicked() {
+            result = DialogAction::Close;
+        }
+        if ui.button(model.t("dev.scope.approve")).clicked() {
+            result = DialogAction::ConfirmDeveloperScope;
         }
     });
     result

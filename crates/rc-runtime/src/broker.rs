@@ -518,6 +518,11 @@ impl<T: ToolTransport> ToolBroker<T> {
                 request.origin(),
                 request.server
             );
+            if let Some(effect) = declared.as_ref()
+                && effect.operation == Operation::Execute
+            {
+                question.push_str(&format!(" It runs “{}”.", effect.resource.display()));
+            }
             if let Some(target) = &gateway_target {
                 match &request.nested {
                     Some(nested) => {

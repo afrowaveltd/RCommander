@@ -982,9 +982,16 @@ impl Model {
     /// tools all fit pays nothing for a capability it does not need, which matters most where the
     /// context is smallest.
     pub fn chat_tools(&self) -> Vec<OfferedTool> {
+        self.chat_tools_with_registry(&self.native_tool_registry())
+    }
+
+    fn chat_tools_with_registry(
+        &self,
+        registry: &rc_runtime::native::NativeTools,
+    ) -> Vec<OfferedTool> {
         // The application's own read-only tools are offered before any configured server, so a
         // host question never depends on an MCP server being installed or reachable.
-        let mut offered: Vec<OfferedTool> = self.native_offered_tools();
+        let mut offered = Self::native_offered(registry, false);
         let servers = self.mcp_offered_tools();
         let room_without = MAX_OFFERED_TOOLS.saturating_sub(offered.len());
         let past_the_limit = servers.len().saturating_sub(room_without);
@@ -1000,7 +1007,7 @@ impl Model {
             offered.extend(servers.into_iter().take(room_without));
             return offered;
         }
-        offered.extend(self.discovery_offered_tools());
+        offered.extend(Self::native_offered(registry, true));
         let room = MAX_OFFERED_TOOLS.saturating_sub(offered.len());
         offered.extend(servers.into_iter().take(room));
         offered
@@ -1070,17 +1077,19 @@ impl Model {
     /// allowance instead of a question per call — exactly like the explicit original reader. It is
     /// still a policy request and still audited, because it still goes through the broker.
     pub fn native_offered_tools(&self) -> Vec<OfferedTool> {
-        self.native_offered(false)
+        Self::native_offered(&self.native_tool_registry(), false)
     }
 
     /// The two tools that make the rest of the catalogue reachable, when the catalogue needs them.
     pub fn discovery_offered_tools(&self) -> Vec<OfferedTool> {
-        self.native_offered(true)
+        Self::native_offered(&self.native_tool_registry(), true)
     }
 
     /// The application's own tools, selected by whether they are part of the discovery pair.
-    fn native_offered(&self, discovery: bool) -> Vec<OfferedTool> {
-        let registry = self.native_tool_registry();
+    fn native_offered(
+        registry: &rc_runtime::native::NativeTools,
+        discovery: bool,
+    ) -> Vec<OfferedTool> {
         registry
             .tools()
             .iter()
@@ -1112,13 +1121,20 @@ impl Model {
     /// can find are the tools this installation actually has — the same records the round was built
     /// from, not a second list.
     pub(crate) fn native_tool_registry(&self) -> rc_runtime::native::NativeTools {
+        self.native_tool_registry_for(None)
+    }
+
+    fn native_tool_registry_for(
+        &self,
+        project: Option<&super::developer::DeveloperScopeState>,
+    ) -> rc_runtime::native::NativeTools {
         let Some(injected) = &self.native_tools else {
             let mut registry = rc_runtime::native::NativeTools::with_discovery(
                 std::sync::Arc::new(self.capability_index()),
             );
             // The developer tools exist only inside a project the owner granted, so they join the
             // registry only then. Each call they carry is still checked by the same broker.
-            if let Some(state) = &self.developer_scope {
+            if let Some(state) = project {
                 let tools = match &self.developer_scope_commands() {
                     Some(commands) => rc_runtime::native::DeveloperTools::with_commands(
                         state.scope.clone(),
@@ -1155,6 +1171,13 @@ impl Model {
     /// One broker call reaches either backend, so a built-in tool is authorized, cancelled and
     /// audited by exactly the same path as an MCP tool.
     pub fn chat_tool_transport(&self) -> std::sync::Arc<dyn ToolTransport> {
+        self.chat_tool_transport_with_registry(self.native_tool_registry())
+    }
+
+    fn chat_tool_transport_with_registry(
+        &self,
+        registry: rc_runtime::native::NativeTools,
+    ) -> std::sync::Arc<dyn ToolTransport> {
         if let Some(transport) = &self.chat_tool_transport {
             return transport.clone();
         }
@@ -1167,7 +1190,7 @@ impl Model {
         });
         std::sync::Arc::new(rc_runtime::native::Multiplexed::new(mcp).route(
             rc_runtime::native::BUILTIN_SERVER,
-            std::sync::Arc::new(self.native_tool_registry()),
+            std::sync::Arc::new(registry),
         ))
     }
 
@@ -1266,14 +1289,40 @@ impl Model {
 
     /// Build the round context handed to the worker thread.
     pub fn tool_round(&self) -> ToolRound {
+        self.tool_round_for_binding(None)
+    }
+
+    pub(super) fn tool_round_for_binding(
+        &self,
+        binding: Option<&rc_core::generation::GenerationBinding>,
+    ) -> ToolRound {
+        let project = self
+            .developer_scope()
+            .filter(|state| binding == Some(&state.binding));
+        let registry = self.native_tool_registry_for(project);
+        let mut tools = self.chat_tools_with_registry(&registry);
+        let mut policy = self.policy.clone();
+        if let Some(project) = project {
+            policy.grant(project.grant.clone());
+            let execute = rc_core::policy::Operation::Execute;
+            if !policy.is_preapproved(execute)
+                && !policy.is_approved_this_session(execute)
+                && let Some(runner) = tools.iter_mut().find(|tool| {
+                    tool.server == rc_runtime::native::BUILTIN_SERVER
+                        && tool.tool == rc_runtime::native::PROJECT_RUN_TOOL
+                })
+            {
+                runner.trust = ToolTrust::Ask;
+            }
+        }
         ToolRound {
-            tools: self.chat_tools(),
-            policy: self.policy.clone(),
+            tools,
+            policy,
             authorization_invalidated: self.chat_authorization_invalidated.clone(),
             model: self.chat_session.model.clone(),
             audit: AuditForward::new(self.chat_audit.0.clone()),
             approval_timeout: TOOL_APPROVAL_TIMEOUT,
-            transport: self.chat_tool_transport(),
+            transport: self.chat_tool_transport_with_registry(registry),
             // The same catalogue the discovery tools answer from, so a described definition can be
             // checked against the exact revision the round was built from.
             discovery: Some(std::sync::Arc::new(self.capability_index())),

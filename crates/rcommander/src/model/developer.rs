@@ -11,8 +11,10 @@
 //! part of the scope, and a call outside the folder is refused by the scope itself before the
 //! policy is even consulted.
 
+use super::chat::Pin;
 use super::{CommandOutcome, Model};
 use rc_core::developer::ProjectScope;
+use rc_core::generation::GenerationBinding;
 use rc_core::policy::{Grant, Operation};
 use std::sync::Arc;
 
@@ -21,10 +23,27 @@ use std::sync::Arc;
 pub struct DeveloperScopeState {
     /// The canonical roots and the task identity the tools confine themselves to.
     pub scope: Arc<ProjectScope>,
-    /// The grant id, so revoking is a fact rather than a wish.
-    pub grant_id: String,
+    /// Available only to tool rounds for the reviewed provider.
+    pub grant: Grant,
+    pub binding: GenerationBinding,
     /// Where the transaction keeps verified backups for this task.
     pub backups: std::path::PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeveloperScopeReview {
+    scope: Arc<ProjectScope>,
+    pin: Pin,
+}
+
+impl DeveloperScopeReview {
+    pub fn folder(&self) -> &std::path::Path {
+        &self.scope.roots()[0]
+    }
+
+    pub fn binding(&self) -> &GenerationBinding {
+        self.pin.binding()
+    }
 }
 
 impl Model {
@@ -38,12 +57,8 @@ impl Model {
         self.developer_scope.is_some()
     }
 
-    /// Let the assistant work in the folder this panel is showing.
-    ///
-    /// One action, one grant: the folder named, read and write inside it, this conversation only. The
-    /// transcript says plainly what was allowed and what was not, because a scope that a person
-    /// cannot read back is a scope they cannot trust.
-    pub fn grant_developer_scope(&mut self) -> CommandOutcome {
+    /// Ask the owner to review the selected folder and the provider that would receive it.
+    pub fn request_developer_scope(&mut self) -> CommandOutcome {
         if self.developer_scope.is_some() {
             let message = self.t("dev.scope.exists");
             self.report_error(&message);
@@ -54,8 +69,21 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         };
+        let Some(pin) = self.developer_provider_pin() else {
+            let message = self.t("dev.scope.select_local");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        };
+        if self
+            .chat_session
+            .project_pin
+            .as_ref()
+            .is_some_and(|approved| !approved.same_target(&pin))
+        {
+            return self.project_provider_changed();
+        }
         let scope = match ProjectScope::new(
-            format!("task-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")),
+            format!("task-{}", chrono::Local::now().format("%Y%m%d-%H%M%S-%f")),
             [directory.clone()],
         ) {
             Ok(scope) => Arc::new(scope),
@@ -65,42 +93,91 @@ impl Model {
                 return CommandOutcome::Failed(message);
             }
         };
-        let grant_id = format!("{}:{}", scope.id(), self.policy.grants.len());
+        self.open_dialog(super::Dialog::DeveloperScopeReview(DeveloperScopeReview {
+            scope,
+            pin,
+        }));
+        CommandOutcome::Ok
+    }
+
+    pub(crate) fn confirm_developer_scope(&mut self) -> CommandOutcome {
+        let Some(super::Dialog::DeveloperScopeReview(review)) = self.top_dialog().cloned() else {
+            return CommandOutcome::None;
+        };
+        self.close_top_dialog();
+        if self.has_developer_scope()
+            || self
+                .developer_provider_pin()
+                .is_none_or(|pin| !review.pin.same_target(&pin))
+            || self
+                .chat_session
+                .project_pin
+                .as_ref()
+                .is_some_and(|pin| !review.pin.same_target(pin))
+        {
+            return self.project_provider_changed();
+        }
+        let folder = review.folder().to_path_buf();
+        if self
+            .active_local_directory()
+            .and_then(|path| path.canonicalize().ok())
+            .as_ref()
+            != Some(&folder)
+        {
+            let message = self.t("dev.scope.folder_changed");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let DeveloperScopeReview { scope, pin } = review;
+        let binding = pin.binding().clone();
         let mut grant = Grant::new(
-            grant_id.clone(),
-            format!("the assistant may work in {}", directory.display()),
+            scope.id(),
+            format!(
+                "{} at {} may work in {}",
+                binding.name(),
+                binding.endpoint(),
+                folder.display()
+            ),
             &[Operation::Read, Operation::Create, Operation::Write],
         );
         for root in scope.roots() {
             grant = grant.root(root.clone());
         }
-        self.policy.grant(grant);
         let backups = self.config_dir().join("agent-workspaces").join(format!(
             "dev-{grant_id}",
             grant_id = scope.id().replace(':', "-")
         ));
         self.developer_scope = Some(DeveloperScopeState {
             scope: scope.clone(),
-            grant_id,
+            grant,
+            binding: binding.clone(),
             backups,
         });
+        self.chat_stop();
+        self.chat_session.project_pin = Some(pin);
+        self.chat_session
+            .privacy
+            .note(super::privacy::PrivateEvidence::ProjectFolder);
         self.audit().record(
             &format!("agent:{}", scope.id()),
             "grant",
-            &directory.display().to_string(),
-            "",
+            &folder.display().to_string(),
+            binding.endpoint(),
             rc_core::audit::Verdict::Approved,
-            "the owner gave this task a project scope",
+            &format!(
+                "the owner gave this project scope to {} ({}, connection {})",
+                binding.name(),
+                binding.provider(),
+                binding.connection().unwrap_or("direct")
+            ),
         );
         let summary = self.tf(
             "dev.scope.granted",
-            &[("folder", &directory.display().to_string())],
+            &[("folder", &folder.display().to_string())],
         );
         self.chat_note(summary.clone());
         let limits = self.t("dev.scope.limits");
         self.chat_note(limits);
-        // A turn already in flight was built without the tools; the next one has them.
-        self.chat_stop();
         self.report_done(summary, None);
         CommandOutcome::Ok
     }
@@ -125,7 +202,6 @@ impl Model {
         let Some(state) = self.developer_scope.take() else {
             return false;
         };
-        self.policy.revoke(&state.grant_id);
         self.audit().record(
             &format!("agent:{}", state.scope.id()),
             "grant",
@@ -136,11 +212,17 @@ impl Model {
                 .map(|root| root.display().to_string())
                 .unwrap_or_default()
                 .as_str(),
-            "",
+            state.binding.endpoint(),
             rc_core::audit::Verdict::Approved,
             reason,
         );
         true
+    }
+
+    pub(super) fn project_provider_changed(&mut self) -> CommandOutcome {
+        let message = self.t("dev.scope.provider_changed");
+        self.report_error(&message);
+        CommandOutcome::Failed(message)
     }
 
     /// The local directory the focused panel shows, which is what "this folder" means.

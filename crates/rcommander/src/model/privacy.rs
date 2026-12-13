@@ -29,6 +29,8 @@ use std::collections::BTreeSet;
 pub enum PrivateEvidence {
     /// A selected local original was read for the model.
     LocalFile,
+    /// The owner approved sharing a project folder with a named local provider.
+    ProjectFolder,
     /// Clipboard text was imported into the draft and sent.
     Clipboard,
 }
@@ -38,12 +40,17 @@ impl PrivateEvidence {
     pub fn key(self) -> &'static str {
         match self {
             PrivateEvidence::LocalFile => "ai.privacy.evidence.local_file",
+            PrivateEvidence::ProjectFolder => "ai.privacy.evidence.project_folder",
             PrivateEvidence::Clipboard => "ai.privacy.evidence.clipboard",
         }
     }
 
     /// Every kind, in report order.
-    pub const ALL: [PrivateEvidence; 2] = [PrivateEvidence::LocalFile, PrivateEvidence::Clipboard];
+    pub const ALL: [PrivateEvidence; 3] = [
+        PrivateEvidence::LocalFile,
+        PrivateEvidence::ProjectFolder,
+        PrivateEvidence::Clipboard,
+    ];
 }
 
 /// The privacy of one conversation. Empty means public.

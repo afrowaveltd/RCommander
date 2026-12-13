@@ -108,6 +108,7 @@ pub enum Dialog {
     About,
     /// Ask before ending a connection that may hold unsaved work.
     McpSessionEnd(McpSessionEnd),
+    DeveloperScopeReview(super::developer::DeveloperScopeReview),
     /// Generic confirmation (used by the view layer).
     Confirm {
         title_key: String,

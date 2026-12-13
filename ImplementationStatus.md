@@ -13,6 +13,49 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — Project grants bind to a reviewed local provider
+
+Continued from `3bafc0d`. The project review names the canonical folder,
+model, provider endpoint and routed connection ID when applicable. The
+grant is added only to tool rounds for that exact binding. Ambient
+application policy and tool rounds for other providers carry no project
+grant. Direct and routed chat pin the project conversation to the reviewed
+provider. Project history stays private and bound when the folder is taken
+back. Clearing or replacing the conversation releases its pin.
+
+The original regression demonstrated that giving the project to the
+assistant left the conversation public (exit 101). The replacement model
+test now verifies the same model name at another endpoint gets neither the
+tools nor the grant. The turn is refused before a request is started. A
+routed fixture also checks the receipt for the approved connection and
+verifies that selecting a second connection with the same model and URL
+sends it no request. Changing the provider while the review is open requires
+a new review.
+
+A separate regression in this slice reproduced a project test command
+running without execution approval in the User profile (exit 101). The
+project runner now asks for an execution approval when there is no existing
+execution permission. The question includes the exact command. The test
+observes no marker file when the question goes unanswered and a marker
+after separately allowing execution.
+
+| Command (isolated profile, Linux x86-64, Rust 1.97.1) | Result |
+| --- | --- |
+| `cargo test --locked -p rcommander --lib model::developer` | 12 passed |
+| `cargo test --locked -p rcommander --lib a_routed_project_keeps_its_reviewed_connection_even_with_an_equal_model_name` | 1 passed |
+| `RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p rcommander --lib craft_live -- --ignored --nocapture` | 8 passed, no skips |
+| `cargo test --locked --workspace` | 3,695 passed, 0 failed, 30 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,672 passed, 0 failed, 30 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with the existing test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` |
+
+The connection tests use local scripted providers. Live inference, native
+Windows GUI acceptance, and per-resource policy enforcement for project
+reads remain open.
+
+---
+
 ## 2026-12-13 — Reviewed offer for a missing Craft application (TR.3)
 
 Continued from `1fb7300`. A missing-registration or missing-executable
@@ -114,7 +157,9 @@ data runs only the one time the owner approved it.
 | `cargo build --locked --workspace --release` | exit 0 |
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with the same test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` as the preceding slice |
 
-Hosted Quality gates for `30c111c` were in progress at handoff.
+Hosted Quality gates for `30c111c` passed. Linux workspace, Windows
+authentication guard and the Windows test build succeeded. Real SFTP
+and UI snapshots were skipped by design.
 [GitHub Actions run 49092423902](https://github.com/afrowaveltd/RCommander/actions/runs/49092423902).
 
 The app's own schema and runtime checks still govern state-dependent bounds.

@@ -443,6 +443,14 @@ impl GenerationBinding {
     pub fn connection(&self) -> Option<&str> {
         self.connection.as_deref()
     }
+
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
