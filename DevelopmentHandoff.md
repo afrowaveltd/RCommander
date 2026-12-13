@@ -1,3 +1,14 @@
+## 2026-12-13 — Missing Craft applications have a manual offer
+
+Chat offers official installation options for five known Craft apps when
+an approved local lookup reports a missing app. **Not now** dismisses the
+offer for the runtime session. After the person makes the app available,
+the explicit access check safely refreshes the gateway and verifies a live
+tool on the app before the offer is removed. The installed PdfCraft and
+real gateway verified the path with a disposable Launcher registry.
+
+See the [verification record](ImplementationStatus.md#2026-12-13--reviewed-offer-for-a-missing-craft-application-tr3).
+
 ## 2026-12-13 — Live MCP sessions prompt before closing
 
 The session confirmation protects work through the MCP settings page,

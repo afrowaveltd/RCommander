@@ -1622,6 +1622,10 @@ impl eframe::App for RCommanderApp {
             // A streaming answer has to be redrawn to look alive.
             ctx.request_repaint_after(std::time::Duration::from_millis(60));
         }
+        if self.model.craft_check_running() {
+            self.model.poll_craft_check();
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if self.model.poll_document() || self.model.chat_document_is_composing() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }

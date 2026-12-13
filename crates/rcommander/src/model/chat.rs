@@ -1251,6 +1251,7 @@ pub(crate) enum ChatEvent {
     GenerationContext(rc_core::generation::ContextCapacity),
     /// A tool round produced something worth telling the transcript about.
     Tool(super::toolchat::ToolNote),
+    CraftAppMissing(super::toolchat::CraftOffer),
     /// The model asked for a tool the owner has to answer for. The worker waits for `reply`.
     ToolQuestion {
         offered: super::toolchat::OfferedTool,
@@ -1993,7 +1994,8 @@ impl Model {
     ///
     /// The answer applies to the paths shown when the question was held.
     pub fn chat_source_consent_choice(&mut self, choice: SourceConsent) -> CommandOutcome {
-        if self.chat_is_running() || self.verification_gate.is_busy() {
+        if self.chat_is_running() || self.verification_gate.is_busy() || self.craft_check_running()
+        {
             return CommandOutcome::None;
         }
         let Some(pending) = self.chat_session.pending_consent.take() else {
@@ -5128,6 +5130,10 @@ impl Model {
                     self.chat_session.push_streaming(job.local_context);
                     changed = true;
                 }
+                Ok(ChatEvent::CraftAppMissing(offer)) => {
+                    self.offer_craft_app(offer);
+                    changed = true;
+                }
                 Ok(ChatEvent::ToolQuestion {
                     offered,
                     arguments,
@@ -5472,6 +5478,7 @@ impl Model {
 
     /// Clear the transcript and return to a public conversation.
     pub(super) fn clear_conversation(&mut self) {
+        self.cancel_craft_check();
         self.end_developer_scope("the conversation ended");
         self.chat_session.clear_conversation();
         self.exit_original_analysis();

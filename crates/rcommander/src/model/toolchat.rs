@@ -20,7 +20,10 @@
 //! The loop is bounded in rounds and in calls per round: a model that keeps asking for tools ends
 //! the turn with an explanation instead of running forever.
 
+mod craft_acquisition;
 mod document;
+pub(super) use craft_acquisition::CraftAcquisition;
+pub use craft_acquisition::CraftOffer;
 
 /// Identify a document through its pinned, policy-checked source.
 pub(crate) use document::captured_document_format;
@@ -1205,8 +1208,9 @@ impl Model {
         use super::{CommandOutcome, Dialog, dialogs::McpSessionEnd};
         // A worker can obtain a connection during preparation, before a tool call is admitted.
         // Let it finish or stop before deciding what live work the action would close.
-        if self.chat_is_running()
-            && (!self.settings.agent.clients.is_empty() || !self.mcp_sessions().is_empty())
+        if self.craft_check_running()
+            || (self.chat_is_running()
+                && (!self.settings.agent.clients.is_empty() || !self.mcp_sessions().is_empty()))
         {
             let error = self.t("mcp.session.wait_to_end");
             self.report_error(&error);
@@ -1214,6 +1218,7 @@ impl Model {
         }
         let has_session = self.mcp_sessions().iter().any(|session| match &action {
             McpSessionEnd::Server(server) => session.server == *server,
+            McpSessionEnd::RefreshCraft(offer) => session.server == offer.server,
             McpSessionEnd::ClearChat | McpSessionEnd::Quit => true,
         });
         if has_session {
@@ -1250,6 +1255,7 @@ impl Model {
                 self.end_mcp_sessions(Some(&server));
                 CommandOutcome::Ok
             }
+            McpSessionEnd::RefreshCraft(offer) => self.start_craft_check(offer),
             McpSessionEnd::Quit => {
                 self.cancel_chat_job();
                 self.end_mcp_sessions(None);
@@ -1861,6 +1867,11 @@ where
                     messages.push(Message::tool(note.summary()).for_tool_call(call));
                 }
                 ToolOutcome::Failed { error, .. } => {
+                    if let Some(offer) =
+                        craft_acquisition::missing_app(&called, &call.arguments, &error)
+                    {
+                        emit(ChatEvent::CraftAppMissing(offer));
+                    }
                     let note = ToolNote::Failed {
                         label: called.label(),
                         error,

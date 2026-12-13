@@ -349,6 +349,13 @@ when a live session may contain unsaved work. Choose **Keep working** to save
 in the application first. Finish or stop an active answer before ending
 its session.
 
+When a known Craft app is missing from the gateway, chat offers the official
+ArtCraft Launcher and the app's reviewed release information. **Not now**
+dismisses that offer for this run. After making the app available in the
+Launcher, select **Check app access**. RCommander confirms before reopening a
+live gateway and checks that the application actually publishes tools. You
+can also use F3 to preview supported files locally.
+
 For PdfCraft commands, the gateway can list a command's parameter schema for
 an open document. RCommander checks required parameters, types and bounds
 against that schema and rechecks the same catalogue query before dispatch.

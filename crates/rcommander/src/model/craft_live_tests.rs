@@ -524,6 +524,75 @@ fn live_craft_refuses_calls_it_never_reviewed_and_arguments_the_app_never_sees()
 
 #[test]
 #[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_offers_a_missing_app_and_checks_access_after_registration() {
+    if !enabled() {
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["gridcraft"]) else {
+        return;
+    };
+    let Some(pdfcraft) = app_cli("pdfcraft") else {
+        eprintln!("skipped: PdfCraft is required to verify the later registration");
+        return;
+    };
+    let lookup = || vec![vec![describe("pdfcraft", "doc_open")]];
+    let missing = run_live(&mut live.model, lookup());
+    let offer = missing
+        .events
+        .into_iter()
+        .find_map(|event| match event {
+            ChatEvent::CraftAppMissing(offer) => Some(offer),
+            _ => None,
+        })
+        .expect("a real missing-app result offers PdfCraft");
+    assert_eq!(offer.app.id, "pdfcraft");
+    live.model.offer_craft_app(offer.clone());
+    assert_eq!(live.model.craft_offer(), Some(&offer));
+    let registration = live.dir.path().join("mcp/apps.json");
+    let before = std::fs::read(&registration).unwrap();
+    let config_dirty = live.model.settings_dirty;
+    live.model.decline_craft_offer(&offer);
+    live.model.offer_craft_app(offer.clone());
+    assert!(live.model.craft_offer().is_none());
+    assert_eq!(std::fs::read(&registration).unwrap(), before);
+    assert_eq!(live.model.settings_dirty, config_dirty);
+    assert!(!live.model.craft_check_running());
+
+    // A clean RCommander context may offer the application again.
+    live.model.craft_acquisition = Default::default();
+    live.model.offer_craft_app(offer.clone());
+    let mut list: Value = serde_json::from_slice(&before).unwrap();
+    list["apps"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "id": "pdfcraft", "name": "PdfCraft", "command": pdfcraft,
+            "args": ["mcp", "--automation-read-root", live.input().to_str().unwrap(),
+                "--automation-write-root", live.output().to_str().unwrap()],
+        }));
+    std::fs::write(&registration, list.to_string()).unwrap();
+    assert_eq!(live.model.request_craft_check(&offer), CommandOutcome::Ok);
+    assert_eq!(live.model.confirm_mcp_session_end(), CommandOutcome::Ok);
+    let deadline = Instant::now() + std::time::Duration::from_secs(10);
+    while live.model.craft_check_running() {
+        assert!(Instant::now() < deadline, "the live check did not finish");
+        live.model.poll_craft_check();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        live.model.craft_offer().is_none(),
+        "{:?}",
+        live.model.last_error
+    );
+    let described = run_live(&mut live.model, lookup());
+    assert_eq!(ran_with(&described, "name")["name"], "doc_open");
+    eprintln!(
+        "live evidence: declined PdfCraft once, then verified it through the refreshed gateway"
+    );
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
 fn live_craft_validates_pdfcraft_command_params_for_the_open_document() {
     if !enabled() {
         eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");

@@ -511,6 +511,7 @@ fn body(
                 }
             });
             provisional_analysis(ui, model, palette, rtl);
+            craft_offer_panel(ui, model, running);
             reasoning(ui, model, ui_state, palette, rtl);
             chat_status(ui, model, ui_state, palette, rtl, wait_status.as_deref());
         });
@@ -610,6 +611,64 @@ fn body(
 }
 
 /// Wrap controls in reading order while retaining each widget's keyboard behavior.
+fn craft_offer_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) {
+    use rc_core::capabilities::acquisition::{CRAFT_AUTHOR, CRAFT_LAUNCHER_URL};
+    let Some(offer) = model.craft_offer().cloned() else {
+        return;
+    };
+    let checking = model.craft_check_running();
+    ui.group(|ui| {
+        ui.label(model.tf("mcp.craft.missing", &[("app", offer.app.name)]));
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to(model.t("mcp.craft.launcher"), CRAFT_LAUNCHER_URL);
+            ui.hyperlink_to(
+                model.tf(
+                    "viewer.ocr.credit",
+                    &[("app", offer.app.name), ("author", CRAFT_AUTHOR)],
+                ),
+                offer.app.project_url,
+            );
+        });
+        if let Some(package) = offer.app.offer() {
+            ui.label(model.tf(
+                "viewer.ocr.package",
+                &[
+                    ("version", package.version),
+                    ("license", package.license),
+                    ("asset", package.asset),
+                    (
+                        "size",
+                        &rc_core::format::format_size_unit(package.download_bytes),
+                    ),
+                ],
+            ));
+            ui.hyperlink_to(model.t("mcp.craft.release"), package.release_url);
+        }
+        ui.label(model.t("mcp.craft.preview_fallback"));
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !chat_running && !checking,
+                    egui::Button::new(model.t("mcp.craft.check")),
+                )
+                .on_hover_text(model.t("mcp.craft.check_hint"))
+                .clicked()
+            {
+                model.request_craft_check(&offer);
+            }
+            if checking {
+                ui.spinner();
+            }
+            if ui
+                .add_enabled(!checking, egui::Button::new(model.t("mcp.craft.decline")))
+                .clicked()
+            {
+                model.decline_craft_offer(&offer);
+            }
+        });
+    });
+}
+
 fn row<R>(ui: &mut egui::Ui, rtl: bool, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let layout = if rtl {
         egui::Layout::right_to_left(egui::Align::Center)

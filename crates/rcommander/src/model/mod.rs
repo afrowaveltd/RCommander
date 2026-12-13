@@ -726,6 +726,7 @@ pub struct Model {
     /// be open for the next one. Cleared when the conversation is cleared, and ended explicitly
     /// from the MCP page.
     pub(crate) mcp_sessions: toolchat::McpSessions,
+    craft_acquisition: toolchat::CraftAcquisition,
     /// Built-in tool registry override (tests); the real one reads this host.
     pub(crate) native_tools: Option<rc_runtime::native::NativeTools>,
     /// Invalidated whenever a restrictive authorization change makes a worker snapshot stale.
@@ -996,6 +997,7 @@ impl Model {
             chat_tool_transport: None,
             mcp_sessions: toolchat::McpSessions::default(),
             native_tools: None,
+            craft_acquisition: Default::default(),
             chat_authorization_invalidated: std::sync::Arc::new(
                 std::sync::atomic::AtomicBool::new(false),
             ),

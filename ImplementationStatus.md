@@ -13,6 +13,43 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — Reviewed offer for a missing Craft application (TR.3)
+
+Continued from `1fb7300`. A missing-registration or missing-executable
+response to an approved local Craft lookup can offer a reviewed application
+in chat. The local catalogue covers PdfCraft, GridCraft, WordCraft, DeckCraft
+and PhotoCraft. It supplies official Launcher and project links, visible
+ArtCraft attribution, reviewed Linux and Windows x64 release assets and
+a pointer to native F3 preview. **Not now** remembers the choice in memory
+for this run. The offer itself leaves files and settings untouched.
+
+The explicit **Check app access** action uses the existing broker and asks
+before refreshing a live gateway. It lists registrations, asks only the
+named app for a tool and rereads the live list. Registration alone never
+produces a verified-ready result. Probe failures keep the offer visible.
+
+The live test initially failed with a missing-app response and no offer
+(exit 101). A second failure caught cancellation of the retained connection
+when the completed check was dropped. The corrected test declines PdfCraft,
+compares the unchanged temporary registry and profile dirty state, registers
+the installed app in that fixture, confirms refresh and describes `doc_open`
+through the verified session. The live Craft suite passed all eight cases
+on Linux. `cargo test --locked -p rc-core --lib capabilities::acquisition`
+passed one case and `cargo test --locked -p rcommander --test i18n_keys`
+passed five on Rust 1.97.1. The test simulated registration with a real
+installed binary. The official Launcher install UI and native Windows were
+outside the live test.
+
+Reviewed package references came from the tagged workspaces and release API
+on 2026-12-13. [ArtCraft Launcher](https://github.com/storytold/craft-launcher#downloads),
+[PdfCraft](https://github.com/storytold/pdfcraft/releases/tag/v0.23.2),
+[GridCraft](https://github.com/storytold/gridcraft/releases/tag/v0.20.0),
+[WordCraft](https://github.com/storytold/wordcraft/releases/tag/v0.21.0),
+[DeckCraft](https://github.com/storytold/deckcraft/releases/tag/v0.20.0)
+and [PhotoCraft](https://github.com/storytold/photocraft/releases/tag/v0.24.6).
+
+---
+
 ## 2026-12-13 — Confirm before closing live MCP work (TR.3)
 
 Continued from `bd059c8`. Clearing chat, ending a named session from MCP

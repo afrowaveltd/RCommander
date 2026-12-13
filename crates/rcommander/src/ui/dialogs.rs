@@ -6419,6 +6419,9 @@ fn host_trust(
 fn mcp_session_end(ui: &mut egui::Ui, model: &Model, action: &McpSessionEnd) -> DialogAction {
     let target = match action {
         McpSessionEnd::Server(server) => model.tf("mcp.session.end.server", &[("server", server)]),
+        McpSessionEnd::RefreshCraft(offer) => {
+            model.tf("mcp.craft.refresh_session", &[("server", &offer.server)])
+        }
         McpSessionEnd::ClearChat => model.t("mcp.session.end.clear"),
         McpSessionEnd::Quit => model.t("mcp.session.end.quit"),
     };

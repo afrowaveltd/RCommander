@@ -2079,6 +2079,7 @@ pub enum ConfirmAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum McpSessionEnd {
     Server(String),
+    RefreshCraft(super::toolchat::CraftOffer),
     ClearChat,
     Quit,
 }

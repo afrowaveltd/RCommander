@@ -338,6 +338,13 @@ se zobrazí potvrzení, pokud v živé relaci mohou být neuložené změny. Vol
 **Pokračovat v práci** můžete změny nejdřív uložit v aplikaci. Před ukončením
 relace počkejte na odpověď nebo ji zastavte.
 
+Pokud bráně chybí známá aplikace Craft, chat nabídne oficiální ArtCraft Launcher
+a informace o ověřeném vydání. Tlačítko **Teď ne** nabídku pro aktuální běh
+skryje. Jakmile aplikaci zpřístupníte v Launcheru, zvolte **Ověřit přístup**.
+RCommander před znovuotevřením živé brány požádá o potvrzení a ověří, že
+aplikace skutečně nabízí nástroje. Podporované soubory můžete prohlížet i
+místně klávesou F3.
+
 U příkazů PdfCraft může brána vrátit schéma parametrů pro otevřený dokument.
 RCommander podle něj kontroluje povinné hodnoty, jejich typy a rozsahy a před
 spuštěním příkazu ověří stejný dotaz na katalog. GridCraft zatím poskytuje
