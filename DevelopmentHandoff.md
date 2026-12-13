@@ -1,3 +1,74 @@
+## 2026-12-13 — The approved definition is reusable, and only while it is the app's own
+
+The functional gap the previous entry named is closed: a nested definition no longer has to be
+described inside the answer that binds it. An owner who answers *Allow this target for the session…*
+on `app/tool@fingerprint` now gets exactly that — the same target runs in later messages of the task
+without a fresh `craft_describe_tool` and without a second question.
+
+**How, in one paragraph.** `craft::ReviewedTarget` (gateway server, reviewed `NestedTarget`, and the
+app's command list when one was read) moved out of the tool loop into `rc-core`. `Policy` gained
+`reviewed_targets: BTreeMap<String, ReviewedTarget>`, keyed by the *same exact scope* that
+`approved_scopes` uses, so a definition cannot outlive its approval: `approve_target_for_session`
+stores both, `revoke_scope` drops both, `clear_session_approvals` (the stop button) clears and counts
+both, and the field is `serde(skip)`, so neither direction of a settings round-trip carries it. The
+policy travels into a round as a copy, so `run_tool_loop` seeds an `approved_reviews` list from it and
+`reviewed_nested` searches this answer's own descriptions first, then the approved ones. Nothing is
+stored on "once" or on a refusal: `ChatEvent::ScopeApproved` carries the reviewed definition, and
+`poll_chat` applies it exactly where it applied the scope.
+
+**Why it is safe to reuse.** The definition is never trusted, only remembered. `verify_nested`
+re-describes the tool on the dispatch connection immediately before the call and refuses a different
+one (`live != *reviewed`), and `verify_nested_commands` re-reads the app's command list on that same
+connection, refusing a command the app stopped publishing and comparing the published parameter
+schema. The stored catalogue can therefore only *narrow* what may be named. Two bounded consequences
+are documented in the code rather than hidden: a definition the app has since changed yields one
+refusal ("describe it again and review the new one") and never a call, and a command list the app has
+since extended yields a refusal until that answer reads the list again. A newer approval of the same
+`(server, app, tool)` supersedes the older definition, so a stale one cannot sit beside it.
+
+**Tests — the three reuse tests were verified red both ways.**
+
+* `rc-core::policy::tests::an_approved_definition_is_held_with_its_scope_and_revoked_with_it`,
+  `::a_held_definition_travels_with_a_copy_but_not_a_rebuild_or_the_stop_button`,
+  `::a_newer_definition_of_the_same_app_tool_supersedes_the_older_definition`.
+* `rcommander::model::toolchat::stdio_tests::a_target_approved_for_the_task_is_bound_in_the_next_answer_without_a_description`
+  — peer sequence `describe, describe, call, describe, call`: the second answer re-checks and runs with
+  no new description and no question, and its audit note is "permitted by the definition the owner
+  approved for this task".
+* `::a_dispatcher_approved_for_the_task_runs_its_command_in_a_later_answer` — the held definition keeps
+  the app's list, so the later answer runs `file.save`; the peer still sees both definitions re-checked
+  and the list re-read on the dispatch connection.
+* `::a_held_definition_that_changed_in_the_app_never_runs_in_a_later_answer` — nothing dispatched.
+* `::a_nested_call_answered_once_leaves_nothing_for_the_next_answer` — three peer calls, not four.
+* `rcommander::model::policy::tests::revoking_one_approved_target_leaves_the_others_and_is_reported`
+  now also pins that a held definition survives its neighbour's revocation and goes with the stop
+  button.
+* Red evidence: emptying the seeded list fails the three reuse tests (23 passed / 3 failed); emitting
+  the approval without the definition fails the same three the same way.
+
+The stdio harness gained `run_scripted_answering`, which answers each question with its own decision
+and applies the scope reports where `poll_chat` does, so an answer can continue the previous one. The
+dialog wording is unchanged and still true ("only this exact target… another app, tool or definition
+asks again"), so no locale key moved.
+
+Gates after the change: `cargo fmt --all --check` clean, `clippy --locked --workspace --all-targets --
+-D warnings` clean, workspace tests 3,718 passed / 0 failed / 31 ignored, all-targets 3,695 / 0 / 31,
+release build and the Windows GNU all-targets check exit 0.
+
+**Live acceptance run, not just the fixture.** The Craft suite is installed on this machine, so the
+opt-in module ran for real: `RCOMMANDER_LIVE_CRAFT=1 cargo test -p rcommander --lib live_craft --
+--ignored --nocapture` → **9 passed, 0 failed** (gateway `craft-ai-mcp`, PdfCraft, WordCraft,
+GridCraft). One of them is new and is this slice's own proof: two descriptions and two nested calls
+answered *for the session*, then a second message that calls `text_extract` and receives the
+document's text with **no** question and **no** fresh description — four questions in the first
+answer, none in the second, 31 characters extracted, and the audit note on the second answer reads
+"permitted by the definition the owner approved for this task".
+
+**Next step in this thread.** The Craft grant now covers approvals, reuse and revocation. What is left
+of TR.3 is breadth rather than mechanism: task-scoped grants that bind verified identity,
+configuration, file effects and task resources through the same broker (STAB.5), and the visible
+attribution rows STAB.6 asks for.
+
 ## 2026-12-13 — One reviewed Craft target, approved once for the session
 
 The Craft grant thread's first slice is done. What changed, in one paragraph: a gateway question can

@@ -723,21 +723,40 @@ mod tests {
         model
             .policy
             .approve_scope_for_session("pdfcraft/recognize@6f1c");
-        model
-            .policy
-            .approve_scope_for_session("pdfcraft/export@6f1c");
+        // A definition held for the task goes with its approval: the page revokes both by naming the
+        // scope, so there is no second button for "the same target, but its definition too".
+        let reviewable = rc_core::mcptools::craft::NestedTarget::review(
+            "pdfcraft",
+            "export",
+            &serde_json::json!({
+                "name": "export",
+                "inputSchema": {"type": "object", "properties": {"page": {"type": "integer"}}},
+            }),
+        )
+        .unwrap();
+        let scope = reviewable.scope();
+        assert!(model.policy.approve_target_for_session(
+            &scope,
+            rc_core::mcptools::craft::ReviewedTarget {
+                server: "craft".into(),
+                target: reviewable,
+                catalogue: None,
+            }
+        ));
 
         assert!(model.revoke_agent_scope("pdfcraft/recognize@6f1c"));
-        assert!(model.policy().is_scope_approved("pdfcraft/export@6f1c"));
+        assert!(model.policy().is_scope_approved(&scope));
+        assert!(model.policy().reviewed_target(&scope).is_some());
         assert!(!model.policy().is_scope_approved("pdfcraft/recognize@6f1c"));
         assert!(
             !model.revoke_agent_scope("pdfcraft/recognize@6f1c"),
             "nothing left to revoke"
         );
 
-        // The stop button still clears what remains, and counts it.
+        // The stop button still clears what remains, including the definition, and counts it.
         assert_eq!(model.revoke_agent_grants(), 1);
         assert!(model.policy().scope_approvals().next().is_none());
+        assert!(model.policy().reviewed_targets().next().is_none());
     }
 
     fn ask_push(model: &mut Model) -> CommandOutcome {

@@ -1294,6 +1294,11 @@ pub(crate) enum ChatEvent {
     /// every later round in this task sees the same answer.
     ScopeApproved {
         scope: String,
+        /// The reviewed definition the approval covers, when the target was one. It is kept beside
+        /// the approval so a later answer can bind a nested call to the definition a person read
+        /// instead of asking for a fresh description; it is never authorization, and the transport
+        /// re-describes the tool on the dispatch connection before anything runs.
+        reviewed: Option<rc_core::mcptools::craft::ReviewedTarget>,
     },
     ToolApprovalVerified {
         offered: super::toolchat::OfferedTool,
@@ -4521,11 +4526,21 @@ impl Model {
                         line.local_context = true;
                     }
                 }
-                Ok(ChatEvent::ScopeApproved { scope }) => {
+                Ok(ChatEvent::ScopeApproved { scope, reviewed }) => {
                     // The owner approved this exact target for the task. Remembering it in the
                     // policy is what makes every later round in this task stop asking; the broker
                     // already records the decision and its scope, so nothing is re-audited here.
-                    self.policy.approve_scope_for_session(&scope);
+                    // When the target was a reviewed definition, the definition is kept with the
+                    // approval so the next answer can bind a nested call without a fresh
+                    // description — re-checked against the app before it runs, never trusted.
+                    match reviewed {
+                        Some(reviewed) => {
+                            self.policy.approve_target_for_session(&scope, reviewed);
+                        }
+                        None => {
+                            self.policy.approve_scope_for_session(&scope);
+                        }
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::Probe(loaded)) => {

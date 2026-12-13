@@ -1,5 +1,93 @@
 # Implementation Status
 
+## 2026-12-13 — a reviewed definition approved for the task is reusable (TR.3, second slice)
+
+The last functional gap of the Craft grant thread is closed. Approving `app/tool@fingerprint` for the
+session used to stop only the *question*: `reviewed_nested` looked at this answer's reviews alone, so a
+later message had to describe the tool again before the approved target could run at all. The gap was
+functional, not cosmetic — the answer that had the approval could not use it.
+
+**What was added.** The reviewed definition is kept in the session beside the scope it belongs to:
+
+* `craft::ReviewedTarget` (the gateway `server`, the `NestedTarget`, and the app's
+  `CommandCatalogue` when one was read) is the value that used to be private to the tool loop, moved
+  into `rc-core` so the policy and the worker's report can name it. One type, one meaning.
+* `Policy.reviewed_targets: BTreeMap<String, ReviewedTarget>` is keyed by the *same exact scope*, so a
+  definition cannot outlive its approval: `approve_target_for_session` stores both, `revoke_scope`
+  drops both, `clear_session_approvals` (the stop button) clears both and counts them, and the field
+  is `serde(skip)` so neither direction of a settings round-trip carries it. It travels with the copy
+  of the policy a round is built from, which is how the next answer sees it — no second store, no
+  second revocation path.
+* `run_tool_loop` seeds a separate `approved_reviews` list from that policy, and `reviewed_nested`
+  looks there after this answer's own descriptions. This answer's fresh description wins, because it
+  is the newer fact; the cap `MAX_NESTED_REVIEWS` still bounds what a *model* may add, and a
+  definition a person approved is not counted against it.
+* Only a "for the session" answer stores anything. `ChatEvent::ScopeApproved` now carries the
+  reviewed definition, and `poll_chat` applies it exactly where it applied the scope, so "once" and
+  "refused" keep nothing.
+* One definition per app tool is held: a newer approval of the same `(server, app, tool)` supersedes
+  the older definition, so a stale one cannot stay reachable beside the one the app now publishes.
+  The older *scope* approval stays, because it names the exact definition the owner did approve.
+
+**Why reuse cannot outlive a change in the app.** The stored definition is never trusted. The
+transport re-describes the tool on the dispatch connection immediately before the call and refuses a
+different one (`live != *reviewed`), and a dispatcher call re-reads the app's own command list on that
+same connection before dispatch, refusing a command the app stopped publishing and comparing the
+published parameter schema. The stored catalogue can only *narrow* what may be named — it is what
+`NestedCall::check` compares against, while the live list is what decides.
+
+Two bounded consequences are deliberate and documented in the code: a stored definition the app has
+since changed produces one refusal ("describe it again and review the new one") and never a call, and
+a stored command list the app has since extended produces a refusal until that answer reads the list
+again — the message says exactly that. Neither is a silent pass, and both are fixed inside the answer.
+
+**Tests, each verified red before the change where the harness allowed it.**
+
+* `rc-core::policy::tests::an_approved_definition_is_held_with_its_scope_and_revoked_with_it` — the
+  definition is held under the scope, a neighbour holds nothing, and revoking the scope drops the
+  definition.
+* `::a_held_definition_travels_with_a_copy_but_not_a_rebuild_or_the_stop_button` — the round copy
+  carries it, a policy rebuilt from settings does not, and the stop button clears it with its scope.
+* `::a_newer_definition_of_the_same_app_tool_supersedes_the_older_definition`.
+* `rcommander::model::toolchat::stdio_tests::a_target_approved_for_the_task_is_bound_in_the_next_answer_without_a_description`
+  — the peer is described once for the model, re-checked, and run; the second answer re-checks and runs
+  it with **no** new description and **no** question, and the audit records that decision as
+  "permitted by the definition the owner approved for this task".
+* `::a_dispatcher_approved_for_the_task_runs_its_command_in_a_later_answer` — the held definition keeps
+  the app's command list with it, so the later answer runs `file.save` while the peer still sees the
+  dispatcher and listing definitions re-checked and the list re-read on the dispatch connection.
+* `::a_held_definition_that_changed_in_the_app_never_runs_in_a_later_answer` — the live app answers a
+  changed definition; nothing is dispatched and the refusal says "describe it again".
+* `::a_nested_call_answered_once_leaves_nothing_for_the_next_answer` — "once" keeps nothing, and the
+  next answer's undescribed call is refused before the gateway is reached (3 peer calls, not 4).
+* The stdio harness gained `run_scripted_answering`, which answers each question with its own decision
+  and applies the scope reports where `poll_chat` does, so an answer can be a continuation of the
+  previous one instead of a fresh run.
+
+**Red evidence.** Emptying the seeded `approved_reviews` list fails the three reuse tests (23 passed /
+3 failed); emitting the approval without the definition fails the same three the same way. Restoring
+either makes them pass.
+
+**Live acceptance (real gateway, real apps).** `RCOMMANDER_LIVE_CRAFT=1 cargo test --locked -p
+rcommander --lib live_craft -- --ignored --nocapture` → **9 passed, 0 failed**. The new case,
+`live_craft_an_approved_definition_runs_in_the_next_answer_without_a_description`, answers two
+descriptions and two nested calls of the real PdfCraft for the session (four questions) and then sends
+a second message that calls `text_extract`: no question, no fresh description, the document's text back
+(31 characters), and the audit note "permitted by the definition the owner approved for this task".
+The other eight live cases (OCR, dispatcher against the real GridCraft list, workbook across messages,
+missing-app offer) still pass, so the reuse slice changed no existing behaviour on the real suite.
+
+**Not changed, on purpose.** `forget_nested` still drops only this answer's own review: a definition
+the owner approved belongs to the policy, and the transport's live check is what makes it safe. The
+security page is unchanged — it lists the scope strings and revokes them one at a time, which is also
+what revocation of the held definition follows.
+
+**Gates.** `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D
+warnings` clean; `cargo test --locked --workspace` 3,718 passed / 0 failed / 31 ignored; `cargo test
+--locked --workspace --all-targets` 3,695 / 0 / 31; `cargo build --locked --workspace --release` and
+`cargo check --locked --workspace --target x86_64-pc-windows-gnu` exit 0. The Windows check is
+compile-only, as before.
+
 ## 2026-12-13 — Midnight Indigo palette (Phase 14.2 follow-up)
 
 Owner-requested additive, screenshot-inspired Hermes Agent palette in

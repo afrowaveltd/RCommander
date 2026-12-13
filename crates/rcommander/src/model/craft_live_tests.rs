@@ -179,6 +179,19 @@ struct Scripted {
 }
 
 fn run_live(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) -> Scripted {
+    run_live_answering(model, rounds, &[ApprovalDecision::Once])
+}
+
+/// The same, with one decision per question in order, and the approval applied where the window
+/// applies it.
+///
+/// The policy is not reset, so a test can answer one answer *for the session* and run the next one on
+/// the real approvals the owner gave — which is what makes a later answer comparable to a real one.
+fn run_live_answering(
+    model: &mut Model,
+    rounds: Vec<Vec<rc_llm::ToolCall>>,
+    decisions: &[ApprovalDecision],
+) -> Scripted {
     let round = model.tool_round();
     let mut next = rounds.into_iter();
     let mut questions = Vec::new();
@@ -195,18 +208,39 @@ fn run_live(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) -> Scripted {
                 origin,
                 reply,
             } => {
+                let asked = questions.len();
                 questions.push(question.clone());
                 assert!(model.ask_tool_question(offered, arguments, question, origin, reply));
                 let Some(crate::model::Dialog::AgentApproval(dialog)) = model.top_dialog() else {
                     panic!("expected the approval dialog");
                 };
                 let id = dialog.chat_tool.expect("a question the owner answers");
+                let decision = decisions
+                    .get(asked)
+                    .or(decisions.last())
+                    .copied()
+                    .unwrap_or(ApprovalDecision::Once);
                 assert!(model.answer_tool_question(
                     id,
-                    ApprovalDecision::Once,
+                    decision,
                     crate::model::policy::CONFIRM_WORD
                 ));
                 model.prune_tool_dialogs();
+            }
+            ChatEvent::ScopeApproved { scope, reviewed } => {
+                // `poll_chat`'s job: the approval outlives the answer, with the definition the
+                // owner read when the answer covered one.
+                match &reviewed {
+                    Some(reviewed) => {
+                        model
+                            .policy
+                            .approve_target_for_session(scope.as_str(), reviewed.clone());
+                    }
+                    None => {
+                        model.policy.approve_scope_for_session(scope.as_str());
+                    }
+                }
+                events.push(ChatEvent::ScopeApproved { scope, reviewed });
             }
             event => events.push(event),
         },
@@ -373,6 +407,109 @@ fn live_craft_opens_and_reads_a_real_pdf_through_the_reviewed_route() {
     eprintln!(
         "live evidence: {} questions, extracted {} characters from the real PdfCraft",
         run.questions.len(),
+        page_text.len()
+    );
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_an_approved_definition_runs_in_the_next_answer_without_a_description() {
+    // The fixture proves this against a scripted peer; this is the same claim against the real
+    // gateway and the real PdfCraft, which is the only place the re-description before a dispatch
+    // (the check that makes reuse safe) is exercised on the app's own wire answers.
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["pdfcraft"]) else {
+        return;
+    };
+    let sentinel = "RCommander live reuse sentence";
+    live.write_text("reuse.txt", &format!("{sentinel}.\n"));
+    let Some(pdf) = live.text_pdf("reuse.txt", "reuse.pdf") else {
+        eprintln!("skipped: WordCraft is not installed, so no text PDF could be made");
+        return;
+    };
+    let first = run_live_answering(
+        &mut live.model,
+        vec![
+            vec![
+                describe("pdfcraft", "doc_open"),
+                describe("pdfcraft", "text_extract"),
+            ],
+            vec![
+                call(
+                    "pdfcraft",
+                    "doc_open",
+                    serde_json::json!({"path": pdf.to_string_lossy()}),
+                ),
+                call("pdfcraft", "text_extract", serde_json::json!({"doc": 1})),
+            ],
+        ],
+        // The two descriptions reach the app and start it, so they are answered once. Both calls are
+        // approved for the session: that is the answer this test is about.
+        &[
+            ApprovalDecision::Once,
+            ApprovalDecision::Once,
+            ApprovalDecision::Always,
+            ApprovalDecision::Always,
+        ],
+    );
+    assert_eq!(first.questions.len(), 4, "{:?}", first.questions);
+    let held: Vec<String> = live
+        .model
+        .policy
+        .scope_approvals()
+        .map(str::to_string)
+        .collect();
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert_eq!(
+        live.model.policy.reviewed_targets().count(),
+        2,
+        "both definitions are kept beside their approvals"
+    );
+
+    // The next message asks for the same read again and describes nothing.
+    let second = run_live_answering(
+        &mut live.model,
+        vec![vec![call(
+            "pdfcraft",
+            "text_extract",
+            serde_json::json!({"doc": 1}),
+        )]],
+        &[],
+    );
+    assert!(
+        second.questions.is_empty(),
+        "the approved definition is not a question again: {:?}",
+        second.questions
+    );
+    assert!(
+        refused_reasons(&second).is_empty(),
+        "the real app accepted the held definition: {:?}",
+        refused_reasons(&second)
+    );
+    let page_text = extracted_text(&ran_with(&second, "pages"));
+    assert!(
+        page_text.contains(sentinel),
+        "the real app returned the document's text without a fresh description: {page_text:?}"
+    );
+    // The audit says which answer this ran on, so reuse is visible rather than inferred.
+    let audit = live.model.audit().read();
+    let notes: Vec<&str> = audit
+        .iter()
+        .filter(|event| event.operation == "tool:craft_call_tool")
+        .map(|event| event.note.as_str())
+        .collect();
+    assert!(
+        notes
+            .last()
+            .is_some_and(|note| note.contains("approved for this task")),
+        "the second answer runs on the task approval: {notes:?}"
+    );
+    eprintln!(
+        "live reuse evidence: {} questions in the first answer, none in the second, {} characters extracted",
+        first.questions.len(),
         page_text.len()
     );
 }

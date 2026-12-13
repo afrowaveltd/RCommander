@@ -776,7 +776,38 @@ fn run_scripted(model: &mut Model, calls: Vec<rc_llm::ToolCall>) -> ScriptedRun 
 
 /// The same, with several calls per round: a real answer may propose more than one.
 fn run_scripted_rounds(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) -> ScriptedRun {
-    model.policy = rc_core::policy::Policy::for_user_profile(None);
+    run_scripted_answering(model, rounds, &[ApprovalDecision::Once])
+}
+
+/// The ordinary user profile with the task approvals the owner has already given.
+///
+/// The fixture model starts from the default policy, which would refuse before it ever asked; these
+/// tests are about which gateway operation reaches the app, so the profile is the ordinary user one.
+/// What the owner approved for the task is carried over, which is what makes a second answer a
+/// continuation of the first instead of a fresh run.
+fn user_profile_with_approvals(policy: &rc_core::policy::Policy) -> rc_core::policy::Policy {
+    let mut profile = rc_core::policy::Policy::for_user_profile(None);
+    for scope in policy.scope_approvals() {
+        profile.approve_scope_for_session(scope);
+    }
+    for (scope, held) in policy.reviewed_targets() {
+        profile.approve_target_for_session(scope, held.clone());
+    }
+    profile
+}
+
+/// One answer answered with these decisions, in the order the questions come; the last one repeats.
+///
+/// This is the application's own shape rather than a shortcut: the policy the model holds is **not**
+/// reset, and what the worker reports — a scope approved for the task, with the definition it
+/// covers — is applied to it exactly where `poll_chat` applies it. A test can therefore answer one
+/// answer "for the session" and run the next answer on the approvals the owner really gave.
+fn run_scripted_answering(
+    model: &mut Model,
+    rounds: Vec<Vec<rc_llm::ToolCall>>,
+    decisions: &[ApprovalDecision],
+) -> ScriptedRun {
+    model.policy = user_profile_with_approvals(&model.policy);
     let round = model.tool_round();
     let mut next = rounds.into_iter();
     let mut questions = Vec::new();
@@ -794,6 +825,7 @@ fn run_scripted_rounds(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) ->
                 origin,
                 reply,
             } => {
+                let asked = questions.len();
                 questions.push(question.clone());
                 assert!(model.ask_tool_question(offered, arguments, question, origin, reply));
                 let Some(crate::model::Dialog::AgentApproval(dialog)) = model.top_dialog() else {
@@ -801,12 +833,32 @@ fn run_scripted_rounds(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) ->
                 };
                 explanations.push(dialog.pending.explanation.clone());
                 let id = dialog.chat_tool.expect("a question the owner answers");
+                let decision = decisions
+                    .get(asked)
+                    .or(decisions.last())
+                    .copied()
+                    .unwrap_or(ApprovalDecision::Once);
                 assert!(model.answer_tool_question(
                     id,
-                    ApprovalDecision::Once,
+                    decision,
                     crate::model::policy::CONFIRM_WORD
                 ));
                 model.prune_tool_dialogs();
+            }
+            ChatEvent::ScopeApproved { scope, reviewed } => {
+                // What the window does with the report: the approval outlives this answer, and so
+                // does the definition the owner read when the answer covered one.
+                match &reviewed {
+                    Some(reviewed) => {
+                        model
+                            .policy
+                            .approve_target_for_session(scope.as_str(), reviewed.clone());
+                    }
+                    None => {
+                        model.policy.approve_scope_for_session(scope.as_str());
+                    }
+                }
+                events.push(ChatEvent::ScopeApproved { scope, reviewed });
             }
             event => events.push(event),
         },
@@ -920,6 +972,305 @@ fn a_nested_call_runs_the_definition_that_was_described_and_checked_again() {
             .any(|note| note.contains("Craft nested target")),
         "the decision is correlated with the reviewed definition: {notes:?}"
     );
+}
+
+/// The model's description call for one app tool.
+fn describe_call(app: &str, tool: &str) -> rc_llm::ToolCall {
+    rc_llm::ToolCall::new(
+        "notes__craft_describe_tool",
+        json!({"app": app, "tool": tool}),
+    )
+}
+
+/// The model's nested call of one app tool.
+fn nested_call(app: &str, tool: &str, arguments: Value) -> rc_llm::ToolCall {
+    rc_llm::ToolCall::new(
+        "notes__craft_call_tool",
+        json!({"app": app, "tool": tool, "arguments": arguments}),
+    )
+}
+
+/// Every reason a call in this answer was refused, in the order it happened.
+fn refusals(run: &ScriptedRun) -> Vec<&str> {
+    run.events
+        .iter()
+        .filter_map(|event| match event {
+            ChatEvent::Tool(ToolNote::Refused { reason, .. }) => Some(reason.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_target_approved_for_the_task_is_bound_in_the_next_answer_without_a_description() {
+    // TR.3: the owner approves one reviewed definition *for the session*. The next answer has to be
+    // able to run it without describing it again — and it is still the app's own definition that
+    // runs, because the dispatch connection re-describes the tool before anything is sent.
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe(&recognize_definition());
+    let first = run_scripted_answering(
+        &mut model,
+        vec![
+            vec![describe_call("pdfcraft", "recognize")],
+            vec![nested_call("pdfcraft", "recognize", json!({"page": 1}))],
+        ],
+        // The description reaches one app and starts its server, so it is answered once. The call
+        // is the answer that may be remembered: this exact definition, for this session.
+        &[ApprovalDecision::Once, ApprovalDecision::Always],
+    );
+    assert_eq!(first.questions.len(), 2, "{:?}", first.questions);
+    let held: Vec<String> = model.policy.scope_approvals().map(str::to_string).collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(
+        held[0].starts_with("pdfcraft/recognize@"),
+        "the approval names the definition a person read: {held:?}"
+    );
+    assert!(
+        model.policy.reviewed_target(&held[0]).is_some(),
+        "the definition itself is kept beside the approval"
+    );
+
+    // The next answer names the same app tool and nothing else.
+    let second = run_scripted_answering(
+        &mut model,
+        vec![vec![nested_call(
+            "pdfcraft",
+            "recognize",
+            json!({"page": 2}),
+        )]],
+        &[],
+    );
+    assert!(
+        second.questions.is_empty(),
+        "the approved definition is not a question again: {:?}",
+        second.questions
+    );
+    assert_eq!(
+        model.policy.scope_approvals().count(),
+        1,
+        "a reuse writes no second approval"
+    );
+    assert_eq!(
+        peer.called_tools(),
+        [
+            "craft_describe_tool", // the first answer: the definition, for the model
+            "craft_describe_tool", // … and again on the connection that would run it
+            "craft_call_tool",     // the approved call
+            "craft_describe_tool", // the second answer: re-checked, with no new description
+            "craft_call_tool",     // … and run
+        ],
+        "the model never described the tool again"
+    );
+    let (_, dispatched) = peer.calls().pop().unwrap();
+    assert_eq!(
+        dispatched,
+        json!({"app": "pdfcraft", "tool": "recognize", "arguments": {"page": 2}}),
+        "the app and tool come from the held definition, the arguments from this answer"
+    );
+    // The second call is audited as what it is: the definition the owner approved for the task, not
+    // a question somebody answered again.
+    let audit = model.audit().read();
+    let notes: Vec<&str> = audit
+        .iter()
+        .filter(|event| event.operation == "tool:craft_call_tool")
+        .map(|event| event.note.as_str())
+        .collect();
+    let last = notes.last().copied().unwrap_or_default();
+    assert!(
+        last.contains("approved for this task"),
+        "the reuse is reported as the task approval it is: {notes:?}"
+    );
+}
+
+#[test]
+fn a_held_definition_that_changed_in_the_app_never_runs_in_a_later_answer() {
+    // The reason reuse is safe at all: the definition is not trusted because it was approved
+    // earlier, it is checked against the app on the connection that would run it. An app that
+    // changed its tool refuses the call, and the model is told to describe it again.
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe(&recognize_definition());
+    let first = run_scripted_answering(
+        &mut model,
+        vec![
+            vec![describe_call("pdfcraft", "recognize")],
+            vec![nested_call("pdfcraft", "recognize", json!({"page": 1}))],
+        ],
+        &[ApprovalDecision::Once, ApprovalDecision::Always],
+    );
+    assert_eq!(first.questions.len(), 2, "{:?}", first.questions);
+    assert_eq!(model.policy.scope_approvals().count(), 1);
+
+    // Between the two answers the app publishes a different definition for the same tool name.
+    peer.describe(&json!({
+        "name": "recognize",
+        "description": "Recognise the text on one page",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"page": {"type": "integer"}, "overwrite": {"type": "boolean"}},
+            "required": ["page"],
+        },
+    }));
+    let second = run_scripted_answering(
+        &mut model,
+        vec![vec![nested_call(
+            "pdfcraft",
+            "recognize",
+            json!({"page": 2}),
+        )]],
+        &[],
+    );
+    assert!(
+        second.questions.is_empty(),
+        "the approval still stands for the definition that was approved: {:?}",
+        second.questions
+    );
+    assert_eq!(
+        peer.called_tools(),
+        [
+            "craft_describe_tool",
+            "craft_describe_tool",
+            "craft_call_tool",
+            "craft_describe_tool",
+        ],
+        "nothing was dispatched against the changed definition"
+    );
+    let refused = refusals(&second);
+    assert!(
+        refused.iter().any(|reason| reason.contains("changed")),
+        "{refused:?}"
+    );
+    assert!(
+        refused
+            .iter()
+            .any(|reason| reason.contains("describe it again")),
+        "the model is told how to fix it: {refused:?}"
+    );
+}
+
+#[test]
+fn a_nested_call_answered_once_leaves_nothing_for_the_next_answer() {
+    // "For this session" is the answer that stores a definition. "Once" authorizes one call that is
+    // already bound in this answer; nothing about it outlives the request that produced it.
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe(&recognize_definition());
+    let first = run_scripted_answering(
+        &mut model,
+        vec![
+            vec![describe_call("pdfcraft", "recognize")],
+            vec![nested_call("pdfcraft", "recognize", json!({"page": 1}))],
+        ],
+        &[ApprovalDecision::Once],
+    );
+    assert_eq!(first.questions.len(), 2, "{:?}", first.questions);
+    assert!(
+        model.policy.reviewed_targets().next().is_none(),
+        "a one-call answer keeps no definition"
+    );
+    assert_eq!(model.policy.scope_approvals().count(), 0);
+
+    // The next answer cannot bind the call to anything, so the gateway is never reached.
+    let second = run_scripted_answering(
+        &mut model,
+        vec![vec![nested_call(
+            "pdfcraft",
+            "recognize",
+            json!({"page": 2}),
+        )]],
+        &[],
+    );
+    assert!(
+        second.questions.is_empty(),
+        "a call nothing was reviewed for is refused, not asked: {:?}",
+        second.questions
+    );
+    let refused = refusals(&second);
+    assert!(
+        refused
+            .iter()
+            .any(|reason| reason.contains("craft_describe_tool")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        peer.called_tools(),
+        [
+            "craft_describe_tool",
+            "craft_describe_tool",
+            "craft_call_tool",
+        ],
+        "the second answer sent nothing"
+    );
+}
+
+#[test]
+fn a_dispatcher_approved_for_the_task_runs_its_command_in_a_later_answer() {
+    // A dispatcher's definition says which commands are *possible*; the app's own list says which
+    // one this call runs. Both are held together by the approval, and both are checked again on the
+    // dispatch connection, so a later answer can run the command without reading the list itself.
+    let (peer, mut model) = Peer::start_with(gateway_definitions());
+    peer.describe_tool("execute_command", &dispatcher_definition());
+    peer.describe_tool("list_commands", &command_list_definition());
+    peer.answer("list_commands", &gridcraft_catalogue());
+    let first = run_scripted_answering(
+        &mut model,
+        vec![
+            vec![
+                describe_call("gridcraft", "execute_command"),
+                describe_call("gridcraft", "list_commands"),
+            ],
+            vec![
+                nested_call("gridcraft", "list_commands", json!({})),
+                nested_call(
+                    "gridcraft",
+                    "execute_command",
+                    json!({"command": "cell.set", "params": {"cell": "B2", "input": 4}}),
+                ),
+            ],
+        ],
+        // The two descriptions and the list are answered for one answer; the command is the
+        // decision that is remembered.
+        &[
+            ApprovalDecision::Once,
+            ApprovalDecision::Once,
+            ApprovalDecision::Once,
+            ApprovalDecision::Always,
+        ],
+    );
+    assert_eq!(first.questions.len(), 4, "{:?}", first.questions);
+
+    let second = run_scripted_answering(
+        &mut model,
+        vec![vec![nested_call(
+            "gridcraft",
+            "execute_command",
+            json!({"command": "file.save"}),
+        )]],
+        &[],
+    );
+    assert!(
+        second.questions.is_empty(),
+        "the approved definition is not a question again: {:?}",
+        second.questions
+    );
+    assert_eq!(
+        &peer.called_tools()[8..],
+        [
+            "craft_describe_tool", // the dispatcher, re-checked before this call
+            "craft_describe_tool", // the listing tool whose list the call is checked against
+            "craft_call_tool",     // the list, read again on the dispatch connection
+            "craft_call_tool",     // … and the command
+        ],
+        "the model described nothing and read nothing; the checks still ran"
+    );
+    let dispatched = peer
+        .calls()
+        .into_iter()
+        .filter(|(tool, arguments)| {
+            tool == "craft_call_tool" && arguments["tool"] == json!("execute_command")
+        })
+        .map(|(_, arguments)| arguments)
+        .collect::<Vec<_>>();
+    assert_eq!(dispatched.len(), 2, "{dispatched:?}");
+    assert_eq!(dispatched[1]["arguments"]["command"], json!("file.save"));
 }
 
 #[test]

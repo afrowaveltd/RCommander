@@ -1094,6 +1094,30 @@ impl CommandCatalogue {
     }
 }
 
+/// One app tool this application holds the reviewed definition of, and the gateway it came from.
+///
+/// A nested call can only run a definition someone reviewed, so the value has to survive from the
+/// answer that described it to the call. While an answer is running, [`ReviewedTarget`] is held
+/// beside the loop; when the owner answers *for the session*, the same value is kept with the
+/// approval in `Policy::approved_scopes`' neighbourhood, so a later answer can bind a call to the
+/// definition a person read instead of asking for it again.
+///
+/// Nothing here is authorization. Approving the surface asks the broker, the scope names the exact
+/// definition, and the transport re-describes the tool on the connection that would run it — a
+/// definition that changed is refused no matter when it was held.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewedTarget {
+    /// The configured gateway the definition was read through: two gateways are two peers.
+    pub server: String,
+    /// The app tool, exactly as it was described and reviewed.
+    pub target: NestedTarget,
+    /// The app's own command list, when the answer that described the target had read one.
+    ///
+    /// It says which commands are *possible* and is never what authorizes one: a dispatcher call
+    /// re-reads the list on the dispatch connection and refuses a command the app stopped listing.
+    pub catalogue: Option<CommandCatalogue>,
+}
+
 /// One nested call, as the host hands it to the broker: what was reviewed, what it would run, and
 /// the app's own command list when this answer has read one.
 ///
