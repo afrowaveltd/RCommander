@@ -218,3 +218,67 @@ fn declining_an_ocr_option_keeps_the_pdf_and_the_environment_unchanged() {
         }));
     }
 }
+
+/// Closing the F3 preview while an Office document is opening must stop the worker and drop its
+/// result, not leave it to finish against a document nobody is looking at.
+#[test]
+fn closing_the_viewer_during_an_office_open_cancels_the_worker() {
+    use super::document_text::OfficePreview;
+    use rc_viewer::{Document, DocumentError, DocumentFormat};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, mpsc};
+
+    let (started_tx, started) = mpsc::channel();
+    let (release_tx, release) = mpsc::channel::<()>();
+    let release = Mutex::new(release);
+    let (seen_tx, seen) = mpsc::channel();
+    let opener = move |_path: &std::path::Path,
+                       _format: DocumentFormat,
+                       cancel: &AtomicBool|
+          -> Result<Document, DocumentError> {
+        let _ = started_tx.send(());
+        if release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .is_err()
+        {
+            let _ = seen_tx.send(false);
+            return Err(DocumentError::Input);
+        }
+        let cancelled = cancel.load(Ordering::Relaxed);
+        let _ = seen_tx.send(cancelled);
+        if cancelled {
+            Err(DocumentError::Cancelled)
+        } else {
+            Err(DocumentError::Input)
+        }
+    };
+    let mut viewer = ViewerUi::default();
+    let office = OfficePreview::with_opener(
+        std::path::PathBuf::from("/nonexistent.docx"),
+        DocumentFormat::Docx,
+        opener,
+    );
+    let cancel = office.cancel_flag();
+    viewer.office = Some(office);
+    viewer.office.as_mut().unwrap().request(1);
+    started
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the worker reached the open");
+    assert!(!cancel.load(Ordering::Relaxed), "the preview is still open");
+
+    viewer.cancel_document_workers();
+    assert!(viewer.office.is_none(), "the close drops the preview");
+    assert!(
+        cancel.load(Ordering::Relaxed),
+        "and the worker's own flag is set"
+    );
+
+    release_tx.send(()).expect("the test releases the open");
+    assert!(
+        seen.recv_timeout(Duration::from_secs(5))
+            .expect("the worker finished"),
+        "the worker observed the close as cancellation"
+    );
+}

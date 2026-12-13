@@ -1,5 +1,36 @@
 # Implementation Status
 
+## 2026-12-13 — closing the preview during a document open cancels the worker (partial STAB.4)
+
+The shared readers already accept a cancellation flag, and the text preview already set that flag
+when dropped, but the application path had no evidence: **closing F3 while a document was opening**.
+A real file opens too fast for a timing test, so `DocumentText` now holds its opener
+(`Document::open` in production) as a field; a test can hold an open at a known point, close the
+preview, and observe the same flag the worker uses.
+
+**What the test proves.** `closing_the_viewer_during_an_office_open_cancels_the_worker` starts the
+same worker the window starts, waits until it reaches the open, asserts the flag is clear, calls
+`ViewerUi::cancel_document_workers`, asserts the preview is gone and the shared flag is set, releases
+the held opener, and asserts it observed cancellation and returned `Cancelled`. The worker's result is
+sent to a receiver that no longer exists, so nothing can be applied to a closed preview. Every wait
+is bounded at five seconds.
+
+**Red evidence.** Removing the `Drop` store from `DocumentText` failed the test at *“and the worker's
+own flag is set”*; restoring it passes.
+
+**Honest scope.** The held opener is a test stand-in. The real readers honour the same flag — PDF
+through the pinned snapshot, DOCX/XLSX/PPTX in their open paths, ODF in its XML reader — and the
+reader suites pin cancellation for the snapshot, PDF, DOCX, XLSX and PPTX (ODF checks the flag but
+has no dedicated cancellation test). This slice proves the application close reaches the worker and a
+held open observes it; it does not race a real file, and it does not add OCR or a provider call.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+`cargo test --locked --workspace` **3,741 passed, 0 failed, 32 ignored**; all-targets **3,718 / 0 /
+32**; release build and the Windows GNU check exit 0.
+
+**Still open in STAB.4.** Optional OCR, native Windows PDF runtime acceptance and live-provider
+acceptance remain separate evidence requirements; the F3 Office text path itself is unchanged.
+
 ## 2026-12-13 — a capability check is kept with the model it measured (partial STAB.1)
 
 STAB.1 asks to store the detected architectural maximum and the effective provider/runtime limit with

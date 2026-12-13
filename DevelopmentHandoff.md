@@ -1,3 +1,31 @@
+## 2026-12-13 — Closing the preview during a document open cancels the worker
+
+The reader API already took a cancellation flag and `DocumentText` already set it on drop, but the
+application path had no evidence that closing F3 during a document open actually reaches the worker.
+Real files open too fast for a timing test, so the text preview now holds its opener as a field —
+`Document::open` in production — and a test can hold an open at a known point.
+
+**What the test does.** `closing_the_viewer_during_an_office_open_cancels_the_worker` starts the same
+worker the window starts, waits until the opener is reached, asserts the flag is clear, calls
+`ViewerUi::cancel_document_workers`, asserts the preview is gone and the shared flag is set, then
+releases the held opener and asserts it observed cancellation and returned `Cancelled`. The worker
+sends into a receiver that no longer exists, so a result cannot reach a closed preview. Removing the
+`Drop` store failed the test at “and the worker's own flag is set”; restoring it passes. All waits are
+bounded at five seconds.
+
+**Scope.** The held opener is a stand-in; the real readers honour the same flag (PDF through the
+pinned snapshot, DOCX/XLSX/PPTX in their open paths, ODF in its XML reader), and the reader suites
+pin cancellation for the snapshot, PDF, DOCX, XLSX and PPTX. ODF checks the flag but has no dedicated
+cancellation test. This proves the application close reaches the worker and a held open observes it;
+it does not race a real file, and it adds no OCR or provider call.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,741 passed,
+0 failed, 32 ignored**; all-targets **3,718 / 0 / 32**; release build and the Windows GNU check exit 0.
+
+**Next.** STAB.4 still needs optional OCR, native Windows PDF runtime and live-provider acceptance.
+With cancellation evidence in place, STAB.1's remaining provider coverage and the owner's live edit
+path are the other queue items.
+
 ## 2026-12-13 — A capability check is kept with the model it measured
 
 The architecture maximum STAB.1 asks for now has an owner. The generation dialog could measure it,
