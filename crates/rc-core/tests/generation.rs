@@ -187,7 +187,11 @@ fn the_working_window_and_output_obey_caps_and_can_be_tuned_independently() {
 }
 
 #[test]
-fn runtime_context_is_an_explicit_supported_request_and_is_not_reported_as_capacity() {
+fn runtime_context_is_an_explicit_supported_request_and_is_the_window_it_asks_for() {
+    // A per-request allocation is a promise the request makes to itself: budgeting in the runner's
+    // leftover window while asking for a bigger one is how a document was read in 2 KiB ranges on a
+    // model that had 32,768 tokens available. `effective_context` still reports what the provider
+    // said before this request, and is never fabricated from the request.
     let capabilities = GenerationCapabilities {
         runtime_context: Support::Available(tokens(1024)..=tokens(32_768)),
         ..model(4096, ReasoningOptions::default())
@@ -202,7 +206,11 @@ fn runtime_context_is_an_explicit_supported_request_and_is_not_reported_as_capac
     };
     let resolved = resolve_generation(&capabilities, &routine(), preferences).unwrap();
     assert_eq!(resolved.requested_runtime_context, Some(tokens(8192)));
-    assert_eq!(resolved.working_context, Some(tokens(4096)));
+    assert_eq!(resolved.working_context, Some(tokens(8192)));
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::RuntimeAllocation)
+    );
     assert_eq!(resolved.effective_context, capabilities.effective_context);
     let fixed = GenerationCapabilities {
         runtime_context: Support::Unavailable,
@@ -392,4 +400,223 @@ fn profiles_round_trip_in_regular_settings_and_keep_bindings_and_tasks_distinct(
     assert_eq!(profiles.get(&connection, Some(GenerationTask::Chat)), None);
     assert_eq!(profiles.get(&other, None), None);
     assert!(GenerationBinding::new(None, "engine", "http://secret@localhost", "fixture").is_err());
+}
+
+// ---------------------------------------------------------------------------------------------------
+// The shared capacity decision for a local engine's own allocation (STAB.1).
+//
+// A runner allocates a context per request (`num_ctx` for Ollama). Inheriting whatever a previous
+// request left behind made every document operation believe the model only had the runner's default,
+// which is exactly the symptom this contract exists to prevent.
+// ---------------------------------------------------------------------------------------------------
+
+/// A local model that can be asked for any window up to its architecture.
+fn local_model(architecture: u64, allocated: Option<u64>) -> GenerationCapabilities {
+    GenerationCapabilities {
+        architecture_context: Some(tokens(architecture)),
+        effective_context: allocated.map(|tokens_at| ContextCapacity {
+            tokens: tokens(tokens_at),
+            source: ContextSource::ProviderReported,
+        }),
+        runtime_context: Support::Available(tokens(1)..=tokens(architecture)),
+        ..GenerationCapabilities::default()
+    }
+}
+
+/// A document operation: it may ask the engine for a window, and it answers directly.
+fn document_limits() -> GenerationLimits {
+    GenerationLimits {
+        request_runtime_context: RuntimeContextRequest::Recommended,
+        unknown_context_budget: Some(tokens(4096)),
+        default_answer_reserve: Some(tokens(256)),
+        direct_answers: true,
+        ..GenerationLimits::default()
+    }
+}
+
+fn owner_window(window: u64) -> GenerationPreferences {
+    GenerationPreferences {
+        working_context: Some(tokens(window)),
+        ..GenerationPreferences::default()
+    }
+}
+
+#[test]
+fn a_document_operation_asks_the_engine_for_a_recommended_window() {
+    // No owner setting, and nothing measured yet: the operation still decides how much window it
+    // needs instead of accepting the runner's default. Without this the analysis saw 4,096 tokens.
+    let capabilities = local_model(131_072, None);
+    let resolved =
+        resolve_generation(&capabilities, &document_limits(), Preferences::default()).unwrap();
+    assert_eq!(
+        resolved.requested_runtime_context,
+        Some(tokens(RECOMMENDED_WORKING_CONTEXT)),
+        "the request must carry the allocation it wants"
+    );
+    assert_eq!(
+        resolved.working_context,
+        Some(tokens(RECOMMENDED_WORKING_CONTEXT))
+    );
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::RuntimeAllocation),
+        "the window it asked for is the window it budgets in"
+    );
+}
+
+#[test]
+fn an_owner_window_is_requested_from_the_engine_and_is_not_overwritten() {
+    // The owner's number has to reach the runtime, not only the internal budget: budgeting in 64K
+    // while the runner holds 4K would be a promise the request cannot keep.
+    let capabilities = local_model(131_072, Some(4_096));
+    let preferences = owner_window(65_536);
+    let resolved = resolve_generation(
+        &capabilities,
+        &document_limits(),
+        Preferences {
+            request: None,
+            model_task: None,
+            model: Some(&preferences),
+        },
+    )
+    .unwrap();
+    assert_eq!(resolved.requested_runtime_context, Some(tokens(65_536)));
+    assert_eq!(resolved.working_context, Some(tokens(65_536)));
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::Owner)
+    );
+}
+
+#[test]
+fn a_window_the_engine_was_not_asked_for_does_not_shrink_the_budget() {
+    // `/api/ps` reports what the last request left allocated. When this request asks for more, that
+    // stale figure is not this request's capacity.
+    let capabilities = local_model(131_072, Some(4_096));
+    let resolved =
+        resolve_generation(&capabilities, &document_limits(), Preferences::default()).unwrap();
+    assert_eq!(
+        resolved.working_context,
+        Some(tokens(RECOMMENDED_WORKING_CONTEXT)),
+        "a leftover 4,096-token allocation must not cap a request that asks for more"
+    );
+}
+
+#[test]
+fn a_window_above_the_architecture_is_clamped_and_the_source_says_so() {
+    // The architecture maximum is a fact about the model; the owner's number is a wish. The smaller
+    // one applies, and the source records which.
+    let capabilities = local_model(8_192, None);
+    let preferences = owner_window(262_144);
+    let resolved = resolve_generation(
+        &capabilities,
+        &document_limits(),
+        Preferences {
+            request: None,
+            model_task: None,
+            model: Some(&preferences),
+        },
+    )
+    .unwrap();
+    assert_eq!(resolved.requested_runtime_context, Some(tokens(8_192)));
+    assert_eq!(resolved.working_context, Some(tokens(8_192)));
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::Architecture)
+    );
+}
+
+#[test]
+fn a_model_whose_window_cannot_be_asked_for_stays_an_assumption() {
+    // Nothing may present an unknown window as a measured one. A hosted or unknown engine gets the
+    // conservative workload budget, marked as a fallback, and no allocation request.
+    let capabilities = GenerationCapabilities {
+        architecture_context: None,
+        effective_context: None,
+        runtime_context: Support::Unknown,
+        ..GenerationCapabilities::default()
+    };
+    let resolved =
+        resolve_generation(&capabilities, &document_limits(), Preferences::default()).unwrap();
+    assert_eq!(resolved.requested_runtime_context, None);
+    assert_eq!(resolved.working_context, Some(tokens(4_096)));
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::Fallback),
+        "an unknown capacity has to read as an assumption"
+    );
+}
+
+#[test]
+fn a_conversation_does_not_ask_for_a_window_of_its_own() {
+    // A chat turn that needs no document window keeps the conservative default; asking for a large
+    // allocation on every message would cost memory for nothing.
+    let capabilities = local_model(131_072, None);
+    let limits = GenerationLimits {
+        default_working_context: Some(tokens(PREFERRED_WORKING_CONTEXT)),
+        unknown_context_budget: Some(tokens(4_096)),
+        request_runtime_context: RuntimeContextRequest::Never,
+        ..GenerationLimits::default()
+    };
+    let resolved = resolve_generation(&capabilities, &limits, Preferences::default()).unwrap();
+    assert_eq!(resolved.requested_runtime_context, None);
+    // No window was reported and none was asked for, so the preference must not be presented as one:
+    // the conservative budget applies and says it is an assumption.
+    assert_eq!(resolved.working_context, Some(tokens(4_096)));
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::Fallback)
+    );
+}
+
+#[test]
+fn the_answer_reserve_still_fits_inside_a_small_requested_window() {
+    // Asking for a window does not license ignoring the output reserve: the prompt and the answer
+    // share it, so a 1,024-token allocation with a 768-token reserve leaves 256 tokens of room.
+    let capabilities = GenerationCapabilities {
+        architecture_context: Some(tokens(1_024)),
+        runtime_context: Support::Available(tokens(1)..=tokens(1_024)),
+        ..GenerationCapabilities::default()
+    };
+    let limits = GenerationLimits {
+        request_runtime_context: RuntimeContextRequest::Recommended,
+        default_answer_reserve: Some(tokens(768)),
+        ..GenerationLimits::default()
+    };
+    let resolved = resolve_generation(&capabilities, &limits, Preferences::default()).unwrap();
+    assert_eq!(resolved.requested_runtime_context, Some(tokens(1_024)));
+    assert_eq!(resolved.working_context, Some(tokens(1_024)));
+    let generated = resolved.max_generated.map(NonZeroU64::get).unwrap_or(0);
+    assert!(
+        generated <= 1_024 - 768,
+        "the answer must fit beside its reserve: {generated}"
+    );
+}
+
+#[test]
+fn a_recommended_allocation_is_not_shrunk_by_a_conversational_default() {
+    // Measured on a real engine: the run asked the runner for 32,768 tokens and still budgeted in
+    // the 16,384-token chat default, so every range was half the size it should have been. A window
+    // this operation asked for is the window it works in.
+    let capabilities = local_model(131_072, None);
+    let limits = GenerationLimits {
+        default_working_context: Some(tokens(PREFERRED_WORKING_CONTEXT)),
+        request_runtime_context: RuntimeContextRequest::Recommended,
+        unknown_context_budget: Some(tokens(4_096)),
+        ..GenerationLimits::default()
+    };
+    let resolved = resolve_generation(&capabilities, &limits, Preferences::default()).unwrap();
+    assert_eq!(
+        resolved.requested_runtime_context,
+        Some(tokens(RECOMMENDED_WORKING_CONTEXT))
+    );
+    assert_eq!(
+        resolved.working_context,
+        Some(tokens(RECOMMENDED_WORKING_CONTEXT)),
+        "the allocation that was asked for is the budget"
+    );
+    assert_eq!(
+        resolved.working_context_source,
+        Some(WorkingContextSource::RuntimeAllocation)
+    );
 }

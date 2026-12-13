@@ -327,6 +327,24 @@ fn live_edit_small_and_large_files_are_reviewed_before_promotion() {
         let head: String = answer.chars().take(400).collect();
         eprintln!("live edit answer: {head}");
     }
+    // What the engine actually allocated, read back from the runner: the request asked for a
+    // window, and a figure that never reached the runtime would be a promise the run did not keep.
+    if let Some(provider) = model.ai_provider()
+        && let Ok(allocated) = provider.model_context_tokens(&model_name)
+    {
+        eprintln!("live edit allocation: the runner reports {allocated:?} tokens allocated");
+    }
+    if let Some(budget) = model.chat_analysis_budget() {
+        eprintln!(
+            "live edit budget: window {} tokens, output cap {} tokens, range {} B, overlap {} B, \
+             report {} characters",
+            budget.context,
+            budget.output_cap,
+            budget.range_bytes,
+            budget.overlap_bytes,
+            budget.report_characters,
+        );
+    }
     if let Some(coverage) = model.chat_analysis_coverage() {
         eprintln!(
             "live edit progress: {} of {} unit(s) read, {} of {} bytes, {} of {} source(s) complete",

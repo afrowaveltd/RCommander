@@ -6,6 +6,29 @@ use std::ops::RangeInclusive;
 
 pub const PREFERRED_WORKING_CONTEXT: u64 = 16_384;
 
+/// The window a document operation asks a local engine for when the owner stated none.
+///
+/// A runner allocates a context per request and otherwise keeps whatever a previous request left
+/// behind — for Ollama that default is 4,096 tokens, which turns a 100 KB file into hundreds of
+/// separate calls. This is the recommendation for an operation that reads documents: large enough to
+/// make a range a real range, small enough to be safe on an ordinary machine, and always bounded by
+/// the model's own architecture and by the owner's configured value when they set one.
+pub const RECOMMENDED_WORKING_CONTEXT: u64 = 32_768;
+
+/// Whether a workload may ask the engine to allocate a window of its own.
+///
+/// The policy exists because requesting a window has a cost — a larger KV cache, more memory, slower
+/// prefill — so it is something an operation decides for the work it does, not a global default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RuntimeContextRequest {
+    /// Use what the engine reports and the owner configures; ask for nothing.
+    #[default]
+    Never,
+    /// Ask for the owner's configured window when they set one, and for the recommendation when
+    /// they did not. Always bounded by the model's architecture and by the workload's ceiling.
+    Recommended,
+}
+
 /// Context size the provider reports or the owner has configured for this binding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContextCapacity {
@@ -134,6 +157,8 @@ pub struct GenerationLimits {
     pub default_answer_reserve: Option<NonZeroU64>,
     /// Prefer a direct answer for a bounded task such as routine file analysis.
     pub direct_answers: bool,
+    /// Whether this operation may ask the engine for a window of its own.
+    pub request_runtime_context: RuntimeContextRequest,
 }
 
 impl GenerationLimits {
@@ -157,30 +182,65 @@ impl GenerationLimits {
         runtime: Option<NonZeroU64>,
     ) -> Option<(NonZeroU64, WorkingContextSource)> {
         use WorkingContextSource::*;
-        let known = capabilities
-            .effective_context
-            .map(|capacity| {
-                let source = match capacity.source {
-                    ContextSource::ProviderReported => Provider,
-                    ContextSource::Configured => Owner,
-                };
-                (capacity.tokens, source)
+        // Facts about the model and the workload that cap any window, whichever came first.
+        let ceiling = [
+            capabilities
+                .architecture_context
+                .map(|tokens| (tokens, Architecture)),
+            self.max_working_context
+                .map(|tokens| (tokens, self.max_working_context_source.unwrap_or(Owner))),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by_key(|(tokens, _)| tokens.get());
+        let cap = |window: (NonZeroU64, WorkingContextSource)| match ceiling {
+            Some((limit, source)) if limit < window.0 => (limit, source),
+            _ => window,
+        };
+
+        // The window this request will run in, from the strongest available statement. An allocation
+        // this operation asked for *is* that window: a figure a previous request left in the runner is
+        // not evidence about this one, and letting it cap the budget is what made a large-window model
+        // read documents in 2 KiB ranges. A capacity recorded for the binding counts as evidence too —
+        // it is a statement about this model, not merely a ceiling.
+        let window = runtime
+            .map(|tokens| (tokens, RuntimeAllocation))
+            .or_else(|| {
+                capabilities.effective_context.map(|capacity| {
+                    let source = match capacity.source {
+                        ContextSource::ProviderReported => Provider,
+                        ContextSource::Configured => Owner,
+                    };
+                    (capacity.tokens, source)
+                })
             })
-            .into_iter()
-            .chain(
+            .or_else(|| {
                 self.max_working_context
-                    .map(|tokens| (tokens, self.max_working_context_source.unwrap_or(Owner))),
-            )
-            .min_by_key(|&(tokens, _)| tokens);
-        let preferred = requested.map(|tokens| (tokens, Owner)).or_else(|| {
-            self.default_working_context
-                .filter(|_| known.is_some())
-                .map(|tokens| (tokens, TaskDefault))
-        });
-        let budget = known
+                    .map(|tokens| (tokens, self.max_working_context_source.unwrap_or(Owner)))
+            })
+            .map(cap);
+
+        // What the operation would prefer to work in. An owner's own number is their statement and
+        // always applies; a task default is a starting point only where a window is actually known.
+        let preferred = requested
+            .map(|tokens| (tokens, Owner))
+            .or_else(|| {
+                // A task default is a starting point for work that has no window of its own. When
+                // the operation asked the engine for a window, that window *is* the budget: a
+                // conversational default of 16,384 must not shrink a 32,768-token allocation back
+                // to half of itself, which is what made the same file cost twice the calls.
+                self.default_working_context
+                    .filter(|_| window.is_some() && !matches!(window, Some((_, RuntimeAllocation))))
+                    .map(|tokens| (tokens, TaskDefault))
+            })
+            .map(cap);
+
+        // The owner's statement is listed first so an equal value is credited to them rather than to
+        // whichever fact happened to agree with it.
+        [preferred, window]
             .into_iter()
-            .chain(preferred)
-            .min_by_key(|&(tokens, _)| tokens)
+            .flatten()
+            .min_by_key(|(tokens, _)| tokens.get())
             .or_else(|| {
                 self.unknown_context_budget.map(|fallback| {
                     (
@@ -188,17 +248,7 @@ impl GenerationLimits {
                         Fallback,
                     )
                 })
-            })?;
-        [
-            Some(budget),
-            runtime.map(|tokens| (tokens, RuntimeAllocation)),
-            capabilities
-                .architecture_context
-                .map(|tokens| (tokens, Architecture)),
-        ]
-        .into_iter()
-        .flatten()
-        .min_by_key(|&(tokens, _)| tokens)
+            })
     }
 }
 
@@ -265,7 +315,9 @@ pub fn resolve_generation(
     let tokens = |field: fn(&GenerationPreferences) -> Option<NonZeroU64>| {
         layers.into_iter().flatten().find_map(field)
     };
-    let requested_runtime_context = tokens(|preferences| preferences.runtime_context);
+    let owner_working_context = tokens(|preferences| preferences.working_context);
+    let requested_runtime_context = tokens(|preferences| preferences.runtime_context)
+        .or_else(|| requested_allocation(capabilities, limits, owner_working_context));
     if let Some(requested) = requested_runtime_context {
         match &capabilities.runtime_context {
             Support::Unknown => return Err(GenerationError::UnknownRuntimeContext),
@@ -344,6 +396,38 @@ pub fn resolve_generation(
     };
     resolved.validate_output_limit(resolved.max_generated)?;
     Ok(resolved)
+}
+
+/// The window this operation asks the engine to allocate, when it asks for one at all.
+///
+/// Three rules, in this order: only when the workload asked ([`RuntimeContextRequest`]); only when
+/// the engine can be asked (a documented per-request control, which a hosted alias does not offer);
+/// and never above the model's own architecture maximum, because a request the engine cannot satisfy
+/// must not become a promise. The owner's configured value wins over the recommendation, and is
+/// passed through unchanged when it fits.
+fn requested_allocation(
+    capabilities: &GenerationCapabilities,
+    limits: &GenerationLimits,
+    owner_working_context: Option<NonZeroU64>,
+) -> Option<NonZeroU64> {
+    if limits.request_runtime_context != RuntimeContextRequest::Recommended {
+        return None;
+    }
+    let Support::Available(range) = &capabilities.runtime_context else {
+        return None;
+    };
+    let wanted = owner_working_context
+        .map(NonZeroU64::get)
+        .unwrap_or(RECOMMENDED_WORKING_CONTEXT);
+    let ceiling = [
+        capabilities.architecture_context.map(NonZeroU64::get),
+        limits.max_runtime_context.map(NonZeroU64::get),
+        Some(range.end().get()),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
+    NonZeroU64::new(wanted.min(ceiling)).filter(|tokens| range.contains(tokens))
 }
 
 fn choose_reasoning(

@@ -1,3 +1,50 @@
+## 2026-12-13 — One capacity contract, measured before and after against a real engine
+
+The owner's Edit-with-AI report is fixed at the decision that caused it. The previous handoff recorded
+the symptom; this closes it and states the contract in one place.
+
+**The defect, in two sentences.** The direct path built the generation plan with no context and the
+plan returned early when no generation profile matched the binding, so RCommander never asked Ollama
+for a window — and it would have budgeted in the runner's leftover 4,096-token allocation even if it
+had. The result was 2 KiB ranges, one provider call per fragment, a 768-token output cap and a 100 KB
+file a quarter read after thirty minutes.
+
+**The contract, now in `rc_core::generation` and used by every path.** Seven quantities are kept
+distinct (architecture maximum, provider-declared capacity, recorded binding capacity, requested
+runtime allocation, RCommander recommendation, owner setting, effective capacity for the operation)
+and combined in one precedence order. The rule that matters: *the window a request asks for is the
+window it budgets in*; an owner's number is requested from the engine and never overwritten; the
+architecture always caps; a recommendation is offered only where the adapter reports a per-request
+control, so a hosted alias asks for nothing and its budget is marked as an assumption. Only a document
+operation asks (a conversation keeps the conservative default) because a large allocation costs memory
+and prefill. Output scales with the range instead of a universal constant.
+
+**Measured here, before → after**, granite4.1:8b (architecture 131,072) on loopback:
+
+| Large file | Before | After |
+| --- | --- | --- |
+| 15 KB / 800 lines | 99 calls, 754 s, edit **refused** | **2 calls, 51 s**, complete, promotion wrote both (window 32,768, range 16 KiB) |
+| 100 KB / 5,000 lines | 207 calls, 1,800 s budget, 28% read | 8 calls, 315 s, all read (16 KiB ranges) — edit refused; **5 calls, 347 s, complete** at 65,536 (32 KiB ranges) |
+
+Explicit 65,536 and 131,072 were requested *and allocated* (proved through `/api/ps`), with runner
+memory 10 GB and 27 GB respectively and the rest on the CPU as authorised. qwen3.8:latest also
+completed the 100 KB file. The anchor refusal was a consequence of the range size — at 16 KiB ranges
+granite copied an anchor from another range and was correctly refused; at 32 KiB it completes. Nothing
+was loosened to make a test pass; the refusal now names the range span and quotes the anchor.
+
+**Tests.** Eight new contract tests in `rc-core/tests/generation.rs`, one app-level test that drives the
+same edit turn through **both** the direct path and the dispatcher (verified red by forcing
+`RuntimeContextRequest::Never`), a diagnosable-refusal test in `rc-runtime::workspace_edits`, and three
+existing tests whose contract changed deliberately and say so in their comments.
+
+**Gates.** fmt and clippy clean, workspace **3,751 passed / 0 failed / 33 ignored**, all-targets
+**3,728 / 0 / 33**, release build and the Windows GNU check exit 0.
+
+**Next.** The recommendation is one constant bounded by the architecture; a value that also accounts
+for free memory and model size is the next refinement, and the 512K / 1M-class acceptance example needs
+a provider that really offers that window. STAB.4's OCR and native-Windows items and STAB.2's native
+Windows evidence remain.
+
 ## 2026-12-13 — Edit with AI measured against a real local engine, and what the numbers show
 
 The colleague's queue left STAB.1's owner-facing half open: reproduce the Edit-with-AI path with a

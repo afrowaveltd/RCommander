@@ -11502,6 +11502,106 @@ mod tests {
         (dir, model, provider)
     }
 
+    /// A local model that offers a per-request window, in whichever path the test drives.
+    fn windowed_fixture(routed: bool) -> (tempfile::TempDir, Model, Arc<GenerationProvider>) {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+        let (dir, mut model) = if routed {
+            let (model, _, dir) = routed_model_with(true, 10_000_000, None, None);
+            (dir, model)
+        } else {
+            let (dir, model, _) = chat_model(vec![], None);
+            (dir, model)
+        };
+        let provider = Arc::new(GenerationProvider {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            capabilities: GenerationCapabilities {
+                architecture_context: NonZeroU64::new(131_072),
+                // What a runner reports before this request asks for anything: the leftover window.
+                effective_context: Some(ContextCapacity {
+                    tokens: NonZeroU64::new(4_096).unwrap(),
+                    source: ContextSource::ProviderReported,
+                }),
+                runtime_context: Support::Available(
+                    NonZeroU64::new(1).unwrap()..=NonZeroU64::new(131_072).unwrap(),
+                ),
+                ..GenerationCapabilities::default()
+            },
+        });
+        if routed {
+            model.ai_backend = Some(provider.clone());
+        } else {
+            model.set_ai_provider(Some(provider.clone()));
+        }
+        (dir, model, provider)
+    }
+
+    /// A project whose one file needs a change, selected the way a person would select it.
+    fn editable_project(model: &mut Model, root: &std::path::Path) -> std::path::PathBuf {
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut body = String::from("set mode=old\n");
+        for index in 0..400 {
+            body.push_str(&format!("row {index}: value {index}\n"));
+        }
+        std::fs::write(project.join("settings.txt"), &body).unwrap();
+        model.left = crate::model::Panel::new(Location::local(root), &model.settings);
+        model.left.selection.toggle("project");
+        model.focus = Side::Left;
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        body_path(root)
+    }
+
+    fn body_path(root: &std::path::Path) -> std::path::PathBuf {
+        root.join("project").join("settings.txt")
+    }
+
+    #[test]
+    fn an_edit_turn_asks_the_engine_for_a_window_and_budgets_in_it() {
+        // The rule has to hold in both paths, because the owner's GUI and a direct provider reach the
+        // same resolver: whatever supplies the capabilities, the window the operation asks for is the
+        // window the ranges are cut from. Before this, an edit pass inherited a 4,096-token leftover
+        // and read a 100 KB file in hundreds of calls.
+        use rc_core::generation::{RECOMMENDED_WORKING_CONTEXT, WorkingContextSource};
+        use std::num::NonZeroU64;
+        for routed in [false, true] {
+            let (dir, mut model, provider) = windowed_fixture(routed);
+            let _ = editable_project(&mut model, dir.path());
+            model.chat().input = "Change `set mode=old` to `set mode=new`.".into();
+            let outcome = model.chat_send_workspace_edits(Some(Side::Right));
+            assert_eq!(outcome, CommandOutcome::Ok, "routed={routed}");
+            settle(&mut model);
+
+            let calls = provider.calls.lock().unwrap().clone();
+            assert!(!calls.is_empty(), "the engine was asked (routed={routed})");
+            for call in &calls {
+                assert_eq!(
+                    call.requested_runtime_context,
+                    Some(NonZeroU64::new(RECOMMENDED_WORKING_CONTEXT).unwrap()),
+                    "every reading request must carry the allocation it wants (routed={routed})"
+                );
+            }
+            let budget = model.chat_analysis_budget().expect("an analysis budget");
+            assert_eq!(
+                budget.context, RECOMMENDED_WORKING_CONTEXT,
+                "the budget is the window that was asked for (routed={routed})"
+            );
+            assert_eq!(
+                budget.range_bytes,
+                16 * 1024,
+                "a 32,768-token window reads 16 KiB ranges, not the 2 KiB fallback (routed={routed})"
+            );
+            let diagnostic = model.chat_analysis_context().expect("a diagnostic");
+            assert_eq!(
+                diagnostic.source,
+                WorkingContextSource::RuntimeAllocation,
+                "the window is named for what it is (routed={routed})"
+            );
+        }
+    }
+
     #[test]
     fn generation_preferences_reach_both_workers_and_reserve_the_real_output() {
         use rc_core::generation::*;

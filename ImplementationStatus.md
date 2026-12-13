@@ -1,5 +1,105 @@
 # Implementation Status
 
+## 2026-12-13 — one capacity contract: the window a request asks for is the window it budgets in (STAB.1)
+
+The owner's report — Edit with AI exhausting context on a large-window model — reproduced against a
+real engine, was traced to a capacity decision, and is fixed at that decision rather than at a call
+site. Measured before and after on this machine; the numbers are in the tables below.
+
+**The defect, measured.** In the direct-provider path the plan was built with no context at all
+(`chat.rs` `GenerationPlan::new(..., None, ...)`), and when no generation profile matched the binding
+`GenerationPlan::resolve` returned early, so nothing constrained the pass. Ollama then allocated its
+own default, `/api/ps` reported 4,096 tokens, and the analysis believed it: 2 KiB ranges, one provider
+call per fragment, an output cap of 768 and a 100 KB file a quarter read after 30 minutes. Two
+separate mistakes made each other worse — RCommander never asked for a window, and it would have
+budgeted in the runner's leftover window even if it had.
+
+**What changed, and where the one decision lives.**
+
+* `rc_core::generation` gained the layer that was missing: `RuntimeContextRequest` (a workload says
+  whether it may ask for a window) and `RECOMMENDED_WORKING_CONTEXT` (32,768 tokens, the document
+  recommendation). `resolve_generation` now asks for the owner's configured window when they stated
+  one and for the recommendation when they did not, bounded by the model's architecture and by the
+  workload ceiling, and only where the adapter reports a real per-request control.
+* `GenerationLimits::working_context_with_source` treats the allocation this request asked for as the
+  window it will run in. A figure a previous request left in the runner is not evidence about this
+  one, and a conversational default (16,384) no longer shrinks a larger allocation back to half.
+  Recorded evidence, provider reports and the owner's own number keep their precedence: the owner is
+  never overwritten, the architecture always caps, and an unknown window is marked `Fallback`.
+* Nothing was added to the direct path that the dispatcher does not share: both build the same
+  `GenerationPlan`, call the same `resolve_generation`, and apply the same `AnalysisBudget`. Only the
+  supplier of capabilities differs (the provider object versus the catalogue backend).
+* Output is now operation-shaped rather than a universal constant: `AnalysisBudget` still reserves
+  `OUTPUT_RESERVE` (768) but a range's allowance scales with the range (`range_bytes / 8`, capped by
+  the window and by the provider/owner ceilings), so a 32 KiB range asked for 4,096 tokens where a
+  2 KiB range asked for 768.
+* The anchor refusal that survived the first experiment is diagnosed rather than papered over:
+  `workspace_edits::candidate` now names the confirmed range's byte span and quotes the anchor that
+  was not found (bounded, control characters flattened). The validation itself is untouched.
+
+**Tests, RED → GREEN.** Seven new contract tests in `rc-core/tests/generation.rs` (a document
+operation asks for a recommended window; an owner's window is requested and not overwritten; a
+leftover allocation does not shrink a bigger request; an architecture clamps a larger wish and the
+source says so; an unknown window stays an assumption with no request; a conversation asks for
+nothing; the answer reserve still fits inside a small allocation; and the recommended allocation is
+not shrunk by a chat default). One app-level test,
+`chat::tests::an_edit_turn_asks_the_engine_for_a_window_and_budgets_in_it`, drives the same edit turn
+**in both paths** — direct provider and dispatcher with a catalogue binding — and asserts every reading
+request carries the allocation, the budget equals it, the range is 16 KiB and the source reads
+`RuntimeAllocation`. Verified red by forcing `RuntimeContextRequest::Never` (failed at “every reading
+request must carry the allocation it wants”, routed=false). Three existing tests changed contract
+deliberately and are marked as such: an explicit `runtime_context` is now the budget (the defect being
+fixed), a conversation with an unknown window keeps the conservative budget, and the adapter test
+states the new expectation while still proving `num_ctx` travels on the wire. `rc-runtime`
+`workspace_edits` gained `a_refused_anchor_names_the_range_and_the_text_that_was_not_found`.
+
+**Live measurements, Ollama 0.40.21 on loopback, fresh temporary project per run**, files of 58 B
+(small) and either 14,993 B / 800 lines or 102,793 B / 5,000 lines (large), the same instruction
+(change one line, change nothing else). Requested and allocated figures are what the request carried
+and what `/api/ps` reported afterwards.
+
+*Before the contract (inherited 4,096-token default, no `num_ctx`):*
+
+| Model | Large file | Calls | Time | In/out tokens | Bytes read | Outcome |
+| --- | --- | --- | --- | --- | --- | --- |
+| granite4.1:8b | 15 KB | 99 | 754 s | 53,579 / 9,256 | all | edit **refused** (anchor) |
+| granite4.1:8b | 100 KB | 207 | 1,800 s (budget) | 111,243 / 22,235 | 29,107 of 102,851 | did not finish |
+| qwen3.8:latest | 100 KB | 14 | 1,175 s | 79,966 / 1,312 | all | complete (asked 32,768, budgeted 16,384) |
+
+*After the contract:*
+
+| Model | Large file | Requested / allocated | Budget / range | Calls | Time | In/out tokens | Outcome |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| granite4.1:8b | 15 KB | 32,768 / 32,768 | 32,768 / 16 KiB | **2** | 51 s | 7,369 / 136 | complete, promotion wrote both |
+| granite4.1:8b | 15 KB | 65,536 / 65,536 (owner) | 65,536 / 32 KiB | 2 | 66 s | 7,369 / 124 | complete |
+| granite4.1:8b | 15 KB | 131,072 / 131,072 (owner) | 131,072 / 64 KiB | 2 | 64 s | 7,369 / 129 | complete |
+| granite4.1:8b | 100 KB | 32,768 / 32,768 | 32,768 / 16 KiB | 8 | 315 s | 55,116 / 625 | all read, edit refused (anchor) |
+| granite4.1:8b | 100 KB | 65,536 / 65,536 (owner) | 65,536 / 32 KiB | **5** | 347 s | 53,555 / 434 | complete, promotion wrote both |
+
+Memory, read from the runner and the machine while the runs were active: 32,768 tokens → runner 10 GB,
+system 23 GB used of 125 GB, GPU 6.7 GB of 8 GB; 131,072 tokens → runner 27 GB, system 35 GB used, GPU
+6.5 GB (the rest on the CPU, as the owner authorised). No global Ollama setting and no owner model
+profile was changed.
+
+**The anchor refusal, explained rather than excused.** It was a consequence of the range size, not an
+independent defect: at 16 KiB ranges `granite4.1:8b` answered with an anchor copied from a different
+range, and the application refused the proposal — correctly, since an anchor outside its confirmed
+range is exactly what must not be applied. At 32 KiB ranges the same model, file and instruction
+complete. The protection was not weakened for the test; instead the refusal now says which range and
+which anchor, which is what previously made it look like a mysterious failure.
+
+**Still open in STAB.1.** The catalogue-facing selector and evidence rows the owner asked for already
+exist (the previous slices); what remains is a recommendation that accounts for available memory and
+model size rather than one constant, live acceptance on a *hosted* provider, and the manual 512K /
+1M-class example against a provider that really offers it. The recommendation is bounded by the
+architecture, so a 131,072-token model cannot be asked for 512K — that case needs a provider with the
+capacity.
+
+**Gates.** `cargo fmt --all --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,751 passed, 0 failed, 33 ignored**; all-targets **3,728 / 0 / 33**; release build and
+the Windows GNU check exit 0; live Craft 10 passed (unchanged).
+
+
 ## 2026-12-13 — the Edit-with-AI path measured against a real local engine (partial STAB.1)
 
 STAB.1's owner-facing half is "reproduce the owner's Edit with AI path (not just analysis) through a

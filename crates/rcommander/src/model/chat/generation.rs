@@ -5,8 +5,8 @@ use crate::model::Model;
 use rc_core::generation::{
     ContextCapacity, ContextSource, GenerationBinding, GenerationCapabilities, GenerationError,
     GenerationLimits, GenerationPreferences, GenerationTask, PREFERRED_WORKING_CONTEXT,
-    Preferences, ReasoningControl, ReasoningSource, ResolvedGeneration, Support,
-    WorkingContextSource, resolve_generation,
+    Preferences, ReasoningControl, ReasoningSource, ResolvedGeneration, RuntimeContextRequest,
+    Support, WorkingContextSource, resolve_generation,
 };
 use rc_core::model_catalog::ProbedCapacity;
 use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url};
@@ -165,6 +165,15 @@ impl GenerationPlan {
             default_max_generated: (!original && self.binding.connection().is_some())
                 .then(|| NonZeroU64::new(rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS).unwrap()),
             direct_answers: original,
+            // A document operation decides how much window it needs and asks the engine for it. The
+            // capability is what authorises the question: a hosted alias reports no per-request
+            // control, so nothing is requested there. See `requested_allocation` in rc-core for the
+            // three rules (only when asked, only where supported, never above the architecture).
+            request_runtime_context: if original {
+                RuntimeContextRequest::Recommended
+            } else {
+                RuntimeContextRequest::Never
+            },
             ..GenerationLimits::default()
         };
         let resolved = resolve_generation(

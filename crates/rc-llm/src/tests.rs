@@ -672,7 +672,14 @@ fn ollama_generation_uses_discovered_controls_and_distinct_context_evidence() {
         },
     )
     .unwrap();
-    assert_eq!(resolved.working_context, Some(tokens(8192)));
+    // The allocation this request asks for is the window it budgets in: the runner's previous
+    // 8,192-token window is not this request's capacity, and the body below proves the number
+    // actually travels as `num_ctx` rather than staying an internal figure.
+    assert_eq!(resolved.working_context, Some(tokens(12_288)));
+    assert_eq!(
+        resolved.working_context_source,
+        Some(rc_core::generation::WorkingContextSource::RuntimeAllocation)
+    );
     let request = ChatRequest::new("fixture", vec![Message::user("fixture prompt")])
         .with_generation(&resolved);
     assert_eq!(provider.chat(&request).unwrap().content, "visible");

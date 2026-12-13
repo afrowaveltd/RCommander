@@ -131,6 +131,30 @@ no unauthorized disclosure/writes and non-regression of working analysis.
 Do not treat a provider's length stop or a local hard cap as proof of exhausted
 model context. Use bounded owner-approved live acceptance only if authorized.
 
+**STAB.1 — the capacity contract as resolved (owner direction, 2026-12-13).** The
+layers are now distinct quantities with one precedence order, implemented in
+`rc_core::generation` and used by the direct provider path, the dispatcher,
+chat, document analysis and Edit with AI alike:
+
+| Layer | Where it lives | What it decides |
+| --- | --- | --- |
+| Architecture maximum | provider metadata (`/api/show` for Ollama) | the ceiling nothing may exceed |
+| Provider-declared capacity | listing/`/api/ps` as reported | evidence of a real window, never a wish |
+| Recorded binding capacity | catalogue `context_tokens`, `ProbedCapacity` | a statement about this binding that also acts as a ceiling |
+| Requested runtime allocation | `num_ctx`/equivalent on the request | **the window this request runs in** |
+| Recommendation | `RECOMMENDED_WORKING_CONTEXT` | what a document operation asks for when the owner stated none |
+| Owner setting | generation profile | wins over the recommendation, never silently rewritten |
+| Effective capacity | `AnalysisBudget` | the smaller of the above, minus framing, tools, history, reasoning and output reserves |
+
+Two rules follow, and they are the ones the owner's report needed: an owner's
+explicit value is also the allocation the request asks for (budgeting in a
+runner's leftover window while asking for more was the defect), and a
+recommendation is offered only where the engine documents a per-request
+control — a hosted alias reports none, so nothing is requested there and the
+conservative fallback is marked as an assumption rather than presented as
+verified. Asking for a window costs memory and prefill, so only a document
+operation does it; a conversation keeps the conservative default.
+
 **STAB.2 — Windows SFTP.** Build on the existing OpenSSL MSVC change,
 `SshFailure::report`, explicit HostTrust flow and auth guard. The documented
 windows-test-52 artifact is a compiled candidate, not native endpoint
