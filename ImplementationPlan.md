@@ -7865,6 +7865,18 @@ platform/version evidence. A new compatible harness should normally
 need registration and conformance tests, not a bespoke orchestration
 subsystem. No unsupported capability marked ready.
 
+**PEER.6 — Interchangeable tool bindings and peer-local capability views.**
+Use CAT.5–CAT.7 for each native/external runtime's actual tool catalogue,
+versioned semantic mappings and deterministic dispatch. A selected worker
+sees its verified usable subset, plus authorized RC-mediated capabilities
+where supported. Runtime attachment alone is not a callable tool grant.
+Discover direct invocation support separately from agent task delegation:
+an ACP/chat peer that can receive a task is not necessarily a remote tool
+server. Do not invent a direct call interface or treat a natural-language
+request as an exact deterministic tool invocation. Preserve native-only
+tools and optional peer-specific features without reducing all runtimes
+to the lowest common denominator.
+
 All PEER steps are planned, not implemented or live-tested. Research
 identified upstream documentation; exact protocol details, version,
 licensing and installed-runtime behavior remain implementation gates.
@@ -8002,6 +8014,71 @@ without requiring knowledge of their implementation or repeated research.
   canonical metadata, examples, help and conformance evidence as applicable,
   in the same logical change. Reuse CI checks to detect orphaned commands,
   broken references and mismatched documented schemas.
+
+* **CAT.5 — Per-runtime tool inventories and effective capability views
+  (owner decision, 2026-12-13; PEER.6).** Maintain versioned catalogues for
+  native RC, Hermes Agent, Goose, DeepSeek Harness, Codex and any other
+  registered runtime, MCP server or plugin. Discover supported tools through
+  documented introspection (e.g. MCP tools/list, or an external runtime's
+  published tool catalogue where available); otherwise use reviewed pinned
+  manifests based on actual documentation and conformance evidence.
+  Record exact runtime/tool ID, version, input/output schema or its known
+  absence, purpose, units, effects, prerequisites, host/workspace and
+  session binding, supported invocation mode, author/source, provenance,
+  readiness and verification status. Keep documented, discovered, verified,
+  installed, currently reachable and currently authorized distinct.
+  Maintain a compact effective view for the selected worker/environment;
+  a catalogue entry for a tool installed elsewhere does not mean this
+  worker can use it. Refresh when versions, schemas, sessions, configurations
+  or toolsets change. Do not force-load all schemas into model context.
+* **CAT.6 — Semantic conversion table and capability router.** Keep one
+  stable namespaced RC semantic capability contract per operation, with
+  typed arguments, result envelope, scope, effects and guarantees.
+  Map this to zero or more concrete provider/runtime tools through
+  versioned declarative adapter records (TOML is a candidate consistent
+  with existing RC resources), not N-by-N pairwise translations. Mapping
+  may rename fields, convert documented units/index conventions, normalize
+  typed results and errors, and supply explicit safe defaults. Define
+  required/optional features and preconditions; distinguish exact,
+  restricted/partial, composed and unavailable bindings. Do not map by
+  name similarity alone or silently discard required arguments, weaken
+  effects, widen paths, change machine, mix identities or invent results.
+  Allow runtime-specific capabilities to remain namespaced and directly
+  discoverable. Use existing broker/catalogue and dispatch paths, not a
+  parallel invocation authority. Select candidates by semantic fit,
+  actual readiness, approved machine/resource scope, permissions,
+  user/runtime preference, capability limits and measured cost/latency
+  where known. Prefer deterministic native or user-selected bindings as
+  applicable. A model can propose a new mapping, but it stays inert until
+  validated and explicitly accepted under existing extension policy.
+  Keep native tool request, result and provenance in the audit record;
+  preserve original raw result where retention and policy permit.
+  No implicit substitution after ambiguous write or network effects;
+  reconcile outcome before any retry or fallback. Re-check live schema
+  and policy at dispatch, require approval for materially changed effects,
+  provider or disclosure, and do not inherit grants across implementations.
+  Direct deterministic invocation, delegated agent task and multi-step
+  workflow are distinct modes; no fake direct tool call via chat prompt.
+* **CAT.7 — Mapping explorer and conformance.** Display the common RC
+  capability alongside known runtime-specific equivalents, schema and
+  conversion details, current availability/permission, limitations,
+  exact implementation selected and reason. Let the user choose a
+  preferred provider for a capability, without silently enabling it.
+  Include a machine-readable export of public mapping metadata and
+  offline examples, and reuse CAT.2/CAT.4 conformance checks. Test
+  differing field names, inclusive/exclusive ranges, units, path and
+  host binding, incompatible schemas, partial equivalents, unknown
+  semantics, runtime-specific features, duplicate/stale mappings,
+  unavailable/unauthorized candidates, malicious manifests, forbidden
+  effects and zero-call denial; prove equivalent results against
+  disposable fixtures, then real installed tools on supported platforms.
+  Test a new runtime adapter added without modifying existing ones.
+  Measure optional routing overhead; ordinary deterministic tool calls
+  need no extra inference. Treat mapping tables as data, not executable
+  scripts or policy overrides. EN/CS/AR UI and EN/CS help, linked author
+  attribution and versioned verification evidence. Illustrative semantic
+  IDs such as files.read_range, process.status and document.preview
+  are design examples, not claims of currently implemented endpoints.
 
 Keep existing TR/STAB work uninterrupted. CAT is an incremental extension
 of the current discovery and documentation systems, not a prerequisite
