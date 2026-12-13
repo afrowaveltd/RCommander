@@ -12,6 +12,15 @@ name = "Notes"
 version = "1.0"
 description = "Every Markdown note in a folder, as a two-column panel"
 
+# If this plugin were built on somebody else's work, it would say so here and the plugin page would
+# show the credit with a link. This example drives its own scripts, so it credits nobody — a credit
+# nobody earned is worse than none. Uncomment the block for a real dependency:
+#
+# [[plugin.credits]]
+# name = "quick-xml"
+# author = "Johann Tuffe"
+# url = "https://github.com/tafia/quick-xml"
+
 [source]
 name = "Notes"
 # Every argv is a fixed array. The only substitution in the whole manifest is {path}, below.

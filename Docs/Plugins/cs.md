@@ -100,6 +100,28 @@ schvalovat.
 Ani deklarovaná schopnost není oprávnění. Pluginový zdroj je *místo*, a i tam, kde mazání
 deklaruje, rozhoduje politika, schvalovací dialog a audit stejně jako u místního souboru.
 
+## Zásluhy
+
+Když plugin staví na práci někoho jiného — knihovně, kterou volá, službě, na kterou sahá, nástroji,
+který řídí — napište to a stránka pluginů to pod pluginem ukáže s odkazem, který si člověk může
+ověřit:
+
+```toml
+[[plugin.credits]]
+name = "quick-xml"                                  # nástroj, jak mu říká jeho vlastní projekt
+author = "Johann Tuffe"                             # kdo ho vytvořil
+url = "https://github.com/tafia/quick-xml"          # oficiální stránka
+```
+
+Přijme se až osm zásluh, každá se jménem a autorem do 120 znaků a s oficiálním odkazem `https://`
+(nebo `http://`) s hostitelem do 400 znaků. Odkaz, který není webová stránka — `file:`,
+`javascript:`, cokoli bez hostitele — odmítne celý manifest se zprávou, která zásluhu pojmenuje:
+uvedení, které nikdo nemůže sledovat, je horší než žádné. Nic se nestahuje: zásluha je popisek
+a odkaz, nikdy požadavek.
+
+Tak zůstává práce třetích stran vidět, aniž by si to musel někdo pamatovat — licenční a provenienční
+poznámky, které se dodávají vedle kódu, najdete v `Docs/ThirdParty/`.
+
 ## Druhá backendová vrstva: nástroj místo programu
 
 Všechno výš popisuje program, který vypíše řádky. Stejný manifest může místo toho jmenovat **nástroj

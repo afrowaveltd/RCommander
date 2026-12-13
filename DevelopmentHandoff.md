@@ -1,3 +1,35 @@
+## 2026-12-13 — A plugin's third-party credits are metadata, validated and shown
+
+STAB.6's first slice, on `development/saturday-workspace-followup` after the Craft reuse work. A
+plugin can now declare what it is built on, and the plugins page shows it as a small hyperlink —
+`name — author`, pointing at the official page — under the plugin's capabilities. The credit is the
+plugin's own declaration: `[[plugin.credits]]` tables in `plugin.toml`, carried through
+`rc_core::plugin::Credit` and `PluginSummary` to the view. Nothing is fetched or resolved; a credit
+is a label and a link.
+
+Validation is the substance of the slice, because an attribution nobody can follow is worse than
+none. Name and author are required, printable and bounded (120 characters); the link must be
+`https://` or `http://` with a host (400 characters), so `file:` and `javascript:` are refused — as
+a manifest error that names the credit and quotes the value, so the plugin author can fix it. At
+most eight credits fit on a page. A manifest written before this feature parses unchanged and
+claims no credits, and the shipped example carries a commented template rather than a credit it has
+not earned.
+
+Tests: three in `rc-core::plugin` (parsing two credits and the empty default; the eight refusals;
+the size and count bounds) and one in `rcommander::model::plugins` (the summary the page reads, the
+no-credit default, and a refused `file:` link reported on the page). The refusal test was verified
+red by removing the URL rule — `file:///etc/passwd` then parsed — and green again when restored.
+
+Gates: fmt and clippy clean, workspace 3,722 passed / 0 failed / 31 ignored, all-targets 3,699 / 0 /
+31, release build and the Windows GNU check exit 0. The page is verified through the model state it
+reads; no rendered frame was captured in this environment.
+
+**Next.** STAB.6 remains open in two directions: the license/provenance half (the `Docs/ThirdParty/`
+records exist for quick-xml, and a check that a bundled dependency has one would make that a test
+rather than a habit), and the broader question of which other integrated third-party tools deserve a
+row. STAB.1 (the shared model capacity contract) and STAB.3/STAB.4 are the queue items ahead of any
+optional plugin work; STAB.2 still needs native Windows evidence from the owner's endpoint.
+
 ## 2026-12-13 — The approved definition is reusable, and only while it is the app's own
 
 The functional gap the previous entry named is closed: a nested definition no longer has to be

@@ -1,5 +1,59 @@
 # Implementation Status
 
+## 2026-12-13 — a plugin's third-party credits are declared metadata (STAB.6, first slice)
+
+STAB.6 asks for two things: third-party work named in the views where it is used, and that credit
+carried by *shared* metadata rather than a hard-coded sentence per integration. The Craft gateway's
+credit already exists (`mcp.craft.credit` beside the gateway's own tools, linked to the verified
+project page). This slice adds the shared mechanism, so a plugin can credit what it is built on and
+the plugin page shows it.
+
+**What was added.** `rc_core::plugin::Credit { name, author, url }` and
+`PluginInfo::credits: Vec<Credit>`, declared in the manifest as repeated `[[plugin.credits]]`
+tables. `PluginSummary` carries them to the page, which renders one small hyperlink per credit —
+`name — author`, linked to the official page — under the plugin's capabilities. Nothing is fetched,
+resolved or executed: a credit is a label and a link.
+
+**Validation, because an attribution has to be checkable.** Name and author are required, printable,
+at most `MAX_CREDIT_TEXT` (120) characters; the link must be `https://` or `http://` with a host, at
+most `MAX_CREDIT_URL` (400) characters, and free of whitespace or control characters; at most
+`MAX_CREDITS` (8) per manifest. A `file:`, `javascript:` or hostless link refuses the *whole*
+manifest with `ManifestError::BadCredit`, whose message names the credit and quotes the offending
+value. A manifest written before this feature still parses and claims no credits.
+
+**Tests, with the refusal verified red.** Removing the URL rule makes
+`a_credit_needs_a_name_an_author_and_an_official_link` fail on `file:///etc/passwd`, which is the
+case that matters; restoring it passes.
+
+* `rc-core::plugin::tests::a_manifest_may_credit_the_work_it_is_built_on` — two credits parse in
+  order, and a manifest without them yields an empty list.
+* `…::a_credit_needs_a_name_an_author_and_an_official_link` — eight refusals: no name, no author, no
+  url, `file:`, `javascript:`, no host, no scheme, and a control character inside the name.
+* `…::the_number_and_size_of_credits_are_bounded` — an over-long name, an over-long link, and a ninth
+  credit.
+* `rcommander::model::plugins::tests::the_manager_page_receives_the_credits_a_plugin_declares` — the
+  summary carries the record, an uncrediting manifest claims none, and a `file:` link refuses the
+  manifest with the reason visible on the plugins page.
+* The shipped example still parses (`the_example_plugins_that_ship_with_the_repository_parse`),
+  because its credit is a commented template — it drives its own scripts and credits nobody.
+
+**Documentation.** `Docs/Plugins/en.md` and `cs.md` gained a "Credits" section with the syntax, the
+bounds and the refusal rule; the example manifest carries the commented template. The page label is
+localised in EN/CS/AR in both locale trees, which the existing key and parity tests check.
+
+**Deliberately not changed.** The Craft gateway's credit keeps its approved localized sentence; a
+data record would drop the word that makes it read naturally in Czech and Arabic, and the owner-facing
+text there is already verified. `Docs/ThirdParty/` continues to carry license and copyright
+provenance, which is a different obligation from a visible credit. No plugin ships with a real
+credit yet: the mechanism is what STAB.6 asks for, and the first third-party plugin to declare one
+is its consumer.
+
+**Gates.** `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D
+warnings` clean; `cargo test --locked --workspace` 3,722 passed / 0 failed / 31 ignored; `cargo test
+--locked --workspace --all-targets` 3,699 / 0 / 31; release build and the Windows GNU check exit 0.
+The plugins page is exercised through the model state the view reads, not through a rendered frame;
+no GUI screenshot was taken here.
+
 ## 2026-12-13 — a reviewed definition approved for the task is reusable (TR.3, second slice)
 
 The last functional gap of the Craft grant thread is closed. Approving `app/tool@fingerprint` for the

@@ -70,6 +70,7 @@ authors = ["RCommander contributors"]
 "plugins.enabled" = "Zapnuto"
 "plugins.capabilities.readonly" = "Jen ke čtení: řádky si můžete prohlédnout a otevřít; nic se nekopíruje, nemaže ani nemění"
 "plugins.capabilities.writable" = "Může měnit: plugin deklaruje operace, které zasahují do jeho dat"
+"plugins.credits" = "Zásluhy:"
 "plugins.problems" = "Nepodařilo se načíst"
 "cmd.view_short" = "Stručný výpis"
 "cmd.view_long" = "Úplný výpis"

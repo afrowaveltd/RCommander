@@ -59,6 +59,7 @@ authors = ["RCommander contributors"]
 "plugins.enabled" = "مفعّل"
 "plugins.capabilities.readonly" = "للقراءة فقط: يمكن عرض الصفوف وفتحها، ولا يمكن نسخها أو حذفها أو تعديلها"
 "plugins.capabilities.writable" = "قابل للتعديل: تعلن الإضافة عن عمليات تغيّر بياناتها"
+"plugins.credits" = "شكر وتقدير:"
 "plugins.problems" = "تعذر التحميل"
 "cmd.view_short" = "عرض مختصر"
 "cmd.view_long" = "عرض مفصل"

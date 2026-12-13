@@ -3210,22 +3210,41 @@ fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
         ui.label(model.t("plugins.none"));
     }
     // Collected first: the list borrows the model that the toggle needs.
-    let entries: Vec<(String, String, String, String, bool, bool, String)> = model
+    struct Row {
+        id: String,
+        name: String,
+        version: String,
+        description: String,
+        enabled: bool,
+        read_only: bool,
+        backend: String,
+        credits: Vec<rc_core::plugin::Credit>,
+    }
+    let entries: Vec<Row> = model
         .plugin_entries()
         .iter()
-        .map(|plugin| {
-            (
-                plugin.id.clone(),
-                plugin.name.clone(),
-                plugin.version.clone(),
-                plugin.description.clone(),
-                plugin.enabled,
-                plugin.is_read_only(),
-                plugin.backend.to_string(),
-            )
+        .map(|plugin| Row {
+            id: plugin.id.clone(),
+            name: plugin.name.clone(),
+            version: plugin.version.clone(),
+            description: plugin.description.clone(),
+            enabled: plugin.enabled,
+            read_only: plugin.is_read_only(),
+            backend: plugin.backend.to_string(),
+            credits: plugin.credits.clone(),
         })
         .collect();
-    for (id, name, version, description, enabled, read_only, backend) in entries {
+    for Row {
+        id,
+        name,
+        version,
+        description,
+        enabled,
+        read_only,
+        backend,
+        credits,
+    } in entries
+    {
         ui.separator();
         ui.horizontal(|ui| {
             let mut on = enabled;
@@ -3266,6 +3285,24 @@ fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
                     palette.readonly
                 }),
         );
+        // The work this plugin is built on, named by the plugin itself and linked to the project's
+        // own page. A credit is inert data from the manifest: it is shown or refused when the
+        // manifest is read, never fetched, and it claims nothing the author did not write.
+        if !credits.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(model.t("plugins.credits"))
+                        .small()
+                        .color(palette.hidden),
+                );
+                for credit in &credits {
+                    ui.hyperlink_to(
+                        egui::RichText::new(format!("{} — {}", credit.name, credit.author)).small(),
+                        &credit.url,
+                    );
+                }
+            });
+        }
     }
     // A manifest that did not load is worth showing here: this is the page where somebody
     // would come to look for the plugin that "does not appear".

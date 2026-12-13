@@ -102,6 +102,27 @@ A declared capability is not a permission either. A plugin source is a *place*, 
 declares deletion, the policy, the approval dialog and the audit log decide exactly as they do for
 a local file.
 
+## Credits
+
+If your plugin is built on somebody else's work — a library it calls, a service it reaches, a tool it
+drives — say so, and the plugin page shows it under the plugin with a link a person can check:
+
+```toml
+[[plugin.credits]]
+name = "quick-xml"                                  # the tool, named as its own project names it
+author = "Johann Tuffe"                             # the person or project that made it
+url = "https://github.com/tafia/quick-xml"          # its official page
+```
+
+Up to eight credits are accepted, each with a name and an author of at most 120 characters and an
+official `https://` (or `http://`) link with a host of at most 400 characters. A link that is not a
+web page — `file:`, `javascript:`, anything without a host — refuses the whole manifest with a
+message that names the credit, because an attribution nobody can follow is worse than none. Nothing
+is fetched: a credit is a label and a link, never a request.
+
+This is how third-party work stays visible without anybody having to remember it — see
+`Docs/ThirdParty/` for the license and provenance notes that ship beside the code.
+
 ## The second backend: a tool instead of a program
 
 Everything above describes a program that prints rows. The same manifest can instead name **a tool on
