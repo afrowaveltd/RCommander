@@ -1,5 +1,41 @@
 # Implementation Status
 
+## 2026-12-13 — the catalogue says where its context figure came from (partial STAB.1)
+
+STAB.1 asks for the recommended working context with **evidence and date**. The Models and Routing
+row showed the effective number, the clamping warning and the "working assumption" note, but not the
+evidence behind the recommendation: which provider listing it came from, when that listing was read,
+or whether a separately recorded provider cap is the narrower fact.
+
+**What changed.** `ModelRow` now keeps `listed_context`, `listed_at` and `recorded_cap` apart from
+the effective figure, and `model_context_control` draws one small line under the selector:
+
+> Provider listed 1048576 tokens on 2026-12-10 14:33 · Recorded provider cap: 524288 tokens
+
+The rules are deliberately conservative. The listing is shown only when the provider actually listed
+a context window; its date is shown only when `observed_at > 0`, because an older record carries `0`
+and must read as *the listing has no date*, never as 1970. The separately recorded cap is shown only
+when it differs from the listing — two equal numbers are one fact. With no listing and no cap the row
+adds no sentence it cannot support. The existing warning/assumption line still decides what applies;
+this line only names the source.
+
+**Tests.** `rcommander::ui::dialogs::responsiveness_tests::the_catalogue_names_where_the_context_figure_came_from_and_when`
+renders the real `model_rows` code three times: a dated listing with a narrower cap and a smaller
+owner setting (the combined line appears, the effective limit stays 262,144); an undated listing with
+an equal cap (the undated wording appears, no duplicate cap sentence); and the default fixture with
+no evidence (no line). Verified red by temporarily emptying the evidence vector; the label query then
+failed. The EN/CS/AR keys were added to both locale trees and the existing parity tests pass.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+`cargo test --locked --workspace` **3,734 passed, 0 failed, 32 ignored**; all-targets **3,711 / 0 /
+32**; release build and the Windows GNU check exit 0; `rc-i18n` 68 + 5 + 10.
+
+**Remaining in STAB.1, stated plainly.** The detected architectural maximum is still not stored in
+the catalogue (the Generation dialog probes it, the catalogue has no field for it); model-specific
+cloud metadata is shown only where a provider publishes it; the complete context diagnostic and
+acceptance coverage across every path, and the owner's live edit acceptance, remain open. This slice
+surfaces stored evidence; it adds no new capacity source and changes no budget.
+
 ## 2026-12-13 — the third-party notices are checked, not only remembered (STAB.6, record half)
 
 This closes the half the previous entry left open. `Docs/ThirdParty/` held one licence text

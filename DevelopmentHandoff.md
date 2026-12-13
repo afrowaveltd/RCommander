@@ -1,3 +1,37 @@
+## 2026-12-13 — The catalogue names its context evidence, and when it was read
+
+STAB.1's "recommended working context with evidence and date" now reaches the Models and Routing
+page. The row already showed the effective number and the clamping/assumption warning; it did not
+say which provider listing produced the recommendation, when that listing was read, or whether a
+separately recorded cap was the narrower fact.
+
+**What changed.** `ModelRow` keeps `listed_context`, `listed_at` and `recorded_cap` apart from the
+effective figure, and the context control draws one small line beneath the selector: *Provider listed
+1048576 tokens on 2026-12-10 14:33 · Recorded provider cap: 524288 tokens*. The listing appears only
+when the provider listed a window; its date only when `observed_at > 0` (an older record carries `0`
+and reads as *the listing has no date*, never 1970); the cap only when it differs from the listing.
+With no evidence the row adds nothing. The warning line still decides what applies; this names the
+source.
+
+**Tests.** `the_catalogue_names_where_the_context_figure_came_from_and_when` renders the real
+`model_rows` code three times: a dated listing plus a narrower cap and a smaller owner setting (the
+combined line appears, the effective limit stays 262,144); an undated listing with an equal cap (the
+undated wording appears, no duplicate cap); and the default fixture with no evidence (no line). It
+failed when the evidence vector was temporarily emptied. The three new keys are in EN/CS/AR in both
+locale trees; `rc-i18n` is 68 + 5 + 10.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+workspace tests **3,734 passed, 0 failed, 32 ignored**; all-targets **3,711 / 0 / 32**; release build
+and the Windows GNU check exit 0.
+
+**Still open in STAB.1.** The catalogue does not store the architectural maximum the Generation
+dialog can probe; cloud-specific metadata is only what a provider publishes; the complete diagnostic
+and acceptance coverage across every path, and the owner's live edit acceptance, remain open. This is
+a surface of existing evidence, not a new capacity source.
+
+**Next.** Continue STAB.1 with the architectural maximum in the catalogue, or take STAB.4's remaining
+cancellation-during-document-opening gap; a real plugin credit and STAB.7 remain the optional tail.
+
 ## 2026-12-13 — The third-party notices are checked, not just remembered
 
 STAB.6's record half is closed. The repository carried one licence text (`quick-xml`) in

@@ -2562,6 +2562,36 @@ fn model_context_control(
             ui.label(RichText::new(model.t("ai.route.context_assumed")).small());
         }
     });
+    // Where the recommendation comes from, and how old it is. This is the evidence the plan asks
+    // the catalogue to keep beside the number: the provider's own listing (with its date) and a
+    // separately recorded cap are different facts, and an owner deciding whether to trust a
+    // recommendation needs to see which one is in play. The effective/warning line above still
+    // decides what applies; this line only names the source.
+    let mut evidence = Vec::new();
+    if let Some(tokens) = row.listed_context {
+        evidence.push(match row.listed_at {
+            Some(at) => model.tf(
+                "ai.route.context_listed",
+                &[("tokens", &tokens.to_string()), ("date", &date_text(at))],
+            ),
+            None => model.tf(
+                "ai.route.context_listed_undated",
+                &[("tokens", &tokens.to_string())],
+            ),
+        });
+    }
+    if let Some(cap) = row.recorded_cap
+        && Some(cap) != row.listed_context
+    {
+        evidence.push(model.tf("ai.route.context_cap", &[("tokens", &cap.to_string())]));
+    }
+    if !evidence.is_empty() {
+        ui.label(
+            RichText::new(evidence.join(" · "))
+                .small()
+                .color(palette.hidden),
+        );
+    }
     egui::CollapsingHeader::new(model.t("ai.route.context_custom"))
         .id_salt(("custom-model-context", &row.id))
         .show(ui, |ui| {
@@ -2618,6 +2648,15 @@ struct ModelRow {
     context: Option<u64>,
     reported_context: Option<u64>,
     effective_context: Option<u64>,
+    /// The window the provider's own listing stated, and when it said so.
+    ///
+    /// Kept apart from [`Self::reported_context`] because the two answer different questions:
+    /// this is the evidence the owner can check, while the effective figure may also be bounded
+    /// by a separately recorded provider cap. `None` means no listing was ever read.
+    listed_context: Option<u64>,
+    listed_at: Option<i64>,
+    /// A provider cap recorded outside the listing, with no date of its own.
+    recorded_cap: Option<u64>,
     output: Option<u64>,
     quotas: String,
     features: usize,
@@ -2629,6 +2668,11 @@ impl ModelRow {
         catalogue: &rc_core::model_catalog::ModelCatalog,
     ) -> ModelRow {
         let evidence = rc_core::providers::model_locality(catalogue, entry);
+        let listed_context = entry
+            .observed
+            .as_ref()
+            .and_then(|observed| observed.context_tokens)
+            .map(std::num::NonZeroU64::get);
         ModelRow {
             id: entry.id.clone(),
             provider_model: entry.model_id.clone(),
@@ -2639,6 +2683,13 @@ impl ModelRow {
             context: entry.context_tokens,
             reported_context: entry.reported_context_tokens(),
             effective_context: entry.effective_context_tokens(),
+            listed_context,
+            listed_at: entry
+                .observed
+                .as_ref()
+                .map(|observed| observed.observed_at)
+                .filter(|at| *at > 0),
+            recorded_cap: entry.provider_context_tokens,
             output: entry.max_output_tokens,
             quotas: entry.quota_ids.join(", "),
             features: entry

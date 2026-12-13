@@ -17,9 +17,12 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use rc_core::config::Settings;
 use rc_core::location::Location;
-use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
+use rc_core::model_catalog::{
+    Capability, ModelCatalog, ModelProfile, ObservedMetadata, RoutingPreference,
+};
 use rc_core::providers::{ProviderConnection, ProviderKind};
 use rc_llm::{ChatReply, ChatRequest, LlmError};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -318,6 +321,100 @@ fn models_and_routing_saves_exact_and_preset_working_contexts_and_returns_to_aut
     let automatic = &harness.state().1.draft.agent.model_catalog.models[0];
     assert_eq!(automatic.context_tokens, None);
     assert_eq!(automatic.effective_context_tokens(), Some(1_048_576));
+}
+
+#[test]
+fn the_catalogue_names_where_the_context_figure_came_from_and_when() {
+    // STAB.1 asks the catalogue for the recommended working context with evidence and date. The
+    // provider's listing and a separately recorded cap are two different facts, so both are shown,
+    // the listing with the moment it was read; the effective figure still decides what applies.
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let observed_at = 1_766_000_000;
+    let entry = &mut model.settings.agent.model_catalog.models[0];
+    entry.observed = Some(ObservedMetadata {
+        observed_at,
+        context_tokens: NonZeroU64::new(1_048_576),
+        ..ObservedMetadata::default()
+    });
+    entry.provider_context_tokens = Some(524_288);
+    entry.context_tokens = Some(262_144);
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    let evidence = format!(
+        "Provider listed 1048576 tokens on {} · Recorded provider cap: 524288 tokens",
+        date_text(observed_at)
+    );
+    harness.get_by_label(&evidence);
+    // The owner's setting is still the smaller effective limit, and the row says so separately.
+    assert_eq!(
+        harness.state().1.draft.agent.model_catalog.models[0].effective_context_tokens(),
+        Some(262_144)
+    );
+
+    // A listing recorded without a date must not pretend to a 1970 timestamp, and an equal cap
+    // adds no second sentence.
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let entry = &mut model.settings.agent.model_catalog.models[0];
+    entry.observed = Some(ObservedMetadata {
+        observed_at: 0,
+        context_tokens: NonZeroU64::new(1_048_576),
+        ..ObservedMetadata::default()
+    });
+    entry.provider_context_tokens = Some(1_048_576);
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    harness.get_by_label("Provider listed 1048576 tokens (the listing has no date)");
+    assert!(
+        harness
+            .query_by_label("Recorded provider cap: 1048576 tokens")
+            .is_none(),
+        "a cap equal to the listing is one fact, not two"
+    );
+
+    // No evidence at all: the default fixture has neither a listing nor a cap, and the row adds
+    // no sentence it cannot support.
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    assert!(
+        harness
+            .query_by_label("Provider listed 1048576 tokens (the listing has no date)")
+            .is_none()
+    );
 }
 
 /// Render one configuration page, returning what the page asked the application to do.
