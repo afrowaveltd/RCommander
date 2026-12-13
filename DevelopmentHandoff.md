@@ -1,3 +1,56 @@
+## 2026-12-13 — Account guard fixed, branch integrated into main, and what comes next
+
+**Done this session, in order.**
+
+1. The `auth_guard` instability is fixed at its cause (a forked child inheriting the account lock,
+   combined with `begin_at` taking that lock twice per call). Two regression tests pin it, both
+   verified red before the fix; 70 consecutive parallel runs of `-p rc-core --lib` at 64 and 128
+   threads pass, 25 of them under CPU load. Gates are back to default parallelism: workspace
+   3,706 / 0 / 30 three times over, all-targets 3,683 / 0 / 30, release and the Windows GNU check
+   exit 0.
+2. The one place that passed an empty `DenySet` — the directory document — was re-examined and
+   changed: its report travels to the model, so a denied path's name was reachable there even though
+   its content was not. The same check found a policy refusal being reported as a read *failure*
+   because the classifier looked for words the refusal sentence does not contain.
+3. `origin/main` (12 commits, mostly planning docs plus the Midnight Indigo theme) was merged into
+   `development/saturday-workspace-followup`; the two `ImplementationPlan.md` conflicts were both
+   additive (the branch's PA paragraph and main's new prompt-profile section), resolved by keeping
+   both. The merged tree is green.
+4. `main` was merged locally with the branch and now contains `origin/main`.
+
+**Blocked: push.** `git push` fails with `could not read Username for 'https://github.com'`, and
+`gh auth status` reports no login; `~/.config/gh/hosts.yml` has the account name but no
+`oauth_token`. Earlier pushes this session worked from a credential cache that has since expired, so
+the token needs to be supplied again (`gh auth login`) before anything can be published. Nothing is
+lost: `main` and `development/saturday-workspace-followup` are both local, `main` contains every
+commit, and both are ahead of their remotes by the commits listed in the report. The SSH keys in
+`~/.ssh` are not authorized on GitHub, so switching transport is not a workaround.
+
+**Next: the reusable Craft task grant (TR.3).** The ground is prepared and nothing was started, on
+purpose — starting a mechanism slice on top of unpublishable commits invites a half-done grant.
+What the tree actually has today:
+
+* `rc_core::mcptools::craft` already binds a nested call to a reviewed definition (`NestedTarget`),
+  fingerprints it, bounds it, and refuses a call the review does not name. Its scope string embeds
+  the fingerprint, so a definition that changes produces a different scope.
+* `Toolchat` asks for every Craft lookup and sets `approved_once` again for each nested call
+  (`crates/rcommander/src/model/toolchat.rs`, the `NeedsApproval` branch).
+* `Policy::approved_this_session` is a `BTreeSet<Operation>`: operation-level, not scope-level, so
+  nothing today can say "this reviewed definition was approved for this task".
+
+The smallest coherent slice, in the order the project's rules ask for it:
+
+1. `Policy` gains `approved_scopes: BTreeSet<String>` with `approve_scope_for_session`,
+   `is_scope_approved` and clearing inside `clear_session_approvals`, so the stop button still
+   revokes everything.
+2. `broker::check_policy` records the gateway scope on approval and treats a `NeedsApproval` whose
+   scope is already approved as allowed; a changed definition yields a different scope string and
+   asks again, which is the revocation story without a second mechanism.
+3. The approval path in `toolchat` stops forcing `Once` for Craft lookups when the answer is
+   "always"; permanent *tool* trust stays separate from a *definition* approval.
+4. Tests first: reuse inside a task, a changed fingerprint asks again, a different app or tool asks,
+   revocation clears, and a read-only server still refuses standing trust.
+
 ## 2026-12-13 — The deny list reaches the workload measurement too
 
 The finding recorded in the entry below — `runtime.inventory` listing names inside an authorized
