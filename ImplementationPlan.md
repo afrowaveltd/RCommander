@@ -200,6 +200,157 @@ permission or transcript-storage changes for cosmetic controls. Implement
 as independent follow-up slices after current accepted work, not an
 interruption of active Craft/security work.
 
+### Hermes Agent research and reusable workstation capabilities (owner direction, 2026-12-13)
+
+**Planned follow-up HERM.0–HERM.9.** Owner's practical Hermes Desktop use
+and screenshots motivate these additions. Retain native Rust/egui RC and
+provider neutrality; no mandatory Hermes, Python harness, Electron or
+paid service. Extend existing contracts rather than duplicate registries,
+sessions, policy, workflow engines or rendering. Do not interrupt current
+Craft/authorization work. Review actual implementation before each slice.
+
+Primary upstream references consulted 2026-12-13:
+[Nous Research Hermes Agent](https://github.com/NousResearch/hermes-agent),
+[Desktop](https://hermesagent.com/docs/user-guide/desktop),
+[Agent Screen](https://hermesagent.com/docs/user-guide/features/bot-screen),
+[Computer Use](https://hermesagent.com/docs/user-guide/features/computer-use),
+[Execution on This Computer](https://hermesagent.com/docs/user-guide/features/execution-on-this-computer),
+[tool reference](https://hermesagent.com/docs/reference/tools-reference),
+[toolsets](https://hermesagent.com/docs/reference/toolsets-reference),
+[code execution](https://hermesagent.com/docs/user-guide/features/code-execution),
+[skills](https://hermesagent.com/docs/user-guide/features/skills),
+[Curator](https://hermesagent.com/docs/user-guide/features/curator),
+[LSP](https://hermesagent.com/docs/user-guide/features/lsp).
+These are upstream documentation findings, not claims about every installed
+Hermes version or verified RC implementation.
+
+- **HERM.0 — Research, reuse, attribution (PCX.7/CAT/27).** Add Hermes Agent
+  by Nous Research to planned Inspiration catalogue with official links.
+  Inventory relevant independently reusable adapters; verify exact upstream
+  version, license, interfaces, platform support, dependencies and provenance.
+  Visible linked attribution to actual tools and authors in relevant UI,
+  plus license notices. No code or asset reuse assumed by this research.
+- **HERM.1 — Agent Screen and Computer Use (33.1–4/25/19).** On-demand
+  graphical worker desktop in panel, tab or detached window; local and
+  authorized remote environments, same machine/scope as terminal and files.
+  Evaluate Xfce/TigerVNC for headless Linux and the upstream cua-driver MCP
+  adapter linked by Hermes Computer Use docs. Prefer accessibility tree,
+  stable control identities and bounded screenshots; use coordinates only
+  with verified target. Test X11/Wayland/Windows separately; background
+  input without focus theft is a target, not a universal guarantee.
+  View-only, human Take over, explicit return to agent, immediate Stop,
+  visible control holder, exclusive control lease, invalidate pending
+  actions on takeover and reconnect. Separate display is not OS isolation:
+  use separate user/VM or verified sandbox when needed. No silent fallback
+  to host desktop, exposed remote-control port, covert monitoring or
+  protected prompt automation. Apply existing capture and egress policy.
+  Keep desktop alive on UI detach where runtime supports it; confirm
+  shutdown and unsaved work. Real disposable graphical-app acceptance,
+  wrong target, permission denial, takeover, disconnect/reconnect, no
+  unintended clicks, platform limitations and missing prerequisites.
+- **HERM.2 — Machine-aware execution (19/25/16.0f–h/33).** Explicitly
+  distinguish controller computer, worker machine, sandbox and remote
+  resource; one conversation may use multiple authorized execution
+  environments. Every tool call binds actual machine, workspace and
+  identity; show these in command/output, file links, previews and
+  approvals. No implicit local fallback from remote failure. Optional
+  revocable local delegation to remote agent through existing broker;
+  reuse authenticated runtime boundary and future RRC transport, not a
+  second remote shell. Test same paths on two hosts, scope denial,
+  revocation, disconnect and artifact provenance.
+- **HERM.3 — Background processes and composable tool execution
+  (16.9/19/25/32/TR.2).** Extend existing job/process service with typed
+  start/status/bounded output/wait/input/stop operations, persistent IDs,
+  cancellation and real exit status. Distinguish stop-turn, stop-job and
+  stop-all; no hidden orphan processes or blind replay after restart.
+  Investigate Hermes-style programmatic tool calling for deterministic
+  loops, conditionals and structured intermediate results to reduce model
+  round trips. Prefer a bounded native workflow interpreter; optional
+  scripts use isolated execution with explicit runtime approval and
+  broker-mediated typed calls. Each actual operation keeps its policy,
+  identity, quotas, audit and cancellation; no raw credentials or
+  unrestricted subprocess/network bypass of narrower grants. Test denied
+  nested call, resource bounds, partial effects and recovery; measure
+  tokens/time versus normal tool calls rather than assume savings.
+- **HERM.4 — Agent-controlled workspace presentation and visual feedback
+  (UIX/6/10/17/18/30).** Typed focus/reveal/open preview, terminal output
+  inspection, contextual UI tour, tip and theme selection using existing
+  commands, Guides and SELF. Agent can open relevant results beside chat
+  without losing user's drafts or changing unrelated settings. Distinguish
+  hide/detach from close: live preview, terminal and unsaved state remain
+  intact, hidden panes cannot steal focus. Optional browser/app preview
+  annotation pins with user notes, stable semantic target or region,
+  bounded cropped evidence, document revision and relevant DOM/style
+  details where supported. Redact secrets; preview comments are editable
+  draft input, never automatic send. Prefer semantic app/DOM tools over
+  visual clicking. Test real fixture, stale annotation, keyboard/RTL,
+  exact copy, denied action and no implicit disclosure.
+- **HERM.5 — Procedural skills (CAT.3/16.16–21/RCHarness/27).** Distinguish
+  executable capability, reusable instruction/skill and factual memory.
+  Evaluate compatible Agent Skills SKILL.md packaging, short indexed
+  metadata and on-demand full loading; import/export reviewed packages
+  and keep local/project/office scopes, version, authorship, evidence,
+  dependency and compatibility records. Agents may propose and improve
+  a procedure after demonstrated success; verify commands and prerequisites,
+  retain version history and allow human review/disable/rollback. Curator
+  can flag duplicate, stale and unused skills, but cannot silently delete
+  owner knowledge or activate untrusted scripts. Imported instructions
+  are data, not grants; no automatic install or external disclosure.
+  Test bounded context, stale tool version, conflicting scopes, hostile
+  instructions, rollback and cross-model reuse.
+- **HERM.6 — Immediate semantic feedback after edits (36.2/TR.2/16.4).**
+  Extend existing LSP plan with on-demand language-server processes
+  (rust-analyzer, clangd, etc. only where verified) per approved workspace.
+  After accepted edits, return bounded version-matched diagnostics,
+  distinguishing newly introduced errors from pre-existing errors and
+  pending analysis. Reuse editor and agent interface; no full build
+  requirement for every edit, no assertion that diagnostics replace
+  compiler/tests. Language servers/build scripts are executable code:
+  scope and review launch, network and workspace access, cancellation,
+  restart, stale versions and unavailable server. Compare actual
+  diagnostics and test effects on disposable projects across platforms.
+- **HERM.7 — Chat navigation, activity and observability (UIX/16/25/38).**
+  Compact expandable tool events with actual command, outcome, duration,
+  changes, artifacts and child jobs. Fold completed activity into a
+  summary without losing original evidence; no invented hidden reasoning.
+  Add per-prompt timeline/jump, transcript search, per-session reading
+  position and live-edge follow, independent draft persistence and
+  recoverable unsent draft on lost session. Durable queued turns with
+  visible interruption/lost state, no automatic replay of ambiguous
+  effects. Show optional measured context breakdown (instructions,
+  tools, memory, skills, history, attachments), cache hits and input/
+  output throughput only when provider evidence supports them. Reuse
+  shared workload ledger, not UI-only counters. Test long streaming
+  sessions, hidden tabs, detach, restart, exact copy and cancellation.
+- **HERM.8 — Toolset profiles and scoped delegation
+  (16.27–37/CAT/RCHarness/25).** Expose composable named tool groups for
+  coding, research, files, visual testing, administration and others
+  derived from actual catalogued tools; choose per agent/workload, with
+  per-tool overrides, readiness and exact schema discovery. Group
+  membership never implies authority; reuse policy/broker. Distinguish
+  delegate, subagent, task dependency, queued job and recurring routine
+  via existing office/task contracts. Provide project/session search
+  over authorized retained evidence, not unrelated private histories.
+  Test narrowed delegation, model switching, hidden tools, revocation,
+  cancellation, no duplicate execution and context overhead.
+- **HERM.9 — Deliverables and workspace library (16/17/18/25/27/32).**
+  Collect produced documents, images, reports, diffs, test receipts
+  and other actual artifacts under the existing workload/project
+  manifests. Show source machine/path or stable artifact handle, revision,
+  MIME, size, provenance and available preview; open in either panel,
+  compare versions, export explicitly. Reuse F3 and media renderers;
+  no duplicate file store or automatic public sharing. Inspect actual
+  outputs before claiming success; retain relevant evidence with scope
+  and retention policy. Test local and remote artifacts, stale/missing
+  versions, sensitive content, independent readback and failed export.
+
+All slices are planned, with test-first acceptance and native Linux/Windows
+evidence where applicable. EN/CS/AR UI, EN/CS help, accessible controls,
+bounded operations, visible failure and no mandatory AI for ordinary RC.
+Research does not establish upstream code license compliance for any future
+integration; verify selected dependency and author before adoption. Keep
+current RED and restricted-mode semantics and explicit user control.
+
 ### Everyday file-manager usability and recorded workloads (owner decision, 2026-12-03)
 
 **Priority:** Stage A basic file-manager usability, before optional advanced AI
