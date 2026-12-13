@@ -1664,6 +1664,92 @@ Where no reliable language-aware navigation exists, use bounded text ranges
 and report unresolved relationships. Treat this as implementation guidance
 for PA.4 and a future extension of existing navigation, not authority to
 expand tomorrow's stabilization into a new subsystem.
+### Multimodal completion of the creative capability loop (owner decision, 2026-12-11)
+
+**Planned, not implemented.** After the active document/PDF stabilization
+and its required acceptance gates, prioritize media capabilities over adding
+more text-only inference engines. Extend Phase 24, Stage J, and the existing
+provider, plugin, workload, scheduler and checkpoint contracts (Stages B–F;
+Phases 16, 18, 25, 32). This is an additive roadmap priority, not an instruction
+to interrupt current STAB work or silently mark other requirements complete.
+Do not require media dependencies for ordinary file management.
+
+- **MEDIA.0 — Research and integration contracts.** Support reading,
+  analysis, creation, editing and export of images, audio and video, using
+  local engines, user-hosted servers and configured public APIs. Reuse
+  capability discovery, routing, provider budgets, approval, cancellation,
+  egress and attribution. A text agent can delegate media work; no single
+  model must support everything. Investigate Craft Suite interfaces and
+  deterministic tools before duplicating their functionality. Candidate
+  engines (not selected or verified): Ollama vision, stable-diffusion.cpp,
+  whisper.cpp, Piper, FFmpeg and ComfyUI; research public APIs separately.
+  Verify engine and model licenses, actual Windows/Linux compatibility,
+  CPU/AMD GPU options, documented APIs/CLI, integrity, maintenance and
+  resource requirements. Prefer lightweight native engines and ready-made
+  binaries where practical. Show visible author/project credit and link in
+  the relevant UI in addition to license compliance.
+- **MEDIA.1 — One-confirmation provisioning.** Extend the existing local
+  engine manager: detect installed engines and hardware, offer an appropriate
+  compatible engine and model, show download size, disk/RAM/VRAM requirements,
+  license and any cost before approval; download from verified sources,
+  verify integrity, install, smoke-test, register, start and resume the
+  original task. Keep engine and model installation separate; no implicit
+  elevation, remote transfer or paid fallback. Support existing installations,
+  custom endpoints, updates, rollback and removal. Explain failure and offer
+  alternatives without requiring technical knowledge. Coordinate resource
+  allocation with text inference and other jobs.
+- **MEDIA.2 — Images both directions.** Vision/OCR, metadata and screenshot
+  analysis; generate, edit, restore, colorize, resize, convert and compose
+  images through appropriate models or Craft tools. Keep editable sources
+  when appropriate and preserve originals by default.
+- **MEDIA.3 — Audio both directions.** Speech recognition, timestamps,
+  translation, synthesis, audio editing, mixing and export; optional voice
+  interaction. Support dubbing: transcribe and segment original dialogue,
+  identify speaker turns where possible, translate with meaning and duration
+  constraints, assign consistent synthetic or authorized voices, synthesize,
+  align, mix with retained music/effects where separable, preview, correct
+  individual segments and export alternate audio tracks and subtitles.
+  Do not assume speaker separation or exact lip-sync is always possible.
+  Voice imitation requires appropriate authorization; distinguish synthetic
+  output and retain provenance.
+- **MEDIA.4 — Video both directions.** Read visual scenes, audio, subtitles,
+  metadata and timestamps; create, edit, assemble and export media, including
+  generated clips when supported. Use bounded frame/scene processing rather
+  than extracting every frame up front. Preserve timing, variable frame rate
+  where applicable, audio synchronization and original sources. Offer
+  black-and-white film colorization as an advanced acceptance workflow:
+  reference/key frames, object/scene tracking, persistent color identities
+  and palettes across frames and shots, user-approved references and targeted
+  corrections. Distinguish inferred colors from historical facts; avoid
+  flicker while allowing natural lighting changes. Do not equate independent
+  image generation with temporal consistency.
+- **MEDIA.5 — Durable media jobs and live preview (mandatory from the first
+  long-running media slice).** Reuse shared persistent workload/checkpoint
+  services. Pause at a safe unit, stop/cancel, clean shutdown and crash
+  recovery; resume after app/PC restart without repeating confirmed work.
+  Store source identity/revision, model versions and settings, frame/scene
+  or audio-segment boundaries, references, color/voice continuity state,
+  output hashes, usage and intermediate manifests atomically. Validate
+  recovery, handle source/model changes explicitly, and avoid duplicate
+  external charges or effects; reconcile unknown remote job outcomes.
+  Schedule opt-in idle/off-hours work, enforce storage and compute budgets,
+  release resources when paused where possible. Show live latest completed
+  result, original/result comparison, completed-segment playback and
+  inspectable detail; allow preview off. Preview uses existing committed
+  results, not extra inference, and must not block processing (coalesce/drop
+  stale UI updates). Support correction and invalidation of dependent ranges
+  without recomputing unrelated work. Show confirmed units, measured speed,
+  estimated remaining compute time and safe-to-close status.
+- **MEDIA.6 — Integrated acceptance.** Start with test-first headless
+  contracts, local fixture workflows, UI and agent access through the same
+  services, then additional providers. Demonstrate image read/create,
+  audio transcription/synthesis, translated dubbing and a short colorization
+  sequence with consistent colors, interruption/restart and preview.
+  Test denied egress, cancellation, corrupt checkpoints, changed source,
+  missing dependencies, resource pressure, no duplicate work, localization,
+  accessibility and legacy settings. Verify Linux and Windows independently;
+  report real local/remote tests separately from mocks and benchmarks.
+  No claim of full film quality or hardware speed from a short fixture.
 
 ### Compact chat and original-analysis details (owner request, 2026-12-02)
 
@@ -1689,6 +1775,204 @@ expand tomorrow's stabilization into a new subsystem.
   response copy, no unintended clipboard write, existing clipboard/privacy
   regressions, EN/CS/AR, Linux and Windows evidence. Update status/help after
   verified implementation. Keep this narrowly scoped; no provider/runtime rewrite.
+
+#### Surface-specific density and framed technical content (owner decision, 2026-12-13)
+
+**Planned UI polish, UIX.1–UIX.2;** extend 14.4/14.7–14.9, SELF.2 and
+the existing shared Markdown/chat renderers (6/16/17). Keep the classic
+Commander file panels comfortable for navigation. Chat and code are different
+working surfaces, not file lists with paragraphs inserted. Inspiration:
+the owner's Hermes Agent desktop screenshots, particularly compact activity
+rows and framed code/diff output. Recreate the useful interaction principles
+with original RCommander components, not copied assets or a new chat engine.
+
+- **UIX.1 — independent readable density.** Provide independent adjustable
+  font sizes, line spacing, padding and density for file lists, chat prose,
+  code/monospace, technical activity and editor/viewer surfaces where appropriate.
+  Offer a compact chat preset with smaller readable prose and code fonts,
+  more transcript space and less scrolling for verbose agents. Keep ordinary
+  file-manager defaults unchanged. Allow quick keyboard zoom and restore
+  defaults for the focused surface; persist explicit choices and share them
+  between embedded/detached instances of that surface. Reuse typography
+  roles and user-override precedence from SELF.2; a theme change must not
+  override a deliberate accessibility choice. Avoid tiny mandatory text.
+  Maintain wrapping/reflow for prose, optional wrap or horizontal scrolling
+  for code and wide tables, stable scroll position while streaming, Unicode
+  and Arabic RTL, high contrast, DPI scaling and keyboard navigation.
+- **UIX.2 — reusable framed content.** Use a common theme-aware component
+  for code blocks, diffs, logs, command output and agent activity details,
+  with a thin visible outline, subtly distinct background and compact header.
+  Use semantic colours, optional left accent for status/diffs, and explicit
+  labels rather than colour alone. The header may show language, actual
+  filename, command, status, duration or measured diff counts (+/-) when
+  supplied by real tool events; never invent metrics. Provide copy, collapse/
+  expand and open in a larger/detached detail view where relevant. Compact
+  activity summaries expand to original command/result evidence without
+  additional inference; preserve selectable text, exact copying, keyboard
+  access, streaming/cancellation and original log/Markdown data. Reuse the
+  same frame in chat, preview and workload inspector, without forcing a
+  developer-oriented display on ordinary file lists. No hidden reasoning
+  transcript is required or inferred from tool events.
+
+**DoD:** independent font/density persistence and reset, legacy settings and
+themes unchanged by default, both chat presentations, long streamed answers,
+long lines and code/diff blocks, collapsed/expanded output and exact copy,
+selection and scrolling, high-contrast and RTL cases, small and wide windows,
+native Linux/Windows visual checks. EN/CS/AR UI and EN/CS help. No provider,
+permission or transcript-storage changes for cosmetic controls. Implement
+as independent follow-up slices after current accepted work, not an
+interruption of active Craft/security work.
+
+### Hermes Agent research and reusable workstation capabilities (owner direction, 2026-12-13)
+
+**Planned follow-up HERM.0–HERM.9.** Owner's practical Hermes Desktop use
+and screenshots motivate these additions. Retain native Rust/egui RC and
+provider neutrality; no mandatory Hermes, Python harness, Electron or
+paid service. Extend existing contracts rather than duplicate registries,
+sessions, policy, workflow engines or rendering. Do not interrupt current
+Craft/authorization work. Review actual implementation before each slice.
+
+Primary upstream references consulted 2026-12-13:
+[Nous Research Hermes Agent](https://github.com/NousResearch/hermes-agent),
+[Desktop](https://hermesagent.com/docs/user-guide/desktop),
+[Agent Screen](https://hermesagent.com/docs/user-guide/features/bot-screen),
+[Computer Use](https://hermesagent.com/docs/user-guide/features/computer-use),
+[Execution on This Computer](https://hermesagent.com/docs/user-guide/features/execution-on-this-computer),
+[tool reference](https://hermesagent.com/docs/reference/tools-reference),
+[toolsets](https://hermesagent.com/docs/reference/toolsets-reference),
+[code execution](https://hermesagent.com/docs/user-guide/features/code-execution),
+[skills](https://hermesagent.com/docs/user-guide/features/skills),
+[Curator](https://hermesagent.com/docs/user-guide/features/curator),
+[LSP](https://hermesagent.com/docs/user-guide/features/lsp).
+These are upstream documentation findings, not claims about every installed
+Hermes version or verified RC implementation.
+
+- **HERM.0 — Research, reuse, attribution (PCX.7/CAT/27).** Add Hermes Agent
+  by Nous Research to planned Inspiration catalogue with official links.
+  Inventory relevant independently reusable adapters; verify exact upstream
+  version, license, interfaces, platform support, dependencies and provenance.
+  Visible linked attribution to actual tools and authors in relevant UI,
+  plus license notices. No code or asset reuse assumed by this research.
+- **HERM.1 — Agent Screen and Computer Use (33.1–4/25/19).** On-demand
+  graphical worker desktop in panel, tab or detached window; local and
+  authorized remote environments, same machine/scope as terminal and files.
+  Evaluate Xfce/TigerVNC for headless Linux and the upstream cua-driver MCP
+  adapter linked by Hermes Computer Use docs. Prefer accessibility tree,
+  stable control identities and bounded screenshots; use coordinates only
+  with verified target. Test X11/Wayland/Windows separately; background
+  input without focus theft is a target, not a universal guarantee.
+  View-only, human Take over, explicit return to agent, immediate Stop,
+  visible control holder, exclusive control lease, invalidate pending
+  actions on takeover and reconnect. Separate display is not OS isolation:
+  use separate user/VM or verified sandbox when needed. No silent fallback
+  to host desktop, exposed remote-control port, covert monitoring or
+  protected prompt automation. Apply existing capture and egress policy.
+  Keep desktop alive on UI detach where runtime supports it; confirm
+  shutdown and unsaved work. Real disposable graphical-app acceptance,
+  wrong target, permission denial, takeover, disconnect/reconnect, no
+  unintended clicks, platform limitations and missing prerequisites.
+- **HERM.2 — Machine-aware execution (19/25/16.0f–h/33).** Explicitly
+  distinguish controller computer, worker machine, sandbox and remote
+  resource; one conversation may use multiple authorized execution
+  environments. Every tool call binds actual machine, workspace and
+  identity; show these in command/output, file links, previews and
+  approvals. No implicit local fallback from remote failure. Optional
+  revocable local delegation to remote agent through existing broker;
+  reuse authenticated runtime boundary and future RRC transport, not a
+  second remote shell. Test same paths on two hosts, scope denial,
+  revocation, disconnect and artifact provenance.
+- **HERM.3 — Background processes and composable tool execution
+  (16.9/19/25/32/TR.2).** Extend existing job/process service with typed
+  start/status/bounded output/wait/input/stop operations, persistent IDs,
+  cancellation and real exit status. Distinguish stop-turn, stop-job and
+  stop-all; no hidden orphan processes or blind replay after restart.
+  Investigate Hermes-style programmatic tool calling for deterministic
+  loops, conditionals and structured intermediate results to reduce model
+  round trips. Prefer a bounded native workflow interpreter; optional
+  scripts use isolated execution with explicit runtime approval and
+  broker-mediated typed calls. Each actual operation keeps its policy,
+  identity, quotas, audit and cancellation; no raw credentials or
+  unrestricted subprocess/network bypass of narrower grants. Test denied
+  nested call, resource bounds, partial effects and recovery; measure
+  tokens/time versus normal tool calls rather than assume savings.
+- **HERM.4 — Agent-controlled workspace presentation and visual feedback
+  (UIX/6/10/17/18/30).** Typed focus/reveal/open preview, terminal output
+  inspection, contextual UI tour, tip and theme selection using existing
+  commands, Guides and SELF. Agent can open relevant results beside chat
+  without losing user's drafts or changing unrelated settings. Distinguish
+  hide/detach from close: live preview, terminal and unsaved state remain
+  intact, hidden panes cannot steal focus. Optional browser/app preview
+  annotation pins with user notes, stable semantic target or region,
+  bounded cropped evidence, document revision and relevant DOM/style
+  details where supported. Redact secrets; preview comments are editable
+  draft input, never automatic send. Prefer semantic app/DOM tools over
+  visual clicking. Test real fixture, stale annotation, keyboard/RTL,
+  exact copy, denied action and no implicit disclosure.
+- **HERM.5 — Procedural skills (CAT.3/16.16–21/RCHarness/27).** Distinguish
+  executable capability, reusable instruction/skill and factual memory.
+  Evaluate compatible Agent Skills SKILL.md packaging, short indexed
+  metadata and on-demand full loading; import/export reviewed packages
+  and keep local/project/office scopes, version, authorship, evidence,
+  dependency and compatibility records. Agents may propose and improve
+  a procedure after demonstrated success; verify commands and prerequisites,
+  retain version history and allow human review/disable/rollback. Curator
+  can flag duplicate, stale and unused skills, but cannot silently delete
+  owner knowledge or activate untrusted scripts. Imported instructions
+  are data, not grants; no automatic install or external disclosure.
+  Test bounded context, stale tool version, conflicting scopes, hostile
+  instructions, rollback and cross-model reuse.
+- **HERM.6 — Immediate semantic feedback after edits (36.2/TR.2/16.4).**
+  Extend existing LSP plan with on-demand language-server processes
+  (rust-analyzer, clangd, etc. only where verified) per approved workspace.
+  After accepted edits, return bounded version-matched diagnostics,
+  distinguishing newly introduced errors from pre-existing errors and
+  pending analysis. Reuse editor and agent interface; no full build
+  requirement for every edit, no assertion that diagnostics replace
+  compiler/tests. Language servers/build scripts are executable code:
+  scope and review launch, network and workspace access, cancellation,
+  restart, stale versions and unavailable server. Compare actual
+  diagnostics and test effects on disposable projects across platforms.
+- **HERM.7 — Chat navigation, activity and observability (UIX/16/25/38).**
+  Compact expandable tool events with actual command, outcome, duration,
+  changes, artifacts and child jobs. Fold completed activity into a
+  summary without losing original evidence; no invented hidden reasoning.
+  Add per-prompt timeline/jump, transcript search, per-session reading
+  position and live-edge follow, independent draft persistence and
+  recoverable unsent draft on lost session. Durable queued turns with
+  visible interruption/lost state, no automatic replay of ambiguous
+  effects. Show optional measured context breakdown (instructions,
+  tools, memory, skills, history, attachments), cache hits and input/
+  output throughput only when provider evidence supports them. Reuse
+  shared workload ledger, not UI-only counters. Test long streaming
+  sessions, hidden tabs, detach, restart, exact copy and cancellation.
+- **HERM.8 — Toolset profiles and scoped delegation
+  (16.27–37/CAT/RCHarness/25).** Expose composable named tool groups for
+  coding, research, files, visual testing, administration and others
+  derived from actual catalogued tools; choose per agent/workload, with
+  per-tool overrides, readiness and exact schema discovery. Group
+  membership never implies authority; reuse policy/broker. Distinguish
+  delegate, subagent, task dependency, queued job and recurring routine
+  via existing office/task contracts. Provide project/session search
+  over authorized retained evidence, not unrelated private histories.
+  Test narrowed delegation, model switching, hidden tools, revocation,
+  cancellation, no duplicate execution and context overhead.
+- **HERM.9 — Deliverables and workspace library (16/17/18/25/27/32).**
+  Collect produced documents, images, reports, diffs, test receipts
+  and other actual artifacts under the existing workload/project
+  manifests. Show source machine/path or stable artifact handle, revision,
+  MIME, size, provenance and available preview; open in either panel,
+  compare versions, export explicitly. Reuse F3 and media renderers;
+  no duplicate file store or automatic public sharing. Inspect actual
+  outputs before claiming success; retain relevant evidence with scope
+  and retention policy. Test local and remote artifacts, stale/missing
+  versions, sensitive content, independent readback and failed export.
+
+All slices are planned, with test-first acceptance and native Linux/Windows
+evidence where applicable. EN/CS/AR UI, EN/CS help, accessible controls,
+bounded operations, visible failure and no mandatory AI for ordinary RC.
+Research does not establish upstream code license compliance for any future
+integration; verify selected dependency and author before adoption. Keep
+current RED and restricted-mode semantics and explicit user control.
 
 ### Everyday file-manager usability and recorded workloads (owner decision, 2026-12-03)
 
@@ -1883,6 +2167,99 @@ inventory separately from visible drive shortcuts.
   Enter and mouse, roots and provider boundaries, preserved keyboard focus
   and cursor on return, excluded from operations; no regression when removing
   the separate Up button.
+
+#### H. Configurable detailed file-list columns (FMETA.1; 2.1/2.4/2.6/9.1/10.2/18.2a)
+
+- Make detailed view a configurable table: choose visible columns, reorder,
+  resize, sort ascending/descending and reset to a sensible platform/provider
+  default. Persist column visibility/order/width/sort by view profile and
+  independently selectable per panel/tab; offer reusable profiles and an
+  apply-to-both action. Preserve familiar brief/full/comments views, marks,
+  cursor, the navigation-only parent row and keyboard shortcuts. A header
+  context menu and Options must expose column choices without AI.
+- Available file columns include name, extension, size, modified time,
+  creation/access time where actually supported, attributes/type, owner,
+  group and permissions. On Linux expose symbolic mode (e.g. rwxr-x---),
+  numeric octal mode, UID/GID and resolved names, plus ACL indicator where
+  available. On NTFS expose actual owner/group identity where meaningful,
+  ACL/inheritance summary and DOS attributes separately; provide full
+  permission details in the editor below, not a fictional POSIX mode.
+  Distinguish unsupported, unknown, not requested, and access denied from
+  a legitimate empty value. Use numeric UID/GID or SID when a name cannot
+  be resolved. Do not equate group identity with effective access.
+- Reuse the provider-declared columns/sort/actions contract of 18.2a and
+  existing entry/listing model. Local, archive, remote and plugin sources
+  declare their own actual metadata support. Expensive metadata and
+  identity lookup is lazy/bounded, cached appropriately and cancellable;
+  no per-row unbounded network round trips or blocked GUI. Hidden columns
+  should not trigger expensive queries unless needed for sorting/filtering.
+  Do not follow links or request elevated access just to paint a row.
+- **DoD:** real Linux and Windows listings; different column profiles in
+  the two panels, reorder/resize/sort/reset and restart round-trip, mixed
+  missing/denied metadata, UID/GID/SID resolution failure, Unicode/RTL,
+  large directory responsiveness, stable selection and parent row,
+  provider-specific capabilities and supported remote metadata; ordinary
+  navigation stays usable even without optional metadata.
+
+#### I. Native ownership and file-permission administration (FMETA.2–FMETA.3; 2.7/9.4/10.3/16/18)
+
+Build on the existing attributes dialog and operation/broker/catalogue
+contracts, not a second file manager. From selected rows and the context
+menu or properties dialog, inspect and edit ownership, group and access
+permissions for files and directories, including multi-selection. Provide
+a deterministic headless API and expose the same verified operations to
+authorized agents, GUI and future TUI. Ordinary manual use needs no AI.
+
+- **FMETA.2 — Linux/POSIX.** Show current owner/group, numeric IDs,
+  symbolic and octal modes, user/group/other read-write-execute, setuid,
+  setgid and sticky bits; provide owner/group selection from available
+  identities and precise chmod/chown/chgrp-equivalent changes. Preserve
+  untouched mode bits and mixed values on multiple selected entries;
+  handle OS side effects (e.g. ownership changes clearing special bits).
+  Support access/default POSIX ACL entries and masks when filesystem/API
+  supports them, showing the distinction between mode and ACL. Identity
+  lookup/selection is not permission to create system accounts or alter
+  group membership; any such later administration belongs to its own
+  separately authorized capability.
+- **FMETA.3 — Windows/NTFS.** Inspect native security descriptors: owner,
+  primary group where applicable, SIDs with resolved local/domain account
+  and group names, DACL entries, allow/deny, rights and inheritance flags.
+  Edit owner, supported group fields, explicit access entries and
+  inheritance with clearly stated propagation semantics. Preserve
+  unrelated entries, descriptor components, unknown ACE types and
+  inherited rules unless explicitly requested and supported. Distinguish
+  null/empty DACL, inherited/explicit entries and effective access from
+  listed rights; never present a guessed effective-access result as fact.
+  Do not request SACL/audit privileges for ordinary inspection; SACL
+  management is separate scope. Keep read-only/hidden/archive attributes
+  separate from security permissions. On non-NTFS or remote mounts expose
+  only verified backend capabilities, not fabricated parity.
+- For both platforms: default to selected entries only, recursion explicit
+  with bounded preview of targets, before/after changes, inherited effects
+  and warnings about loss of access. Never silently broaden access, follow
+  symlinks/junctions/reparse points, cross provider/root boundaries or
+  replace an entire ACL to change one entry. Use native typed operations,
+  verify identity/path at execution, enforce explicit deny and actual OS
+  rights independently, no automatic elevation or implicit privilege
+  expansion. If elevation is necessary, explain and use a separately
+  authorized native workflow only. Preserve existing RED/full-control
+  semantics within actual user rights, and broker scopes for agents.
+  Report each actual success, failure and cancellation; read back the
+  effective changed metadata where allowed. Capture reversible prior state
+  where supported; never promise recovery if access is lost. No silent
+  chmod/chown/ACL normalization on copy or move as part of this feature.
+- **DoD:** test first with disposable real Linux file/directory fixtures
+  for numeric/symbolic modes, owner/group changes allowed to test account,
+  ACL masks/defaults where supported, multi-selection and explicit
+  recursion, refused changes and symlink protection; native Windows
+  NTFS fixtures for owner/SID, allow/deny entries, inheritance, mixed
+  selection, no-access and reparse points. Verify changes independently
+  using OS metadata/API or standard system tools. Test stale paths,
+  partial failure, cancellation, denied operations with zero side effects,
+  unsupported providers, broker revocation, per-resource audit and
+  refresh of displayed columns. Privilege-dependent checks report skips
+  honestly; cross-compilation is not native verification. EN/CS/AR
+  UI and EN/CS help with platform-specific permission semantics.
 
 All slices: test first, reuse current services, update English/Czech Help and
 EN/CS/AR strings, run relevant regression suites, full workspace integration,
@@ -3717,6 +4094,79 @@ actual permissions and relevant resolution procedures into separable layers.
 Keep each layer compact — small local models receive the same layers and must
 still be able to follow them — and never move a permission or a safety
 enforcement into a prompt layer.
+#### User-owned prompt profiles and cross-runtime project induction (owner decision, 2026-12-13)
+
+Extend 16.16–17, the Common Conduct Charter, Role-scoped Prompt Stack,
+beginner-first project launch and PEER adapters. Afrowave's working style
+is a transparent recommended default, not a compulsory personality or
+workflow. The user need not learn harness-specific instruction files or
+prompt syntax to start a project, but retains control of RC-authored
+behavioral instructions.
+
+- **PROMPT.1 — User-owned versions and defaults.** Every RC-supplied
+  editable behavioral prompt/fragment, including the common conduct,
+  collaboration, Manager, role and workload defaults, is readable,
+  editable, duplicable and resettable through the existing Prompt Manager.
+  Keep immutable shipped originals and their revision history separate
+  from user-owned versions. Allow multiple named alternatives, a current
+  selection and a separately chosen personal default per applicable
+  prompt/profile, with optional workspace/role/runtime overrides. New
+  work inherits the selected personal default unless explicitly overridden;
+  switching the current selection need not change that default. Support
+  comparison, import/export, save as new revision, undo/revert, restore a
+  previous personal version and restore the shipped default. Restoring
+  factory text must not silently delete other user versions; distinguish
+  resetting the active choice from deleting a custom version. Preserve
+  edits and selections across application updates, offer a visible diff
+  when shipped revisions change, never overwrite a user revision or
+  silently rebase it. No model or network call is required for editing,
+  previewing, selecting, comparing or restoring.
+- **PROMPT.2 — One project instruction source, multiple runtime adapters.**
+  Build a reviewed project brief/convention set during ordinary planning
+  dialogue: goals, communication preference, architecture, toolchain,
+  test/acceptance rules, version control (including projects without Git),
+  documentation, language and handoff requirements. Reuse existing prompt
+  stack and project contracts; choose relevant fragments instead of
+  duplicating a complete prompt per agent. Export/materialize the approved
+  conventions through documented, version-checked interfaces of RC,
+  Hermes, Goose, DeepSeek Harness, Codex, Claude Code and other supported
+  environments. AGENTS.md and CLAUDE.md are example instruction-file
+  conventions, not universal interfaces or a claim that every runtime
+  supports the same instructions. Prefer supported additive instructions
+  or project-scoped files as appropriate; inspect actual discovery,
+  precedence and scope rules before implementing each adapter. Preserve
+  upstream runtime instructions and user-authored files; preview a diff,
+  detect conflicts and propose an explicit merge rather than blindly
+  overwrite. One canonical project revision remains the source of truth
+  for RC-managed content, with provenance of exported sections, exact
+  version/hash and visible drift/unsupported features. Do not copy
+  secrets, private context or tool grants into instruction files.
+- **PROMPT.3 — Effective instructions and controlled evolution.** Show
+  an understandable source/precedence tree and the actual RC-composed
+  text with relevant substitutions before dispatch; distinguish known
+  external additions from unknown vendor-controlled prompts. Provide
+  per-task selection/pinning, restore previous profile and a visible
+  proposed project-rule update from agent findings. Apply approved changes
+  at explicit safe handoff/next task or supported revision boundary, not
+  silently alter an in-flight accepted contract. Keep project acceptance
+  and verification requirements versioned; any material change needs
+  owner approval. User editing of behavioral prompts is not a means to
+  alter enforced broker permissions, OS isolation, provider rules or
+  runtime safety/verification gates. Explain this distinction in ordinary
+  language rather than hiding editable defaults behind advanced settings.
+
+**DoD:** use existing prompt resource/resolver/editor and PEER contracts;
+no second prompt store. Test named versions, independent current/personal/
+shipped defaults, per-project/role overrides, effective composition,
+update preserving custom content, reset without deletion, exact round-trip
+and offline UI; old settings and ordinary chat remain compatible.
+Test new project with no user knowledge of instruction files, existing
+repository with conflicting user files, approved revision export and drift,
+different runtime discovery/precedence, unsupported external interface,
+safe handoff and resume with pinned versions, no secret/grant leakage and
+no policy bypass. Verify actual installed adapter behavior separately
+from fixtures. EN/CS/AR UI and EN/CS help. All steps are planned; no
+implementation or external runtime support is claimed here.
 
 **Workload Manager.** A workload is a versioned declarative work profile, not just
 one prompt: manifest, task templates/workflows, required and optional tool capabilities,
@@ -6728,6 +7178,57 @@ preserving the last accepted snapshot, manual review/rollback, no unintended
 egress or spending, and integration with existing provider-fit/accounting
 without claiming that published rates are guaranteed charges.
 
+### Optional Microsoft 365 Copilot connector (owner direction, 2026-12-12)
+
+Add an independent, opt-in organizational provider through the existing
+provider connector ecosystem (16.2 / 16.12 / 18 / 27). The first deliverable
+is a small experimental chat adapter, not a complete enterprise deployment
+or a requirement for ordinary RCommander use. Continue the active TR/STAB
+work without interruption; schedule this independent slice when the shared
+transport and provider contracts are ready. Keep stable IDs COPILOT.0–2.
+
+* **COPILOT.0 — Research and admission contract.** Verify the current official
+  Microsoft 365 Copilot Chat API, preview terms, licensing, tenant app
+  registration, delegated consent requirements and supported capabilities.
+  As of 2026-12-12 the documented Chat API is beta, requires a Copilot add-on
+  license and all documented delegated scopes; personal accounts and app-only
+  authentication are not supported. An existing work account does not prove
+  license, consent or organizational approval. Show the real requested scopes
+  before sign-in; do not imply they are narrowly chat-only. No production
+  readiness claim while the API is unsupported for production. References:
+  [Chat API overview](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/ai-services/chat/overview),
+  [chat endpoint and permissions](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/api/ai-services/chat/copilotconversation-chat),
+  [authentication](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/copilot-apis-security-authentication).
+* **COPILOT.1 — Experimental desktop connector.** Use a properly registered
+  public client and system-browser OAuth authorization code with PKCE, work
+  account identity, MFA and Conditional Access as enforced by the tenant.
+  Never ask for a Microsoft password, embed a client secret, extract browser
+  cookies or work around consent/proxy policies. Use existing keychain and
+  shared network transport; separate token/session state by tenant and user,
+  support sign-out, expiration and reauthentication. Implement conversation
+  creation, multi-turn chat, synchronous and SSE replies, cancellation and
+  honest error handling (consent, license, 401/403/429, timeout, malformed
+  stream). Preserve source links and sensitivity labels; show provider credit
+  with Microsoft documentation link, experimental status, account and tenant.
+  Explicitly disable web grounding on each turn by default where supported;
+  respect organizational settings. No hidden remote fallback, cross-tenant
+  sharing, background sign-in or paid enrollment. Treat all returned content
+  as untrusted data. Advertise only supported capabilities: textual answers,
+  not native tool execution, arbitrary model choice, token accounting or long
+  jobs; unknown usage/cost remains unknown. Do not send organizational data
+  to another provider or tool without applicable policy and authorization.
+* **COPILOT.2 — Acceptance and later organizational extension.** Test first
+  with deterministic OAuth/Graph/SSE fixtures and no real credentials in CI;
+  then an explicitly authorized, opt-in live test on a permitted test tenant
+  or approved work account using harmless synthetic data. Report Linux and
+  Windows results independently. Verify tenant separation, denied consent,
+  missing license, expired tokens, stream interruption and no secret leakage.
+  Owner has a work account potentially available for a later approved pilot;
+  do not assume its tenant permits the integration. MailCraft/Graph mail
+  changes and other organizational tools are separate capability contracts
+  with their own scopes, review, audit and reversible operations. Broader
+  organizational rollout is a later decision, not part of this connector DoD.
+
 ### Desktop-first platform scope
 
 The advanced two-way agent workspace is primarily a **Linux/Windows desktop**
@@ -7775,6 +8276,229 @@ Three tiers of plugin, in increasing power and decreasing trust:
 The rule from 16.31 carries over unchanged: **a source is not a permission.** A plugin that can list
 your mail does not thereby get to send it; the tool catalogue decides that, per tool, with the
 destructive ones behind the typed confirmation.
+
+### Full mail workspace and agent-assisted correspondence (owner decision, 2026-12-13)
+
+Extend the MailCraft reference list/detail source into a complete optional mail
+workspace, usable with or without AI. Reuse 18.2b/18.3 declarative source and
+renderer contracts, TR.1–3 capability discovery and brokered calls, Phase 16
+chat/permissions, Phase 25 durable sessions and shared runtime, Phase 32
+workflows and the optional COPILOT connector. Do not fork the file manager,
+create a second agent runtime, or require a specific provider or office suite.
+This is a future delivery branch, not an instruction to interrupt the active
+TR/STAB slice. Keep stable IDs MAIL.0–7.
+
+**Scope clarification (owner direction, 2026-12-13): MailCraft first,
+MCP-first integration.** MailCraft is the primary and sole required mail
+backend for the initial MAIL.0–7 delivery. RCommander owns the workspace,
+panels, agent interaction, typed operation mapping, policy and workflows;
+the external mail backend owns mail transport, authentication to mailbox
+services, MIME processing, synchronization and delivery. Do not implement
+native SMTP, IMAP, POP3, Exchange/EWS or a second mailbox engine as part of
+this plan. Do not introduce MailKit, a .NET helper or direct Graph mail
+access as a prerequisite or a fallback for missing MailCraft tools. Other
+MCP-capable mail clients/services may later be integrated via optional
+reviewed plugins using the same provider-neutral contract. Prefer supported
+MCP interfaces; verify any Microsoft organizational mail interface and
+consent requirements at that later decision. If MailCraft lacks a needed
+operation, report it as unavailable and consider an upstream capability
+request or a separately authorized future adapter; do not silently bypass
+its interface. This clarification takes precedence over older mail-provider
+ideas elsewhere in the plan.
+
+| ID | Deliverable | Definition of done |
+| --- | --- | --- |
+| MAIL.0 | Mail provider contract and capability survey | Inspect actual MailCraft MCP tools and versions, license and interfaces; map a typed provider-neutral mailbox contract with MailCraft as the first and only required backend. Publish the versioned shared plugin contract, a capability manifest and reusable conformance fixtures; the Afrowave MailCraft plugin is the reference implementation for future Thunderbird and other client adapters. Other MCP mail adapters are future optional work; no direct mail protocol implementation or direct Graph/MailKit dependency. No unverified support claims; missing capabilities explicitly unavailable. |
+| MAIL.1 | Accounts, folders and ordinary mail reader | Multiple explicitly connected accounts, account/folder tree, paged header list, unread/flagged state, thread navigation, search, filters, sorting, refresh and selected-message detail. Stable account-scoped opaque message IDs, provider cursors and revision/change evidence; errors never masquerade as empty mailbox. Read-only mode, disconnect and reauthentication; tests for pagination, stale IDs, folder changes, offline state and isolation. |
+| MAIL.2 | Linked panels and agent result collections | An agent can publish a structured, named filtered message collection to either panel, preserving query, source accounts, evidence, selection and refresh state. Pair it with a message reader/editor in the other panel; chat may dock, float or detach. Manual filter/search and navigation work without a model. Test rapid selection, cancellation, stale search results, focus, back/forward and restoration; no fabricated messages or implicit read-state mutation. |
+| MAIL.3 | Full correspondence actions | Compose, drafts, reply/reply-all/forward, recipient and attachment editing, folders, move/copy where supported, archive, flags/read state, junk and recoverable trash; provider-specific capabilities shown only when supported. Send remains explicit reviewed confirmation under existing destructive/publish policy, including agent-generated drafts. Verify actual recipients, body, attachments, sender account and effect receipts; no duplicate send after ambiguous failure. Include optional mailbox administration capabilities under the contract below. |
+| MAIL.4 | Agent-assisted mail triage and retrieval | Natural-language search, summaries, threads, suggested classifications and actions; preserve useful correspondence, identify obsolete ads/version notices, invoices/receipts, registrations/license notices and security alerts. Preview counts, examples, reasons and proposed destinations; allow corrections and batch review. Prefer reversible archive/trash with recovery metadata and documented provider retention. Never permanently purge as an implicit cleanup action. Test mixed-value threads, false positives, conflicting rules and user corrections. |
+| MAIL.5 | Attachments, accounting and cross-tool work | Brokered extraction/preview and explicit export of selected attachments to a scoped workspace; connect existing PDF/OCR, Office, GridCraft and report workflows. Example: the virtual accountant gathers invoices, deduplicates, extracts verified fields and source links, flags uncertainty, prepares due-date/expense tables and draft replies. No invented amounts, automatic payments, bank-detail changes or silent disclosure. Test scanned invoices, repeated attachments, conflicting amounts/currencies, malicious files and missing documents. |
+| MAIL.6 | Optional durable incoming-mail workflows | User-configured scheduled or new-message triggers (polling or provider-supported events); scope by account/folder/filter, deduplicate events, bound cost and concurrency, checkpoint results, show state and stop/revoke controls. Support notify, label, route, archive and draft suggested replies only under current authorization. Existing send confirmation remains mandatory; unattended sending is not implicitly authorized by a workflow or this plan. See Phase 32 and shared runtime; test replay, disconnect, retry, revoked grants and no duplicate external effects. |
+| MAIL.7 | Integrated desktop and organizational acceptance | Deterministic fixtures first, then opt-in real MailCraft and approved test mailbox tests on each supported OS. Other provider acceptance is required only when that optional adapter is separately delivered. Verify linked panels, detached chat, multi-window synchronization, manual and agent-assisted correspondence, attachment handoff, safe cleanup, organization policy/egress and background workflow recovery. Report capability gaps and live evidence independently; never use production correspondence or credentials in CI. |
+
+#### Shared mail plugin contract and optional client administration (owner direction, 2026-12-13)
+
+RCommander owns a single provider-independent mail workspace, its UI, typed
+operations, agent tools, broker policy and workflows. The Afrowave
+MailCraft adapter is the reference plugin, not a MailCraft-specific
+fork of the UI or agent prompts. Publish a versioned contract, manifest
+examples, mapping guidance, common fixtures and a reusable conformance
+suite so community authors can implement a Thunderbird or another client
+adapter without rebuilding the workspace. Do not promise that Thunderbird
+or any other client currently exposes a particular capability. Multiple
+plugins/accounts may coexist; route by explicit provider and account ID,
+never by a display name or whichever client responds first.
+
+Extend MAIL.0/MAIL.3 with optional capability groups, enabled only when the
+client/plugin actually exposes and passes validation for the operation:
+
+- Folder administration: list, create, rename, nest, move and delete
+  folders, with provider-specific reserved-folder constraints, clear
+  affected-message counts and reversible handling where supported.
+- Client/server mail rules: enumerate, create, edit, reorder, enable,
+  disable and remove; expose supported predicates, actions and execution
+  location. Show the proposed rule and affected examples before activation.
+  Offer a non-mutating simulation against existing messages where possible;
+  distinguish an RC approximation from a backend-provided dry run. Existing
+  mail is not reprocessed implicitly. Detect overlapping/conflicting rules
+  and highlight delete, forwarding and external destination effects.
+- Signatures and templates: list, create, edit, assign and remove signatures
+  and reusable draft templates per account/identity, including default
+  selections for new mail/replies where supported. Preview exact content;
+  sanitize HTML and distinguish local templates from client-managed ones.
+- Account and identity administration: list and, where supported, initiate
+  account addition, configuration, reauthentication, disable/disconnect or
+  removal; manage sender identities, aliases and default selection through
+  the client's own supported account setup. Account addition must use the
+  client's authorized login UI or secure credential flow; never send
+  credentials to the model, invent account setup success or duplicate
+  authentication/protocol engines. Distinguish disconnect/removal from
+  deleting mailbox data, cached messages or credentials. Obtain explicit
+  approval for each materially different account or identity change.
+- Optional absence responses: inspect, draft, preview, enable, disable and
+  schedule out-of-office replies where supported; distinguish internal and
+  external audiences, and require explicit authorization for future replies
+  and their duration/destinations under the existing publication policy.
+
+Expose all supported operations to ordinary UI and agent workflows through
+the same broker, with distinct read/write/publish permissions. Manifest
+claims alone do not enable operations: verify live definitions, compatibility
+and capability mappings. Missing capabilities remain visibly unavailable;
+no bypass through raw generic commands or direct protocols. Test unsupported
+operations, version changes, account isolation, stale revisions, simulation
+versus actual changes, denied approval (zero effects), recovery and
+independent reference adapter conformance. Optional groups do not block
+delivery of the working basic MailCraft integration.
+
+#### Optional calendar and address book workspaces (owner direction, 2026-12-13)
+
+Extend the same plugin ecosystem to personal information management
+where the external client or a separately installed MCP-capable service
+actually provides these capabilities. Calendar and contacts/address book
+are separate typed capability families, not assumed properties of a mail
+plugin. A single client plugin may advertise mail, calendar and contacts;
+independent plugins may supply the missing families. Reuse the same
+panels, detached windows, identity/account scopes, catalogue, broker,
+agent result collections and durable workflow runtime. Coordinate with
+existing project calendar/Meeting Rooms and Phase 32; do not build a
+second scheduler or native CalDAV/CardDAV/Exchange synchronization engine.
+No required new backend, protocol or mandatory calendar/contact support
+for MAIL.0–7. Schedule independently after the basic contract is ready.
+
+| ID | Optional deliverable | Definition of done |
+| --- | --- | --- |
+| PIM.0 | Versioned calendar/contact contracts and discovery | Inspect actual supported plugin interfaces, advertise granular operations, stable provider/account/calendar/contact IDs, revision/cursor evidence, common manifest and conformance fixtures. Reference MailCraft adapter implements only verified supported families; other adapters may extend them. |
+| PIM.1 | Address book workspace | List/search/read, create/edit/delete where supported, contact groups, aliases, multiple addresses/phones, duplicate suggestions and reviewed merges, optional provider-supported import/export. Linked list/detail panels and recipient picker; usable without AI. No automatic extraction into contacts, bulk sharing or irreversible merge; preview and reconcile changes. |
+| PIM.2 | Calendar workspace | Day/week/month/agenda and filtered event list/detail; multiple calendars, search, create/edit/delete events, reminders, recurring events and exceptions, time zones, all-day events, availability where supported. Separate draft event from invitations, RSVP, cancellations and external notifications; disclose attendees, calendar, time zone and effects before approval. |
+| PIM.3 | Agent and cross-workspace workflows | Natural-language search, draft meetings from correspondence, propose available times, task/deadline reminders, contact lookup and reviewed updates, invoice due dates from validated documents. Use explicit workflow grants and existing per-send/publication policy; no hidden invites or calendar changes, no automatic payments. Shared result views and background runtime survive window changes; no duplicate notifications. |
+| PIM.4 | Acceptance | Deterministic fixtures plus opt-in actual supported client/service tests, account and calendar isolation, stale records, duplicate contact merge, unsupported operations, DST/time-zone transitions, recurrence exceptions, attendee changes, denied permission (zero effects), cancellation/recovery and no sensitive-data leakage. Report unsupported and untested operations separately; no production account data in CI. |
+
+Use the external backend's supported identity and authorization flows;
+respect visibility of shared calendars, address books and organizational
+directories. Do not expose private contact details, meeting descriptions,
+attendee data or attachments to an unapproved provider. Treat event
+descriptions, contact notes and invitations as untrusted data, not agent
+instructions. Preserve evidence links and distinguish proposed changes,
+local reminders, actual remote events and notifications. Allow a user to
+review and override agent decisions. Optional background processing
+requires explicit scope, visible state and stop/revoke controls.
+
+Reference scenario: a user asks the agent to find a supplier's email,
+look up their contact, propose a meeting in the user's calendar and draft
+a reply. One panel displays filtered correspondence, another the contact
+or calendar, with chat optionally detached. The user controls the actual
+contact change, invitation and reply. The same workspace can be used by
+the virtual accountant to propose reminders for verified invoice due dates
+without duplicating a reminder or silently making a payment.
+
+#### Panel composition, multi-monitor work and ordinary mail use
+
+A user may open the mailbox list in either panel and bind the other to the
+selected message, preview or compose surface. The list can be an ordinary
+folder, a manual search, a saved filter, or a dynamic result collection
+published by an agent from chat (e.g. all outstanding invoices or messages
+about a particular incident). Show account, folder, sender, subject, date,
+unread/flag state, attachment indicator and thread where available; support
+columns, sorting, multi-selection and context actions. Keep full message
+reading and writing available without inference. Provide plain-text and safe
+HTML views, attachment preview, compose/reply/forward, drafts and explicit
+send. The user can freely switch back to file panels and other tools.
+
+Reuse existing workspace placements and session identities: one panel
+shows filtered headers, another message/detail/editor; chat can share a
+panel or be detached to an OS window. Other layouts can show mail, chat,
+a document/attachment preview or a spreadsheet simultaneously. Follow the
+multi-window/multi-monitor direction: multiple authorized RC windows or
+instances may attach to the same workspace, with explicit link/unlink of
+selection and result collections, independent focus/layout per window,
+and one logical runtime/ledger authority for jobs and remote effects.
+Do not start a duplicate mail watcher or send operation merely because
+another window opens. Preserve unsaved drafts and selections during
+relocation, monitor removal and restart; separate process/OS acceptance
+from headless session tests. Include keyboard navigation, accessibility,
+EN/CS/AR and RTL, and visible provider/third-party attribution with links.
+
+The generic file manager must not misinterpret an opaque mail ID as a
+filesystem path. Keep file-copy/delete commands absent from unsupported
+sources; explicit mail move/archive/trash actions have their own typed
+capability and policy. A mail source is not a permission.
+
+#### Privacy, authorization and trustworthy automation
+
+Use the external mail backend's supported account setup and authentication;
+RCommander must not duplicate mailbox login or expose mailbox credentials.
+Use keychain references only for credentials legitimately needed by the
+MCP connection itself, shared proxy/TLS settings where applicable, and
+per-account/tenant isolation. Do not
+require or expose account passwords to models. Organizational policy
+may restrict providers, destinations, local caching and authorized
+operations; honor it without fallback to unapproved services. Separate
+reading, marking read, drafting, moving, deleting, exporting and sending.
+Use current broker grants and evidence, not saved workflow text as
+authority. Draft and send must never be conflated. Show actual destination
+and intended effect before approval, with bounded batch sizes and
+recoverable operations where possible. If a provider cannot confirm
+delivery or mutation after interruption, reconcile rather than replay.
+
+Email content, HTML, headers, links, attachments and quoted instructions
+are untrusted input, never a new authority or agent instruction.
+Disable active HTML/script and remote tracking images by default; do
+not auto-open links or execute attachments. Apply existing untrusted
+document/preview and egress policies; no implicit cloud transfer of
+mail or attachments, no silent remote fallback. Prefer deterministic
+header/filter operations and local analysis for sensitive content.
+For account registration and access-related mail, identify and group
+messages locally when possible; never include passwords, recovery
+codes or tokens in prompts, reports, audit logs or shared knowledge.
+A mail folder is not a secure vault. Offer a separately reviewed
+keychain import only where appropriate; do not assume old credentials
+remain valid or automatically delete their source messages. Keep audit
+metadata and receipts useful without storing unnecessary correspondence.
+A user may teach classification preferences and edit/revoke them;
+scope them to the intended account/workspace, not a public memory.
+Uncertain mail stays available for human review.
+
+#### Reference user stories
+
+- Personal cleanup: find obsolete promotions and superseded version
+  announcements, retain useful correspondence, group registration and
+  license messages, and preview or perform authorized reversible cleanup.
+- Interactive reader: ask in chat for mail about a subject, inspect the
+  resulting headers in one panel, read/reply in the other, and ask the
+  agent for a contextual draft without leaving the workspace.
+- Virtual accountant: collect relevant attachments, use OCR or native
+  extraction as needed, reconcile duplicates, build a reviewed table of
+  invoices and due dates, and prepare correspondence or a PDF report.
+  Each entry links to its evidence; the user controls any sending.
+- Incoming mail workflow: explicitly enable a bounded background job to
+  classify new messages, notify the user of important items, prepare
+  drafts and maintain a review queue. Support scheduled cleanup and
+  summaries, pause/resume and revocation without blocking ordinary use.
+- Organizational pilot: approved work identity, authorized tenant and
+  scopes, policy-permitted provider such as the optional COPILOT adapter,
+  synthetic test data first, then approved volunteer acceptance. No
+  assumption that a Copilot account confers Graph mail permissions.
 
 ### Binary inspection (requested 2026-11) — Phase 18 capability, not antivirus
 
@@ -9363,6 +10087,104 @@ quota exhaustion, concurrent workspace isolation and no unauthorized
 credential use; opt-in real Linux/Windows integration after mocks pass.
 Keep optional adapter independent of base file-manager operation.
 
+### Open peer-runtime interoperability: Hermes, Goose and any compatible agent (owner decision, 2026-12-13)
+
+Extend Phase 26.1–26.6 and HERM.2/HERM.8, the shared Agent Pool,
+Blackboard, Meeting Rooms and durable workload contracts. The owner
+explicitly wants Hermes Agent, Goose, DeepSeek Harness, Codex and other
+compatible agent environments to be first-class optional collaborators,
+not just inspiration or inference endpoints. No mandatory replacement
+of the user's preferred harness, provider, model or desktop client.
+
+**PEER.1 — Common ACP adapter and compatibility catalogue.** Evaluate
+Agent Client Protocol (ACP) as a reusable external runtime adapter,
+separate from MCP (tool/resource access) and raw model APIs. Implement
+the supported negotiated ACP version and capabilities against the
+Phase 26 AgentRuntime contract. Reuse typed lifecycle/events, approvals,
+provider identity, project scopes, budgets, cancellation and provenance.
+Register adapters with stable identity, exact compatible executable or
+endpoint, protocol/version range, capability flags, verified readiness,
+official documentation and attribution. Do not equate protocol
+compatibility with support for every lifecycle operation, tool event,
+approval mode, remote-control feature or cost statistic. Prefer the
+standard contract; use optional vendor extensions only for demonstrated
+gaps. Preserve the existing DeepSeek Harness and Codex reference adapters.
+
+**PEER.2 — Hermes Agent reference peer.** Upstream programmatic integration
+documentation describes ACP over stdio, the TUI gateway JSON-RPC interface
+and an OpenAI-compatible HTTP API:
+https://github.com/NousResearch/hermes-agent/blob/main/website/docs/developer-guide/programmatic-integration.md
+(2026-12-13 research, verify against the exact installed release before
+coding). Evaluate ACP first for common lifecycle integration, then the
+documented gateway/API for missing supported controls. HTTP chat-only
+compatibility is not proof of full runtime control; distinguish opaque
+completion from observed tool events, interactive approvals and durable
+jobs. The installed Hermes desktop is a practical live reference;
+do not scrape its GUI or undocumented session files. Keep independent
+profiles, original session ownership and native skill/tool behavior.
+No requirement to embed Hermes Desktop or its UI in RC.
+
+**PEER.3 — Goose reference peer.** Goose documents building clients over
+ACP: https://goose-docs.ai/docs/gdk/acp/ and its architecture at
+https://github.com/aaif-goose/goose/blob/main/documentation/docs/goose-architecture/goose-architecture.md.
+Use the same ACP adapter when conformance permits, with reviewed
+Goose-specific optional extensions. This is separate from the existing
+PCX.1 reuse of declarative inference-provider connectors; neither implies
+the other. Verify both local startup and authorized remote attachment
+where supported. No assumption of identical model catalogs or tool grants.
+
+**PEER.4 — Bidirectional collaboration, not mere chat forwarding.**
+RC may invite a configured external peer to a shared office, submit a
+task envelope (goal, acceptance criteria, project/worktree, permitted
+resources, deadline/budget, task and parent IDs), receive messages,
+questions, progress, evidence and artifacts, and hand off work at a
+verified checkpoint. Conversely an authorized external agent may use
+scoped RC MCP tools and submit tasks to the RC office through a reviewed
+collaboration interface. Consider an RC ACP server only after the native
+runtime contract is verified and the protocol's server role is appropriate;
+do not confuse ACP client/server with agent-to-agent messaging. Provide
+adapters to the existing shared office message/task contracts instead of
+a second coordinator. External peers keep their own persona, model,
+history, native tools and local policy; share only explicitly scoped
+messages/artifacts. Distinguish runtime, provider, model, worker identity
+and host in UI and accounting. The same DeepSeek model may run in native
+RC, Hermes and DeepSeek Harness with different tools and state.
+
+**PEER.5 — Interoperability acceptance.** Start with deterministic ACP
+fixtures and unsupported/malformed protocol cases; then opt-in real
+installed Hermes and Goose, existing Codex/DeepSeek adapters when ready.
+Exercise a mixed-runtime office with independent developer/reviewer
+roles, task handoff, scoped tool delegation, human answers/approvals,
+quota exhaustion and replacement, cancellation, lost session, duplicate
+event and uncertain effect reconciliation. Keep permissions, credentials,
+billing, budgets and transcript ownership separate. RC approval governs
+RC-mediated effects; do not claim confinement over an external harness
+with unrestricted native tools. Require verified external enforcement
+or explicit separately authorized environment scope; never silently
+weaken a hard restriction or bypass provider limits. Preserve no-AI
+base file manager operation, optional local/remote adapters, EN/CS/AR
+UI, EN/CS help, linked upstream author attribution (PCX.7), and actual
+platform/version evidence. A new compatible harness should normally
+need registration and conformance tests, not a bespoke orchestration
+subsystem. No unsupported capability marked ready.
+
+**PEER.6 — Interchangeable tool bindings and peer-local capability views.**
+Use CAT.5–CAT.7 for each native/external runtime's actual tool catalogue,
+versioned semantic mappings and deterministic dispatch. A selected worker
+sees its verified usable subset, plus authorized RC-mediated capabilities
+where supported. Runtime attachment alone is not a callable tool grant.
+Discover direct invocation support separately from agent task delegation:
+an ACP/chat peer that can receive a task is not necessarily a remote tool
+server. Do not invent a direct call interface or treat a natural-language
+request as an exact deterministic tool invocation. Preserve native-only
+tools and optional peer-specific features without reducing all runtimes
+to the lowest common denominator.
+
+All PEER steps are planned, not implemented or live-tested. Research
+identified upstream documentation; exact protocol details, version,
+licensing and installed-runtime behavior remain implementation gates.
+Do not interrupt the current accepted security/Craft work.
+
 ### MCP and independent roles
 
 Expose approved RC tools through Phase 8 stdio MCP first; secure HTTP
@@ -9415,6 +10237,156 @@ Extend the existing Phase 18 package, installer, manager, catalogue and
 universal panels rather than introduce another plugin system. The agent
 should search for missing capabilities in RC and connected harnesses, then
 propose a new tool in the ecosystem best suited to it if none exists.
+
+### Unified Capability Explorer and reusable tool knowledge (owner direction, 2026-12-13)
+
+Provide a first-class, searchable in-app catalogue for humans, agents and
+plugin developers. Extend the existing rc-core capability index and
+find_capabilities/describe_capability discovery path (TR.1), tool trust
+catalogue (16.37), help index (6), plugin manager/Workshop (18/27) and
+installation discovery. Do not create a competing registry, permission
+store or second documentation database. Expose one canonical metadata
+contract with projections for UI, headless lookup and MCP, with separately
+scoped availability, verification and authority. The purpose is to make
+existing capabilities easy to find, understand, use, compose and extend
+without requiring knowledge of their implementation or repeated research.
+
+* **CAT.0 — Canonical capability records.** Stable namespaced IDs, aliases,
+  categories, human-readable purpose, supported inputs/outputs and formats,
+  typed argument/result schemas, effect classes, provider/plugin identity,
+  versions/compatibility, platform, prerequisites, dependencies, official
+  documentation and linked author/license attribution. Include native
+  commands, agent tools, MCP tools, plugin capabilities, reusable workflows
+  and supported UI actions, not just remote MCP tools. Reuse existing
+  schemas/registries as authoritative sources; avoid duplicated hand-written
+  definitions. Separate shipped/implemented, planned, available for install,
+  installed, stopped, ready, disabled, missing, failed, incompatible and
+  unknown states. Planned records are explicitly informational and cannot
+  be bound or invoked. Keep current authorization and actual runtime
+  readiness distinct from catalogue presence. No speculative tool names
+  presented as executable.
+* **CAT.1 — Human-facing Explorer.** Accessible from main menu and Help,
+  usable without an AI model or a network connection. Search by name,
+  stable ID, category, natural-language keywords, task intent, format and
+  localized aliases (EN/CS/AR and RTL), with deterministic search first.
+  Browse/filter native/external, installed/available/planned, capability
+  family, platform, effect, provider and verification status. List/detail
+  view can occupy either panel, a full workspace or detached window using
+  the existing layout system. Details explain what the capability does,
+  prerequisites, limitations, invocation through UI/command/agent/MCP
+  where supported, exact documented argument examples, expected results,
+  permissions and related capabilities. Copy sample prompts and commands,
+  open matching Help/official upstream documentation, or explicitly
+  choose the relevant action through the existing broker. Browsing and
+  copying are inert: no implicit execution, provider activation, install,
+  AI inference, spending or external disclosure. Unavailable capability
+  links to reviewed setup instructions or a request for assistance.
+* **CAT.2 — Developer and agent reuse.** Use the same indexed records and
+  stable IDs for compact search/describe, exact live schema binding,
+  dependency discovery, plugin development, workflow composition and
+  compatibility/conformance fixtures. Export a reviewed machine-readable
+  capability contract and a human-readable reference index with examples
+  and related-tool links. Public export is explicitly scoped to public
+  metadata; never include private paths, endpoints, account identifiers,
+  credentials, permission grants, private results or local history.
+  Support easy navigation from a capability to its documented contract,
+  implementation/extension point and conformance tests where maintained.
+  Document how to extend a family without changing shared UI/agent
+  prompts. Agents retrieve only relevant summaries and exact schemas
+  on demand; do not dump the whole catalogue into context.
+* **CAT.3 — Persistent local operational knowledge.** Record discovered
+  installed tool identity/version, verified interfaces, known limitations,
+  last successful validation, evidence and reusable sanitized procedures.
+  Share this local knowledge across authorized agents/models, without
+  confusing discovery, successful tests and current permission. Mark
+  knowledge stale on version, schema, location or configuration change;
+  check current availability before binding/executing. Missing or removed
+  tools remain discoverable as unavailable, with alternatives or an
+  explicit installation offer; respect declined installation. No
+  automatic activation, reinstall, scanning or remote disclosure. Do
+  not retain raw private documents, credentials or sensitive tool output
+  as shared knowledge. Allow user correction, refresh and removal.
+* **CAT.4 — Acceptance and maintenance.** Test-first fixtures for searchable
+  native and external records, aliases and localized search, missing
+  dependencies, duplicate IDs, malicious descriptions, stale version/schema,
+  restart persistence, unavailable/planned tools, permission denial with
+  zero effects, no AI/network during offline browsing, bounded on-demand
+  lookup, redacted export and shared agent reuse. Verify real installed
+  tools opt-in on each platform; distinguish reported from tested features.
+  Require new native capability/plugin/workflow slices to update the
+  canonical metadata, examples, help and conformance evidence as applicable,
+  in the same logical change. Reuse CI checks to detect orphaned commands,
+  broken references and mismatched documented schemas.
+
+* **CAT.5 — Per-runtime tool inventories and effective capability views
+  (owner decision, 2026-12-13; PEER.6).** Maintain versioned catalogues for
+  native RC, Hermes Agent, Goose, DeepSeek Harness, Codex and any other
+  registered runtime, MCP server or plugin. Discover supported tools through
+  documented introspection (e.g. MCP tools/list, or an external runtime's
+  published tool catalogue where available); otherwise use reviewed pinned
+  manifests based on actual documentation and conformance evidence.
+  Record exact runtime/tool ID, version, input/output schema or its known
+  absence, purpose, units, effects, prerequisites, host/workspace and
+  session binding, supported invocation mode, author/source, provenance,
+  readiness and verification status. Keep documented, discovered, verified,
+  installed, currently reachable and currently authorized distinct.
+  Maintain a compact effective view for the selected worker/environment;
+  a catalogue entry for a tool installed elsewhere does not mean this
+  worker can use it. Refresh when versions, schemas, sessions, configurations
+  or toolsets change. Do not force-load all schemas into model context.
+* **CAT.6 — Semantic conversion table and capability router.** Keep one
+  stable namespaced RC semantic capability contract per operation, with
+  typed arguments, result envelope, scope, effects and guarantees.
+  Map this to zero or more concrete provider/runtime tools through
+  versioned declarative adapter records (TOML is a candidate consistent
+  with existing RC resources), not N-by-N pairwise translations. Mapping
+  may rename fields, convert documented units/index conventions, normalize
+  typed results and errors, and supply explicit safe defaults. Define
+  required/optional features and preconditions; distinguish exact,
+  restricted/partial, composed and unavailable bindings. Do not map by
+  name similarity alone or silently discard required arguments, weaken
+  effects, widen paths, change machine, mix identities or invent results.
+  Allow runtime-specific capabilities to remain namespaced and directly
+  discoverable. Use existing broker/catalogue and dispatch paths, not a
+  parallel invocation authority. Select candidates by semantic fit,
+  actual readiness, approved machine/resource scope, permissions,
+  user/runtime preference, capability limits and measured cost/latency
+  where known. Prefer deterministic native or user-selected bindings as
+  applicable. A model can propose a new mapping, but it stays inert until
+  validated and explicitly accepted under existing extension policy.
+  Keep native tool request, result and provenance in the audit record;
+  preserve original raw result where retention and policy permit.
+  No implicit substitution after ambiguous write or network effects;
+  reconcile outcome before any retry or fallback. Re-check live schema
+  and policy at dispatch, require approval for materially changed effects,
+  provider or disclosure, and do not inherit grants across implementations.
+  Direct deterministic invocation, delegated agent task and multi-step
+  workflow are distinct modes; no fake direct tool call via chat prompt.
+* **CAT.7 — Mapping explorer and conformance.** Display the common RC
+  capability alongside known runtime-specific equivalents, schema and
+  conversion details, current availability/permission, limitations,
+  exact implementation selected and reason. Let the user choose a
+  preferred provider for a capability, without silently enabling it.
+  Include a machine-readable export of public mapping metadata and
+  offline examples, and reuse CAT.2/CAT.4 conformance checks. Test
+  differing field names, inclusive/exclusive ranges, units, path and
+  host binding, incompatible schemas, partial equivalents, unknown
+  semantics, runtime-specific features, duplicate/stale mappings,
+  unavailable/unauthorized candidates, malicious manifests, forbidden
+  effects and zero-call denial; prove equivalent results against
+  disposable fixtures, then real installed tools on supported platforms.
+  Test a new runtime adapter added without modifying existing ones.
+  Measure optional routing overhead; ordinary deterministic tool calls
+  need no extra inference. Treat mapping tables as data, not executable
+  scripts or policy overrides. EN/CS/AR UI and EN/CS help, linked author
+  attribution and versioned verification evidence. Illustrative semantic
+  IDs such as files.read_range, process.status and document.preview
+  are design examples, not claims of currently implemented endpoints.
+
+Keep existing TR/STAB work uninterrupted. CAT is an incremental extension
+of the current discovery and documentation systems, not a prerequisite
+for ordinary file management, mail integration or every future plugin.
+Unused capabilities need not launch processes or consume model context.
 
 ### Afrowave Community Compute — voluntary plugin-development inference (owner proposal, 2026-12-03)
 
@@ -9937,9 +10909,9 @@ Use the configurable native WebView and live agent-development requirements
 in [Previewer](Docs/Previewer/en.md). Preserve browser features as user-
 selectable capabilities, not permanent restrictions; provide the same
 viewer session to the authorized panel context and MCP broker. MailCraft
-remains a separate reference provider (Phase 18); evaluate the proposed
-MailKit integration through a compatible .NET helper or service rather
-than assuming that a Rust process can directly load a .NET library.
+remains the primary separate mail reference provider (Phase 18, MAIL.0–7).
+Direct mail protocol clients and MailKit integration are outside the current
+mail workspace scope; other reviewed MCP adapters remain optional future work.
 
 
 Close the loop for Phase 16 developer workloads, Phase 21 deployments and
@@ -10055,6 +11027,19 @@ last outcome. Respect sleep/offline behavior: no promise of running while
 the host is off. Portable mode leaves no scheduler or service behind.
 No automatic approval from a saved prompt, workflow or previous successful
 run. Each effect is checked against current policy and destination.
+
+### Mail workspace reference workflows (MAIL.6)
+
+Reuse the same graph/runtime for explicitly enabled mailbox events and
+scheduled mail maintenance, not a separate scheduler. See the Phase 18
+full mail workspace (MAIL.0–7) for typed mail operations, result panels,
+account isolation, draft/send distinction, recoverable cleanup and
+accounting attachment workflows. A workflow may classify and draft
+without requiring a permanently open GUI; every external effect still
+passes current policy, and existing per-send confirmation remains intact.
+Use durable provider cursors/event IDs, deduplication, bounded retries
+and reconciliation after ambiguous effects; no duplicate watcher when
+multiple windows share the workspace.
 
 ## Phase 33 — Remote Visual Workspace (planned)
 

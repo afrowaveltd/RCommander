@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-13 — Midnight Indigo palette (Phase 14.2 follow-up)
+
+Owner-requested additive, screenshot-inspired Hermes Agent palette in
+`themes/midnight-indigo.toml`. All 23 existing colour roles are explicit; no
+existing palette, default, font setting or runtime behaviour is changed.
+Independent arithmetic check of the 31 text/selection/header/accent pairs
+used by the existing strict shipped-palette test: minimum 6.38:1, main text
+on background 13.80:1. The existing strict test now includes Midnight Indigo;
+English and Czech theme help list it. Rust tests and actual GUI appearance
+remain pending (no Rust toolchain or checkout in this editing environment).
+Typography remains separate pending SELF.2; no unsupported theme keys added.
+This is a data-only addition apart from tests and documentation; no phase
+completion is claimed. Active development branch is deliberately untouched.
+
 Snapshot of what is **verified working** in this repository, with the evidence
 for each claim. The steps refer to [`ImplementationPlan.md`](ImplementationPlan.md).
 A step is only marked *done* when its tests pass and the behaviour works end to
