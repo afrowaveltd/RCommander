@@ -1,3 +1,43 @@
+## 2026-12-13 — A capability check is kept with the model it measured
+
+The architecture maximum STAB.1 asks for now has an owner. The generation dialog could measure it,
+but the answer lived only in the open dialog and the catalogue had no field for it. This slice saves
+a successful check beside the exact catalogue entry, so **Models and Routing** can show it later
+without asking the provider to draw a row.
+
+**What was added.** `rc_core::model_catalog::ProbedCapacity` (architecture maximum, measured
+effective window, provider output cap, `probed_at`) and `ModelProfile.probed`. A check that reported
+nothing still records that it ran; validation refuses a zero date or zero fact. The generation
+dialog's `apply_probe` calls `Model::record_generation_probe` on success, which matches the entry by
+connection id and provider model (or by endpoint for a direct binding) and marks settings dirty. The
+catalogue draws `Checked <date>: architecture maximum … · measured window … · provider output cap …`,
+omitting absent facts and saying `nothing was reported` for an empty answer.
+
+**Invalidation, because evidence belongs to what was measured.** A rebound connection clears the
+record with its listing; a changed artifact digest in discovery clears it and reports the model as
+`replaced`; a failed check leaves the previous successful record rather than erasing it. No probe
+runs on its own: the owner presses **Check**, which is the consent for the read-only request.
+
+**Tests and red evidence.** Six new tests: the settings round-trip now includes a probe; core
+validation and rebind retirement; digest-change retirement; the dialog hook; the store's
+connection/endpoint matching; and the rendered row (three facts, and the empty-check wording). Each
+new behaviour was verified red by disabling the store, forcing `probed: None`, and removing the
+dialog's record call. `Docs/AI setup/en.md` and `cs.md` state what is kept and that it never raises a
+limit.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,740
+passed, 0 failed, 32 ignored**; all-targets **3,717 / 0 / 32**; release build and the Windows GNU
+check exit 0; `rc-i18n` 68 + 5 + 10 and `i18n_keys` 5.
+
+**Still open in STAB.1.** Cloud-specific metadata remains only what a provider publishes; the
+complete diagnostic/acceptance coverage and the owner's live edit acceptance are unchanged. The
+stored check is evidence for the catalogue and for the generation dialog; it does not silently widen
+or replace the owner's working-context setting.
+
+**Next.** With the architecture and freshness both visible, the remaining STAB.1 work is provider
+coverage and the owner's live edit path; STAB.4's cancellation-during-opening evidence is the other
+ready queue item.
+
 ## 2026-12-13 — The catalogue names its context evidence, and when it was read
 
 STAB.1's "recommended working context with evidence and date" now reaches the Models and Routing

@@ -8,7 +8,8 @@ use rc_core::generation::{
     Preferences, ReasoningControl, ReasoningSource, ResolvedGeneration, Support,
     WorkingContextSource, resolve_generation,
 };
-use rc_core::providers::{ProviderConnection, ResolvedModel};
+use rc_core::model_catalog::ProbedCapacity;
+use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url};
 use rc_llm::{ChatRequest, LlmError, Message, Provider, ToolSpec};
 use rc_runtime::analysis_budget::AnalysisBudget;
 use rc_runtime::chat_context::{ProjectionError, WindowShare, WindowShortfall};
@@ -598,6 +599,60 @@ impl Model {
             .generation_profiles
             .set(binding, task, preferences);
         self.mark_settings_dirty();
+    }
+
+    /// Remember what an explicit capability check measured for the binding it checked.
+    ///
+    /// The record is evidence for the catalogue, not a permission: it is attached only to the
+    /// catalogue entry whose connection and provider model the binding names, and a rebound
+    /// connection or a changed artifact clears it elsewhere. A direct provider with no catalogue
+    /// entry stores nothing; the check still answers in the dialog.
+    pub(crate) fn record_generation_probe(
+        &mut self,
+        binding: &GenerationBinding,
+        capabilities: &GenerationCapabilities,
+        now: i64,
+    ) -> bool {
+        let connection_id = match binding.connection() {
+            Some(id) => id.to_string(),
+            None => {
+                let endpoint = binding.endpoint();
+                let Some(connection) =
+                    self.settings
+                        .agent
+                        .model_catalog
+                        .connections
+                        .iter()
+                        .find(|connection| {
+                            normalize_base_url(&connection.base_url)
+                                .is_ok_and(|url| url == endpoint)
+                        })
+                else {
+                    return false;
+                };
+                connection.id.clone()
+            }
+        };
+        let Some(entry) = self
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter_mut()
+            .find(|entry| entry.connection_id == connection_id && entry.model_id == binding.name())
+        else {
+            return false;
+        };
+        entry.probed = Some(ProbedCapacity {
+            architecture_context: capabilities.architecture_context.map(NonZeroU64::get),
+            effective_context: capabilities
+                .effective_context
+                .map(|capacity| capacity.tokens.get()),
+            max_generated: capabilities.max_generated.map(NonZeroU64::get),
+            probed_at: now,
+        });
+        self.mark_settings_dirty();
+        true
     }
 
     pub(crate) fn chat_probe_generation(

@@ -1,5 +1,59 @@
 # Implementation Status
 
+## 2026-12-13 — a capability check is kept with the model it measured (partial STAB.1)
+
+STAB.1 asks to store the detected architectural maximum and the effective provider/runtime limit with
+evidence. The generation dialog could measure them, but the result lived only in the open dialog, and
+the catalogue had no field for an architecture maximum at all. This slice persists a check's result
+beside the exact catalogue entry it described, so **Models and Routing** can show it without asking
+the provider merely to draw a row.
+
+**What changed.**
+
+* `rc_core::model_catalog::ProbedCapacity { architecture_context, effective_context, max_generated,
+  probed_at }`, stored as `ModelProfile.probed: Option<ProbedCapacity>`. A check that measured
+  nothing still records `probed_at`; `None` means no check or invalidated evidence, never "no
+  limits". Validation refuses a zero date or a zero fact.
+* `Model::record_generation_probe(binding, capabilities, now)` attaches the record to the entry whose
+  connection id and provider model the binding names; a direct binding with no connection id is
+  matched by its normalized endpoint. The same model name on another connection is untouched. The
+  record marks settings dirty, so it is saved with the rest of the configuration.
+* The generation dialog's `apply_probe` calls it on a successful check, then shows the same
+  capabilities it stored.
+* **Invalidation:** `retire_listed_context` (a rebound connection) and a changed artifact digest in
+  discovery clear `probed`; the owner's own settings are not touched. A failed check leaves the
+  previous successful record in place rather than erasing evidence.
+* The catalogue draws `Checked <date>: architecture maximum N tokens · measured window M tokens ·
+  provider output cap K tokens`, omitting facts that were not reported; an all-unknown check reads
+  `Checked <date>: nothing was reported`. Keys are EN/CS/AR in both trees; `Docs/AI setup/en.md` and
+  `cs.md` describe the record and its limits.
+
+**Tests, with red evidence.**
+
+* `rc-core::model_catalog::tests::connections_and_discovery_evidence_survive_the_settings_file` now
+  carries a probe through the settings round-trip; `…::a_capability_check_record_needs_a_date_and_
+  nonzero_facts` and `…::a_rebound_connection_retires_its_listing_and_probe` pin the validation and
+  the rebind rule.
+* `rc-core::providers::tests::a_new_artifact_digest_retires_the_previous_capability_check` — the
+  first listing keeps the measurement, a changed digest clears it and reports `replaced`.
+* `rcommander::ui::dialogs::responsiveness_tests::a_capability_check_is_recorded_against_the_entry_
+  it_checked` — the matching entry is written, another connection is not, and a direct binding is
+  matched by endpoint. Verified red by an early `return false` in the store.
+* `…::the_catalogue_shows_what_an_explicit_check_measured` — the rendered row shows the three facts
+  with the check date, and an all-unknown check says it ran. Verified red by forcing `probed: None`.
+* `rcommander::ui::chat_window::generation::tests::a_finished_probe_is_recorded_for_the_binding_that_
+  was_checked` — the dialog's finished check stores the capability and shows it. Verified red by
+  removing the record call.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+`cargo test --locked --workspace` **3,740 passed, 0 failed, 32 ignored**; all-targets **3,717 / 0 /
+32**; release build and the Windows GNU check exit 0; `rc-i18n` 68 + 5 + 10 and `i18n_keys` 5.
+
+**Still open in STAB.1.** No probe runs by itself: the owner presses **Check**, which is the consent
+for the read-only request and the reason the record is trustworthy. Model-specific cloud metadata is
+still only what a provider publishes; the complete diagnostic and acceptance coverage across every
+path, and the owner's live edit acceptance, remain open.
+
 ## 2026-12-13 — the catalogue says where its context figure came from (partial STAB.1)
 
 STAB.1 asks for the recommended working context with **evidence and date**. The Models and Routing

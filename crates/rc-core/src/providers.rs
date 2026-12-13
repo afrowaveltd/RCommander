@@ -800,6 +800,9 @@ pub fn observe(
                         .is_some_and(|(before, after)| before != after)
                     {
                         existing.runtime_locality = None;
+                        // A check measured the previous artifact; the new one is a different model
+                        // for every purpose that evidence is used for.
+                        existing.probed = None;
                         report.replaced.push(existing.id.clone());
                     }
                     existing.observed = Some(observed_metadata);
@@ -1070,6 +1073,33 @@ mod tests {
         assert!(ProviderKind::Ollama.matches_model_id("fixture", "fixture:latest"));
         assert!(!ProviderKind::Strata.matches_model_id("fixture", "fixture:latest"));
         assert!(ProviderKind::Strata.matches_model_id("fixture:latest", "fixture:latest"));
+    }
+
+    #[test]
+    fn a_new_artifact_digest_retires_the_previous_capability_check() {
+        // A check measured one artifact. When the provider reports a different digest under the
+        // same name, the measurement no longer describes what will answer, so it is retired.
+        let mut catalog = catalog();
+        catalog.models[0].probed = Some(crate::model_catalog::ProbedCapacity {
+            architecture_context: Some(32_768),
+            probed_at: NOON,
+            ..crate::model_catalog::ProbedCapacity::default()
+        });
+        let mut first = observed(&["tiny:1b"]);
+        first[0].digest = Some("sha256:first".into());
+        observe(&mut catalog, "default", &first, NOON).unwrap();
+        assert!(
+            catalog.models[0].probed.is_some(),
+            "the first listing is the artifact the check measured"
+        );
+        let mut second = observed(&["tiny:1b"]);
+        second[0].digest = Some("sha256:second".into());
+        let report = observe(&mut catalog, "default", &second, NOON + 1).unwrap();
+        assert_eq!(report.replaced, vec!["local".to_string()]);
+        assert!(
+            catalog.models[0].probed.is_none(),
+            "a different artifact invalidates the measurement"
+        );
     }
 
     #[test]

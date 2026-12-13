@@ -2592,6 +2592,40 @@ fn model_context_control(
                 .color(palette.hidden),
         );
     }
+    // What an explicit check measured, with the date it ran. This is the only place the
+    // architecture maximum can come from: the provider's listing does not state it, and the
+    // catalogue must not call the provider just to draw a row. A check that reported nothing is
+    // still shown, because "checked, nothing known" is not "never checked".
+    if let Some(probed) = &row.probed {
+        let mut parts = Vec::new();
+        if let Some(tokens) = probed.architecture_context {
+            parts.push(model.tf(
+                "ai.route.probed_architecture",
+                &[("tokens", &tokens.to_string())],
+            ));
+        }
+        if let Some(tokens) = probed.effective_context {
+            parts.push(model.tf(
+                "ai.route.probed_effective",
+                &[("tokens", &tokens.to_string())],
+            ));
+        }
+        if let Some(tokens) = probed.max_generated {
+            parts.push(model.tf("ai.route.probed_output", &[("tokens", &tokens.to_string())]));
+        }
+        if parts.is_empty() {
+            parts.push(model.t("ai.route.probed_nothing"));
+        }
+        let checked = model.tf(
+            "ai.route.probed_checked",
+            &[("date", &date_text(probed.probed_at))],
+        );
+        ui.label(
+            RichText::new(format!("{checked} {}", parts.join(" · ")))
+                .small()
+                .color(palette.hidden),
+        );
+    }
     egui::CollapsingHeader::new(model.t("ai.route.context_custom"))
         .id_salt(("custom-model-context", &row.id))
         .show(ui, |ui| {
@@ -2657,6 +2691,8 @@ struct ModelRow {
     listed_at: Option<i64>,
     /// A provider cap recorded outside the listing, with no date of its own.
     recorded_cap: Option<u64>,
+    /// What the last explicit capability check measured, when one has run.
+    probed: Option<rc_core::model_catalog::ProbedCapacity>,
     output: Option<u64>,
     quotas: String,
     features: usize,
@@ -2690,6 +2726,7 @@ impl ModelRow {
                 .map(|observed| observed.observed_at)
                 .filter(|at| *at > 0),
             recorded_cap: entry.provider_context_tokens,
+            probed: entry.probed.clone(),
             output: entry.max_output_tokens,
             quotas: entry.quota_ids.join(", "),
             features: entry

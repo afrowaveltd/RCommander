@@ -55,9 +55,7 @@ impl GenerationUi {
         if let Some(probe) = &self.probe {
             match probe.try_recv() {
                 Ok(Some(capabilities)) => {
-                    self.evidence = Some(capabilities);
-                    self.feedback = Some("ai.generation.checked");
-                    self.probe = None;
+                    self.apply_probe(model, capabilities, chrono::Utc::now().timestamp())
                 }
                 Ok(None) | Err(TryRecvError::Disconnected) => {
                     self.evidence = None;
@@ -90,6 +88,17 @@ impl GenerationUi {
                 );
             });
         self.open = open && !close;
+    }
+
+    /// Apply one finished check: keep the evidence beside the catalogue entry it describes, then
+    /// show it in the dialog. Split out so the contract is testable without a window.
+    fn apply_probe(&mut self, model: &mut Model, capabilities: GenerationCapabilities, now: i64) {
+        if let Some(binding) = &self.selection {
+            model.record_generation_probe(binding, &capabilities, now);
+        }
+        self.evidence = Some(capabilities);
+        self.feedback = Some("ai.generation.checked");
+        self.probe = None;
     }
 
     fn load(&mut self, model: &Model, task: GenerationTask) {
@@ -601,5 +610,68 @@ fn request_context(ui: &mut egui::Ui, model: &Model) {
             WindowShortfall::AnswerReserve => "ai.generation.shortfall_output",
             WindowShortfall::ToolSchema => "ai.generation.shortfall_tools",
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Model;
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+    use rc_core::model_catalog::{ModelCatalog, ModelProfile, ProbedCapacity};
+    use rc_core::providers::ProviderConnection;
+
+    #[test]
+    fn a_finished_probe_is_recorded_for_the_binding_that_was_checked() {
+        // The dialog's check is one owner action: its evidence belongs to the catalogue entry the
+        // selected binding names, and the dialog shows the same result it just stored.
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.agent.model_catalog = ModelCatalog {
+            connections: vec![ProviderConnection::new("local", "http://127.0.0.1:11434")],
+            models: vec![ModelProfile {
+                id: "m".into(),
+                connection_id: "local".into(),
+                model_id: "qwen3:8b".into(),
+                enabled: true,
+                ..ModelProfile::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let mut model = Model::for_test(
+            settings,
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.settings_dirty = false;
+        let binding = GenerationBinding::new(
+            Some("local"),
+            "Ollama",
+            "http://127.0.0.1:11434",
+            "qwen3:8b",
+        )
+        .unwrap();
+        let mut ui = GenerationUi {
+            selection: Some(binding),
+            ..GenerationUi::default()
+        };
+        let capabilities = GenerationCapabilities {
+            architecture_context: NonZeroU64::new(32_768),
+            ..GenerationCapabilities::default()
+        };
+        ui.apply_probe(&mut model, capabilities.clone(), 1_766_000_900);
+        assert_eq!(
+            model.settings.agent.model_catalog.models[0].probed,
+            Some(ProbedCapacity {
+                architecture_context: Some(32_768),
+                probed_at: 1_766_000_900,
+                ..ProbedCapacity::default()
+            })
+        );
+        assert_eq!(ui.evidence, Some(capabilities));
+        assert_eq!(ui.feedback, Some("ai.generation.checked"));
+        assert!(ui.probe.is_none());
+        assert!(model.settings_dirty, "the recorded evidence is saved");
     }
 }
