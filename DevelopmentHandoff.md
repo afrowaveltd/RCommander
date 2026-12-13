@@ -11,6 +11,11 @@ The live test edits a disposable one-page PDF and Poppler finds two pages
 in the copy. Older GridCraft workflows still use the app's command IDs and
 availability.
 
+Code commits `6f2ffb2` and `30c111c` are on the collaboration branch.
+Local workspace gates passed and hosted verification of `30c111c` was in
+progress at handoff.
+[GitHub Actions run 49092423902](https://github.com/afrowaveltd/RCommander/actions/runs/49092423902).
+
 TR.3's next independent exit gate is the missing-application offer with
 decline and a verified readiness check. The separate reusable-grant path
 still needs verified effect confinement in GridCraft. Native project
