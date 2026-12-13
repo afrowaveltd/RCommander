@@ -153,6 +153,53 @@ Do not require media dependencies for ordinary file management.
   regressions, EN/CS/AR, Linux and Windows evidence. Update status/help after
   verified implementation. Keep this narrowly scoped; no provider/runtime rewrite.
 
+#### Surface-specific density and framed technical content (owner decision, 2026-12-13)
+
+**Planned UI polish, UIX.1–UIX.2;** extend 14.4/14.7–14.9, SELF.2 and
+the existing shared Markdown/chat renderers (6/16/17). Keep the classic
+Commander file panels comfortable for navigation. Chat and code are different
+working surfaces, not file lists with paragraphs inserted. Inspiration:
+the owner's Hermes Agent desktop screenshots, particularly compact activity
+rows and framed code/diff output. Recreate the useful interaction principles
+with original RCommander components, not copied assets or a new chat engine.
+
+- **UIX.1 — independent readable density.** Provide independent adjustable
+  font sizes, line spacing, padding and density for file lists, chat prose,
+  code/monospace, technical activity and editor/viewer surfaces where appropriate.
+  Offer a compact chat preset with smaller readable prose and code fonts,
+  more transcript space and less scrolling for verbose agents. Keep ordinary
+  file-manager defaults unchanged. Allow quick keyboard zoom and restore
+  defaults for the focused surface; persist explicit choices and share them
+  between embedded/detached instances of that surface. Reuse typography
+  roles and user-override precedence from SELF.2; a theme change must not
+  override a deliberate accessibility choice. Avoid tiny mandatory text.
+  Maintain wrapping/reflow for prose, optional wrap or horizontal scrolling
+  for code and wide tables, stable scroll position while streaming, Unicode
+  and Arabic RTL, high contrast, DPI scaling and keyboard navigation.
+- **UIX.2 — reusable framed content.** Use a common theme-aware component
+  for code blocks, diffs, logs, command output and agent activity details,
+  with a thin visible outline, subtly distinct background and compact header.
+  Use semantic colours, optional left accent for status/diffs, and explicit
+  labels rather than colour alone. The header may show language, actual
+  filename, command, status, duration or measured diff counts (+/-) when
+  supplied by real tool events; never invent metrics. Provide copy, collapse/
+  expand and open in a larger/detached detail view where relevant. Compact
+  activity summaries expand to original command/result evidence without
+  additional inference; preserve selectable text, exact copying, keyboard
+  access, streaming/cancellation and original log/Markdown data. Reuse the
+  same frame in chat, preview and workload inspector, without forcing a
+  developer-oriented display on ordinary file lists. No hidden reasoning
+  transcript is required or inferred from tool events.
+
+**DoD:** independent font/density persistence and reset, legacy settings and
+themes unchanged by default, both chat presentations, long streamed answers,
+long lines and code/diff blocks, collapsed/expanded output and exact copy,
+selection and scrolling, high-contrast and RTL cases, small and wide windows,
+native Linux/Windows visual checks. EN/CS/AR UI and EN/CS help. No provider,
+permission or transcript-storage changes for cosmetic controls. Implement
+as independent follow-up slices after current accepted work, not an
+interruption of active Craft/security work.
+
 ### Everyday file-manager usability and recorded workloads (owner decision, 2026-12-03)
 
 **Priority:** Stage A basic file-manager usability, before optional advanced AI
@@ -346,6 +393,99 @@ inventory separately from visible drive shortcuts.
   Enter and mouse, roots and provider boundaries, preserved keyboard focus
   and cursor on return, excluded from operations; no regression when removing
   the separate Up button.
+
+#### H. Configurable detailed file-list columns (FMETA.1; 2.1/2.4/2.6/9.1/10.2/18.2a)
+
+- Make detailed view a configurable table: choose visible columns, reorder,
+  resize, sort ascending/descending and reset to a sensible platform/provider
+  default. Persist column visibility/order/width/sort by view profile and
+  independently selectable per panel/tab; offer reusable profiles and an
+  apply-to-both action. Preserve familiar brief/full/comments views, marks,
+  cursor, the navigation-only parent row and keyboard shortcuts. A header
+  context menu and Options must expose column choices without AI.
+- Available file columns include name, extension, size, modified time,
+  creation/access time where actually supported, attributes/type, owner,
+  group and permissions. On Linux expose symbolic mode (e.g. rwxr-x---),
+  numeric octal mode, UID/GID and resolved names, plus ACL indicator where
+  available. On NTFS expose actual owner/group identity where meaningful,
+  ACL/inheritance summary and DOS attributes separately; provide full
+  permission details in the editor below, not a fictional POSIX mode.
+  Distinguish unsupported, unknown, not requested, and access denied from
+  a legitimate empty value. Use numeric UID/GID or SID when a name cannot
+  be resolved. Do not equate group identity with effective access.
+- Reuse the provider-declared columns/sort/actions contract of 18.2a and
+  existing entry/listing model. Local, archive, remote and plugin sources
+  declare their own actual metadata support. Expensive metadata and
+  identity lookup is lazy/bounded, cached appropriately and cancellable;
+  no per-row unbounded network round trips or blocked GUI. Hidden columns
+  should not trigger expensive queries unless needed for sorting/filtering.
+  Do not follow links or request elevated access just to paint a row.
+- **DoD:** real Linux and Windows listings; different column profiles in
+  the two panels, reorder/resize/sort/reset and restart round-trip, mixed
+  missing/denied metadata, UID/GID/SID resolution failure, Unicode/RTL,
+  large directory responsiveness, stable selection and parent row,
+  provider-specific capabilities and supported remote metadata; ordinary
+  navigation stays usable even without optional metadata.
+
+#### I. Native ownership and file-permission administration (FMETA.2–FMETA.3; 2.7/9.4/10.3/16/18)
+
+Build on the existing attributes dialog and operation/broker/catalogue
+contracts, not a second file manager. From selected rows and the context
+menu or properties dialog, inspect and edit ownership, group and access
+permissions for files and directories, including multi-selection. Provide
+a deterministic headless API and expose the same verified operations to
+authorized agents, GUI and future TUI. Ordinary manual use needs no AI.
+
+- **FMETA.2 — Linux/POSIX.** Show current owner/group, numeric IDs,
+  symbolic and octal modes, user/group/other read-write-execute, setuid,
+  setgid and sticky bits; provide owner/group selection from available
+  identities and precise chmod/chown/chgrp-equivalent changes. Preserve
+  untouched mode bits and mixed values on multiple selected entries;
+  handle OS side effects (e.g. ownership changes clearing special bits).
+  Support access/default POSIX ACL entries and masks when filesystem/API
+  supports them, showing the distinction between mode and ACL. Identity
+  lookup/selection is not permission to create system accounts or alter
+  group membership; any such later administration belongs to its own
+  separately authorized capability.
+- **FMETA.3 — Windows/NTFS.** Inspect native security descriptors: owner,
+  primary group where applicable, SIDs with resolved local/domain account
+  and group names, DACL entries, allow/deny, rights and inheritance flags.
+  Edit owner, supported group fields, explicit access entries and
+  inheritance with clearly stated propagation semantics. Preserve
+  unrelated entries, descriptor components, unknown ACE types and
+  inherited rules unless explicitly requested and supported. Distinguish
+  null/empty DACL, inherited/explicit entries and effective access from
+  listed rights; never present a guessed effective-access result as fact.
+  Do not request SACL/audit privileges for ordinary inspection; SACL
+  management is separate scope. Keep read-only/hidden/archive attributes
+  separate from security permissions. On non-NTFS or remote mounts expose
+  only verified backend capabilities, not fabricated parity.
+- For both platforms: default to selected entries only, recursion explicit
+  with bounded preview of targets, before/after changes, inherited effects
+  and warnings about loss of access. Never silently broaden access, follow
+  symlinks/junctions/reparse points, cross provider/root boundaries or
+  replace an entire ACL to change one entry. Use native typed operations,
+  verify identity/path at execution, enforce explicit deny and actual OS
+  rights independently, no automatic elevation or implicit privilege
+  expansion. If elevation is necessary, explain and use a separately
+  authorized native workflow only. Preserve existing RED/full-control
+  semantics within actual user rights, and broker scopes for agents.
+  Report each actual success, failure and cancellation; read back the
+  effective changed metadata where allowed. Capture reversible prior state
+  where supported; never promise recovery if access is lost. No silent
+  chmod/chown/ACL normalization on copy or move as part of this feature.
+- **DoD:** test first with disposable real Linux file/directory fixtures
+  for numeric/symbolic modes, owner/group changes allowed to test account,
+  ACL masks/defaults where supported, multi-selection and explicit
+  recursion, refused changes and symlink protection; native Windows
+  NTFS fixtures for owner/SID, allow/deny entries, inheritance, mixed
+  selection, no-access and reparse points. Verify changes independently
+  using OS metadata/API or standard system tools. Test stale paths,
+  partial failure, cancellation, denied operations with zero side effects,
+  unsupported providers, broker revocation, per-resource audit and
+  refresh of displayed columns. Privilege-dependent checks report skips
+  honestly; cross-compilation is not native verification. EN/CS/AR
+  UI and EN/CS help with platform-specific permission semantics.
 
 All slices: test first, reuse current services, update English/Czech Help and
 EN/CS/AR strings, run relevant regression suites, full workspace integration,
