@@ -13,6 +13,48 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — GridCraft file confinement verified on the nightly build
+
+The installed stable GridCraft 0.20.0 rejects `--automation-read-root`.
+The earlier stable test verified that a working directory alone permits
+saving to a sibling directory. The installed CLI's separate
+`sandbox-check` passed its Linux Landlock and seccomp self-test. That test
+pertains to the separate sandbox command.
+
+On Debian Linux x86-64 kernel 6.12.121, the official GridCraft prerelease
+`v0.20.0-nightly.20261213.49062691675.1.g607466faeaf4` was extracted with
+`dpkg-deb -x` into a temporary directory after checking the published SHA-256
+`b2b231a1c1839d0b08dbf877c93bf2d8584612d6b8d420521776bcda403e5157`
+for the Linux x86-64 package. The package was used directly from that
+directory. Both binaries print `0.20.0`, so the release identifier and
+configuration matter when judging support.
+[Nightly release](https://github.com/storytold/gridcraft/releases/tag/v0.20.0-nightly.20261213.49062691675.1.g607466faeaf4).
+
+The installed Craft gateway used a temporary `CRAFT_MCP_DIR/apps.json`
+entry naming the extracted `gridcraft-nightly-cli` and the arguments
+`mcp --headless --automation-read-root IN --automation-write-root OUT`.
+`IN`, `OUT` and the unselected directory were separate siblings in a
+disposable fixture. The headless application reported the expected roots.
+[Pinned file-access documentation](https://github.com/storytold/gridcraft/blob/607466faeaf4303b6c1f81481f7290665e64154d/docs/mcp.md#restrict-file-access-to-a-folder).
+
+| Fixture action | Actual result |
+| --- | --- |
+| Open the CSV in `IN` through the gateway | Opened |
+| Open a CSV in the unselected directory | Read refused |
+| Save through `save_workbook` in the read-only directory | Write refused, zero output files |
+| Save through `execute_command` with `file.save` outside `OUT` | Write refused, zero output files |
+| Save through `file.save` inside `OUT` | 4,043-byte workbook, read back with the installed stable `gridcraft-cli cat` |
+| Start the nightly CLI with `--in` outside `IN` | Refused before MCP startup |
+| Start with `--in` in `IN` and omit the write root | Cells read, save refused, zero output files |
+
+These are application-level file controls for the tested headless build
+and commands. Desktop, Windows, other commands and process-wide
+confinement were outside this verification. Reusable grants still require
+binding the tested app identity, configuration, file effects and task
+resources through RCommander's broker.
+
+---
+
 ## 2026-12-13 — Project grants bind to a reviewed local provider
 
 Continued from `3bafc0d`. The project review names the canonical folder,
@@ -49,6 +91,9 @@ after separately allowing execution.
 | `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
 | `cargo build --locked --workspace --release` | exit 0 |
 | `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0 with the existing test-only warnings in `rc-core`, `rc-agent` and `rc-runtime` |
+
+Hosted Quality gates for `f2d68ab` were in progress at handoff.
+[GitHub Actions run 49095401777](https://github.com/afrowaveltd/RCommander/actions/runs/49095401777).
 
 The connection tests use local scripted providers. Live inference, native
 Windows GUI acceptance, and per-resource policy enforcement for project

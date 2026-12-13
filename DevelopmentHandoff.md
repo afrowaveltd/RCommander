@@ -1,3 +1,30 @@
+## 2026-12-13 — Craft acquisition, session safety and project provider scope
+
+The four requested items were worked on in the collaboration branch
+`development/saturday-workspace-followup`. Code commits:
+
+- `1fb7300` protects live MCP sessions when clearing chat, ending a
+  named session and quitting.
+- `3bafc0d` offers reviewed installation options for five known Craft apps,
+  remembers a decline and verifies the app's live tools after a refresh.
+- `f2d68ab` binds a project grant and its conversation to the approved
+  local provider and restores the separate execution question.
+
+Linux workspace tests passed with 3,695 successes and 30 opt-in ignores.
+The all-targets command passed 3,672 with 30 ignores. Eight opt-in Craft
+cases ran with installed apps and no skips. Formatting, strict Clippy,
+release build and the Windows GNU all-targets check passed. Hosted
+verification of `f2d68ab` was in progress at handoff.
+[GitHub Actions run 49095401777](https://github.com/afrowaveltd/RCommander/actions/runs/49095401777).
+
+GridCraft's installed stable CLI lacks automation root support. The
+official 2026-12-13 prerelease, extracted and hash-checked in a temporary
+directory, enforced distinct read and write roots through the actual
+gateway on Linux. Use the exact release and arguments shown in the
+[verification record](ImplementationStatus.md#2026-12-13--gridcraft-file-confinement-verified-on-the-nightly-build).
+The next authorization work is binding verified Craft effects for reusable
+grants and enforcing file policy on project read/search results.
+
 ## 2026-12-13 — Project access follows the reviewed provider
 
 Continued from `3bafc0d` on `development/saturday-workspace-followup`.
