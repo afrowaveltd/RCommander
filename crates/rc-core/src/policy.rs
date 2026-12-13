@@ -320,6 +320,62 @@ impl Decision {
     }
 }
 
+/// The deny list, resolved once, so a caller that must check many paths under one policy does not
+/// canonicalise the same entries for each of them.
+///
+/// A walk over a project asks the same question about every file it meets. Answering it through
+/// [`Policy::check`] would canonicalise every entry of the deny list per file — and would also
+/// re-derive the grants, which cannot differ between two files inside one granted root. The deny
+/// list *can* differ per file, and it is the part that must win over a grant, so it is the part a
+/// walk carries with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DenySet {
+    entries: Vec<PathBuf>,
+}
+
+impl DenySet {
+    /// The deny list of `policy`, each entry resolved the way [`Policy::check`] resolves it.
+    pub fn of(policy: &Policy) -> DenySet {
+        DenySet {
+            entries: policy
+                .deny_paths
+                .iter()
+                .map(|denied| canonical_for_check(denied).unwrap_or_else(|| denied.clone()))
+                .collect(),
+        }
+    }
+
+    /// A set over these paths, resolved the same way. For a caller whose denials do not come from a
+    /// [`Policy`] — a fixture, or a project that protects one of its own folders.
+    pub fn resolved(paths: impl IntoIterator<Item = impl Into<PathBuf>>) -> DenySet {
+        DenySet {
+            entries: paths
+                .into_iter()
+                .map(|path| {
+                    let path = path.into();
+                    canonical_for_check(&path).unwrap_or(path)
+                })
+                .collect(),
+        }
+    }
+
+    /// True when this canonical path is one of the denied paths or lies under one.
+    pub fn denies(&self, canonical: &Path) -> bool {
+        self.entries
+            .iter()
+            .any(|denied| canonical.starts_with(denied))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The resolved entries, for a report or a test.
+    pub fn entries(&self) -> &[PathBuf] {
+        &self.entries
+    }
+}
+
 /// The whole policy: a profile, the grants, and the explicit deny list.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
@@ -494,18 +550,16 @@ impl Policy {
 
         // 2. Both endpoints are protected, including a not-yet-created local
         // destination. A pre-approval must never bypass an explicit deny.
+        let denials = DenySet::of(self);
         for path in [resource.as_deref(), destination_path.as_deref()]
             .into_iter()
             .flatten()
         {
-            for denied in &self.deny_paths {
-                let denied = canonical_for_check(denied).unwrap_or_else(|| denied.clone());
-                if path.starts_with(&denied) {
-                    return Decision::Deny(Denial {
-                        reason: DenialReason::Denied,
-                        message: format!("{} is on the deny list", path.display()),
-                    });
-                }
+            if denials.denies(path) {
+                return Decision::Deny(Denial {
+                    reason: DenialReason::Denied,
+                    message: format!("{} is on the deny list", path.display()),
+                });
             }
         }
 
@@ -873,6 +927,38 @@ mod tests {
                 .check(&Request::read(&sneaky, "agent"), now())
                 .is_denied(),
             "…/../.. must not reach outside the root"
+        );
+    }
+
+    #[test]
+    fn a_resolved_deny_set_answers_the_same_question_for_a_walk() {
+        // The walk asks this once per file, so the entries are resolved once and compared as paths.
+        let (_dir, root) = temp();
+        std::fs::create_dir_all(root.join("secrets")).unwrap();
+        std::fs::write(root.join("secret-notes.txt"), "allowed\n").unwrap();
+        // A spelling the filesystem would resolve, given as it is: it must still be understood.
+        let spelling = root.join("secrets").join("..").join("secrets");
+        let denials = DenySet::resolved([spelling.clone()]);
+        assert_eq!(denials.entries(), [root.join("secrets")]);
+        assert!(denials.denies(&root.join("secrets").join("key.pem")));
+        assert!(denials.denies(&root.join("secrets")));
+        assert!(
+            !denials.denies(&root.join("secret-notes.txt")),
+            "a shared prefix is not a subtree"
+        );
+        assert!(!denials.denies(&root));
+        assert!(DenySet::default().is_empty());
+        // The same answer the whole-policy check gives, so the two cannot drift.
+        let mut policy = Policy::restrictive();
+        policy.deny_paths.push(spelling);
+        assert!(DenySet::of(&policy).denies(&root.join("secrets").join("key.pem")));
+        assert!(
+            policy
+                .check(
+                    &Request::read(root.join("secrets").join("key.pem"), "agent"),
+                    now()
+                )
+                .is_denied()
         );
     }
 

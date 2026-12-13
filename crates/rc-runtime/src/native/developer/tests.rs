@@ -1,6 +1,8 @@
 //! What the developer tools answer, and what they refuse to do.
 
 use super::*;
+use crate::native::BUILTIN_SERVER;
+use rc_core::policy::{DenySet, Grant, Operation, Policy, Profile};
 
 fn project() -> (tempfile::TempDir, Arc<DeveloperTools>) {
     let dir = tempfile::tempdir().unwrap();
@@ -13,7 +15,11 @@ fn project() -> (tempfile::TempDir, Arc<DeveloperTools>) {
     .unwrap();
     std::fs::write(root.join("README.md"), "# Project\n").unwrap();
     let scope = Arc::new(ProjectScope::new("task", [&root]).expect("a scope"));
-    let tools = Arc::new(DeveloperTools::new(scope, dir.path().join("backups")));
+    let tools = Arc::new(DeveloperTools::new(
+        scope,
+        dir.path().join("backups"),
+        DenySet::default(),
+    ));
     (dir, tools)
 }
 
@@ -48,12 +54,14 @@ fn the_four_tools_are_offered_with_the_effects_they_have() {
     let runner = DeveloperTools::new(
         Arc::new(ProjectScope::new("task", [std::env::temp_dir()]).unwrap()),
         std::env::temp_dir().join("backups"),
+        DenySet::default(),
     );
     let declarer = tempfile::tempdir().unwrap();
     std::fs::write(declarer.path().join("Cargo.toml"), "[package]\n").unwrap();
     let with_commands = DeveloperTools::new(
         Arc::new(ProjectScope::new("task", [declarer.path()]).unwrap()),
         declarer.path().join("backups"),
+        DenySet::default(),
     );
     assert_eq!(
         with_commands
@@ -92,13 +100,33 @@ fn a_patch_declares_the_exact_write_it_will_perform() {
             .declared_effect(&json!({ "path": "../outside.txt", "revision": "r", "edits": [] }))
             .is_none()
     );
-    // The read-only tools declare nothing: an undeclared call keeps the conservative mapping.
-    for read_only in [FIND_TOOL, SEARCH_TOOL, READ_TOOL] {
-        assert!(
-            tool(&tools, read_only)
-                .declared_effect(&json!({ "path": "src/main.rs" }))
-                .is_none()
-        );
+    // A read declares the exact file it reads. This changed with the deny-list work: an
+    // undeclared read-only call is admitted with no policy check at all, so a read that named no
+    // resource could never be caught by the owner's deny list.
+    let read = tool(&tools, READ_TOOL)
+        .declared_effect(&json!({ "path": "src/main.rs" }))
+        .expect("a declared read");
+    assert_eq!(read.operation, Operation::Read);
+    assert!(
+        read.resource.ends_with("src/main.rs"),
+        "{:?}",
+        read.resource
+    );
+    assert!(
+        tool(&tools, READ_TOOL)
+            .declared_effect(&json!({ "path": "../outside.txt" }))
+            .is_none(),
+        "an unresolvable path declares no guess"
+    );
+    // The two tools that read the whole project declare the root they walk. Their per-file answer
+    // comes from the deny list the walk carries, because one declared effect names one resource.
+    let root = tools.scope().roots()[0].clone();
+    for whole_project in [FIND_TOOL, SEARCH_TOOL] {
+        let declared = tool(&tools, whole_project)
+            .declared_effect(&json!({}))
+            .expect("a declared read of the project");
+        assert_eq!(declared.operation, Operation::Read);
+        assert_eq!(declared.resource, root);
     }
 }
 
@@ -226,6 +254,7 @@ fn the_runner_offers_only_what_the_project_declares() {
     let bare = Arc::new(DeveloperTools::new(
         Arc::new(ProjectScope::new("task", [&root]).unwrap()),
         backups.clone(),
+        DenySet::default(),
     ));
     assert!(bare.commands().is_empty());
     assert!(bare.tools().iter().all(|entry| entry.name() != RUN_TOOL));
@@ -235,6 +264,7 @@ fn the_runner_offers_only_what_the_project_declares() {
     let cargo = Arc::new(DeveloperTools::new(
         Arc::new(ProjectScope::new("task", [&root]).unwrap()),
         backups,
+        DenySet::default(),
     ));
     let runner = tool(&cargo, RUN_TOOL);
     let schema: Value = serde_json::from_str(&runner.definition().input_schema).unwrap();
@@ -268,4 +298,185 @@ fn the_runner_offers_only_what_the_project_declares() {
             .unwrap_err()
             .contains("Unsupported")
     );
+}
+
+/// A project with two protected paths inside it: a folder and a single file.
+fn project_with_secrets() -> (tempfile::TempDir, std::path::PathBuf, Arc<DeveloperTools>) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    std::fs::create_dir_all(root.join("secrets")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("secrets").join("key.txt"), "SUPER-SECRET-VALUE\n").unwrap();
+    std::fs::write(root.join("credentials.env"), "SUPER-SECRET-VALUE\n").unwrap();
+    std::fs::write(root.join("src").join("main.rs"), "fn main() { hello(); }\n").unwrap();
+    std::fs::write(root.join("README.md"), "# Notes\n").unwrap();
+    let scope = Arc::new(ProjectScope::new("task", [&root]).unwrap());
+    let denials = DenySet::resolved([root.join("secrets"), root.join("credentials.env")]);
+    let tools = Arc::new(DeveloperTools::new(
+        scope,
+        dir.path().join("backups"),
+        denials,
+    ));
+    (dir, root, tools)
+}
+
+/// One tool call through the real broker, with a policy and no network.
+fn brokered(
+    tools: &Arc<DeveloperTools>,
+    policy: &Policy,
+    name: &str,
+    arguments: Value,
+) -> crate::broker::ToolOutcome {
+    struct Silent;
+    impl crate::broker::AuditSink for Silent {
+        fn record(
+            &mut self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: rc_core::audit::Verdict,
+            _: &str,
+        ) {
+        }
+    }
+    let request = crate::broker::ToolCallRequest {
+        request_id: "test".into(),
+        server: BUILTIN_SERVER.into(),
+        tool: name.into(),
+        arguments,
+        danger: Some(tool(tools, name).danger()),
+        reaches_network: false,
+        trust: rc_core::mcptools::ToolTrust::Allow,
+        approved_once: false,
+        model: "test".into(),
+        connection_id: None,
+        nested: None,
+    };
+    let mut audit = Silent;
+    crate::broker::ToolBroker::new(crate::native::NativeTools::new(tools.tools())).call_with_clock(
+        policy,
+        &mut audit,
+        &request,
+        || 1_700_000_000,
+        || Ok(()),
+    )
+}
+
+#[test]
+fn a_denied_folder_is_not_listed_searched_or_named() {
+    let (_dir, root, tools) = project_with_secrets();
+    // The listing names neither the folder nor the file, and counts what it skipped.
+    let found = tool(&tools, FIND_TOOL)
+        .call(&json!({ "pattern": "" }))
+        .unwrap();
+    let paths: Vec<&str> = found["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"README.md"), "{paths:?}");
+    assert!(paths.contains(&"src/main.rs"), "{paths:?}");
+    assert!(
+        !paths.iter().any(|path| path.starts_with("secrets")),
+        "{paths:?}"
+    );
+    assert!(!paths.contains(&"credentials.env"), "{paths:?}");
+    assert_eq!(found["denied"], 2);
+
+    // The search reads nothing under either, and its answer does not even name them.
+    let search = tool(&tools, SEARCH_TOOL)
+        .call(&json!({ "query": "SUPER-SECRET-VALUE" }))
+        .unwrap();
+    assert_eq!(search["hits"], json!([]));
+    assert_eq!(search["denied"], 2);
+    let answer = search.to_string();
+    assert!(!answer.contains("secrets"), "{answer}");
+    assert!(!answer.contains("credentials"), "{answer}");
+
+    // An allowed file is still searched, so this is a deny list and not a blanket refusal.
+    let allowed = tool(&tools, SEARCH_TOOL)
+        .call(&json!({ "query": "hello" }))
+        .unwrap();
+    assert_eq!(allowed["hits"][0]["path"], "src/main.rs", "{allowed}");
+
+    // The tools also know the answer without a caller passing it: this is the wiring the app uses.
+    assert!(
+        tools
+            .denials()
+            .denies(&root.join("secrets").join("key.txt"))
+    );
+}
+
+#[test]
+fn the_broker_checks_a_read_tool_against_the_deny_list_and_lets_a_grant_cover_the_project() {
+    let (_dir, root, tools) = project_with_secrets();
+    let mut policy = Policy {
+        profile: Profile::User,
+        ..Policy::default()
+    };
+    policy.deny_paths.push(root.join("secrets"));
+    policy.grant(
+        Grant::new(
+            "task",
+            "the task's folder",
+            &[Operation::Read, Operation::Write],
+        )
+        .root(&root),
+    );
+
+    // A find is a read of the project, and the receipt says so.
+    match brokered(&tools, &policy, FIND_TOOL, json!({})) {
+        crate::broker::ToolOutcome::Ran { receipt, .. } => {
+            assert_eq!(receipt.checked, vec![Operation::Read]);
+            assert!(
+                receipt
+                    .grant
+                    .as_deref()
+                    .is_some_and(|grant| grant.contains("task")),
+                "the project grant covered it: {:?}",
+                receipt.grant
+            );
+        }
+        other => panic!("the find was not admitted: {other:?}"),
+    }
+
+    // An explicit read of an allowed file runs; the same read inside the denied folder does not,
+    // even though the grant covers the folder that contains it.
+    assert!(matches!(
+        brokered(&tools, &policy, READ_TOOL, json!({ "path": "src/main.rs" })),
+        crate::broker::ToolOutcome::Ran { .. }
+    ));
+    match brokered(
+        &tools,
+        &policy,
+        READ_TOOL,
+        json!({ "path": "secrets/key.txt" }),
+    ) {
+        crate::broker::ToolOutcome::Denied { denial, .. } => {
+            assert_eq!(denial.reason, rc_core::policy::DenialReason::Denied);
+            assert!(denial.message.contains("deny list"), "{}", denial.message);
+        }
+        other => panic!("a denied file was read: {other:?}"),
+    }
+
+    // A write into the same folder is refused the same way: the deny list is not a read rule.
+    assert!(matches!(
+        brokered(
+            &tools,
+            &policy,
+            PATCH_TOOL,
+            json!({ "path": "secrets/key.txt", "revision": "r", "edits": [] })
+        ),
+        crate::broker::ToolOutcome::Denied { .. }
+    ));
+
+    // The deny list wins over the grant for the whole project too.
+    let mut root_denied = policy.clone();
+    root_denied.deny_paths.push(root.clone());
+    assert!(matches!(
+        brokered(&tools, &root_denied, FIND_TOOL, json!({})),
+        crate::broker::ToolOutcome::Denied { .. }
+    ));
 }

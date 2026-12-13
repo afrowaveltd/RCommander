@@ -26,6 +26,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::diff::{Diff, DiffLine, diff_lines};
+use crate::policy::DenySet;
 use crate::text_encoding::{decode_text, looks_like_text};
 use crate::transaction::{Change, Transaction, hash_bytes};
 
@@ -286,6 +287,11 @@ pub struct FindOutcome {
     pub files: Vec<FoundFile>,
     /// True when more files matched than the answer could carry.
     pub truncated: bool,
+    /// How many entries the policy's deny list kept out of the walk.
+    ///
+    /// A count and never a list: the names of the denied paths are exactly what the owner chose not
+    /// to share, and this answer travels to a model that may be at a hosted provider.
+    pub denied: usize,
 }
 
 /// One content match.
@@ -307,6 +313,9 @@ pub struct SearchOutcome {
     pub scanned: usize,
     /// True when the ceiling on hits, files or bytes stopped the search.
     pub truncated: bool,
+    /// How many entries the policy's deny list kept out of the walk, and therefore out of the hits.
+    /// A count only; see [`FindOutcome::denied`].
+    pub denied: usize,
 }
 
 /// One answer from [`read_lines`].
@@ -626,26 +635,37 @@ pub fn find_files(
     scope: &ProjectScope,
     pattern: &str,
     limit: usize,
+    denied: &DenySet,
 ) -> Result<FindOutcome, DevError> {
     let limit = limit.clamp(1, MAX_FIND_RESULTS);
     let needle = pattern.trim().to_ascii_lowercase();
     let mut files = Vec::new();
     let mut truncated = false;
-    walk(scope, &mut |path, name, bytes| {
-        if !needle.is_empty() && !name.to_ascii_lowercase().contains(&needle) {
-            return true;
-        }
-        files.push(FoundFile {
-            path: scope.portable(path),
-            bytes,
-        });
-        if files.len() >= limit {
-            truncated = true;
-            return false;
-        }
-        true
-    })?;
-    Ok(FindOutcome { files, truncated })
+    let mut denied_count = 0usize;
+    walk(
+        scope,
+        denied,
+        &mut |path, name, bytes| {
+            if !needle.is_empty() && !name.to_ascii_lowercase().contains(&needle) {
+                return true;
+            }
+            files.push(FoundFile {
+                path: scope.portable(path),
+                bytes,
+            });
+            if files.len() >= limit {
+                truncated = true;
+                return false;
+            }
+            true
+        },
+        &mut denied_count,
+    )?;
+    Ok(FindOutcome {
+        files,
+        truncated,
+        denied: denied_count,
+    })
 }
 
 /// Search the text of the files in the scope for an exact string.
@@ -656,6 +676,7 @@ pub fn search_content(
     scope: &ProjectScope,
     query: &str,
     limit: usize,
+    denied: &DenySet,
 ) -> Result<SearchOutcome, DevError> {
     if query.is_empty() {
         return Err(DevError::Invalid(
@@ -667,6 +688,7 @@ pub fn search_content(
         hits: Vec::new(),
         scanned: 0,
         truncated: false,
+        denied: 0,
     };
     let mut matching = |path: &Path, bytes: u64| -> bool {
         if outcome.scanned >= MAX_SCANNED_FILES {
@@ -701,7 +723,14 @@ pub fn search_content(
         }
         true
     };
-    walk(scope, &mut |path, _name, bytes| matching(path, bytes))?;
+    let mut denied_count = 0usize;
+    walk(
+        scope,
+        denied,
+        &mut |path, _name, bytes| matching(path, bytes),
+        &mut denied_count,
+    )?;
+    outcome.denied = denied_count;
     Ok(outcome)
 }
 
@@ -891,12 +920,20 @@ pub fn apply_patch(
     })
 }
 
-/// Walk the scope's files without following a link, in a stable order.
+/// Walk every file in the scope, without following a link, in a deterministic order.
 ///
 /// `visit` receives the resolved path, the file name and its size, and returns whether to continue.
+///
+/// A path the policy's deny list protects is never descended into and never offered to `visit`: an
+/// explicit deny wins over a grant, and a project rooted at a home directory must not let a search
+/// read `~/.ssh` because the folder above it was granted. Each skipped entry is counted once — a
+/// denied directory is one entry, and its contents are not enumerated at all — so the caller can say
+/// that the policy kept something out without naming it.
 fn walk(
     scope: &ProjectScope,
+    denied: &DenySet,
     visit: &mut impl FnMut(&Path, &str, u64) -> bool,
+    skipped: &mut usize,
 ) -> Result<(), DevError> {
     for root in scope.roots() {
         let mut pending: Vec<(PathBuf, usize)> = vec![(root.clone(), 0)];
@@ -920,6 +957,12 @@ fn walk(
                     continue;
                 }
                 let path = entry.path();
+                // Every component here came from a canonical root without following a link, so the
+                // spelling is canonical and a prefix test against the resolved deny list is exact.
+                if denied.denies(&path) {
+                    *skipped += 1;
+                    continue;
+                }
                 let name = entry.file_name().to_string_lossy().to_string();
                 if file_type.is_dir() {
                     if name == ".git" {

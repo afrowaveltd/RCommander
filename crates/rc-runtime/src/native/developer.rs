@@ -10,6 +10,11 @@
 //! Nothing here runs a program, writes outside the roots, or removes anything. A patch that would
 //! change a file the caller has not read at that revision is refused, and every refusal is a
 //! sentence a model can act on.
+//!
+//! The three read tools name what they read — the exact file, or the project root for the two that
+//! walk it — because an undeclared read-only call is admitted without any policy check. Their
+//! definition revisions moved to `v2` when that and the deny-list rule changed, so a definition a
+//! person reviewed earlier is not mistaken for this one.
 
 use super::NativeTool;
 use crate::broker::DeclaredEffect;
@@ -18,7 +23,7 @@ use rc_core::developer::{
     find_files, read_lines, run_command, search_content,
 };
 use rc_core::mcptools::{Danger, ToolDefinition};
-use rc_core::policy::Operation;
+use rc_core::policy::{DenySet, Operation};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,6 +45,12 @@ pub struct DeveloperTools {
     scope: Arc<ProjectScope>,
     /// Where the transaction keeps its verified backups.
     backups: PathBuf,
+    /// The paths the policy protects, resolved once for the whole task.
+    ///
+    /// It is a constructor argument rather than a default because a default of "nothing is denied"
+    /// is exactly the hole this carries: a project tool that forgot to ask would list and read the
+    /// owner's secret folders inside a granted tree.
+    denials: DenySet,
     /// The build and test commands the project's own manifests declare.
     ///
     /// Detected by the host from the project, never proposed by a model: a task may run what the
@@ -48,11 +59,16 @@ pub struct DeveloperTools {
 }
 
 impl DeveloperTools {
-    pub fn new(scope: Arc<ProjectScope>, backups: impl Into<PathBuf>) -> DeveloperTools {
+    pub fn new(
+        scope: Arc<ProjectScope>,
+        backups: impl Into<PathBuf>,
+        denials: DenySet,
+    ) -> DeveloperTools {
         let commands = Arc::new(rc_core::developer::detect_commands(&scope));
         DeveloperTools {
             scope,
             backups: backups.into(),
+            denials,
             commands,
         }
     }
@@ -65,10 +81,12 @@ impl DeveloperTools {
         scope: Arc<ProjectScope>,
         backups: impl Into<PathBuf>,
         commands: Vec<ProjectCommand>,
+        denials: DenySet,
     ) -> DeveloperTools {
         DeveloperTools {
             scope,
             backups: backups.into(),
+            denials,
             commands: Arc::new(commands),
         }
     }
@@ -81,6 +99,11 @@ impl DeveloperTools {
     /// The scope these tools are confined to, for the report and the audit line.
     pub fn scope(&self) -> &ProjectScope {
         &self.scope
+    }
+
+    /// The paths this task's policy protects.
+    pub fn denials(&self) -> &DenySet {
+        &self.denials
     }
 
     /// The tools, in the order the catalogue offers them.
@@ -115,6 +138,38 @@ impl DeveloperTools {
 /// model wrote: a grant is expressed in canonical roots, and a relative path resolved against the
 /// process directory would name a different file — or none at all. When it cannot be resolved, the
 /// declaration is withheld and the broker falls back to its conservative mapping.
+/// The resource a call that reads the whole project names.
+///
+/// The walk reads every file under the root, so the root is what a grant and the deny list are
+/// checked against. With several roots the effect would have to name all of them and a declared
+/// effect names one resource, so it stays silent rather than declaring half a check — the per-file
+/// deny list in the walk still applies in that case.
+fn read_root_effect(scope: &ProjectScope) -> Option<DeclaredEffect> {
+    match scope.roots() {
+        [root] => Some(DeclaredEffect {
+            operation: Operation::Read,
+            resource: root.clone(),
+        }),
+        _ => None,
+    }
+}
+
+/// The exact file a read argument names, resolved inside the scope.
+///
+/// The same reasoning as [`patch_effect`]: the resource the policy checks is the canonical file, and
+/// an unresolvable path withholds the declaration instead of declaring a guess.
+fn read_file_effect(scope: &ProjectScope, arguments: &Value) -> Option<DeclaredEffect> {
+    let path = arguments.get("path")?.as_str()?.trim();
+    if path.is_empty() {
+        return None;
+    }
+    let resolved = scope.resolve_existing(path).ok()?;
+    Some(DeclaredEffect {
+        operation: Operation::Read,
+        resource: resolved,
+    })
+}
+
 fn patch_effect(scope: &ProjectScope, arguments: &Value) -> Option<DeclaredEffect> {
     let path = arguments.get("path")?.as_str()?.trim();
     if path.is_empty() {
@@ -157,7 +212,8 @@ impl NativeTool for FindFiles {
         concat!(
             "Find files in the project this task was given, by a case-insensitive part of the ",
             "file name. An empty pattern lists what is there. Returns portable relative paths and ",
-            "sizes, and says when the answer was cut short. Read-only."
+            "sizes, and says when the answer was cut short. A path the policy's deny list protects ",
+            "is skipped and counted, and is never named. Read-only."
         )
     }
 
@@ -179,7 +235,7 @@ impl NativeTool for FindFiles {
                 "additionalProperties": false
             })
             .to_string(),
-            fingerprint: "builtin-find-project-files-v1".into(),
+            fingerprint: "builtin-find-project-files-v2".into(),
         }
     }
 
@@ -194,7 +250,8 @@ impl NativeTool for FindFiles {
             .and_then(Value::as_u64)
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(50);
-        let found = find_files(&self.tools.scope, pattern, limit).map_err(refused)?;
+        let found =
+            find_files(&self.tools.scope, pattern, limit, &self.tools.denials).map_err(refused)?;
         Ok(json!({
             "root": self.tools.scope.id(),
             "files": found
@@ -203,7 +260,14 @@ impl NativeTool for FindFiles {
                 .map(|file| json!({ "path": file.path, "bytes": file.bytes }))
                 .collect::<Vec<_>>(),
             "truncated": found.truncated,
+            // A count, never the names: the denied paths are what the owner chose not to share, and
+            // this answer may travel to a hosted model.
+            "denied": found.denied,
         }))
+    }
+
+    fn declared_effect(&self, _arguments: &Value) -> Option<DeclaredEffect> {
+        read_root_effect(&self.tools.scope)
     }
 }
 
@@ -221,7 +285,8 @@ impl NativeTool for SearchProject {
         concat!(
             "Search the text of the files in this project for an exact string. Returns the file, ",
             "the 1-based line and the line itself, and says when a ceiling stopped the search. ",
-            "Binary files are skipped. Read-only."
+            "Binary files are skipped, and so is every path the policy's deny list protects: those ",
+            "are counted and never named. Read-only."
         )
     }
 
@@ -244,7 +309,7 @@ impl NativeTool for SearchProject {
                 "additionalProperties": false
             })
             .to_string(),
-            fingerprint: "builtin-search-project-v1".into(),
+            fingerprint: "builtin-search-project-v2".into(),
         }
     }
 
@@ -259,7 +324,8 @@ impl NativeTool for SearchProject {
             .and_then(Value::as_u64)
             .and_then(|value| usize::try_from(value).ok())
             .unwrap_or(50);
-        let found = search_content(&self.tools.scope, query, limit).map_err(refused)?;
+        let found = search_content(&self.tools.scope, query, limit, &self.tools.denials)
+            .map_err(refused)?;
         Ok(json!({
             "hits": found
                 .hits
@@ -268,7 +334,13 @@ impl NativeTool for SearchProject {
                 .collect::<Vec<_>>(),
             "scanned": found.scanned,
             "truncated": found.truncated,
+            // See the find answer: a count, and never a name.
+            "denied": found.denied,
         }))
+    }
+
+    fn declared_effect(&self, _arguments: &Value) -> Option<DeclaredEffect> {
+        read_root_effect(&self.tools.scope)
     }
 }
 
@@ -314,7 +386,7 @@ impl NativeTool for ReadLines {
                 "additionalProperties": false
             })
             .to_string(),
-            fingerprint: "builtin-read-project-lines-v1".into(),
+            fingerprint: "builtin-read-project-lines-v2".into(),
         }
     }
 
@@ -346,6 +418,13 @@ impl NativeTool for ReadLines {
             "newline": read.newline,
             "revision": read.revision,
         }))
+    }
+
+    fn declared_effect(&self, arguments: &Value) -> Option<DeclaredEffect> {
+        // A read tool used to declare nothing, and an undeclared read-only call is admitted without
+        // any policy check at all. Naming the file is what makes the owner's deny list apply to an
+        // explicit read, exactly as it already applied to an edit.
+        read_file_effect(&self.tools.scope, arguments)
     }
 }
 

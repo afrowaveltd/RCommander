@@ -13,6 +13,101 @@ cargo test --workspace
 
 ---
 
+## 2026-12-13 — a project read answers to the owner's deny list (partial TR.2 / task-scoped authorization)
+
+Continued from `b9b6522` on `development/saturday-workspace-followup`. The folder grant made a
+project usable; it did not make the deny list apply inside it, and two paths showed why that matters.
+
+**The gap, measured before it was fixed.** A probe over a granted project that contains a deniable
+folder returned `ContentHit { path: "secrets/key.txt", line: 1, text: "SUPER-SECRET-VALUE" }` and
+listed the file. Two separate causes:
+
+* `find_files`/`search_content` walk the roots and read each file directly, so the walk never asked
+  anyone about a path.
+* Every one of those tools is `Danger::ReadOnly`, and the broker's `operations_for(ReadOnly)` returns
+  an empty list — a read-only call is admitted with **no operation checked at all**
+  (`receipt.checked == []`). So even an explicit `read_project_lines` of a denied file passed, as did
+  any read-only MCP tool a manifest calls harmless.
+
+For a user profile, `Policy::for_user_profile` protects `~/.ssh` and `~/.gnupg` by default. A project
+rooted at a home directory, or one containing a `secrets/` folder, therefore had its keys read by the
+search and the text sent to whatever model answered.
+
+**What changed.** Four connected pieces, each reusing an owner that already existed:
+
+1. `rc_core::policy::DenySet` resolves the deny list once and answers `denies(canonical)` by path
+   components. `Policy::check` now uses it, so the answer a walk gives per file and the answer the
+   broker gives per call come from one implementation and cannot drift.
+2. `rc_core::developer::{find_files, search_content}` take the set. The walk does not descend into a
+   denied directory and does not offer a denied file to its visitor; both outcomes report
+   `denied: usize`. It is a count and never a name: the answer travels to a model that may be at a
+   hosted provider, and the names are exactly what the owner chose not to share.
+3. The native tools carry it. `DeveloperTools::new`/`with_commands` take the set — there is no
+   default, because a default of "nothing is denied" is the hole. `FindFiles` and `SearchProject`
+   declare `Operation::Read` on the project root, and `ReadLines` declares `Read` on the exact file,
+   so the broker's policy check has a resource to check. A `Read` declaration can only add a denial,
+   never remove one: an undeclared read-only call was allowed with no check, and a declared one that
+   is allowed names its grant in the receipt.
+4. The application passes `DenySet::of(&self.policy)` when it builds the round, so the list the
+   owner sees in the security page is the list the tools apply.
+
+**Tests, at the three levels the chain has.**
+
+* `rc-core::developer::tests::a_denied_path_inside_the_project_is_neither_listed_nor_read` — a
+  denied folder and a denied file: no hits, no names in the listing, `denied == 2`, while a hit in an
+  allowed file is still found; and the same call without the set sees them, so the denial is what
+  stops it.
+* `…::a_deny_entry_only_covers_its_own_subtree` — `/project/secret` does not deny
+  `/project/secret-notes.txt`.
+* `rc-core::policy::tests::a_resolved_deny_set_answers_the_same_question_for_a_walk` — a spelling
+  with `..` resolves, a shared prefix is not a subtree, and `Policy::check` agrees with `DenySet`.
+* `rc-runtime::native::developer::tests::a_denied_folder_is_not_listed_searched_or_named` — through
+  the tools' own JSON: no path, no hit, `"denied": 2`, and the word `secrets` appears nowhere in the
+  answer.
+* `…::the_broker_checks_a_read_tool_against_the_deny_list_and_lets_a_grant_cover_the_project` —
+  through the real broker: a find is `checked: [Read]` and names its project grant; an allowed read
+  runs; a denied read is refused with `DenialReason::Denied`; a patch into the denied folder is
+  refused the same way; and a deny of the root wins over the grant.
+* `rcommander::model::developer::tests::a_denied_path_inside_a_granted_project_never_reaches_the_model`
+  — the model's own policy: set the deny list, grant the project, and the round's transport answers
+  with no path under it, `denied == 1`, and no secret text. This is the wiring the application uses.
+
+**What this slice does not do.**
+
+* `runtime.inventory` (the deterministic workload capability) still lists names inside an authorized
+  root by depth without consulting the deny list. It is authorized per named root and its report is
+  bounded, but a denied subfolder's *names* are still reachable through it. Recorded as a finding,
+  not fixed here: it is a different module with its own contract, and the slice that fixes it should
+  thread the same `DenySet` through `rc_core::inventory`.
+* The per-file skips are counted in the tool result but are not separate audit events; the search
+  call itself is audited by the broker as one `Read` with its grant.
+* Reusable Craft task grants — the other half of the handoff's next step — are untouched.
+
+One full `-p rc-core --lib` run reported two failures in `auth_guard` immediately after compilation;
+five further runs of the same binary and three focused runs of the module all passed. It is recorded
+as an unreproduced flake rather than as a pass. Later in the same session two linking failures
+(`undefined hidden symbol`, from `rust-lld`/`collect2`) appeared in `-p rcommander --lib` after two
+background `cargo test` jobs had been killed mid-link; removing the stale artifacts of `rc-core`,
+`rc-runtime` and `rcommander` resolved them and the suites passed. That is a build-artifact
+consequence of interrupting a link, not a source change.
+
+Linux x86-64, Rust/Cargo 1.97.1, isolated temporary profiles.
+
+| Command | Result |
+| --- | --- |
+| `cargo test --locked -p rc-core --lib developer` | 20 passed, 0 failed |
+| `cargo test --locked -p rc-core --lib policy` | 26 passed, 0 failed |
+| `cargo test --locked -p rc-runtime --lib native::developer` | 9 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib model::developer` | 13 passed, 0 failed |
+| `cargo test --locked -p rcommander --lib` | 1,001 passed, 0 failed, 9 ignored |
+| `cargo fmt --all --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` | exit 0 |
+| `cargo test --locked --workspace` | 3,701 passed, 0 failed, 30 ignored |
+| `cargo test --locked --workspace --all-targets` | 3,678 passed, 0 failed, 30 ignored |
+| `cargo build --locked --workspace --release` | exit 0 |
+| `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` | exit 0, with the existing test-only warnings in `workload_exec` |
+
+---
+
 ## 2026-12-13 — GridCraft file confinement verified on the nightly build
 
 The installed stable GridCraft 0.20.0 rejects `--automation-read-root`.

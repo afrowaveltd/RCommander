@@ -1,3 +1,46 @@
+## 2026-12-13 — The deny list reaches inside a granted project
+
+Continued on `development/saturday-workspace-followup` from `b9b6522`. The handoff's next
+authorization item was "enforcing file policy on project read/search results". Measuring it first
+made the defect larger than the sentence: a project search over a folder that contained a deniable
+`secrets/` returned the secret's text, and an explicit read of the same file passed as well. Two
+causes, both now closed. [ImplementationStatus.md](ImplementationStatus.md)
+
+**Cause one: the walk read what it found.** `find_files` and `search_content` walk the granted roots
+and read each file directly, so nothing per file was ever asked. They now take a `DenySet` — the
+owner's deny list, resolved once — and neither descend into a denied directory nor offer a denied
+file. The answer carries a count (`denied`) and never a name: the names are what the owner chose not
+to share, and the answer travels to a model that may be at a hosted provider.
+
+**Cause two: a read-only call was never checked.** `operations_for(Danger::ReadOnly)` returns an empty
+list, so the broker admitted every read-only tool with `checked: []` — no policy check at all. That is
+right for a grant (reading needs no permission) and wrong for a deny (a denied path is denied). The
+fix is not to require a grant for reads — that would turn every read into a question — but to make the
+tools *name what they read*: `read_project_lines` declares `Read` on the exact file, and the two
+project-wide tools declare `Read` on the project root. A declaration can only turn an unchecked call
+into a checked one; a checked call that the policy allows names its grant in the receipt, and the deny
+list then wins in exactly the place it should.
+
+**One primitive, two callers.** `DenySet` lives in `rc-core::policy` and `Policy::check` now uses it
+too, so the per-file answer a walk gives and the per-call answer the broker gives cannot drift. The
+application builds it from `self.policy` when the round is built, which is the same list the security
+page shows.
+
+**Not done, and why.** `runtime.inventory` — the deterministic workload capability — still lists names
+inside an authorized root by depth without consulting the deny list. It is a different module with its
+own contract, its report is bounded and it names no contents, so it is recorded as a finding for a
+slice that threads the same set through `rc_core::inventory`. Per-file skips are counted in the tool
+result but are not separate audit events; the call itself is audited as one `Read` with its grant.
+Reusable Craft task grants — the other half of the next step — are untouched.
+
+**Honest note on the suite.** One `-p rc-core --lib` run reported two `auth_guard` failures right
+after compilation; three consecutive re-runs of the same binary and three focused runs of the module
+all passed. It is recorded as an unreproduced flake, not as a pass.
+
+Next, in order: the same `DenySet` through `rc_core::inventory`, then the reusable Craft task grant
+(binding the verified app identity, configuration, file effects and task resources through the
+broker), then the remaining STAB.5 work and STAB.6 attribution.
+
 ## 2026-12-13 — Craft acquisition, session safety and project provider scope
 
 The four requested items were worked on in the collaboration branch

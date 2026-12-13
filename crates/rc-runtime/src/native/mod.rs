@@ -469,7 +469,12 @@ mod declared_effect_tests {
         let file = std::env::temp_dir().join("probe-declared-effect.txt");
         std::fs::write(&file, "x").unwrap();
         let native = NativeTools::new(
-            DeveloperTools::new(scope, std::env::temp_dir().join("backups")).tools(),
+            DeveloperTools::new(
+                scope,
+                std::env::temp_dir().join("backups"),
+                rc_core::policy::DenySet::default(),
+            )
+            .tools(),
         );
         let direct: Arc<dyn ToolTransport> = Arc::new(native);
         let shared: Arc<dyn ToolTransport> = Arc::new(direct);
@@ -491,7 +496,12 @@ mod declared_effect_tests {
         let file = std::env::temp_dir().join("probe-declared-effect.txt");
         std::fs::write(&file, "x").unwrap();
         let native = NativeTools::new(
-            DeveloperTools::new(scope, std::env::temp_dir().join("backups")).tools(),
+            DeveloperTools::new(
+                scope,
+                std::env::temp_dir().join("backups"),
+                rc_core::policy::DenySet::default(),
+            )
+            .tools(),
         );
         let fallback = NativeTools::new(Vec::new());
         let multiplexed =

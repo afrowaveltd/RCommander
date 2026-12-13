@@ -633,3 +633,66 @@ fn a_sandbox_profile_cannot_run_a_project_command_at_all() {
         "{events:?}"
     );
 }
+
+#[test]
+fn a_denied_path_inside_a_granted_project_never_reaches_the_model() {
+    use rc_runtime::ToolTransport;
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    std::fs::create_dir_all(root.join("secrets")).unwrap();
+    std::fs::write(root.join("secrets").join("key.txt"), "SUPER-SECRET-VALUE\n").unwrap();
+    let mut model = model_in(&root, dir.path());
+    // The deny list first: refreshing the policy ends any project grant, so granting before it
+    // would test a project that was revoked before it started.
+    model
+        .settings
+        .agent
+        .deny_paths
+        .push(root.join("secrets").to_string_lossy().into_owned());
+    model.refresh_policy();
+    assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
+    assert!(
+        model
+            .policy
+            .deny_paths
+            .iter()
+            .any(|path| path.ends_with("secrets")),
+        "the deny list is in the policy the round is built from: {:?}",
+        model.policy.deny_paths
+    );
+
+    let round = project_round(&model);
+    let answer = round
+        .transport
+        .call(
+            rc_runtime::native::BUILTIN_SERVER,
+            "find_project_files",
+            &serde_json::json!({ "pattern": "" }),
+        )
+        .expect("the tool answered");
+    let paths: Vec<&str> = answer["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["path"].as_str().unwrap())
+        .collect();
+    assert!(paths.contains(&"README.md"), "{paths:?}");
+    assert!(
+        !paths.iter().any(|path| path.starts_with("secrets")),
+        "the owner's deny list reached the walk: {paths:?}"
+    );
+    assert_eq!(answer["denied"], 1);
+
+    // The same answer for the search, and the secret text is nowhere in it.
+    let searched = round
+        .transport
+        .call(
+            rc_runtime::native::BUILTIN_SERVER,
+            "search_project",
+            &serde_json::json!({ "query": "SUPER-SECRET-VALUE" }),
+        )
+        .expect("the tool answered");
+    assert_eq!(searched["hits"], serde_json::json!([]));
+    assert_eq!(searched["denied"], 1);
+    assert!(!searched.to_string().contains("secrets"), "{searched}");
+}

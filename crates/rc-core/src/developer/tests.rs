@@ -1,6 +1,7 @@
 //! What a project task may do, and what it refuses.
 
 use super::*;
+use crate::policy::{DenySet, Policy, Profile};
 use std::collections::BTreeMap;
 
 fn project() -> (tempfile::TempDir, ProjectScope) {
@@ -71,7 +72,7 @@ fn a_symbolic_link_cannot_carry_a_read_out_of_the_scope() {
         ));
         // And the operations that walk the tree do not offer it either.
         assert!(
-            search_content(&scope, "not for the agent", 10)
+            search_content(&scope, "not for the agent", 10, &DenySet::default())
                 .unwrap()
                 .hits
                 .is_empty()
@@ -82,23 +83,29 @@ fn a_symbolic_link_cannot_carry_a_read_out_of_the_scope() {
 #[test]
 fn finding_files_is_bounded_and_relative_to_the_scope() {
     let (_dir, scope) = project();
-    let found = find_files(&scope, "rs", 10).unwrap();
+    let found = find_files(&scope, "rs", 10, &DenySet::default()).unwrap();
     let names: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
     assert_eq!(names, ["src/main.rs", "src/nested/helper.rs"]);
     assert!(found.files.iter().all(|file| !file.path.contains('\\')));
 
     // The limit is honoured and reported rather than silently applied.
-    let limited = find_files(&scope, "", 1).unwrap();
+    let limited = find_files(&scope, "", 1, &DenySet::default()).unwrap();
     assert_eq!(limited.files.len(), 1);
     assert!(limited.truncated);
     // An empty query means "everything", which is how a caller lists a project.
-    assert!(find_files(&scope, "", 100).unwrap().files.len() >= 4);
+    assert!(
+        find_files(&scope, "", 100, &DenySet::default())
+            .unwrap()
+            .files
+            .len()
+            >= 4
+    );
 }
 
 #[test]
 fn searching_content_reports_the_line_and_survives_binary_files() {
     let (_dir, scope) = project();
-    let found = search_content(&scope, "println", 10).unwrap();
+    let found = search_content(&scope, "println", 10, &DenySet::default()).unwrap();
     assert_eq!(found.hits.len(), 1);
     assert_eq!(found.hits[0].path, "src/main.rs");
     assert_eq!(found.hits[0].line, 2);
@@ -108,7 +115,7 @@ fn searching_content_reports_the_line_and_survives_binary_files() {
     // A binary file is skipped, not decoded into nonsense.
     let root = root_of(&scope);
     std::fs::write(root.join("image.bin"), [0u8, 1, 2, 3, 0, 255]).unwrap();
-    let found = search_content(&scope, "println", 10).unwrap();
+    let found = search_content(&scope, "println", 10, &DenySet::default()).unwrap();
     assert_eq!(found.hits.len(), 1);
     assert!(found.scanned >= 2);
 }
@@ -382,7 +389,10 @@ fn the_scope_is_a_confinement_and_never_an_authorization() {
     assert_eq!(scope.id(), "task");
     assert_eq!(scope.roots().len(), 1);
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
-    for file in find_files(&scope, "", 100).unwrap().files {
+    for file in find_files(&scope, "", 100, &DenySet::default())
+        .unwrap()
+        .files
+    {
         *seen.entry("found").or_default() += 1;
         assert!(!file.path.contains('\\'));
     }
@@ -537,4 +547,75 @@ fn a_command_that_prints_a_flood_is_quoted_up_to_the_bound_and_marked() {
     .unwrap();
     assert!(outcome.output_truncated);
     assert!(outcome.stdout.len() <= MAX_OUTPUT_BYTES);
+}
+
+#[test]
+fn a_denied_path_inside_the_project_is_neither_listed_nor_read() {
+    // A scope confines, it does not authorize: the owner's deny list still wins inside a granted
+    // folder. Without this, granting a home directory as a project would let a search read `~/.ssh`
+    // and hand the key to the model, which is exactly what the deny list exists to prevent.
+    let (_dir, scope) = project();
+    let root = root_of(&scope);
+    std::fs::create_dir_all(root.join("secrets")).unwrap();
+    std::fs::write(root.join("secrets").join("key.txt"), "SUPER-SECRET-VALUE\n").unwrap();
+    std::fs::write(root.join("secrets").join("notes.txt"), "ordinary notes\n").unwrap();
+    // A denied single file, as well as a denied directory.
+    std::fs::write(root.join("credentials.env"), "SUPER-SECRET-VALUE\n").unwrap();
+
+    let mut policy = Policy {
+        profile: Profile::User,
+        ..Policy::default()
+    };
+    policy.deny_paths.push(root.join("secrets"));
+    policy.deny_paths.push(root.join("credentials.env"));
+    let denials = DenySet::of(&policy);
+
+    // The search reads nothing under either, and says how many paths it was kept out of.
+    let search = search_content(&scope, "SUPER-SECRET-VALUE", 50, &denials).unwrap();
+    assert!(search.hits.is_empty(), "{:?}", search.hits);
+    assert_eq!(search.denied, 2, "the denied folder and the denied file");
+    // A hit in an allowed file is still found, so the denial is not a blanket refusal.
+    let allowed = search_content(&scope, "ordinary notes", 50, &denials).unwrap();
+    assert!(
+        allowed.hits.is_empty(),
+        "the folder's contents are not read at all"
+    );
+    let elsewhere = search_content(&scope, "hello", 50, &denials).unwrap();
+    assert_eq!(elsewhere.hits.len(), 1, "{:?}", elsewhere.hits);
+
+    // The listing does not name them, and does not enumerate the denied folder's contents.
+    let found = find_files(&scope, "", 100, &denials).unwrap();
+    let paths: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(
+        !paths.iter().any(|path| path.starts_with("secrets")),
+        "{paths:?}"
+    );
+    assert!(!paths.contains(&"credentials.env"), "{paths:?}");
+    assert_eq!(found.denied, 2);
+    assert!(paths.contains(&"README.md"), "{paths:?}");
+
+    // With no deny list the same call sees them, so the test proves the deny list is what stops it.
+    let open = find_files(&scope, "", 100, &DenySet::default()).unwrap();
+    assert!(open.files.iter().any(|file| file.path == "credentials.env"));
+    assert_eq!(open.denied, 0);
+}
+
+#[test]
+fn a_deny_entry_only_covers_its_own_subtree() {
+    // `/project/secret` must not deny `/project/secret-notes.txt`: a prefix test on a path is a
+    // component test, not a string test.
+    let (_dir, scope) = project();
+    let root = root_of(&scope);
+    std::fs::write(root.join("secret-notes.txt"), "KEEP ME\n").unwrap();
+    std::fs::create_dir_all(root.join("secret")).unwrap();
+    std::fs::write(root.join("secret").join("hidden.txt"), "KEEP ME TOO?\n").unwrap();
+    let denials = DenySet::resolved([root.join("secret")]);
+    let found = find_files(&scope, "secret", 50, &denials).unwrap();
+    let paths: Vec<&str> = found.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(paths.contains(&"secret-notes.txt"), "{paths:?}");
+    assert!(
+        !paths.iter().any(|path| path.starts_with("secret/")),
+        "{paths:?}"
+    );
+    assert_eq!(found.denied, 1);
 }

@@ -1135,15 +1135,20 @@ impl Model {
             // The developer tools exist only inside a project the owner granted, so they join the
             // registry only then. Each call they carry is still checked by the same broker.
             if let Some(state) = project {
+                // The owner's deny list travels with the tools: a granted folder is not a licence
+                // to read the secret folders inside it, and the walk applies this per file.
+                let denials = rc_core::policy::DenySet::of(&self.policy);
                 let tools = match &self.developer_scope_commands() {
                     Some(commands) => rc_runtime::native::DeveloperTools::with_commands(
                         state.scope.clone(),
                         state.backups.clone(),
                         commands.clone(),
+                        denials,
                     ),
                     None => rc_runtime::native::DeveloperTools::new(
                         state.scope.clone(),
                         state.backups.clone(),
+                        denials,
                     ),
                 };
                 registry = registry.with_tools(tools.tools());
