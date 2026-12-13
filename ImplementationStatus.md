@@ -1,5 +1,49 @@
 # Implementation Status
 
+## 2026-12-13 — the third-party notices are checked, not only remembered (STAB.6, record half)
+
+This closes the half the previous entry left open. `Docs/ThirdParty/` held one licence text
+(quick-xml) and nothing tied it to the build; two native libraries were compiled from vendored
+source with no notice beside them at all.
+
+**What the build actually vendors.** `git2` is selected with `vendored-libgit2` in `rc-git` and
+`rcommander`, so libgit2 1.9.7 is built from the source carried by `libgit2-sys 0.18.8+1.9.7`.
+`rc-remote`'s `sftp` feature pulls `ssh2 0.9.7` and `libssh2-sys 0.3.4`, which builds the libssh2
+source it carries unless a system copy is selected explicitly; the vendored header identifies it as
+`1.11.2_DEV`. Those are the bundled components this slice records. It is **not** a full dependency
+audit: ordinary registry crates remain covered by their own licences and `Cargo.lock`, and
+transitive native providers such as zlib and OpenSSL are not claimed here.
+
+**What was added.**
+
+* `Docs/ThirdParty/records.toml` — one `[[component]]` per recorded component: version, licence as
+  its project states it, record file, SHA-256, the crate/feature that brings it in, the official
+  source, and the markers a reader must find. Three entries: libgit2, libssh2 and quick-xml.
+* The upstream `COPYING` texts for libgit2 (GPL-2.0 with the libgit2 linking exception) and libssh2
+  (BSD-3-Clause), copied byte-for-byte from the vendored sources; the source and destination
+  SHA-256 values match.
+* `Docs/ThirdParty/README.md` states the scope and the update rule, including that an absent entry
+  is not a claim about a licence.
+* `crates/rcommander/tests/third_party_records.rs` — every record exists, is non-empty, stays inside
+  the directory, matches its digest and contains its markers; and the build features that make
+  libgit2 and libssh2 bundled are still present. A dependency-graph change that removes one fails
+  the test and forces the record to be reviewed rather than left stale.
+* `sha2 = "0.10"` as a dev-dependency (already in the lock; this adds the edge) and the
+  corresponding `Cargo.lock` line.
+
+**Red evidence.** Setting libssh2's recorded digest to zeros failed with the actual and recorded
+digests side by side (`a83a4d…` against `0000…`), and restoring it passes.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+`cargo test --locked --workspace` **3,733 passed, 0 failed, 32 ignored**; all-targets **3,710 / 0 /
+32**; release build and the Windows GNU check exit 0. The new binary
+(`cargo test -p rcommander --test third_party_records`) is 2 passed.
+
+**Deliberately not done.** The record list covers what this repository explicitly carries a notice
+for; it is not a proof that every crate in `Cargo.lock` has been audited. No plugin ships a real
+credit yet, and the Craft gateway keeps its approved localised credit sentence rather than being
+moved into this record format.
+
 ## 2026-12-13 — a credit can state its licence and its source (STAB.6, second slice)
 
 STAB.6's record shape is `name, author(s), official URL, license/provenance where applicable`. The

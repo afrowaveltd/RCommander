@@ -1,0 +1,57 @@
+# Third-party components for which RCommander carries a notice beside the code.
+#
+# This is not a full dependency audit. An entry belongs here when the component's
+# source is compiled into RCommander's binaries and the project carries its licence
+# text in this directory, so a binary distribution travels with the notice it owes.
+# Ordinary registry crates that are not listed here remain covered by their own
+# licences and by Cargo.lock; the absence of an entry is not a claim about a licence.
+#
+# `record` names a file in this directory. `sha256` is the digest of that file as
+# shipped. `must_contain` is the minimum a reader should find in it; the record test
+# checks both, and checks that the build features named by `enabled_by` still exist.
+# Keep `source` on the project's own page: a link that cannot be checked is worse
+# than none.
+
+[[component]]
+name = "libgit2"
+version = "1.9.7"
+license = "GPL-2.0-only with libgit2 linking exception"
+record = "libgit2-COPYING-GPL-2.0-with-linking-exception.txt"
+sha256 = "e0938121c0554985fe17196ac38fc590d149268e9c46e0c0e7a2eae1354fae71"
+bundled_by = "libgit2-sys 0.18.8+1.9.7 through git2 0.21.0"
+enabled_by = "the vendored-libgit2 feature selected by rc-git and rcommander"
+source = "https://github.com/libgit2/libgit2"
+must_contain = [
+    "libgit2 is Copyright (C) the libgit2 contributors",
+    "LINKING EXCEPTION",
+    "GNU GENERAL PUBLIC LICENSE",
+    "Version 2, June 1991",
+]
+
+[[component]]
+name = "libssh2"
+version = "1.11.2_DEV"
+license = "BSD-3-Clause"
+record = "libssh2-COPYING-BSD-3-Clause.txt"
+sha256 = "a83a4da224ebeaaaea5efb4cd1ef1ab0998c1bd719d6f70b05e1d5c491372137"
+bundled_by = "libssh2-sys 0.3.4 through ssh2 0.9.7"
+enabled_by = "the ssh2/sftp dependency in rc-remote; libssh2-sys builds the source it carries unless a system copy is selected explicitly"
+source = "https://github.com/libssh2/libssh2"
+must_contain = [
+    "Redistribution and use in source and binary forms, with or without",
+    "Neither the name of the copyright holder nor the names of its",
+]
+
+[[component]]
+name = "quick-xml"
+version = "0.41.0"
+license = "MIT"
+record = "quick-xml-LICENSE-MIT.md"
+sha256 = "f0cf9b1c62bbe3bd3a69f5f79c7158f513f612b4940a0a812d1db39d605318bc"
+bundled_by = "quick-xml 0.41.0, an ordinary registry dependency"
+enabled_by = "the XML preview in rc-viewer and the Office/OpenDocument reader"
+source = "https://github.com/tafia/quick-xml"
+must_contain = [
+    "The MIT License (MIT)",
+    "Copyright (c) 2016 Johann Tuffe",
+]

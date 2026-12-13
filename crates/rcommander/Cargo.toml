@@ -59,6 +59,9 @@ git2 = { version = "0.21", default-features = false, features = ["vendored-libgi
 # Builds a synthetic Word document for the document-reading tests, so no binary
 # fixture is committed.
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
+# Checks that a shipped third-party notice still matches the text it was recorded
+# from; `Docs/ThirdParty/README.md` says why the project carries these records.
+sha2 = "0.10"
 
 # Metadata read by `cargo apk`, see android/README.md.
 [package.metadata.android]

@@ -1,3 +1,46 @@
+## 2026-12-13 — The third-party notices are checked, not just remembered
+
+STAB.6's record half is closed. The repository carried one licence text (`quick-xml`) in
+`Docs/ThirdParty/`, and nothing tied any record to the build; two native libraries were compiled from
+vendored source with no notice beside them.
+
+**What the build actually vendors.** `git2` selects `vendored-libgit2` in `rc-git` and `rcommander`,
+so libgit2 1.9.7 comes from the source carried by `libgit2-sys 0.18.8+1.9.7`. `rc-remote`'s `sftp`
+feature pulls `ssh2 0.9.7` and `libssh2-sys 0.3.4`, whose build script compiles the libssh2 source it
+carries unless a system copy is explicitly selected; its header says `1.11.2_DEV`. The slice records
+those two plus quick-xml, and says plainly in `Docs/ThirdParty/README.md` that this is not a full
+dependency audit: ordinary registry crates stay covered by their own licences and `Cargo.lock`, and
+zlib/OpenSSL are not claimed.
+
+**What was added.** `records.toml` with version, licence, record file, SHA-256, the crate/feature
+that brings it in, official source and required markers for each component; the upstream `COPYING`
+texts for libgit2 (GPL-2.0 with the libgit2 linking exception) and libssh2 (BSD-3-Clause), copied
+byte-for-byte with matching source/destination hashes; a README stating the scope; and
+`crates/rcommander/tests/third_party_records.rs`, which checks every record exists, stays inside the
+directory, matches its digest, contains its markers, and that the features which make libgit2 and
+libssh2 bundled are still present. `sha2 = "0.10"` is a dev-dependency; it was already in the lock,
+so only the rcommander edge is added.
+
+**Tests and red evidence.** Two tests in the new binary pass. Setting libssh2's digest to zeros made
+the record test fail with `a83a4d…` against `0000…`; restoring it passes. The vendor check fails if
+`rc-git`/`rcommander` stop selecting `vendored-libgit2` or `rc-remote` loses `ssh2`/`sftp`, because a
+removed component must be reviewed rather than left with a stale notice.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+workspace tests **3,733 passed, 0 failed, 32 ignored**; all-targets **3,710 / 0 / 32**; release build
+and the Windows GNU check exit 0.
+
+**Hosted note, not caused by this slice.** The latest manual Windows quality-gates run
+([49095401777](https://github.com/afrowaveltd/RCommander/actions/runs/49095401777), commit `f2d68ab`)
+failed in `rc-llm` before this work: `deepseek::tests::a_chat_answer_separates_reasoning_from_the_answer_and_reports_usage`
+panicked at `crates/rc-llm/src/tests.rs:18` with Windows socket error 10055 (WSAENOBUFS) while
+binding the fixture listener. It is a socket-buffer exhaustion under parallel Windows CI, not a
+result of this change, and a rerun is pending; this slice does not touch `rc-llm`.
+
+**Next.** A real plugin that credits what it is built on, then STAB.7's Pabaru plugin. The hosted
+Windows rerun and the owner's native endpoint remain the evidence STAB.2 needs; STAB.1/STAB.3/STAB.4
+remain the queue ahead of optional work.
+
 ## 2026-12-13 — A credit can state its licence and where it came from
 
 STAB.6's record shape is `name, author(s), official URL, license/provenance where applicable`. The
