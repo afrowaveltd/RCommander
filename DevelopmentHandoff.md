@@ -17,7 +17,10 @@ stale run, and revokes it with the grant.
 the reviewed-turn start without a second prompt, and the global off switch. The existing
 developer tests still pass (20 in the module), including project grant, traversal, denial and revocation; chat tests
 197/2 ignored and document tests 29 pass. fmt and clippy are clean; workspace **3,788 / 0 / 33**,
-all-targets **3,765 / 0 / 33**, release and Windows GNU check exit 0.
+all-targets **3,765 / 0 / 33**, release and Windows GNU check exit 0. Hosted run 49411939751 on
+`bd42f72` passed the Linux workspace, release, clippy, Windows build and Windows guard (752 / 11).
+The new developer tests ran on Linux only; the Windows jobs do not execute that module.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49411939751).
 
 **Not done.** No pending Send is resumed by the review; paid/unknown-cost approval, earlier project
 turns in the remote context, renewal of the 128-exchange allowance, embedded/detached and live

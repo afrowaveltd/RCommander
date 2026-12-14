@@ -40,6 +40,13 @@ considering a remote selection; local eligibility is unchanged.
 `--all-targets` passed **3,765** with 33 ignored (55 binaries), both with zero failures.
 `cargo build --locked --workspace --release` and the Windows GNU `cargo check` exited 0.
 
+**Hosted.** On `bd42f72` the Linux workspace job passed **3,788** tests with 33 ignored, the
+release build and clippy; the Windows test build compiled the application, and the Windows
+authentication/chat guard passed **752** tests with 11 ignored. The Windows jobs build and run the
+guarded subsets, not the developer module: the seven new remote-folder tests ran on Linux only, so
+native Windows execution of this slice remains unverified.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49411939751).
+
 **Not implemented or verified.** A single Yes does not resume an already-pending Send (there was no
 pending send in the grant action; the owner still sends the first turn). Paid or unknown-cost
 approval is not added; the existing remote review has no cost path either, so a paid route remains a
