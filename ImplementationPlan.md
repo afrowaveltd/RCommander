@@ -1361,6 +1361,7 @@ execution, external-resource loading, or unapproved disclosure. Keep
 scanned pages and unsupported/encrypted documents explicit; OCR is a
 separate capability. Do not equate F3 preview support with verified AI
 tool support.
+See 42.4a for the required F3 and AI parity across legacy and modern Office formats.
 
 Simple operations (read, search, metadata, basic table extraction) should
 work locally without a Craft installation. Discover actual installed Craft
@@ -12398,6 +12399,69 @@ and source locations, corrupt/encrypted/unsupported input, budgets and
 cancellation, no active content or unauthorized egress, visible F3 and
 agent-readable content from the same authorized source; verify actual
 output formats with independent readers where practical.
+
+### 42.4a — Native Office preview and analysis, legacy and modern (owner direction, 2026-12-14)
+
+Approved additive follow-up to 42.4, UX.3d, Phase 17.4 and STAB.4/STAB.8.
+After the current document reliability corrections, extend the shared
+`rc-viewer` document contract so **both F3 preview and AI analysis** support
+Word DOC/DOCX, Excel XLS/XLSX and PowerPoint PPT/PPTX. Maintain existing
+ODF/PDF and other reader capabilities. Office 97–2003 binary formats are
+first-class read-only targets, not hex dumps, mandatory conversions or
+external Office launches. Neither Microsoft Office, LibreOffice, a model,
+nor a cloud connection should be required for ordinary local F3 preview.
+
+- Investigate [Office Oxide](https://github.com/yfedoseev/office_oxide) first
+  as a candidate native Rust adapter for all six formats. Compare against
+  [Calamine](https://github.com/tafia/calamine) for XLS/XLSX (and optional XLSB,
+  XLSM/ODS coverage) and [Unword](https://github.com/dridk/unword) for DOC,
+  or other maintained compatible libraries. These are candidates, not an
+  approved dependency selection or verified capability claim. Check actual
+  APIs, pinned revisions, authorship, licenses of the chosen versions and
+  transitive dependencies, maintenance, security, MSRV, Windows MSVC/Linux
+  build, extraction fidelity, bounded resource behavior and package impact.
+  Independently test upstream claims. Public MS-DOC/MS-XLS/MS-PPT and CFB
+  specifications may guide small missing native capabilities. Prefer a thin
+  adapter; retain existing working modern readers unless measured evidence
+  justifies a compatible improvement. Do not replace working paths wholesale.
+- One local document representation and source-versioned extraction for F3,
+  AI and registered native MCP reads. Map Word headings, paragraphs, tables,
+  lists and available formatting; Excel sheet names, navigable cells,
+  values, stored formula results versus formula text, and formatting where
+  supported; PowerPoint slide order, text and available layout/media.
+  F3 must present a useful human-readable preview appropriate to the format:
+  formatted document flow, spreadsheet grid with sheet navigation, or slide
+  navigation. Reuse existing preview, Markdown, document and renderer UI;
+  support scrolling, selection/copy, search where available, and cancellation
+  in embedded/detached views. Render actual supported structure and label
+  approximate/text-only previews or missing layout features honestly; exact
+  Office print-layout fidelity is not assumed. Raw/hex remains an explicit
+  alternative or explained fallback, not the normal preview.
+- AI uses extracted content with stable section/sheet-range/slide references
+  and STAB.8 continuation within oversized units, never binary container bytes
+  presented as document text. Optional upstream MCP/CLI may be investigated
+  through existing plugin discovery and broker if it adds real capabilities;
+  no mandatory duplicate server, parser or authorization path. No execution
+  of VBA/macros, embedded programs, DDE, formula recalculation with side
+  effects, external links/resources or automatic network access. Detect
+  encrypted, malformed, unsupported variants and partial extraction, maintain
+  memory/time/size bounds, preserve original files and existing egress review.
+  F4 editing, saving legacy formats and conversion are separate capabilities,
+  not implied by preview or analysis. Credit chosen libraries/authors with
+  clickable verified links in relevant F3 and analysis views (STAB.6), retain
+  applicable licenses and notices.
+- Acceptance: per-format matrix for all six formats, test real synthetic
+  legacy and modern documents with known structure, Czech/Arabic/Unicode
+  text and legacy encodings, sheets/formulas, tables and slides, big units,
+  corrupt/encrypted files, extension mismatch and inert active content.
+  Exercise actual F3 keyboard dispatch and UI rendering, embedded/detached
+  views, search/copy where supported, cancellation, local AI and explicitly
+  authorized remote analysis using the same source identity and coverage;
+  verify no hidden Office launch, source mutation or network traffic from
+  passive preview, and zero unauthorized disclosure. Compare modern-reader
+  baseline, document gaps per format, and independently verify expected
+  extraction. Native Windows portable and Linux acceptance, existing workspace
+  gates and packaging/attribution review before claiming support.
 
 ### 42.5 — Images, audio, video and other specialist media
 
