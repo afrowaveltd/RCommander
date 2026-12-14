@@ -224,9 +224,8 @@ fn live_edit_small_and_large_files_are_reviewed_before_promotion() {
         inner: OllamaProvider::new(url.clone()).with_timeout(std::time::Duration::from_secs(600)),
         log: calls.clone(),
     })));
-    // A working context makes the run representative of an owner whose profile states one. Left
-    // unset, the run is the honest "nothing states a window" case, which falls back to the analysis
-    // fallback and reads in very small ranges — the call log says which of the two happened.
+    // An explicit context exercises the owner's saved preference. With no override, the call
+    // log shows what the automatic recommendation and the resolver asked the engine to allocate.
     if let Some(context) = std::env::var("RCOMMANDER_LIVE_EDIT_WORKING_CONTEXT")
         .ok()
         .and_then(|value| value.trim().parse::<u64>().ok())
@@ -339,11 +338,12 @@ fn live_edit_small_and_large_files_are_reviewed_before_promotion() {
     {
         let reasons: Vec<&str> = advice.reasons.iter().map(|reason| reason.code()).collect();
         eprintln!(
-            "live edit recommendation: {} tokens ({:?}); reasons {:?}; estimated {} bytes, \
+            "live edit recommendation: {} tokens ({:?}); reasons {:?}; source {:?} bytes, estimated {} bytes, \
              available {:?} bytes, model {} B/token",
             advice.tokens,
             advice.basis,
             reasons,
+            advice.source_bytes,
             advice
                 .estimated_bytes
                 .map(|bytes| bytes.to_string())

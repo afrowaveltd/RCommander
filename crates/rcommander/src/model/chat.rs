@@ -3038,11 +3038,9 @@ impl Model {
                 self.abort_chat_request(&message);
                 return CommandOutcome::Failed(message);
             }
-            let source_bytes = self
-                .chat_session
-                .progressive
+            let source_bytes = progressive
                 .as_ref()
-                .and_then(progressive::ProgressiveSession::source_bytes);
+                .and_then(ProgressiveSession::source_bytes);
             let generation_plan = binding.map(|binding| {
                 GenerationPlan::new(
                     self,
@@ -3868,6 +3866,11 @@ impl Model {
             generation_task,
             generation::catalogue_context(&entry),
             hard_output,
+        )
+        .reading(
+            progressive
+                .as_ref()
+                .and_then(ProgressiveSession::source_bytes),
         );
         let max_output = generation_plan
             .requested_output()
@@ -11608,6 +11611,58 @@ mod tests {
                 "the window is named for what it is (routed={routed})"
             );
         }
+    }
+
+    #[test]
+    fn a_fresh_large_edit_turn_recommends_a_window_from_its_selected_copies() {
+        use rc_core::generation::WorkingContextSource;
+
+        let body = format!("set mode=old\n{}", "untouched value\n".repeat(3_200));
+        let mut supplied_volumes = Vec::new();
+        for routed in [false, true] {
+            let (dir, mut model, provider) = windowed_fixture(routed);
+            let project = dir.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            // Neither copy warrants a 64K window alone. Together they do, so the
+            // test also catches a plan that only considers the first or largest file.
+            for name in ["settings.txt", "defaults.txt"] {
+                std::fs::write(project.join(name), &body).unwrap();
+            }
+            model.left = crate::model::Panel::new(Location::local(dir.path()), &model.settings);
+            model.left.selection.toggle("project");
+            model.focus = Side::Left;
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+            assert!(model.chat_session.progressive.is_none());
+
+            model.chat().input = "Change `set mode=old` to `set mode=new`.".into();
+            assert_eq!(
+                model.chat_send_workspace_edits(Some(Side::Right)),
+                CommandOutcome::Ok,
+                "routed={routed}"
+            );
+            settle(&mut model);
+
+            let calls = provider.calls.lock().unwrap();
+            assert!(!calls.is_empty(), "the engine was asked (routed={routed})");
+            let diagnostic = model.chat_analysis_context().expect("an analysis budget");
+            let recommendation = diagnostic
+                .recommendation
+                .as_ref()
+                .expect("a recommendation");
+            supplied_volumes.push(recommendation.source_bytes);
+            for call in &*calls {
+                assert_eq!(
+                    call.requested_runtime_context,
+                    Some(recommendation.tokens),
+                    "routed={routed}"
+                );
+            }
+            assert_eq!(diagnostic.source, WorkingContextSource::RuntimeAllocation);
+            assert_eq!(diagnostic.budget.context, recommendation.tokens.get());
+        }
+        assert_eq!(supplied_volumes, [Some(2 * body.len() as u64); 2]);
     }
 
     #[test]

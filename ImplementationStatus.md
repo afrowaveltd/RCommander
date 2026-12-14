@@ -1,5 +1,42 @@
 # Implementation Status
 
+## 2026-12-14 — Edit with AI sizes its window from the current copies (STAB.1 / STAB.8)
+
+The first direct edit turn looked for a previous session's source volume before the new session
+was published. The routed worker omitted the volume entirely. Both plans now use the same
+`ProgressiveSession::source_bytes` calculation over the pinned sources for the current turn.
+The recommendation records the supplied total even when model or memory evidence requires a fallback.
+Structured documents still need their own validated extracted-text volume. Container size is not
+used for that estimate.
+
+**Regression.** `a_fresh_large_edit_turn_recommends_a_window_from_its_selected_copies` starts the
+normal edit action with two files and no previous pass. With the recommendation evidence present
+and the call sites still unfixed, the direct and routed results were `[None, None]` instead of
+`[Some(102426), Some(102426)]`. Both now supply the exact total and the test checks that each
+request and its budget use the resolved allocation. The portable fixture does not depend on host
+RAM. The core generation tests cover the 65,536-token decision with fixed model and memory facts.
+
+**Real local application path.** On x86-64 Linux, Ollama 0.40.21 and `granite4.1:8b`, the existing
+`live_edit` harness edited two synthetic files (58 B and 102,793 B) with automatic context.
+The recommendation received **102,851 B** and selected **65,536 tokens**. All five provider calls
+requested 65,536 and the runner reported 65,536 allocated. The application budget used 32 KiB
+ranges. It covered both files in 402.4 s (53,715 input and 680 output tokens). The review changed
+the copies, then the separate promotion changed exactly the instructed line in both originals.
+The previous automatic run on this fixture used 32,768 tokens and eight calls, and its edit was
+refused at anchor validation. Elapsed time in the new run was higher.
+
+**Local checks.** Rust/Cargo 1.97.1, x86-64 Linux, isolated config directories. `cargo fmt --all
+--check`, `cargo test --locked -p rc-core --test generation` (28 passed), `cargo test --locked -p
+rcommander --lib model::chat::tests` (189 passed, 2 ignored), `cargo test --locked --workspace`
+(3,764 passed, 33 ignored), `cargo test --locked --workspace --all-targets` (3,741 passed, 33
+ignored), `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo check
+--locked --workspace --all-targets --target x86_64-pc-windows-gnu` all exited 0, as did
+`cargo build --locked --workspace --release`. The new behavior was tested locally by the
+implementing agent. The hosted native Windows check is tracked separately.
+
+**Remaining scope.** STAB.8 oversized sections and remote analysis, native Windows endpoint
+acceptance including STAB.2 SFTP, and hosted model limits need separate evidence.
+
 ## 2026-12-13 — the recommendation now reads the machine (STAB.1, adaptive half)
 
 The capacity contract decided *whether* to ask an engine for a window; this decides *how much*, from

@@ -1,3 +1,23 @@
+## 2026-12-14 — Current edit sources reach both generation plans
+
+**Goal and branch.** Continue the stabilization queue from `9ce0b65` on
+`development/saturday-workspace-followup`. This slice closes the recorded STAB.1 edit-volume
+gap and supplies the plain-text part of the STAB.8 volume requirement.
+
+**Files and evidence.** `crates/rcommander/src/model/chat.rs` passes the pinned current
+turn's text size into direct and routed generation. `crates/rc-core/src/generation.rs` retains
+that value in recommendation evidence. `chat/tests/live_editing.rs` prints it and
+`Docs/LiveProviderAcceptance.md` records how to reproduce the automatic-context run. The new
+two-copy regression failed in both paths before the fix and passed afterward. The live Granite
+run covered 102,851 B, used a 65,536-token allocation in five calls, and completed reviewed
+copy edits and separate promotion. The status entry records local gate commands and counts.
+
+**Next.** Continue STAB.8 with bounded continuation inside a logical document unit. Reuse its
+existing revision-bound reader and progressive checkpoint so an incomplete section cannot be
+counted as covered. STAB.2 still needs the actual native MSVC endpoint diagnostic, password/key
+authentication and transfer evidence. The automatic-context measurement ran in the Linux
+application model with the real local provider. The routed path used a recording fixture.
+
 ## 2026-12-13 — The recommendation reads this machine (STAB.1, adaptive half)
 
 The capacity contract decided whether to ask an engine for a window; this decides how much, from facts.

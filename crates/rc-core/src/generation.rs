@@ -128,6 +128,9 @@ pub struct ContextRecommendation {
     pub tokens: NonZeroU64,
     pub basis: RecommendationBasis,
     pub reasons: Vec<RecommendationReason>,
+    /// Source volume supplied by the operation, if known. This remains evidence even when
+    /// missing model or machine facts prevent it from influencing the recommendation.
+    pub source_bytes: Option<u64>,
     /// Estimated memory this window needs, when both inputs were known. An estimate, never a reading.
     pub estimated_bytes: Option<u64>,
     /// System memory available when the recommendation was made, with device memory beside it.
@@ -181,6 +184,7 @@ pub fn recommend_window(input: RecommendationInput<'_>) -> ContextRecommendation
             tokens: conservative,
             basis: Assumed,
             reasons,
+            source_bytes: input.data_bytes,
             estimated_bytes: None,
             available_bytes: None,
             kv_bytes_per_token: input.memory.kv_bytes_per_token,
@@ -249,6 +253,7 @@ pub fn recommend_window(input: RecommendationInput<'_>) -> ContextRecommendation
         tokens,
         basis,
         reasons,
+        source_bytes: input.data_bytes,
         estimated_bytes,
         available_bytes: Some(available),
         kv_bytes_per_token: Some(kv_bytes_per_token),

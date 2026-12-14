@@ -114,13 +114,17 @@ cargo test --locked -p rcommander --lib live_edit -- --ignored --nocapture --tes
 | `RCOMMANDER_LIVE_EDIT_URL` | the endpoint | `http://127.0.0.1:11434` |
 | `RCOMMANDER_LIVE_EDIT_LARGE_LINES` | how many untouched lines the large file carries | `1500` |
 | `RCOMMANDER_LIVE_EDIT_BUDGET_SECONDS` | how long the run may take before the test reports a timeout | `1800` |
+| `RCOMMANDER_LIVE_EDIT_WORKING_CONTEXT` | optional explicit context size in tokens | automatic recommendation |
 
 The run uses the application's own path — a temporary project, `Edit with AI`, the real
-`rc_llm::OllamaProvider` — and writes only copies inside that temporary directory. It prints one
-evidence line (files, provider calls, wall time, tokens) and one progress line (units read of units
-total). **A timeout is a result, not a bug**: it says the engine did not finish the file within the
-bound the owner set, and the progress line says how far it got. Nothing is fetched from anywhere else,
-no credential is read, and no owner file is opened.
+`rc_llm::OllamaProvider` — and writes only inside that temporary directory. The output shows
+file sizes, provider calls, wall time, token use and confirmed coverage. The context diagnostics
+show the source bytes supplied to the recommendation, the requested window and the allocation
+reported by the runner. For an automatic-context check with a roughly 100 KB source, set
+`RCOMMANDER_LIVE_EDIT_LARGE_LINES=5000` and leave `RCOMMANDER_LIVE_EDIT_WORKING_CONTEXT` unset.
+The recommended value depends on the selected model and the available memory. At the timeout, the
+progress line shows how far the run got. The test only contacts the named loopback engine and opens
+its temporary project files.
 
 What it asserts, in order: the analysis read every range before an edit was proposed; an edit review
 exists (a model that proposes nothing usable is reported, not asserted away); applying it changes the
