@@ -10,13 +10,17 @@ that value in recommendation evidence. `chat/tests/live_editing.rs` prints it an
 `Docs/LiveProviderAcceptance.md` records how to reproduce the automatic-context run. The new
 two-copy regression failed in both paths before the fix and passed afterward. The live Granite
 run covered 102,851 B, used a 65,536-token allocation in five calls, and completed reviewed
-copy edits and separate promotion. The status entry records local gate commands and counts.
+copy edits and separate promotion. Two local 1M-class Nemotron models separately honored a 512K
+override and read both files. Both returned `workspace.edits.none` at review. The status entry
+records local gate commands and counts.
 
 **SFTP validation.** The opt-in job on `5dadb6a` found an older OpenSSH spelling requirement
 before it started the Rust tests. `.github/scripts/test-local-sftp.py` now starts the same
 negotiation-mismatch server with the spelling that OpenSSH 9.6 accepts, reports configuration
 stderr, and shuts down without the observed listener errors. All six real loopback tests passed
-locally. See the status entry for the original hosted failure and the version evidence.
+locally and on hosted Ubuntu. The runtime change is `5dadb6a` and the fixture change is `04a6a1c`.
+The hosted Linux and Windows gates and portable build track the latter revision.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209).
 
 **Next.** Continue STAB.8 with bounded continuation inside a logical document unit. Reuse its
 existing revision-bound reader and progressive checkpoint so an incomplete section cannot be

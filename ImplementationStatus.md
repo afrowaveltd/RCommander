@@ -2,21 +2,23 @@
 
 ## 2026-12-14 — Real SFTP fixture supports the hosted OpenSSH version (STAB.2)
 
-In [quality run 49358124020](https://github.com/afrowaveltd/RCommander/actions/runs/49358124020/job/151897474477),
-the opt-in SFTP job used Ubuntu 24.04 with OpenSSH `1:9.6p1-3ubuntu13.20`. It exited 255 at
+The first hosted SFTP job used Ubuntu 24.04 with OpenSSH `1:9.6p1-3ubuntu13.20`. It exited 255 at
 `sshd -t` for the mismatch configuration, before any client test. The fixture used the IANA name
-added in [OpenSSH 9.9](https://www.openssh.org/txt/release-9.9). It now offers the same hybrid
+added in OpenSSH 9.9. It now offers the same hybrid
 exchange using the older `@openssh.com` spelling. The locked libssh2 still has no matching method,
 and the existing assertion still requires a genuine key-exchange failure before host-key trust
 or credential rejection. Configuration validation now exposes stderr. Listener threads observe
 their shutdown flag before the sockets close, addressing the `EBADF` tracebacks seen locally.
+[First hosted SFTP job](https://github.com/afrowaveltd/RCommander/actions/runs/49358124020/job/151897474477),
+[OpenSSH 9.9 release notes](https://www.openssh.org/txt/release-9.9).
 
 `python3 .github/scripts/test-local-sftp.py` passed all six scenarios with Debian OpenSSH
 10.0p2 (`1:10.0p1-7+deb13u4`) after the fix, exit 0 with clean teardown. The run covered key-based
 login, file and directory transfers, host-key policies, and a real negotiation failure.
-`cargo fmt --all --check` and `git diff --check` also passed. The fixture's native Ubuntu check is
-tracked in the hosted gates. Native Windows SFTP with the owner's server and a password remains
-open under STAB.2.
+`cargo fmt --all --check` and `git diff --check` also passed. The rerun on `04a6a1c` passed all
+six scenarios on the original Ubuntu/OpenSSH version. Native Windows SFTP with the owner's
+server and a password remains open under STAB.2.
+[Passing Ubuntu SFTP job](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209/job/151899945064).
 
 ## 2026-12-14 — Edit with AI sizes its window from the current copies (STAB.1 / STAB.8)
 
@@ -42,6 +44,15 @@ the copies, then the separate promotion changed exactly the instructed line in b
 The previous automatic run on this fixture used 32,768 tokens and eight calls, and its edit was
 refused at anchor validation. Elapsed time in the new run was higher.
 
+**512K owner override.** The same live test used `RCOMMANDER_LIVE_EDIT_WORKING_CONTEXT=524288`,
+`RCOMMANDER_LIVE_EDIT_LARGE_LINES=1500`, and a 600-second budget against two local models.
+Ollama `/api/show` advertised 1,048,576 architecture tokens for both. In each run the automatic
+recommendation was 32,768 and the explicit 524,288 reached every request, the runner's `/api/ps`
+allocation, and the budget. Both covered 29,351 of 29,351 B in two calls. `nemotron-3-nano:30b`
+took 218.9 s and `nemotron-3.5-lightning:latest` took 236.8 s. The harness exited 0 on both runs
+and reported `workspace.edits.none`, so these runs verify the 512K request, allocation and reading
+path. The completed edit and promotion evidence above comes from Granite.
+
 **Local checks.** Rust/Cargo 1.97.1, x86-64 Linux, isolated config directories. `cargo fmt --all
 --check`, `cargo test --locked -p rc-core --test generation` (28 passed), `cargo test --locked -p
 rcommander --lib model::chat::tests` (189 passed, 2 ignored), `cargo test --locked --workspace`
@@ -49,7 +60,10 @@ rcommander --lib model::chat::tests` (189 passed, 2 ignored), `cargo test --lock
 ignored), `cargo clippy --locked --workspace --all-targets -- -D warnings`, and `cargo check
 --locked --workspace --all-targets --target x86_64-pc-windows-gnu` all exited 0, as did
 `cargo build --locked --workspace --release`. The new behavior was tested locally by the
-implementing agent. The hosted native Windows check is tracked separately.
+implementing agent. The Linux release binary opened a real application window under Xvfb with two
+temporary panes and an isolated profile. Its startup smoke was separate from the model-driven
+edit tests. The hosted native Windows check is tracked in
+[quality run 49358761209](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209).
 
 **Remaining scope.** STAB.8 oversized sections and remote analysis, native Windows endpoint
 acceptance including STAB.2 SFTP, and hosted model limits need separate evidence.
