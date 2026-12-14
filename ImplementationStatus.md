@@ -42,7 +42,10 @@ model::chat::tests::document_pages` passed 25; `cargo test --locked -p rcommande
 workspace_checkpoint` passed 10; `cargo test --locked -p rc-i18n` passed 68 plus 5 and 10 doctests.
 `cargo test --locked --workspace` passed **3,776** with 33 ignored (68 binaries);
 `cargo test --locked --workspace --all-targets` passed **3,753** with 33 ignored (55 binaries).
-Both had zero failures. `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+Both had zero failures. One earlier invocation of the workspace suite aborted once on
+`model::sessions::tests::lockout_refuses_interactive_and_headless_connection_before_worker_starts`
+with `Busy`; that test passed three isolated repetitions and the full rerun, and the session lockout
+it exercises is not touched by this slice. `cargo clippy --locked --workspace --all-targets -- -D warnings`,
 `cargo build --locked --workspace --release`, `cargo check --locked --workspace --all-targets
 --target x86_64-pc-windows-gnu` (pre-existing warnings in unrelated test modules) and `git diff
 --check` exited 0. On the declared minimum, `cargo +1.88.0 test --locked -p rc-runtime --lib`
