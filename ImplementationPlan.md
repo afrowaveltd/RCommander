@@ -220,6 +220,79 @@ download/staging/verification, and application registration (18.7, Phase 27,
   This is an approved implementation requirement, not authorization for the
   developer to install anything on the owner's workstation now.
 
+**STAB.8b — Prepare the actual development host; request OS elevation
+interactively when necessary (owner direction, 2026-12-14).** Extend STAB.8a's
+detect/offer/install/verify/resume lifecycle to development tools and the
+agent office (16.0h, Phase 20, Phase 27, Phase 43 and existing execution
+and workload contracts). The owner wants the interaction observed in
+Hermes Agent: a required sudo operation presents a human-readable description
+and the exact operation, the human authenticates locally, and the same
+paused task continues after successful authorization. This is a requested
+interaction pattern, not a claim about Hermes internals or permission to
+install software on the owner's machine now.
+
+- Agents should be able to prepare and use their actual authorized development
+  host instead of reporting a missing compiler, SDK, runtime, test runner,
+  library, build utility or package as the final result. Inspect the project's
+  pinned requirements, target, toolchain, versions and existing installations;
+  distinguish an SDK/build tool from a runtime-only installation. Prefer
+  existing compatible tools and reviewed project-local/user-local provisioning
+  (for example a suitable .NET SDK in a user-owned directory) when sufficient;
+  do not ask for sudo merely because an install is needed. Use documented
+  platform-specific installation methods and verify compatibility, provenance,
+  integrity, licenses, space and actual execution environment. Do not silently
+  change an unrelated project's toolchain, system defaults or global PATH.
+  Respect host/container/VM/SSH boundaries: prepare the intended execution
+  environment, not the wrong host. Reuse shared capability discovery,
+  installation, scoped execution and the workload's authorization profile.
+- If an operation genuinely requires elevation and is permissible under
+  current policy, pause at an explicit recoverable approval/authentication
+  state. Present the purpose, exact executable and arguments (not a vague
+  permission to run arbitrary commands), intended host, working directory,
+  affected scope and material side effects, and why elevation is needed.
+  Offer approve/authenticate or decline; use normal OS-managed sudo/askpass
+  or polkit on Linux and UAC on Windows as applicable. Authentication
+  belongs to the OS or a trusted dedicated local credential interaction,
+  not to the model, remote provider, chat prompt, tool result, transcript,
+  command-line password argument or log. Never capture/store the password
+  in AI context, audit, environment or a reusable agent secret. Do not fake
+  a system credential prompt or bypass a denied elevation. Existing valid
+  OS authorization may be used where policy permits; avoid redundant RC
+  confirmation for an operation already authorized by the selected profile
+  and scope, including the owner's RED/God Access posture. This does not
+  manufacture OS privileges, waive explicit local-only/egress/cost boundaries,
+  or turn an authenticated operation into permanent unrelated root access.
+  Reuse Phase 20's scoped system authority and helper; any broader exact
+  command execution capability needs an explicit reviewed extension to the
+  existing execution contract, not arbitrary command strings through the
+  narrow privileged helper or an alternate escalation channel.
+- After approval, execute only the reviewed operation with the normal
+  cancellation/progress/audit mechanisms and verify its exit state and
+  actual usable capability (version, path, representative compile/run/test).
+  Resume the same pending development step exactly once with the resulting
+  environment; retain source changes, prompt, task state and prior test
+  evidence. No retyping, second invocation or agent restart solely because
+  a dependency was absent. Distinguish missing tool, declined authentication,
+  wrong password/OS refusal, policy prohibition, unavailable trusted package,
+  installation error and actual project/test failure; never report tests
+  passed when they could not run. When the current OS or permissions do not
+  permit the operation, preserve the task and explain the real blocker or
+  offer an authorized alternative. A user must be able to decline without
+  losing progress.
+- Acceptance: synthetic project needs missing .NET SDK/runtime; detect a
+  pre-existing compatible install or provision an approved user-local
+  toolchain without elevation, then compile and run its actual tests in the
+  intended environment. A separately authorized privileged fixture exercises
+  displayed exact operation, system authentication, approve/resume, decline,
+  OS refusal, cancellation, stale task/target, install/verification failure,
+  existing valid authorization and no unnecessary prompts. Verify no
+  credentials enter model requests, logs or tool results, no extra privileged
+  operation, and no policy bypass. Exercise native Linux sudo/polkit and
+  Windows UAC paths where supported, distinguishing deterministic mock
+  evidence from real OS acceptance. Schedule this alongside current
+  dependency recovery work; broader environment provisioning follows the
+  shared project lifecycle, not a new independent installer.
+
 **STAB.9 — One fast model selector everywhere (P2; owner correction to CM.1–CM.2a).**
 Reuse the existing catalogue, stable binding identity, settings and selection
 actions. The primary everyday selector lists all known models across configured
