@@ -17,7 +17,13 @@ the marker still produces the localized worker-disconnect failure, so a genuine 
 channel and asserts the disconnect sentence is absent; the existing output-limit/disconnect test
 proves the failure still appears when the marker is absent. The document suite passed 29 tests.
 Local checks: fmt and clippy clean; `cargo test --locked --workspace` passed **3,781** with 33
-ignored; all-targets, release and the Windows GNU check are recorded below.
+ignored and `--all-targets` passed **3,758** with 33 ignored; `cargo build --release` and the
+Windows GNU `cargo check` exited 0.
+
+**Hosted.** On `21c4985` the Linux workspace job passed **3,781** tests with 33 ignored, the release
+build, the Windows test build and the Windows authentication/chat guard (752 passed, 11 ignored).
+The new orderly-stop test passed on the hosted Windows runner too.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49401273069).
 
 ## 2026-12-14 — A document analysis pauses when nothing can be read, instead of looking disconnected (partial STAB.8a)
 

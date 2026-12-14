@@ -12,8 +12,10 @@ context, policy decline or pre-open refusal no longer ends in a false disconnect
 
 **Evidence.** New `a_reported_stop_is_not_a_disconnected_worker`; the existing
 `terminal_events_distinguish_output_limit_and_worker_disconnect` still proves the failure is
-reported when the marker is absent. fmt/clippy clean, workspace 3,781 / 0 / 33; all-targets,
-release and Windows check recorded after the run.
+reported when the marker is absent. fmt/clippy clean, workspace 3,781 / 0 / 33, all-targets
+3,758 / 0 / 33, release and Windows check exit 0. Hosted run 49401273069 on `21c4985` passed Linux,
+release, Windows test build and Windows guard; the new test passed there too.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49401273069).
 
 **Owner direction.** The STAB.8a acquisition route (existing-installation verification and the
 reviewed install) is deferred to the weekend; nothing was installed or downloaded.
