@@ -1,5 +1,55 @@
 # Implementation Status
 
+## 2026-12-14 — A document analysis recommends its window from the extracted text (STAB.1 / STAB.8)
+
+The adaptive recommendation's data term now includes a document's own extracted text.
+`rc_viewer::Document::text_bytes` sums the text each unit will deliver for DOCX, ODF, XLSX and PPTX,
+and reports `None` for a PDF, whose pages are extracted on demand. `ProgressiveSession::source_bytes`
+counts an opened document by that figure, so a set of text files and documents has one honest
+total; an unopened document or a PDF still leaves it unknown rather than guessing from the
+container's size.
+
+Both workers now open the turn's documents before the generation plan resolves, but only on a turn
+with nothing read yet — no findings and no covered unit. That is what lets the recommendation be
+computed from the text and the engine allocation request carry the recommended window. Opening on a
+continuation would overwrite the digest that proves a changed document, so it is deliberately
+skipped there; a session that still holds its opened documents continues to supply the volume, and a
+recovered workspace whose handles were dropped keeps the conservative window until its first range
+is read.
+
+**RED → GREEN.** `a_document_analysis_recommends_its_window_from_the_extracted_text` asserts the
+volume in the recommendation and that every provider request carries the recommended window, in
+both the direct and routed paths. With `source_bytes` temporarily reverted to the old
+document-yields-nothing behaviour it failed `None` against `Some(2822)`, and passed after the change.
+The first attempt opened documents on every turn and
+`pdf_synthesis_refuses_a_rewrite_with_a_metadata_valid_handle` caught it: 11 provider calls instead
+of 8, because reopening the page set the new revision over the stale evidence. The fresh-turn gate
+restored the revision check and that test passes.
+
+**Formats.** The DOCX test compares the recommendation with the exact text the reader delivers and
+shows it is not the container's size. The multi-format fragment test now asserts the same extracted
+volume for XLSX, PPTX and ODT. `a_pdf_recommendation_does_not_invent_an_extracted_volume` pins the
+PDF's honest `None`.
+
+**Local checks.** x86-64 Linux, Rust/Cargo 1.97.1, isolated profile directories, recording
+provider. `cargo fmt --all --check` passed. `cargo test --locked -p rcommander --lib
+model::chat::tests::document_pages` passed 28; `cargo test --locked --workspace` passed **3,779**
+with 33 ignored (68 binaries); `cargo test --locked --workspace --all-targets` passed **3,756** with
+33 ignored (55 binaries). Both had zero failures. `cargo clippy --locked --workspace --all-targets
+-- -D warnings`, `cargo build --locked --workspace --release` and `git diff --check` exited 0;
+`cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exited 0 with the
+same pre-existing warnings in unrelated test modules. At the declared minimum, `cargo +1.89.0 test
+--locked -p rc-viewer` passed 188 plus 5 and 5, and `cargo +1.88.0 test --locked -p rc-runtime --lib`
+had already passed 415 with 2 ignored on the previous slice.
+
+**Not verified.** These runs used the recording provider, not a live model. Hosted CI for this
+revision has not run yet. A PDF's recommendation remains memory-based by design, and a recovered
+workspace analysis recommends without its dropped document volume until a range is read.
+
+**Next.** STAB.8a — offer, install, verify and resume a missing Poppler — and the STAB.10/STAB.11
+worker terminal-state diagnosis. The plan's remaining STAB.8 item for reviewed remote inference was
+not exercised.
+
 ## 2026-12-14 — A document unit continues inside itself through the application and the journal (STAB.8)
 
 `UnitCheckpoint` now carries a cursor inside the logical unit being read. A request states the exact

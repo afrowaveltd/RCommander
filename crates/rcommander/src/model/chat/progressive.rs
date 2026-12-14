@@ -483,12 +483,14 @@ pub(super) struct ProgressiveSession {
 }
 
 impl ProgressiveSession {
-    /// Bytes this turn expects to read, when every source states bytes.
+    /// Bytes this turn expects to read, when every source states its own volume.
     ///
     /// The recommendation turns this into a window big enough for a range, its notes and the answer —
-    /// not for the whole file, because progressive reading does not hold a file at once. A set that
-    /// mixes documents and bytes has no single honest total, so it reports `None` and the
-    /// recommendation rests on memory and the ceiling alone.
+    /// not for the whole file, because progressive reading does not hold a file at once. A text
+    /// source states its size directly. A document states the text its format extracted, once the
+    /// worker has opened it; a PDF extracts pages on demand and states nothing, and an unopened
+    /// document states nothing either, so a set containing one reports `None` and the recommendation
+    /// rests on memory and the ceiling alone.
     pub(super) fn source_bytes(&self) -> Option<u64> {
         let mut total = 0u64;
         for source in &self.sources {
@@ -496,7 +498,10 @@ impl ProgressiveSession {
                 SourceReader::Bytes(_) => {
                     total = total.saturating_add(source.target.total_bytes());
                 }
-                SourceReader::Document(_) => return None,
+                SourceReader::Document(document) => {
+                    let opened = document.document.as_ref()?;
+                    total = total.saturating_add(opened.text_bytes()?);
+                }
             }
         }
         Some(total)
@@ -987,7 +992,7 @@ impl ProgressivePass {
     /// never on the thread drawing the window. A document that cannot be opened is reported in the
     /// viewer's own vocabulary — a missing extractor is a gap in the installation and an encrypted
     /// file is not — and stops contributing instead of failing the whole turn.
-    fn open_documents(
+    pub(super) fn open_documents(
         &mut self,
         round: &ToolRound,
         control: &StreamControl,

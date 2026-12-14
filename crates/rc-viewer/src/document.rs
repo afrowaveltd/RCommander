@@ -484,6 +484,20 @@ impl Document {
             Self::Odf(document) => document.extract(first, last, cancel),
         }
     }
+
+    /// Bytes of text this document would deliver across all its units, when already extracted.
+    ///
+    /// A PDF extracts its pages on demand, so its text volume is unknown until each page has been
+    /// read; saying so is more honest than reporting the container's size as if it were text.
+    pub fn text_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Pdf(_) => None,
+            Self::Docx(document) => Some(document.text_bytes()),
+            Self::Xlsx(document) => Some(document.text_bytes()),
+            Self::Pptx(document) => Some(document.text_bytes()),
+            Self::Odf(document) => Some(document.text_bytes()),
+        }
+    }
 }
 
 /// How much of a document one extraction actually covered.

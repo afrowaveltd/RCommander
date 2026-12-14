@@ -3093,6 +3093,7 @@ impl Model {
             let clipboard_local = self.t("ai.chat.clipboard.local_only");
             let private_local = self.t("ai.privacy.local_only");
             std::thread::spawn(move || {
+                let mut pass = pass;
                 if remote.is_some() {
                     round.tools.clear();
                 } else if private_turn || local_only_task {
@@ -3132,6 +3133,39 @@ impl Model {
                 let _ = sender.send(ChatEvent::Probe(initial));
                 if worker_control.is_cancelled() {
                     return;
+                }
+                // A document's extracted text volume is known only after its own reader opened
+                // it. Opening it here, on the worker and before the generation plan resolves,
+                // lets that known volume inform the recommendation the plan asks the engine for;
+                // the pass later skips an already-opened document.
+                let mut generation_plan = generation_plan;
+                // Only a turn with nothing read yet has no revision to verify first: opening a
+                // document on a continuation would otherwise overwrite the digest that proves it
+                // changed since its findings were accepted.
+                let fresh = pass.as_ref().is_none_or(|pass| {
+                    pass.session
+                        .sources
+                        .iter()
+                        .all(|source| source.findings.is_empty() && source.covered_units() == 0)
+                });
+                if generation_plan.is_some()
+                    && fresh
+                    && let Some(pass) = &mut pass
+                {
+                    let mut emit = |event| {
+                        let _ = sender.send(event);
+                    };
+                    match pass.open_documents(&round, &worker_control, &mut emit) {
+                        Ok(()) => {
+                            generation_plan = generation_plan
+                                .map(|plan| plan.reading(pass.session.source_bytes()));
+                        }
+                        Err(super::toolchat::RoundError::Message(message)) => {
+                            let _ = sender.send(ChatEvent::Failed(message));
+                            return;
+                        }
+                        Err(super::toolchat::RoundError::Reported) => return,
+                    }
                 }
                 // Only a provider that can actually answer the question is polled: a provider that
                 // returns `None` would otherwise have a thread asking it every five seconds for an
@@ -3244,7 +3278,6 @@ impl Model {
                 if worker_control.is_cancelled() {
                     return;
                 }
-                let mut pass = pass;
                 if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                     generation.constrain_pass(pass);
                 }
@@ -4025,6 +4058,8 @@ impl Model {
                     .contains(&rc_core::model_catalog::Capability::ToolCalling)
         });
         let worker = std::thread::spawn(move || {
+            let mut pass = pass;
+            let mut generation_plan = generation_plan;
             if reviewed.is_some() {
                 round.tools.clear();
             } else if private_turn || history.local_only_task {
@@ -4113,6 +4148,32 @@ impl Model {
             if worker_control.is_cancelled() {
                 return;
             }
+            // Open the turn's documents before the generation plan resolves, so their extracted
+            // volume can inform the window the plan recommends; the pass later skips them.
+            let fresh = pass.as_ref().is_none_or(|pass| {
+                pass.session
+                    .sources
+                    .iter()
+                    .all(|source| source.findings.is_empty() && source.covered_units() == 0)
+            });
+            if reviewed.is_none()
+                && fresh
+                && let Some(pass) = &mut pass
+            {
+                let mut emit = |event| {
+                    let _ = worker_sender.send(event);
+                };
+                match pass.open_documents(&round, &worker_control, &mut emit) {
+                    Ok(()) => {
+                        generation_plan = generation_plan.reading(pass.session.source_bytes());
+                    }
+                    Err(super::toolchat::RoundError::Message(message)) => {
+                        let _ = worker_sender.send(ChatEvent::Failed(message));
+                        return;
+                    }
+                    Err(super::toolchat::RoundError::Reported) => return,
+                }
+            }
             let can_probe =
                 reviewed.is_none() && (generation::is_loopback(&resolved) || allow_remote);
             // The owner's own generation ceiling, when they configured one, before the plan is
@@ -4151,7 +4212,6 @@ impl Model {
             if worker_control.is_cancelled() {
                 return;
             }
-            let mut pass = pass;
             if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                 generation.constrain_pass(pass);
             }

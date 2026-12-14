@@ -103,6 +103,14 @@ impl PptxText {
         self.slides.len() as u32
     }
 
+    /// Bytes of text this presentation delivers through [`Self::slide`], in all slides.
+    pub fn text_bytes(&self) -> u64 {
+        self.slides
+            .iter()
+            .map(|slide| slide.text.trim_end().len() as u64)
+            .sum()
+    }
+
     /// Read one slide (1-based).
     pub fn slide(&self, number: u32, cancel: &AtomicBool) -> Result<Block, DocumentError> {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {

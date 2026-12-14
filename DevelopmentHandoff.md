@@ -1,3 +1,30 @@
+## 2026-12-14 — The window advice reads the document's extracted text
+
+**Goal and branch.** Continue STAB.1's volume work from `6f17198` on
+`development/saturday-workspace-followup`: a document analysis recommended without its source
+volume because documents state no byte total and are opened only after the plan resolves.
+
+**Delivered.** `rc_viewer::Document::text_bytes` sums delivered unit text for DOCX/ODF/XLSX/PPTX and
+reports `None` for PDF. `ProgressiveSession::source_bytes` includes an opened document. Both the
+direct and routed workers open the turn's documents before the generation plan resolves, gated to a
+turn with no findings and no covered unit, and pass the volume into `GenerationPlan::reading`. The
+recommendation therefore reaches the runtime allocation request. `open_documents` was made
+`pub(super)` for that call; the pass still skips an already-opened document.
+
+**Evidence.** The new two-path test asserts the exact extracted volume in the recommendation and
+the recommended window on every provider request; temporarily reverting `source_bytes` made it fail
+`None` vs `Some(2822)`. The first version opened on every turn, and the existing stale-PDF test
+caught the regression (11 calls instead of 8 because the reopen erased the stale revision); the
+fresh-turn gate fixed it. The multi-format test now pins the volume for XLSX, PPTX and ODT, and a
+PDF test pins the honest `None`.
+
+**Gates.** fmt and clippy clean; workspace **3,779 passed / 0 failed / 33 ignored**, all-targets
+**3,756 / 0 / 33**; rc-viewer on its declared 1.89 **188 + 5 + 5**; release build and Windows GNU
+check exit 0. Hosted CI for this revision is pending.
+
+**Next.** STAB.8a (offer/install/verify/resume missing Poppler) and the STAB.10/STAB.11 worker
+terminal-state diagnosis. Reviewed remote inference over the fragment path remains unverified.
+
 ## 2026-12-14 — Fragments inside a logical unit, committed and resumed
 
 **Goal and branch.** Continue STAB.8 from `25d6176` on

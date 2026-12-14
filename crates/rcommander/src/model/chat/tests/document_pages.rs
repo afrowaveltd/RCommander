@@ -1024,6 +1024,89 @@ fn a_section_far_larger_than_the_window_is_read_in_fragments() {
     );
 }
 
+/// A document's window advice is sized from its extracted text, not from its container.
+///
+/// The volume is unknown until the document has been opened, so the worker opens it before the
+/// generation plan resolves. The recording fixture still reports the recommendation it received,
+/// which lets this test compare it with the text the reader actually delivers.
+#[test]
+fn a_document_analysis_recommends_its_window_from_the_extracted_text() {
+    use std::sync::atomic::AtomicBool;
+
+    let body = format!("{}THE-END-OF-THE-SECTION", "detail ".repeat(400));
+    let bytes = crate::model::toolchat::synthetic_docx_sections(&[("Quarterly report", &body)]);
+    let mut expected = None;
+    for routed in [false, true] {
+        let (dir, mut model, provider) = super::windowed_fixture(routed);
+        let path = dir.path().join("report.docx");
+        std::fs::write(&path, &bytes).unwrap();
+        let cancel = AtomicBool::new(false);
+        let document = rc_viewer::Document::open(&path, rc_viewer::DocumentFormat::Docx, &cancel)
+            .expect("the fixture is a readable document");
+        let text = document
+            .unit_at(1, &cancel)
+            .expect("its one section")
+            .text
+            .len() as u64;
+        assert_ne!(
+            text,
+            bytes.len() as u64,
+            "the test must distinguish extracted text from the container's size"
+        );
+        assert_eq!(*expected.get_or_insert(text), text);
+        mark(&mut model, dir.path(), "report.docx");
+        analyse(&mut model, "Summarize the section");
+
+        let diagnostic = model
+            .chat_analysis_context()
+            .expect("the turn reported its diagnostics");
+        let recommendation = diagnostic
+            .recommendation
+            .as_ref()
+            .expect("an analysis recommends a window");
+        assert_eq!(
+            recommendation.source_bytes,
+            Some(text),
+            "the recommendation is sized from the extracted text (routed={routed})"
+        );
+        // The window the plan asked the engine for is the recommended one, so the volume did not
+        // merely appear in a diagnostic after the fact.
+        let calls = provider.calls.lock().unwrap();
+        assert!(!calls.is_empty(), "routed={routed}");
+        for call in calls.iter() {
+            assert_eq!(
+                call.requested_runtime_context,
+                Some(recommendation.tokens),
+                "the extracted volume must reach the allocation (routed={routed})"
+            );
+        }
+    }
+}
+
+/// A PDF's pages are extracted on demand, so its text volume is honestly unknown before reading.
+#[test]
+fn a_pdf_recommendation_does_not_invent_an_extracted_volume() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, _calls, dir) = small_window_model(32_768);
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+    let diagnostic = model
+        .chat_analysis_context()
+        .expect("the turn reported its diagnostics");
+    let recommendation = diagnostic
+        .recommendation
+        .as_ref()
+        .expect("an analysis recommends a window");
+    assert_eq!(
+        recommendation.source_bytes, None,
+        "a PDF states no volume until its pages are read"
+    );
+}
+
 /// A PDF page is a logical unit too: one wider than the window is continued, not refused.
 ///
 /// This is the same schedule through the other extractor: pages come from Poppler, the page text is
@@ -1111,31 +1194,47 @@ fn oversized_workbook_deck_and_odf_units_are_read_in_fragments() {
     let cases: Vec<(
         &str,
         Vec<u8>,
+        rc_viewer::DocumentFormat,
         rc_runtime::analysis_sources::SourceUnit,
         &str,
     )> = vec![
         (
             "figures.xlsx",
             crate::model::toolchat::synthetic_xlsx_sheets(&[("Data", &body)]),
+            rc_viewer::DocumentFormat::Xlsx,
             rc_runtime::analysis_sources::SourceUnit::SheetRanges,
             "xl/worksheets",
         ),
         (
             "deck.pptx",
             crate::model::toolchat::synthetic_pptx_slides(&[(None, &body)]),
+            rc_viewer::DocumentFormat::Pptx,
             rc_runtime::analysis_sources::SourceUnit::Slides,
             "ppt/slides",
         ),
         (
             "report.odt",
             odt_paragraph(&body),
+            rc_viewer::DocumentFormat::Odt,
             rc_runtime::analysis_sources::SourceUnit::Sections,
             "content.xml",
         ),
     ];
-    for (name, bytes, unit, container) in cases {
+    for (name, bytes, format, unit, container) in cases {
         let (mut model, calls, dir) = small_window_model(4_096);
         std::fs::write(dir.path().join(name), bytes).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let document = rc_viewer::Document::open(&dir.path().join(name), format, &cancel)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let expected: u64 = (1..=document.units())
+            .map(|number| {
+                document
+                    .unit_at(number, &cancel)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+                    .text
+                    .len() as u64
+            })
+            .sum();
         mark(&mut model, dir.path(), name);
         analyse(&mut model, "Summarize the unit");
         let requests = calls.lock().unwrap();
@@ -1158,6 +1257,19 @@ fn oversized_workbook_deck_and_odf_units_are_read_in_fragments() {
             "{name}"
         );
         assert_eq!(coverage.document_unit, Some(unit), "{name}");
+        // The window advice is sized from the extracted text of this container, not its bytes.
+        let diagnostic = model
+            .chat_analysis_context()
+            .unwrap_or_else(|| panic!("{name}: no diagnostics"));
+        let recommendation = diagnostic
+            .recommendation
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: no recommendation"));
+        assert_eq!(
+            recommendation.source_bytes,
+            Some(expected),
+            "{name}: the extracted volume must reach the recommendation"
+        );
     }
 }
 

@@ -127,6 +127,17 @@ impl DocxText {
         self.sections.len() as u32
     }
 
+    /// Bytes of text this document delivers through [`Self::section`], in all sections.
+    ///
+    /// The reader trims trailing whitespace when it hands a section over, so the total is measured
+    /// the same way. It is what an analysis expects to read, not the container's size.
+    pub fn text_bytes(&self) -> u64 {
+        self.sections
+            .iter()
+            .map(|section| section.text.trim_end().len() as u64)
+            .sum()
+    }
+
     /// Read one section (1-based).
     pub fn section(&self, number: u32, cancel: &AtomicBool) -> Result<Block, DocumentError> {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {

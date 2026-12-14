@@ -141,6 +141,14 @@ impl XlsxText {
         self.units.len() as u32
     }
 
+    /// Bytes of text this workbook delivers through [`Self::unit`], in all sheet ranges.
+    pub fn text_bytes(&self) -> u64 {
+        self.units
+            .iter()
+            .map(|unit| unit.text.trim_end().len() as u64)
+            .sum()
+    }
+
     /// Read one sheet range (1-based).
     pub fn unit(&self, number: u32, cancel: &AtomicBool) -> Result<Block, DocumentError> {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {

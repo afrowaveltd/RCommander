@@ -104,6 +104,14 @@ impl OdfText {
         self.blocks.len() as u32
     }
 
+    /// Bytes of text this document delivers through [`Self::unit_at`], in all units.
+    pub(crate) fn text_bytes(&self) -> u64 {
+        self.blocks
+            .iter()
+            .map(|block| block.text.len() as u64)
+            .sum()
+    }
+
     pub(crate) fn unit_at(&self, number: u32, cancel: &AtomicBool) -> Result<Block, DocumentError> {
         if cancel.load(Ordering::Relaxed) {
             return Err(DocumentError::Cancelled);
