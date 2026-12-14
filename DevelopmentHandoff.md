@@ -20,7 +20,10 @@ PDF test pins the honest `None`.
 
 **Gates.** fmt and clippy clean; workspace **3,779 passed / 0 failed / 33 ignored**, all-targets
 **3,756 / 0 / 33**; rc-viewer on its declared 1.89 **188 + 5 + 5**; release build and Windows GNU
-check exit 0. Hosted CI for this revision is pending.
+check exit 0. The hosted run on `906c938` passed the Linux workspace (3,779 / 0 / 33), the release
+build, the Windows test build and the Windows guard; the new recommendation tests passed on the
+hosted Windows runner too.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49389075103).
 
 **Next.** STAB.8a (offer/install/verify/resume missing Poppler) and the STAB.10/STAB.11 worker
 terminal-state diagnosis. Reviewed remote inference over the fragment path remains unverified.

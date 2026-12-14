@@ -42,9 +42,14 @@ same pre-existing warnings in unrelated test modules. At the declared minimum, `
 --locked -p rc-viewer` passed 188 plus 5 and 5, and `cargo +1.88.0 test --locked -p rc-runtime --lib`
 had already passed 415 with 2 ignored on the previous slice.
 
-**Not verified.** These runs used the recording provider, not a live model. Hosted CI for this
-revision has not run yet. A PDF's recommendation remains memory-based by design, and a recovered
-workspace analysis recommends without its dropped document volume until a range is read.
+**Hosted.** On `906c938` the Linux workspace job passed **3,779** tests with 33 ignored and built
+the release; the Windows test build and the Windows authentication/chat guard passed (750 tests,
+11 ignored), and the new recommendation tests ran and passed on the hosted Windows runner as well
+as on Linux. [Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49389075103).
+
+**Not verified.** These runs used the recording provider, not a live model. A PDF's recommendation
+remains memory-based by design, and a recovered workspace analysis recommends without its dropped
+document volume until a range is read.
 
 **Next.** STAB.8a — offer, install, verify and resume a missing Poppler — and the STAB.10/STAB.11
 worker terminal-state diagnosis. The plan's remaining STAB.8 item for reviewed remote inference was
