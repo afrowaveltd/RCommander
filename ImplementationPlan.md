@@ -90,6 +90,181 @@ to serialize independent fixes. Reconcile open PRs #73, #75, #77, #78 against
 the current branch; do not blindly merge older work or duplicate delivered
 changes. Review any owner-reported failures even if mock tests are green.
 
+### STAB.8–STAB.11 — Windows owner acceptance follow-ups (owner direction, 2026-12-14)
+
+These are approved stabilization slices, ahead of optional new capabilities.
+They extend the existing CM, PA, STAB.1/STAB.4 and 25.11 contracts, not parallel
+engines. Preserve previously verified evidence, but do not treat it as proof
+of the newly reported paths. The owner tested the Windows portable build
+requested from b19b8bc (Actions run 49174314911); verify the actual installed
+artifact/revision before reproducing. The owner reports immediate remote file
+analysis failure without a useful reason, local failure on a large DOCX
+section, difficult model selection, and streamed answer text disappearing on
+failure. These are owner reports, not a claim that the remote cause is known.
+
+**STAB.8 — Remote analysis and oversized document units (P1; extends STAB.4,
+PA.1–PA.3 and CM.2a).** Reproduce remote file analysis through actual Send,
+the selected remote binding, consent, extraction, admission, provider request,
+stream and synthesis. Diagnose the first failing stage rather than assuming
+privacy, context, proxy, quota or provider error. Missing reviewable consent
+must offer the existing simple Yes/No review and resume the same task on Yes;
+a genuine denial or failure must explain why. Display a localized actionable
+reason and optional copyable sanitized technical details (stage, provider/model,
+typed error/finish reason, relevant limits, correlation where available).
+Never expose credentials, private source text or unapproved data in diagnostics.
+Do not report a provider error if no request reached the provider.
+
+- The local screenshot reports “That section carries 92472 bytes of text,
+  more than one read may return (18171)” (another attempt 18322). At b19b8bc,
+  `crates/rcommander/src/model/toolchat/document.rs::read` rejects a whole
+  logical unit larger than its per-call byte bound (lines 334–342). A larger
+  context is not the fix: a logical page/section/slide/sheet range must be
+  traversable even with a small valid window. Extend the existing shared
+  document reader and progressive scheduler with explicitly identified,
+  bounded subranges within a logical unit, including a continuation cursor.
+  Use extracted text offsets, not ZIP/PDF container offsets, preserve logical
+  names and source revision, split on valid Unicode boundaries (prefer useful
+  semantic boundaries), account for framing/output/overlap, and keep source,
+  extraction and memory bounds. Investigate extraction-level unit bounds too;
+  do not merely move the refusal to the next layer or globally enlarge tool
+  payloads. A fragment is never represented as a complete unit. Commit exact
+  confirmed subranges only on accepted reads/reports; report partial coverage
+  honestly and mark the unit complete only when its required text is covered.
+  Preserve revision checks before send/accept/synthesis, cancellation,
+  checkpoints, stale-source invalidation and egress grants. Reuse accepted
+  evidence on a smaller replacement window without holes or double counting.
+- Acceptance: synthetic DOCX with a 92,472-byte section, a single long
+  paragraph, multilingual/Unicode boundaries and multiple units; small 4K
+  and larger contexts, continuation through every subrange, changed source,
+  Stop, failure/resume and truthful coverage. Exercise equivalent oversized
+  logical units in PDF/ODF/XLSX/PPTX where the format supports them. Test both
+  tool-facing and application-driven paths, local and reviewed remote, including
+  successful remote analysis, rejected transfer (zero outbound data), provider
+  failure and visible reason. Use synthetic data, not the owner's workplace files.
+  Feed known/validated extracted source volume into the adaptive STAB.1 budget,
+  including the existing Edit-with-AI call-site gap, without making success
+  depend on fitting an entire document into one request.
+
+**STAB.9 — One fast model selector everywhere (P2; owner correction to CM.1–CM.2a).**
+Reuse the existing catalogue, stable binding identity, settings and selection
+actions. The primary everyday selector lists all known models across configured
+connections, not just the models of the currently chosen provider. Four
+ordered groups, always in this order: (1) local enabled/available, (2) remote
+enabled/available, (3) local disabled by owner, (4) remote disabled by owner.
+Within groups respect existing user priority and use stable readable ordering.
+Show provider/connection, locality, model name and useful cost/availability
+information; duplicate names on different connections remain distinct.
+A disabled-by-owner model remains visible, subdued but clickable: clicking
+explicitly activates and selects that exact binding in one action, persists
+the change through existing settings, moves it into the active group and
+makes it the next-request choice. Do not silently enable disabled models.
+Known but genuinely unavailable/uninstalled/incompatible models or unknown
+locality must be distinguishable from owner-disabled models, with reason and
+appropriate refresh/configuration action; never imply that clicking repairs
+an unavailable engine, installs weights or grants network/cost permission.
+Do not hide known disabled models during ordinary filtering/refresh.
+Keep Automatic and an explicit no-fallback/pinned choice. Make this same
+selector readily accessible from embedded/detached chat, document analysis,
+Edit with AI and all other AI model-choice surfaces, including agent/workload
+assignment where applicable; searchable by model/provider, keyboard accessible,
+usable in narrow windows and EN/CS/AR. Existing advanced provider configuration
+remains available, not a prerequisite for everyday switching. Persist explicit
+choice and show requested vs actually answering identity; a change affects the
+next request, never silently mutates in-flight work. Tests must exercise
+actual widget clicks, activation and reorder, duplicate identities, refresh,
+restart, local/remote selection and no implicit disclosure or paid call.
+
+**STAB.10 — Recover the task, not just the connection (P1; extends CM, PA,
+25.11 and existing chat recovery).** Ordinary automatic/local-first operation
+tries eligible enabled models in the same preference order (local before
+remote), respecting capability, quota, user priority, privacy and resource
+constraints. Preserve explicit pinned/no-fallback and local-only choices.
+An explicit remote selection stays the requested starting binding. A failed
+local model is not necessarily a failed engine: classify model-specific
+failures vs connection/endpoint outage, provider/account quota, task/source
+failure, policy, cancellation and unknown failures. For a confirmed endpoint
+outage skip its other bindings for this recovery episode (e.g. do not time out
+on every Ollama model); another connection of the same kind may still work.
+Use bounded attempts, health evidence/cooldown and explicit refresh; never
+permanently disable a configured model due to a transient error. Do not retry
+a corrupt document by cycling providers, retry denied policy or ignore Stop.
+
+- If an eligible remote route is needed, automatic recovery may offer it
+  without requiring the user to retype or manually configure the task.
+  Distinguish local-first Automatic (remote fallback possible after required
+  approval) from an explicitly local-only task (no remote inference or egress).
+  This refines the earlier CM.2a local/remote selector: never silently reinterpret
+  a saved or captured local-only restriction as permission for remote fallback;
+  show the distinction clearly and obtain an explicit change of mode when
+  necessary. Selecting a model is not consent. Free/covered remote routes
+  need no extra price question; a paid or unknown-cost route must ask the
+  user before incurring expense unless an existing explicit applicable
+  authorization covers it. Separately honor exact-source/destination egress
+  review, including history, attachments, derived results and tools; no
+  unapproved transfer even to a free provider. Decline preserves the task
+  and offers legitimate alternatives. Reuse the broker, admission/settlement
+  and recovery state, not another router or ledger.
+- Freeze the original prompt, attachments, task scope and progress before
+  admission. On unsuccessful termination (including before first token),
+  restore the exact prompt to the composer and keep selected sources/attachments;
+  if a newer draft exists, preserve it and offer a one-action restore of
+  the failed draft instead of overwriting it. Do not clear the only copy on
+  Send. Preserve partial answer and confirmed analysis progress; retry/resume
+  with recalculated capacity and correct provenance, not a blind restart.
+  Reconcile external effects before replay; never duplicate edits/tool effects
+  or silently repeat paid work. Show attempts, skipped connections, actual
+  answering binding and localized reasons in the existing diagnostics.
+- Acceptance: model error then another local model; Ollama connection failure
+  then Strata without probing every model; two separate Ollama connections;
+  local exhaustion then free authorized remote; paid/unknown cost Yes/No;
+  missing/revoked egress permission; pinned/local-only/Stop; all models fail,
+  prompt restored exactly with attachments; newer draft not overwritten;
+  failure before first token and after partial response; bounded retry,
+  no duplicate billing/effects, unchanged ordinary successful chat.
+
+**STAB.11 — Live answer in transcript, reasoning below (P1; extends PA.3a and
+existing chat stream/continuation contract).** The lower live-status area is
+for provider-exposed reasoning/thinking (if available) and progress only,
+not the user-facing answer. Do not invent reasoning or try to extract hidden
+provider reasoning. From the first actual answer delta, stream it directly
+into the assistant's live message in the main transcript above the composer,
+with normal incremental rendering and copyability. Do not buffer the visible
+answer below and then jump/move it to the transcript on completion. Reasoning
+and answer remain distinct even when interleaved or reasoning continues after
+the first answer. Completion settles that same message in place, exactly once;
+no duplicate message, flicker, disappearing text or forced scroll away from
+a user reading older messages. Preserve standard Markdown streaming behavior,
+including incomplete code fences/tables until subsequent text arrives.
+
+- On transport error, provider error, length stop, cancellation, disconnection
+  or worker exit after any answer text was received, retain that exact visible
+  text in the transcript as a clearly labelled partial/incomplete answer,
+  with the localized actual reason and copy/retry/continue affordances.
+  Do not clear the only buffer on error or replace useful text with a generic
+  warning. Ordinary chat must prefer a truthful partial answer to no answer.
+  A reasoning-only failure is not an answer; do not promote reasoning into
+  the transcript. Reuse existing conversation persistence and continuation,
+  preserve partial content on reopening/restart as applicable to chat history,
+  and prevent stale worker events from modifying another turn. If replacement
+  model resumes, label its provenance and avoid duplicated text; never erase
+  earlier content merely because the retry fails. Partial analysis reports
+  remain distinct from accepted evidence or completed edits/artifacts.
+- Acceptance: deterministic recording stream with reasoning then answer,
+  interleaved deltas, no reasoning, partial text then injected error/Stop/
+  length/disconnect, failure before answer, successful completion exactly once,
+  retry/fallback, new draft, detached and embedded chat, history persistence
+  and late events. Assert answer visible in transcript before terminal event,
+  lower area never contains answer text, and surviving partial text equals
+  received answer deltas; no fake completion. Test actual widget surfaces
+  plus model event lifecycle, not only provider parser.
+
+Deliver each slice test-first with meaningful RED where reproducible, focused
+and workspace gates, fmt/Clippy, release and Windows check; run hosted native
+Windows portable candidate and owner acceptance separately. Record exact
+revision, results and remaining blockers in ImplementationStatus and
+DevelopmentHandoff. No implementation or test success is claimed by this
+planning entry.
+
 **STAB.1 — One model capacity contract.** Extend the existing model catalogue
 and context/budget/admission owners (including `context_tokens` and
 `rc-runtime::analysis_budget`), not a new independent setting or counter.
