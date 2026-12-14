@@ -297,6 +297,57 @@ a corrupt document by cycling providers, retry denied policy or ignore Stop.
   failure before first token and after partial response; bounded retry,
   no duplicate billing/effects, unchanged ordinary successful chat.
 
+**STAB.10a — Explicitly reviewed remote project-folder access (P1, owner
+correction, 2026-12-14; extends CM.2a, STAB.9/STAB.10 and existing project
+scope/broker contracts).** Windows owner acceptance: choosing to let an
+agent work in a selected folder with a remote model currently produces
+"Select an on-device model before granting access to this folder" instead
+of offering consent. Source review at the current development branch
+locates the early refusal in
+`crates/rcommander/src/model/developer.rs::request_developer_scope`:
+`developer_provider_pin()` returning None yields `dev.scope.select_local`
+before the existing DeveloperScopeReview opens. This is a known gate,
+not proof that all later remote project paths are implemented.
+
+- A local filesystem folder and an on-device inference model are distinct
+  concepts. For an eligible configured remote binding, selecting work in
+  a folder must open a simple localized Yes/No review, not reject solely
+  because inference is remote. Show the exact selected canonical root,
+  provider/model and destination, what file contents, names, tool results
+  and derived context may be sent over the internet, and the operations
+  covered by the requested project permission. In plain language warn
+  that the folder may contain private or confidential data; if uncertain,
+  decline. No pre-consent transfer, including folder names or history.
+  Yes activates only the reviewed project scope and applicable disclosure
+  authorization via the existing broker and resumes the pending action
+  without requiring a second invocation. No grants nothing, sends nothing,
+  and preserves the user's task and selected model/folder.
+- Reconcile the whole developer-scope lifecycle, including pin creation,
+  confirmation, admission, chat/tool rounds, recovery, cancellation and
+  revocation. Do not merely remove the first local-only check. Bind consent
+  to the reviewed canonical folder/root identity, configured destination
+  and task/session; retain existing broker checks on every operation,
+  deny lists, link/traversal protections, credential boundaries, resource
+  limits and applicable review of writes/execution. Folder approval is
+  not full filesystem access, arbitrary execution, or a blanket grant
+  to another provider. A changed destination or expanded scope requires
+  a new review; local-only mode and genuinely prohibited paths remain
+  respected. Separate applicable cost approval from data disclosure.
+  Do not force an unnecessary new chat or local model merely because a
+  reviewable remote grant is missing. Explain real policy/capability
+  blockers accurately. No weakened checks or second authority system.
+- Acceptance: actual Grant project access action in embedded and detached
+  chat with a selected remote provider; Yes opens the approved scope and
+  permits only reviewed in-scope tool results to the intended destination;
+  No yields no grant or outbound data; existing local flow is unchanged.
+  Cover duplicate model names/endpoint change, revoked grant, folder
+  replacement and traversal, denied/private out-of-scope paths, tool
+  output and earlier private history exclusion, Stop, fallback, paid
+  approval and reviewable vs prohibited access. Assert recording-provider
+  request identity and exact disclosure boundaries; localized EN/CS/AR
+  review and error states, existing native Windows/Linux gates. Use
+  synthetic folders; do not upload the owner's workplace material.
+
 **STAB.11 — Live answer in transcript, reasoning below (P1; extends PA.3a and
 existing chat stream/continuation contract).** The lower live-status area is
 for provider-exposed reasoning/thinking (if available) and progress only,
