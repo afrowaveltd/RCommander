@@ -128,6 +128,11 @@ nadpisy. U XLSX a ODS uvádí rozsahy buněk a u PPTX a ODP čísla snímků.
 RCommander získává jejich text místně. Analýza ODS může citovat uložené
 hodnoty buněk i vzorce. Vzorce se při čtení nevyhodnocují.
 
+Pokud je text stránky, sekce, rozsahu buněk nebo snímku větší než jeden
+požadavek, čte se po částech. Každé zjištění uvede část a její bajtový rozsah,
+jednotka se počítá za přečtenou až po dodání jejího posledního bajtu a změna
+zdroje analýzu i tak zastaví.
+
 Dokud zbývá nepřečtený obsah, volba **Shrnout dosud přečtené** sloučí
 potvrzená zjištění a označí odpověď ověřeným rozsahem. Po částečné
 odpovědi lze pokračovat ve čtení. Dřívější odpověď zůstane v chatu se svým

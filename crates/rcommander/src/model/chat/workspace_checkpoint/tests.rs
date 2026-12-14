@@ -90,6 +90,52 @@ fn journal_rejects_units_outside_layout_and_untyped_document_findings() {
     }
 }
 
+/// A cursor is the exact byte of a partially read unit, and it is validated like coverage.
+#[test]
+fn a_fragment_cursor_is_stored_beside_the_completed_units_and_checked() {
+    let mut source = source();
+    source["measure"] = json!({
+        "kind": "document",
+        "layout": { "unit": "sections", "total": 3 }
+    });
+    source["findings"] = json!([
+        { "start": 0, "end": 1, "text": "one", "model": "local" },
+        { "start": 1, "end": 2, "text": "two", "model": "local" },
+        { "start": 2, "end": 2, "text": "part of three", "model": "local" }
+    ]);
+    source["cursor"] = json!({ "start": 2, "end": 100, "total": 4000 });
+    let restored = load(&record(3, source.clone(), "paused")).expect("a cursor is recoverable");
+    assert_eq!(restored.sources[0].confirmed(), 2, "only whole units count");
+    assert!(!restored.sources[0].complete());
+    let saved = serde_json::to_value(restored).unwrap();
+    assert_eq!(saved["version"], 3);
+    assert_eq!(saved["sources"][0]["cursor"]["end"], 100);
+
+    // The cursor must describe the unit being read, and that unit must have a partial finding.
+    let mut without = source.clone();
+    without["findings"] = json!([
+        { "start": 0, "end": 1, "text": "one", "model": "local" },
+        { "start": 1, "end": 2, "text": "two", "model": "local" }
+    ]);
+    assert!(load(&record(3, without, "paused")).is_err());
+    for cursor in [
+        json!({ "start": 2, "end": 2, "total": 4000 }),
+        json!({ "start": 2, "end": 5000, "total": 4000 }),
+        json!({ "start": 150, "end": 100, "total": 4000 }),
+    ] {
+        let mut bad = source.clone();
+        bad["cursor"] = cursor;
+        assert!(load(&record(3, bad, "paused")).is_err());
+    }
+    // Version 2 promises whole-unit coverage; a cursor needs the version that carries it.
+    assert!(load(&record(2, source.clone(), "paused")).is_err());
+
+    // A pending fragment request is an empty span at the confirmed boundary with its flag.
+    let mut pending = record(3, source, "paused");
+    pending["pending"] = json!({ "source": 0, "start": 2, "end": 2, "fragment": true });
+    assert!(load(&pending).is_ok());
+}
+
 #[test]
 fn an_unopened_document_has_no_claimed_coverage() {
     let mut source = source();

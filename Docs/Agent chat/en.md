@@ -131,6 +131,11 @@ For XLSX or ODS it uses named cell ranges, and for PPTX or ODP it uses slide
 numbers. RCommander extracts their text locally. ODS analysis can cite stored
 cell values and formula expressions. It leaves the formulas unevaluated.
 
+A page, section, sheet range or slide whose extracted text is larger than one
+request is read in parts. Each finding names the part and its byte span, the
+unit is counted as covered only after its last byte was supplied, and a
+changed source still stops the analysis.
+
 While unread content remains, **Summarize what has been read** combines the
 confirmed findings and labels the answer with its verified coverage.
 You can continue reading after a partial answer. The transcript keeps the

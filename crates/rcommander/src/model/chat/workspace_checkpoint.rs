@@ -22,6 +22,11 @@ use std::sync::Arc;
 
 const BYTE_VERSION: u32 = 1;
 const DOCUMENT_VERSION: u32 = 2;
+/// A document record that also carries the exact cursor inside one partially read unit.
+///
+/// Separate from [`DOCUMENT_VERSION`] because an older build resumes at the next whole unit and
+/// would silently skip the rest of the unit in between; refusing the record is the safe reading.
+const FRAGMENT_VERSION: u32 = 3;
 const MAX_RECORD_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_FINDING_BYTES: usize = 3 * 4096;
 const DIRECTORY: &str = "workspace-analysis";
@@ -58,6 +63,42 @@ struct Source {
     encoding: Option<String>,
     changed: bool,
     findings: Vec<Finding>,
+    /// The exact part of the next unit already read, when one unit is being read in fragments.
+    ///
+    /// It is the byte cursor beside the count of complete units: `confirmed()` stays at the last
+    /// whole unit, so a resume never mistakes a fragment for a covered unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<UnitFragment>,
+}
+
+/// Bytes of one logical unit already read, measured in the unit's extracted text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct UnitFragment {
+    /// First byte a committed report describes.
+    start: u64,
+    /// The byte the next request continues from.
+    end: u64,
+    /// The full size of the unit's extracted text.
+    total: u64,
+}
+
+impl UnitFragment {
+    /// The unit's position in the document, counting from 1, given the complete units before it.
+    fn unit(self, confirmed: u64) -> Option<u32> {
+        u32::try_from(confirmed.checked_add(1)?).ok()
+    }
+
+    fn valid(self) -> bool {
+        self.start < self.end && self.end < self.total
+    }
+
+    fn span(self) -> rc_runtime::document_analysis::UnitTextSpan {
+        rc_runtime::document_analysis::UnitTextSpan {
+            start: self.start as usize,
+            end: self.end as usize,
+            total: self.total as usize,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +168,7 @@ impl Source {
 
     fn complete(&self) -> bool {
         !self.changed
+            && self.cursor.is_none()
             && !self.findings.is_empty()
             && self
                 .measure
@@ -134,10 +176,20 @@ impl Source {
                 .is_some_and(|(_, total)| self.confirmed() == total)
     }
 
+    /// True when `[start, end)` is a span this source could have committed.
+    ///
+    /// A document fragment is recorded as an empty span at the confirmed boundary — it covers no
+    /// whole unit — and is valid only inside the document's units. Every other span must be non-empty.
     fn valid_span(&self, start: u64, end: u64) -> bool {
         self.measure
             .coverage(self.size)
-            .is_some_and(|(unit, total)| span_fits(unit, total, RangeSpan { start, end }))
+            .is_some_and(|(unit, total)| {
+                if start == end {
+                    unit != SourceUnit::Bytes && start < total
+                } else {
+                    span_fits(unit, total, RangeSpan { start, end })
+                }
+            })
     }
 
     fn valid(&self) -> bool {
@@ -156,15 +208,35 @@ impl Source {
         for (index, range) in self.findings.iter().enumerate() {
             if range.start != next
                 || !self.valid_span(range.start, range.end)
-                || (range.end == 0 && index != 0)
+                || (range.end == 0 && index != 0 && range.end != range.start)
                 || range.text.is_empty()
                 || range.text.len() > MAX_FINDING_BYTES
             {
                 return false;
             }
-            next = range.end;
+            if range.end > range.start {
+                next = range.end;
+            }
         }
-        !self.changed || self.findings.is_empty()
+        let consistent = !self.changed || self.findings.is_empty();
+        consistent
+            && match self.cursor {
+                None => true,
+                Some(cursor) => {
+                    let Measure::Document {
+                        layout: Some(layout),
+                    } = self.measure
+                    else {
+                        return false;
+                    };
+                    cursor.valid()
+                        && cursor.unit(next).is_some_and(|unit| unit <= layout.total)
+                        && self
+                            .findings
+                            .last()
+                            .is_some_and(|range| range.start == next && range.end == next)
+                }
+            }
     }
 
     /// The journal stores half-open spans. A document label uses its 1-based inclusive positions.
@@ -176,7 +248,10 @@ impl Source {
             return None;
         };
         let first = u32::try_from(start).ok()?.checked_add(1)?;
-        Some(model.range_unit_label(layout.unit, first, u32::try_from(end).ok()?))
+        // A fragment's span is empty at the confirmed boundary: it names the unit it is reading,
+        // never a range that ends before it starts.
+        let last = u32::try_from(end).ok()?.max(first);
+        Some(model.range_unit_label(layout.unit, first, last))
     }
 }
 
@@ -185,6 +260,9 @@ struct PendingRange {
     source: usize,
     start: u64,
     end: u64,
+    /// True when this request carries part of the unit at `start` and covers no whole unit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    fragment: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -546,6 +624,7 @@ impl LiveCheckpoint {
                     source.unit() == Some(layout.unit)
                         && source.total_units() == u64::from(layout.total)
                         && source.covered_units() == saved.confirmed()
+                        && source.document_fragment() == saved.cursor.map(UnitFragment::span)
                         && source.document_revision() == Some(saved.fingerprint.as_str())
                 }
                 Measure::Document { layout: None } => false,
@@ -676,6 +755,7 @@ impl LiveCheckpoint {
                     encoding: None,
                     changed: false,
                     findings: Vec::new(),
+                    cursor: None,
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -782,12 +862,19 @@ impl LiveCheckpoint {
             _ => None,
         }
         .ok_or("The source revision or reading unit changed before dispatch.")?;
+        // A fragment covers no whole unit, so its span begins and ends at the confirmed boundary;
+        // a whole range must still name real units.
+        let fragment = span.start == span.end;
         if source.changed
             || source.complete()
             || span.start != source.confirmed()
-            || !measure
-                .coverage(source.size)
-                .is_some_and(|(unit, total)| span_fits(unit, total, span))
+            || !measure.coverage(source.size).is_some_and(|(unit, total)| {
+                if fragment {
+                    unit != SourceUnit::Bytes && span.start < total
+                } else {
+                    span_fits(unit, total, span)
+                }
+            })
         {
             return Err("The requested range does not match the saved workspace analysis.".into());
         }
@@ -797,6 +884,7 @@ impl LiveCheckpoint {
             source: index,
             start: span.start,
             end: span.end,
+            fragment,
         });
         if let Err(error) = self.save() {
             self.record.sources[index].measure = previous_measure;
@@ -822,8 +910,14 @@ impl LiveCheckpoint {
             .ok_or("Unknown workspace source.")?;
         let text = scrub(&finding.report).0;
         let RangeSpan { start, end } = finding.span;
+        // A fragment's finding is recorded as an empty span at the confirmed boundary and carries
+        // the exact cursor in the source record; the unit it belongs to is still being read.
+        let partial = start == end;
+        let mut cursor = None;
         let matches_source = match (source.measure, coverage) {
-            (Measure::Bytes, RangeCoverage::Bytes(checkpoint)) => checkpoint.next_offset() == end,
+            (Measure::Bytes, RangeCoverage::Bytes(checkpoint)) => {
+                !partial && checkpoint.next_offset() == end
+            }
             (
                 Measure::Document {
                     layout: Some(layout),
@@ -836,12 +930,33 @@ impl LiveCheckpoint {
                     total,
                 },
             ) => {
-                checkpoint.unit() == layout.unit
+                let position = u64::from(*first).checked_sub(1);
+                let common = checkpoint.unit() == layout.unit
                     && *total == layout.total
-                    && u64::from(checkpoint.covered_units()) == end
-                    && u64::from(*first).checked_sub(1) == Some(start)
-                    && u64::from(*last) == end
-                    && revision.strip_prefix("sha256:") == Some(source.fingerprint.as_str())
+                    && position == Some(start)
+                    && revision.strip_prefix("sha256:") == Some(source.fingerprint.as_str());
+                if partial {
+                    match checkpoint.fragment() {
+                        Some(span)
+                            if span.end < span.total
+                                && u64::from(checkpoint.covered_units()) == start
+                                && u64::from(*last) == start + 1 =>
+                        {
+                            cursor = Some(UnitFragment {
+                                start: span.start as u64,
+                                end: span.end as u64,
+                                total: span.total as u64,
+                            });
+                            common
+                        }
+                        _ => false,
+                    }
+                } else {
+                    common
+                        && u64::from(checkpoint.covered_units()) == end
+                        && u64::from(*last) == end
+                        && checkpoint.fragment().is_none()
+                }
             }
             _ => false,
         };
@@ -853,7 +968,10 @@ impl LiveCheckpoint {
             || text.len() > MAX_FINDING_BYTES
             || !matches_source
             || !self.record.pending.as_ref().is_some_and(|pending| {
-                pending.source == source_index && pending.start == start && pending.end == end
+                pending.source == source_index
+                    && pending.start == start
+                    && pending.end == end
+                    && pending.fragment == partial
             })
         {
             return Err("Workspace findings do not match the pending range and source.".into());
@@ -869,16 +987,21 @@ impl LiveCheckpoint {
             None
         };
         let old_encoding = std::mem::replace(&mut source.encoding, encoding);
+        let old_fragment = std::mem::replace(&mut source.cursor, cursor);
         source.findings.push(Finding {
             start,
             end,
             text,
             model,
         });
+        // A cursor changes the record's shape: an older build accepts only versions 1 and 2, and
+        // would resume at the next whole unit instead of inside this one.
+        self.record.version = Record::version_for(&self.record.sources);
         if let Err(error) = self.save() {
             let source = &mut self.record.sources[source_index];
             source.findings.pop();
             source.encoding = old_encoding;
+            source.cursor = old_fragment;
             self.record.last_model = old_model;
             self.record.cursor = old_cursor;
             self.record.output_tokens = old_output;
@@ -895,6 +1018,7 @@ impl LiveCheckpoint {
             .get_mut(source_index)
             .ok_or("Unknown workspace source.")?;
         let old = std::mem::take(&mut source.findings);
+        let old_cursor = source.cursor.take();
         source.changed = true;
         let pending = if self
             .record
@@ -909,6 +1033,7 @@ impl LiveCheckpoint {
         if let Err(error) = self.save() {
             let source = &mut self.record.sources[source_index];
             source.findings = old;
+            source.cursor = old_cursor;
             source.changed = false;
             if pending.is_some() {
                 self.record.pending = pending;
@@ -1077,6 +1202,8 @@ impl Record {
     fn version_for(sources: &[Source]) -> u32 {
         if sources.iter().all(|source| source.measure.is_bytes()) {
             BYTE_VERSION
+        } else if sources.iter().any(|source| source.cursor.is_some()) {
+            FRAGMENT_VERSION
         } else {
             DOCUMENT_VERSION
         }
@@ -1084,7 +1211,10 @@ impl Record {
 
     fn load(path: &Path, id: &str) -> io::Result<Self> {
         let record: Self = serde_json::from_slice(&read_bytes(path)?).map_err(io::Error::other)?;
-        if !matches!(record.version, BYTE_VERSION | DOCUMENT_VERSION) {
+        if !matches!(
+            record.version,
+            BYTE_VERSION | DOCUMENT_VERSION | FRAGMENT_VERSION
+        ) {
             return Err(invalid("Unsupported workspace checkpoint version."));
         }
         if record.workspace_id != id
@@ -1099,6 +1229,8 @@ impl Record {
                     .sources
                     .iter()
                     .any(|source| !source.measure.is_bytes()))
+            || (record.version == DOCUMENT_VERSION
+                && record.sources.iter().any(|source| source.cursor.is_some()))
             || (record.state == State::Complete && !record.sources.iter().all(Source::complete))
             || record.pending.as_ref().is_some_and(|range| {
                 !record.sources.get(range.source).is_some_and(|source| {
@@ -1106,6 +1238,7 @@ impl Record {
                         && !source.complete()
                         && range.start == source.confirmed()
                         && source.valid_span(range.start, range.end)
+                        && (range.end > range.start || range.fragment)
                 })
             })
         {

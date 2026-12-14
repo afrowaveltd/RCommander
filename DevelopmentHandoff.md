@@ -1,3 +1,32 @@
+## 2026-12-14 — Fragments inside a logical unit, committed and resumed
+
+**Goal and branch.** Continue STAB.8 from `25d6176` on
+`development/saturday-workspace-followup`: make a document unit larger than one request traversable
+in the application path, and store the exact cursor beside the completed-unit count.
+
+**Delivered.** `rc_runtime::document_analysis` carries a `UnitTextSpan` cursor in `UnitCheckpoint`;
+`UnitRange.first_span` and `UnitInput::with_fragment` state and commit a partial first unit, and
+`accept` advances coverage only at the unit's last byte. `model/chat/progressive.rs` slices the
+extracted unit to the request's room and passes the span; `model/toolchat/document.rs` returns an
+oversized first unit whole to the scheduler on the application path while the model-facing tool
+keeps its bounded fragments. `workspace_checkpoint` records `Source.cursor` (version 3), validates
+it, commits a fragment finding as an empty span at the confirmed boundary, and restores the
+checkpoint at that byte. The transcript names the part and its span; EN/CS/AR carry the new string,
+and `Docs/Agent chat/{en,cs}.md` describe the behaviour.
+
+**Evidence.** The new application test failed with "the section was never read to its end" with the
+reader's whole-unit bound restored. The workspace resume test failed before the journal kept the
+cursor and through three validation defects; it now passes and joins every stated span across the
+pause and the resume. A second application test covers oversized PDF pages through Poppler. Local
+gates: fmt and clippy clean; workspace **3,776 passed / 0 failed / 33 ignored**, all-targets
+**3,753 / 0 / 33**, rc-runtime on 1.88 **415 / 0 / 2**, release build and the Windows GNU check exit
+0. The status entry records the exact focused counts.
+
+**Next.** Feed the opened document's extracted volume into the STAB.1 recommendation. Then STAB.8a
+(offer, install, verify and resume a missing Poppler), and the STAB.10/STAB.11 worker terminal-state
+diagnosis. The application runs above used the recording provider; a live local model and reviewed
+remote analysis over the fragment path are still to verify, as is native Windows.
+
 ## 2026-12-14 — Revision-bound continuation for the selected-document tool
 
 **Goal and branch.** Continue STAB.8 from `ede0b92` on

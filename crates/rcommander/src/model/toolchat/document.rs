@@ -382,11 +382,19 @@ impl ApprovedDocuments {
                 if self.allow_fragments {
                     return approved.fragment(number, wanted, &block, 0, self.max_bytes);
                 }
-                return Err(format!(
-                    "That {noun} carries {} bytes of text, more than one read may return ({}).",
-                    block.text.len(),
-                    self.max_bytes
-                ));
+                // The application's progressive scheduler assembles its own request and slices an
+                // oversized unit into bounded fragments. It needs the unit's full extracted text to
+                // measure the fragments; the viewer's per-unit cap bounds it, and the request the
+                // scheduler builds stays inside its own room.
+                bytes += block.text.len();
+                units.push(ReadUnit {
+                    number,
+                    name: block.location.name(),
+                    text: block.text,
+                    has_text: block.content == Content::Text,
+                });
+                next_unit = (number < total).then_some(number.saturating_add(1));
+                break;
             }
             bytes += block.text.len();
             units.push(ReadUnit {

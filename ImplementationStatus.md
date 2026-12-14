@@ -1,5 +1,63 @@
 # Implementation Status
 
+## 2026-12-14 — A document unit continues inside itself through the application and the journal (STAB.8)
+
+`UnitCheckpoint` now carries a cursor inside the logical unit being read. A request states the exact
+half-open byte span in the unit's extracted text, the unit counts as covered only when the span
+reaches its last byte, and the request tells the model that the unit is not complete. The
+transcript attributes such a finding to the part and its span (`section 1 (part: bytes …)`) instead
+of naming the whole section. The checkpoint refuses a cursor that skips or repeats text, a whole unit
+offered while a fragment is pending, and text whose length does not match the span it claims.
+
+**Application path.** The progressive reader now receives the unit the document's own format
+declares, even when it exceeds one request, and the scheduler slices what does not fit. The
+selected-document path therefore continues a long section instead of refusing it: a synthetic Word
+section of 92,472 bytes against a 4,096-token window completed across successive fragment requests
+(the first carried 1,937 bytes), each labelled with its part and no container bytes. The equivalent oversized PDF pages complete through Poppler,
+which re-extracts the page for each fragment and is revision-checked each time.
+
+**Journal and recovery.** A workspace source record stores the exact cursor beside the
+completed-unit count; records that carry one are version 3, while version 2 still means whole-unit
+coverage and an older build therefore refuses rather than mis-resumes. A fragment finding is an
+empty span at the confirmed boundary, so the synthesis and the panel's progress never count a
+partially read section as read; the pending request carries its fragment flag. `Source::valid`
+checks the cursor against the layout and the trailing finding. Recovery rebuilds the checkpoint at
+the saved byte, the resumed request names that byte, and the test joins every stated span from both
+runs without a gap, a repeat or a read of the container. If a unit's extracted text changes length
+between requests although its digest did not, the source is invalidated rather than attributing the
+rest of the text to moved offsets.
+
+**RED → GREEN.** `a_section_far_larger_than_the_window_is_read_in_fragments` failed with "the section
+was never read to its end" when the reader's whole-unit bound was temporarily restored, and passed
+afterward. `a_workspace_section_resumes_at_its_saved_byte_cursor_after_reopening` failed before the
+journal stored the cursor (the resumed request restarted at the unit boundary) and through three
+journal-validation defects found while fixing it; it passes with the cursor and the version-3
+record. Core tests pin the refusals and the byte-exact continuation; `an_oversized_pdf_page_is_…`
+covers the second extractor.
+
+**Local checks.** x86-64 Linux, Rust/Cargo 1.97.1, isolated profile directories,
+recording provider. `cargo fmt --all --check` passed. `cargo test --locked -p rc-runtime --lib
+document_analysis` passed 16; `cargo test --locked -p rcommander --lib
+model::chat::tests::document_pages` passed 25; `cargo test --locked -p rcommander --lib
+workspace_checkpoint` passed 10; `cargo test --locked -p rc-i18n` passed 68 plus 5 and 10 doctests.
+`cargo test --locked --workspace` passed **3,776** with 33 ignored (68 binaries);
+`cargo test --locked --workspace --all-targets` passed **3,753** with 33 ignored (55 binaries).
+Both had zero failures. `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+`cargo build --locked --workspace --release`, `cargo check --locked --workspace --all-targets
+--target x86_64-pc-windows-gnu` (pre-existing warnings in unrelated test modules) and `git diff
+--check` exited 0. On the declared minimum, `cargo +1.88.0 test --locked -p rc-runtime --lib`
+passed 415 with 2 ignored, and the focused document tests passed 16.
+
+**Not verified.** The application runs used the recording provider, not a live model; reviewed
+remote analysis over a real provider and native Windows execution were not exercised here. The
+tool-facing cursor path was verified in the previous entry; this entry does not re-verify it on
+Windows. Hosted CI for this revision has not run yet.
+
+**Next.** Feed the opened document's extracted volume into the adaptive STAB.1 recommendation
+(today a document source contributes no byte total, so the window rests on memory and the ceiling).
+STAB.8a — offering, installing and resuming after a missing Poppler — remains the next accepted
+piece, and STAB.10/STAB.11 still need the worker terminal-state diagnosis.
+
 ## 2026-12-14 — Selected-document tool continues within a long unit (partial STAB.8)
 
 `read_document_units` serves long extracted units as bounded fragments. The result identifies

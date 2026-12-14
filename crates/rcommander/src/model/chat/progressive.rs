@@ -20,7 +20,7 @@ use rc_core::original_text::{TextRead, TextTarget};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
 use rc_runtime::analysis_sources::{SourceId, SourceSnapshot, SourceUnit};
-use rc_runtime::document_analysis::{UnitCheckpoint, UnitText};
+use rc_runtime::document_analysis::{UnitCheckpoint, UnitText, UnitTextSpan};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
 };
@@ -187,6 +187,14 @@ impl ProgressiveSource {
     /// What this source's progress is counted in.
     pub(super) fn unit(&self) -> Option<SourceUnit> {
         self.reader.unit()
+    }
+
+    /// The part of the next unit already read, when the document is being read in fragments.
+    pub(super) fn document_fragment(&self) -> Option<UnitTextSpan> {
+        match &self.reader {
+            SourceReader::Document(document) => document.checkpoint.as_ref()?.fragment(),
+            SourceReader::Bytes(_) => None,
+        }
     }
 
     pub(super) fn document_revision(&self) -> Option<&str> {
@@ -1194,6 +1202,8 @@ impl ProgressivePass {
                     // nothing to read.
                     return Err(AttemptRefusal::SourceStopped);
                 };
+                // The cursor the previous fragment committed, before this request replaces it.
+                let pending = checkpoint.fragment();
                 let input = match checkpoint.prepare(
                     prompt_ref,
                     instructions,
@@ -1261,21 +1271,62 @@ impl ProgressivePass {
                     return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
                 }
                 let room = input.available_for_units();
+                let cursor = pending.map_or(0, |span| span.end);
                 let mut chosen = Vec::new();
                 let mut used = 0usize;
-                for unit in read.units {
-                    if !chosen.is_empty() && used + unit.bytes() > room {
-                        break;
-                    }
-                    used += unit.bytes();
+                let mut first_span = None;
+                for (position, unit) in read.units.into_iter().enumerate() {
+                    let bytes = unit.bytes();
                     // A section carries the heading it was found under, so the request labels it the
                     // way the owner's document does; a page has only its number.
-                    chosen.push(match unit.name {
-                        Some(name) => UnitText::named(unit.number, name, unit.text),
-                        None => UnitText::new(unit.number, unit.text),
-                    });
+                    let named = |text: String| match unit.name {
+                        Some(name) => UnitText::named(unit.number, name, text),
+                        None => UnitText::new(unit.number, text),
+                    };
+                    if position == 0 {
+                        if let Some(pending) = pending
+                            && pending.total != bytes
+                        {
+                            // The extractor no longer produces the text the cursor was measured
+                            // against, although the source revision is unchanged. Continuing would
+                            // attribute the rest of the unit to offsets that moved.
+                            source.invalidate(emit);
+                            return Err(AttemptRefusal::SourceStopped);
+                        }
+                        if cursor == 0 && bytes <= room {
+                            used += bytes;
+                            chosen.push(named(unit.text));
+                            continue;
+                        }
+                        let available = room.saturating_sub(used);
+                        let Some(span) = UnitTextSpan::bounded(&unit.text, cursor, available)
+                        else {
+                            // The room is smaller than one addressable character of this unit.
+                            return Err(AttemptRefusal::report(
+                                emit,
+                                AnalysisError::ContextTooSmall,
+                            ));
+                        };
+                        chosen.push(named(unit.text[span.start..span.end].to_owned()));
+                        used += span.end - span.start;
+                        first_span = Some(span);
+                        if span.end < span.total {
+                            // The rest of this unit is the next request's first business.
+                            break;
+                        }
+                        continue;
+                    }
+                    if used + bytes > room {
+                        break;
+                    }
+                    used += bytes;
+                    chosen.push(named(unit.text));
                 }
-                let request = match input.with_units(&chosen) {
+                let request = match first_span {
+                    Some(span) => input.with_fragment(&chosen, span),
+                    None => input.with_units(&chosen),
+                };
+                let request = match request {
                     Ok(request) => request,
                     Err((error, refusal)) => {
                         emit(ChatEvent::AnalysisRangeRefused(refusal));
@@ -1456,10 +1507,17 @@ impl AttemptCommit {
                 start: range.start_offset,
                 end: range.next_offset,
             },
-            AttemptCommit::Pages { range, .. } => rc_runtime::workspace_synthesis::RangeSpan {
-                start: u64::from(range.first_unit.saturating_sub(1)),
-                end: u64::from(range.last_unit),
-            },
+            AttemptCommit::Pages { range, .. } => {
+                let start = u64::from(range.first_unit.saturating_sub(1));
+                // A partial fragment covers no whole unit, so its span begins and ends where the
+                // confirmed coverage already is. Only a fragment that reached the end of its unit
+                // advances the span, exactly as the checkpoint advances.
+                let end = match range.first_span {
+                    Some(span) if span.end < span.total => start,
+                    _ => u64::from(range.last_unit),
+                };
+                rc_runtime::workspace_synthesis::RangeSpan { start, end }
+            }
         }
     }
 }

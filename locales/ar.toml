@@ -2315,6 +2315,7 @@ authors = ["RCommander contributors"]
 "workspace.stage.first" = "النطاق الأول"
 "workspace.stage.intermediate" = "نتائج مرحلية"
 "workspace.stage.final" = "النطاق الأخير"
+"workspace.read_range_part" = "{range} (جزء: البايتات {start}–{end} من {total})"
 "workspace.read_range_stage" = "{stage}: البايتات {start} حتى {end}"
 "workspace.read_percent" = "أقرأ المستند — اكتمل {percent}% ({processed} من {total} بايت)."
 "workspace.read_conclude" = "اكتملت القراءة. النتائج أعلاه هي الإجابة لكل نطاق، ومنها تُستخلص الإجابة عن السؤال الأصلي."

@@ -258,8 +258,12 @@ impl Model {
                 } => {
                     let covered = u32::try_from(saved.confirmed())
                         .map_err(|_| "The saved document range exceeds its layout.")?;
-                    let checkpoint = UnitCheckpoint::restored(layout.unit, covered, last_report)
-                        .map_err(|error| self.t(analysis_error_key(error)))?;
+                    // The cursor is the exact byte beside the completed-unit count: a resume inside
+                    // a long section continues at that byte rather than calling the section covered.
+                    let fragment = saved.cursor.map(super::UnitFragment::span);
+                    let checkpoint =
+                        UnitCheckpoint::restored(layout.unit, covered, fragment, last_report)
+                            .map_err(|error| self.t(analysis_error_key(error)))?;
                     source.restore_document_checkpoint(
                         checkpoint,
                         layout.total,

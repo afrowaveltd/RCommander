@@ -4745,7 +4745,25 @@ impl Model {
                             first,
                             last,
                             ..
-                        } => Some(self.range_unit_label(checkpoint.unit(), *first, *last)),
+                        } => {
+                            let range = self.range_unit_label(checkpoint.unit(), *first, *last);
+                            // A fragment is not the unit it belongs to, and the transcript must not
+                            // attribute a report to a section that was only partly read.
+                            Some(
+                                match checkpoint.fragment().filter(|span| span.end < span.total) {
+                                    Some(span) => self.tf(
+                                        "workspace.read_range_part",
+                                        &[
+                                            ("range", &range),
+                                            ("start", &span.start.to_string()),
+                                            ("end", &span.end.to_string()),
+                                            ("total", &span.total.to_string()),
+                                        ],
+                                    ),
+                                    None => range,
+                                },
+                            )
+                        }
                         RangeCoverage::Document {
                             checkpoint: None, ..
                         } => None,
@@ -4783,14 +4801,15 @@ impl Model {
                             }
                             RangeCoverage::Document {
                                 checkpoint: Some(checkpoint),
-                                last,
                                 total,
                                 ..
                             } => {
+                                // The panel counts the units the checkpoint actually covered. A
+                                // fragment request names the unit it is reading, not a covered one.
                                 self.chat_session.sources.record_document_progress(
                                     source,
                                     checkpoint.unit(),
-                                    last,
+                                    checkpoint.covered_units(),
                                     total,
                                 );
                             }
