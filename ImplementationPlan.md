@@ -13497,6 +13497,109 @@ features. No guarantee that every device or binary can be recovered.
   stabilization queue as PA.1–PA.3 above (owner decision, 2026-12-07).
   Later binary/semantic-boundary extensions remain backlog only.
 
+### LEG.1 — Source-preserving application revival and modernization (owner direction, 2026-12-14)
+
+**Later backlog only**, in the existing reverse-engineering and legacy recovery
+workflow family. Do not start during current stabilization, and do not delay
+42.4a read-only preview/analysis for this larger scope. Reuse Phase 23 database
+providers, Phase 42.4/42.4a document extraction, the shared research/knowledge
+tools, agent office, project lifecycle (43), reviewed artifact/edit pipeline
+and durable evidence/checkpoints. The objective is to preserve useful work,
+data and behavior, not to rewrite old software simply because it is old.
+
+- **Existing source is a valuable starting point.** Accept an authorized
+  existing source tree or archive, including older .NET Framework projects,
+  even where the owner cannot explain its architecture. Preserve a verified
+  original snapshot, history, author credits, licenses and assets; conduct
+  the work in a separate branch/workspace or new target project. Build a
+  progressively navigable inventory of solution/project files, entry points,
+  dependencies, resources, data formats, UI, call relationships and features,
+  using deterministic tooling and source-versioned evidence. Record missing
+  dependencies, unsupported APIs, build/toolchain requirements, external
+  services and uncertainties. Do not need the entire codebase in one context
+  window or treat a model summary as the only evidence. Do not assume a
+  license or redistribution right merely from possession of source.
+- Establish behavior and a regression baseline from authorized source,
+  tests, documentation and known examples; when useful and permitted run
+  the old application in an isolated compatible environment with synthetic
+  data. Never automatically execute unknown binaries, build hooks or legacy
+  scripts. Reproduce relevant observed behavior, distinguish inferred
+  behavior from verified behavior, and offer preservation/compatibility,
+  incremental port, or replacement as explicit options. Choose the smallest
+  suitable path with the owner, not a mandatory language/UI rewrite.
+  Preserve familiar workflows where desired; separate optional improvements
+  from parity work. Record every unsupported or changed feature and offer
+  side-by-side validation before cutover.
+- **Reference source-revival scenario:** an extensive classic .NET Framework
+  rich-document notes application, with pagination, search and document
+  editing. Map the existing architecture and storage/serialization format,
+  rich-text document model, page layout/printing, search, editing and other
+  discovered capabilities. Preserve old notes and formatting as far as
+  verifiably supported; test opening representative original documents,
+  layout/pagination, search results, round trips, Unicode, and preservation
+  of originals. Evaluate a maintained .NET target and suitable desktop UI
+  (for example Avalonia if cross-platform is desired) against actual source
+  dependencies and behavior, without promising an automatic WPF/WinForms
+  port or inventing missing functionality. Respect the original author's
+  contribution in the recovered project.
+- **Access application recovery:** extend Phase 23 and F3 with a read-only
+  MDB/ACCDB adapter where verified. Investigate
+  [JetDB](https://github.com/dominion525/jetdb) as a native Rust candidate
+  and other maintained compatible readers where needed; verify the actual
+  pinned APIs, supported versions, license, author, dependency/packaging
+  impact, resource bounds and Windows/Linux behavior before adopting.
+  Independently test table data, types, indexes, relationships, saved query
+  definitions, forms, reports, VBA and macros, linked tables and attachments
+  where the specific format and reader support them. Preview browseable
+  schema/rows and inert definitions through existing F3/database surfaces;
+  expose the same authorized evidence to agents. Mark inaccessible or
+  partially extracted definitions and compiled-only logic explicitly.
+  Do not execute SQL, forms, VBA, macros or external connections on preview.
+  Where requested, generate a separate verified target database (e.g.
+  SQLite) and desktop application, translate dialect-specific queries and
+  business logic deliberately, reconstruct necessary forms/reports and
+  provide an auditable field/feature mapping. Preserve keys, nulls, encoding,
+  date/time, decimal/currency precision, constraints, attachments and
+  relationships; verify row counts, content and referential integrity,
+  representative workflows and report/calculation parity. Use exact decimal
+  or scaled integer representations as appropriate, not binary floating point
+  for money. Do not assume a migrated accounting application satisfies
+  applicable rules; require owner/domain review before production use.
+- **Office application and document recovery:** build on 42.4a. Extend
+  read-only inspection to formula text versus cached results, named ranges,
+  references and VBA source/modules where supported, and identify Excel 4.0
+  (XLM), external links, embedded objects, unavailable source and other
+  active content without executing it. Evaluate Calamine, ovba
+  (https://github.com/tim-weis/ovba), oletools
+  (https://github.com/decalage2/oletools) and suitable existing native
+  capabilities; verify licenses, provenance, coverage and safe extraction.
+  Offer formula and macro source views in F3 and agent inspection via the
+  same document identity. Later, with user approval, allow the agent to
+  propose edits or generate modern DOCX/XLSX/PPTX/ODF or an independent
+  application from the recovered logic. Evaluate format writers such as
+  rust_xlsxwriter (https://github.com/jmcnamara/rust_xlsxwriter) independently;
+  distinguish formula writing from VBA project creation/editing. Never
+  silently discard macros, links, layout or business logic; explicitly show
+  what is preserved, removed, replaced or unsupported, with macro-free vs
+  macro-enabled format choice and review. Cached values are not proof of
+  recalculation or correct formulas. Verify generated outputs with an
+  independent reader and representative calculation/behavior tests; retain
+  original document and reviewed copies, no in-place destructive conversion.
+
+**Acceptance and order:** first verify inert, local read-only extraction and
+preview capability matrices; then source inventory and migration planning;
+then small end-to-end migration fixtures (legacy source project, Access
+database with representative query/form/report/logic where extractable,
+spreadsheet with formulas and macros), followed by authorized real projects.
+Use synthetic or explicitly approved sources, protect credentials/personal
+and business data, no unauthorized remote disclosure, and no active-content
+execution on preview. Keep source/result provenance, visible third-party
+credit under STAB.6, user-approved output placement, original preservation,
+verification and a rollback/cutover plan. Do not mark recovery complete with
+unresolved behavior gaps hidden. Historical source, binary-only recovery,
+retro games and hardware recovery remain separate complementary workflows
+under this future family. No implementation or library selection is claimed.
+
 ### Printer recovery acceptance — diagnostic monoscope (planned)
 
 A successful printer recovery should offer a quick test page and a full,
