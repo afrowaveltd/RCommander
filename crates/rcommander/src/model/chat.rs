@@ -1271,6 +1271,11 @@ pub(crate) enum ChatEvent {
     /// and a missing component can be supplied before the owner continues the same analysis.
     AnalysisUnavailable(progressive::Unreadable),
     AnalysisError(AnalysisError),
+    /// The worker stopped after reporting its own reason and has no further event to send.
+    ///
+    /// A channel that closes after this marker is an orderly stop. Only a close without it may be
+    /// described as a disconnected worker.
+    Reported,
     /// The checkpoint's content fingerprint was checked against the file.
     AnalysisVerified {
         source: rc_runtime::analysis_sources::SourceId,
@@ -3228,7 +3233,10 @@ impl Model {
                             let _ = sender.send(ChatEvent::Failed(message));
                             return;
                         }
-                        Err(super::toolchat::RoundError::Reported) => return,
+                        Err(super::toolchat::RoundError::Reported) => {
+                            let _ = sender.send(ChatEvent::Reported);
+                            return;
+                        }
                     }
                 }
                 // Only a provider that can actually answer the question is polled: a provider that
@@ -3473,7 +3481,7 @@ impl Model {
                 }
                 let _ = match result {
                     Ok(reply) => sender.send(ChatEvent::Done(Box::new(reply))),
-                    Err(super::toolchat::RoundError::Reported) => Ok(()),
+                    Err(super::toolchat::RoundError::Reported) => sender.send(ChatEvent::Reported),
                     Err(super::toolchat::RoundError::Message(message)) => {
                         sender.send(ChatEvent::Failed(message))
                     }
@@ -4235,7 +4243,10 @@ impl Model {
                         let _ = worker_sender.send(ChatEvent::Failed(message));
                         return;
                     }
-                    Err(super::toolchat::RoundError::Reported) => return,
+                    Err(super::toolchat::RoundError::Reported) => {
+                        let _ = worker_sender.send(ChatEvent::Reported);
+                        return;
+                    }
                 }
             }
             let can_probe =
@@ -4463,7 +4474,9 @@ impl Model {
                     }
                     let _ = worker_sender.send(ChatEvent::Done(Box::new(reply)));
                 }
-                Err(super::toolchat::RoundError::Reported) => {}
+                Err(super::toolchat::RoundError::Reported) => {
+                    let _ = worker_sender.send(ChatEvent::Reported);
+                }
                 Err(super::toolchat::RoundError::Message(message)) => {
                     let _ = worker_sender.send(ChatEvent::Failed(message));
                 }
@@ -5277,6 +5290,14 @@ impl Model {
                             .push(Speaker::System, format!("{note}\n\n{owner}"));
                         self.chat_session.lines.swap(index - 1, index);
                     }
+                    changed = true;
+                }
+                Ok(ChatEvent::Reported) => {
+                    // The worker already reported the specific reason, or ended a turn that had no
+                    // answer to write. This is an orderly stop: it is not a failure, and the channel
+                    // closing after it must not be described as a disconnected worker. A close
+                    // without this marker still is one.
+                    finished = true;
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisError(error)) => {
@@ -11098,6 +11119,54 @@ mod tests {
         }
         wait.awaiting_approval = true;
         assert_eq!(wait.status_key(), "ai.wait.approval");
+    }
+
+    #[test]
+    fn a_reported_stop_is_not_a_disconnected_worker() {
+        use super::*;
+        let (_profile, mut model, _) = chat_model(vec![], None);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let now = Instant::now();
+        model.chat_session.push(Speaker::User, "go");
+        model.chat_session.push_streaming(false);
+        model.chat_session.job = Some(ChatJob {
+            receiver,
+            control: StreamControl::default(),
+            started: now,
+            last_activity: now,
+            interval: Duration::from_secs(120),
+            loaded: None,
+            cold: false,
+            initial_probe: false,
+            phase: ChatPhase::Waiting,
+            load_duration: None,
+            estimate_key: "test".into(),
+            estimate: None,
+            local_context: false,
+            clipboard_turn: false,
+            turn_lines: 0,
+            attempt: None,
+            selection: Default::default(),
+            local_only: false,
+            prompt_tokens: 0,
+            max_output: 0,
+            produced_output: false,
+            usage: ChatUsage::default(),
+            workspace: None,
+            routed_worker: None,
+        });
+        sender.send(ChatEvent::Reported).unwrap();
+        drop(sender);
+        assert!(model.poll_chat());
+        assert!(!model.chat_is_running());
+        assert!(
+            !model
+                .chat_session
+                .lines
+                .iter()
+                .any(|line| line.text.contains("ai.chat.worker_disconnected")),
+            "a worker that said it had nothing more to report did not disconnect"
+        );
     }
 
     #[test]

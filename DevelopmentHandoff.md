@@ -1,3 +1,23 @@
+## 2026-12-14 — Every orderly worker stop is marked, so only a real crash reads as one
+
+**Goal and branch.** Continue the STAB.10/STAB.11 terminal-state work from `2e57a56` on
+`development/saturday-workspace-followup`; the owner deferred the Poppler acquisition half of
+STAB.8a until the weekend, when Windows is available.
+
+**Delivered.** Both workers now send `ChatEvent::Reported` when they return
+`RoundError::Reported`, including the pre-plan document-open refusal. `poll_chat` treats it as a
+clean stop and adds no failure. A channel closing without the marker still reports a disconnected
+worker, so real crashes remain visible. This generalises the unreadable-source repair: a refused
+context, policy decline or pre-open refusal no longer ends in a false disconnect sentence.
+
+**Evidence.** New `a_reported_stop_is_not_a_disconnected_worker`; the existing
+`terminal_events_distinguish_output_limit_and_worker_disconnect` still proves the failure is
+reported when the marker is absent. fmt/clippy clean, workspace 3,781 / 0 / 33; all-targets,
+release and Windows check recorded after the run.
+
+**Owner direction.** The STAB.8a acquisition route (existing-installation verification and the
+reviewed install) is deferred to the weekend; nothing was installed or downloaded.
+
 ## 2026-12-14 — A missing extractor pauses the analysis instead of disconnecting
 
 **Goal and branch.** Continue STAB.8a from `9992d0c` on

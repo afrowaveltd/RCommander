@@ -1,5 +1,24 @@
 # Implementation Status
 
+## 2026-12-14 — An orderly worker stop is not a disconnect (STAB.10/STAB.11)
+
+The paused-analysis repair exposed a class of terminal states. A worker can return
+`RoundError::Reported` because it has already told the surface why it stopped, but the channel then
+closes and `poll_chat` cannot tell that orderly stop from a crash. The specific unreadable-source
+case now emits its own event; every other `Reported` path — a refused context, a policy decline, a
+pre-open document refusal — still ended as "The chat worker disconnected before reporting completion".
+
+Both worker paths now send `ChatEvent::Reported` whenever they return `RoundError::Reported`,
+including the pre-plan document-open refusal. The poll handler treats it as a clean stop: it sets
+`finished`, adds no failure and leaves the turn's lines as they are. A channel that closes **without**
+the marker still produces the localized worker-disconnect failure, so a genuine crash is not hidden.
+
+**Evidence.** `a_reported_stop_is_not_a_disconnected_worker` feeds the marker followed by a closed
+channel and asserts the disconnect sentence is absent; the existing output-limit/disconnect test
+proves the failure still appears when the marker is absent. The document suite passed 29 tests.
+Local checks: fmt and clippy clean; `cargo test --locked --workspace` passed **3,781** with 33
+ignored; all-targets, release and the Windows GNU check are recorded below.
+
 ## 2026-12-14 — A document analysis pauses when nothing can be read, instead of looking disconnected (partial STAB.8a)
 
 The owner's Windows report ended with "the chat worker disconnected before reporting completion"
@@ -49,10 +68,16 @@ The new paused-analysis test passed on the hosted Windows runner as well as on L
 **Scope and next.** This is the recoverable half of STAB.8a, and the plan says a useful diagnosis is
 only half of the feature. No installation or verified existing-installation configuration is
 implemented yet: the panel names the package and offers a retry, but it does not run a package
-manager or verify a chosen directory. The reviewed acquisition route remains the next slice, and it
-needs the owner's decision between a distribution package with OS-mediated elevation and a pinned
-portable build, because the trusted publisher and licence must be verified before anything is
-downloaded or executed.
+manager or verify a chosen directory. The reviewed acquisition route remains open, and it needs the
+owner's decision between a distribution package with OS-mediated elevation and a pinned portable
+build, because the trusted publisher and licence must be verified before anything is downloaded or
+executed.
+
+**Owner direction (2026-12-14).** The acquisition half is deferred until the owner has Windows
+access at the weekend; the owner is working on Linux now and cannot exercise the Windows path. The
+recoverable pause above is complete and stands on its own. The deferred work keeps its STAB.8a
+scope: detect an existing Poppler (including explicit paths), offer the reviewed install with
+Yes/No, verify both programs and a synthetic PDF, then resume the same request once.
 
 ## 2026-12-14 — A document analysis recommends its window from the extracted text (STAB.1 / STAB.8)
 
