@@ -145,6 +145,81 @@ Do not report a provider error if no request reached the provider.
   including the existing Edit-with-AI call-site gap, without making success
   depend on fitting an entire document into one request.
 
+**STAB.8a — Offer, install, verify and resume missing local document tools
+(P1, owner correction, 2026-12-14).** The Windows owner reports a PDF analysis
+failure: the application identifies the missing optional Poppler text tools
+(pdftotext and pdfinfo), tells the user to install Poppler and change PATH,
+then reports that the chat worker disconnected without completion. A useful
+dependency diagnosis is only half of the feature. When a supported tool is
+missing, offer to acquire/configure it and perform the installation after
+explicit user approval, rather than requiring the user to find and install
+it manually. First reference capability: PDF text extraction on Windows and
+Linux. Generalize the existing capability catalogue, reviewed install flow,
+download/staging/verification, and application registration (18.7, Phase 27,
+37.1/37.5 and UX.3d); no parallel installer or model-generated shell recipe.
+
+- Pause the original F3 or AI operation at a recoverable missing-dependency
+  state, not a generic failed chat. Preserve the prompt, selected sources,
+  requested model, disclosure scope and accepted evidence. Detect a usable
+  existing installation first, including explicit configured absolute paths;
+  offer locating an existing copy as an alternative to downloading.
+  Explain which capability is missing and why it is needed. Offer a simple
+  localized Install / Not now decision, with expandable details of the
+  reviewed publisher/distribution source, pinned compatible version,
+  platform/architecture, license, expected download/disk size where known,
+  destination, and any package-manager changes or required elevation.
+  Consent is specific to the displayed install, not permission to install
+  arbitrary future tools or transfer document contents.
+- On Windows prefer a verified portable application-managed/per-user
+  installation of the necessary Poppler utilities and runtime dependencies,
+  when licensing, platform compatibility and trusted distribution permit.
+  Use an explicit verified executable path or a scoped child-process PATH;
+  do not require global PATH edits or administrator access by default.
+  On Linux use an available reviewed distro package route (e.g. poppler-utils
+  on Debian) or an approved compatible local package where supported.
+  Verify actual source and package names, integrity/publisher evidence,
+  archive contents, licenses and platform requirements; do not assume that
+  every upstream build is official or trusted. Respect workplace/package
+  policy, download and proxy controls, and user permissions. If a necessary
+  package-manager elevation is authorized, use the normal OS-mediated
+  approval mechanism; do not bypass restrictions or collect admin secrets.
+  If a verified permitted route is unavailable, state the concrete blocker
+  and offer a documented manual alternative. No blind downloading/executing
+  model-suggested commands. No install or download on decline.
+- Run the approved work asynchronously with progress, cancellation, bounded
+  network/archive operations, safe staging, rollback or clean removal of
+  incomplete app-managed installations, and recorded provenance. Never
+  overwrite unrelated tools or change unrelated system settings. Validate
+  executable identity, compatibility and functional readiness (both required
+  utilities, bounded version/probe and a known synthetic PDF extraction)
+  before marking the capability ready. Refresh capability discovery and
+  resolve the existing reader without restarting RCommander when supported.
+  Record visible upstream attribution and license notices per STAB.6.
+- After verified success automatically resume the same paused operation
+  exactly once without a second Send, retyping, or unrelated model switch.
+  Revalidate source revision, cancellation, current authorization and
+  applicable egress/paid admission before further work. Installation approval
+  does not grant remote disclosure. If the source changed, user stopped the
+  task, or a required grant was revoked, do not automatically send it.
+  Decline, blocked download, policy refusal, failed verification or failed
+  install must leave the request recoverable and show the actual cause,
+  not a misleading generic worker-disconnected message. Investigate the
+  worker terminal-state handling separately under STAB.10/STAB.11; do not
+  hide genuine worker failures behind installation diagnostics.
+- Acceptance: actual F3 and AI Send paths on a clean Windows/Linux fixture
+  lacking Poppler, pre-existing verified tools, Install -> successful
+  verification -> original request resumes once, decline -> zero download
+  or inference disclosure, proxy/download failure, integrity failure,
+  missing companion executable, incompatible binary, cancellation, denied
+  elevation, stale source, revoked grant and successful local extraction.
+  Assert no unrelated PATH/system mutation, no repeated install prompt once
+  usable, no lost prompt or partial evidence, no unauthorized outbound source
+  data and a localized actionable failure. Reuse deterministic mock package
+  fixtures for automated regression tests and separately verify a real
+  authorized install with a synthetic PDF on native Windows and Linux.
+  This is an approved implementation requirement, not authorization for the
+  developer to install anything on the owner's workstation now.
+
 **STAB.9 — One fast model selector everywhere (P2; owner correction to CM.1–CM.2a).**
 Reuse the existing catalogue, stable binding identity, settings and selection
 actions. The primary everyday selector lists all known models across configured
