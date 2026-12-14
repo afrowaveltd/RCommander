@@ -5,7 +5,7 @@ use rc_core::content_identity::ContentFingerprint;
 use rc_core::original_text::TextTarget;
 use rc_core::workspace::Workspace;
 
-pub(in crate::model::chat) struct WorkspaceVersion {
+pub(crate) struct WorkspaceVersion {
     pub digest: String,
     pub fingerprint: ContentFingerprint,
 }

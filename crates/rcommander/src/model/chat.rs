@@ -162,6 +162,8 @@ pub struct MissingTool {
 pub struct ChatSession {
     /// The reviewed provider allowed to receive this project's conversation.
     pub(super) project_pin: Option<Pin>,
+    /// The destination approval that belongs to a remote project pin, when one was reviewed.
+    pub(super) project_remote: Option<std::sync::Arc<remote::RemoteRun>>,
     pub lines: Vec<ChatLine>,
     /// Text being typed.
     pub input: String,
@@ -1745,6 +1747,27 @@ impl Model {
         )
     }
 
+    /// True when this run still names the reviewed project root and destination.
+    ///
+    /// A run that no longer matches is not reused. The project keeps its folder grant, but it
+    /// cannot send to a provider the owner did not see in the review.
+    fn project_remote_current(&self, pin: &Pin, run: &remote::RemoteRun) -> bool {
+        let Some(scope) = self.developer_scope.as_ref() else {
+            return false;
+        };
+        let Some(project) = run.project.as_ref() else {
+            return false;
+        };
+        if scope.scope.roots().first() != Some(&project.root) || pin.binding() != &scope.binding {
+            return false;
+        }
+        let Some(resolved) = &run.target.resolved else {
+            return false;
+        };
+        GenerationBinding::routed(resolved) == scope.binding
+            && self.remote_target_current(&run.target)
+    }
+
     /// Record that no source could be read, keeping the turn retryable when a component is missing.
     ///
     /// The source note has already named the component and how to obtain it. This stops the turn
@@ -2523,8 +2546,48 @@ impl Model {
         let local_only_task = progressive
             .as_ref()
             .map_or(turn.local_only, |pass| pass.local_only);
-        let remote = approved_remote.or_else(|| progressive.as_ref()?.remote.clone());
-        let mut pin = if remote.is_some() {
+        let project_pin = self.chat_session.project_pin.clone();
+        let project_remote = project_pin.as_ref().and_then(|pin| {
+            self.chat_session
+                .project_remote
+                .clone()
+                .filter(|run| self.project_remote_current(pin, run))
+        });
+        let project_pin_remote = project_pin
+            .as_ref()
+            .is_some_and(|pin| self.project_pin_is_remote(pin));
+        if project_pin_remote && !self.settings.agent.allow_remote_models {
+            let message = self.t("dev.scope.remote_disabled");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        if project_pin_remote && project_remote.is_none() {
+            // The folder grant is still valid, but its reviewed destination is gone or changed.
+            // Nothing is sent to a destination the owner did not review.
+            if let Some(run) = self.chat_session.project_remote.take() {
+                run.access.revoke();
+            }
+            let message = self.t("dev.scope.remote_review_required");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let remote = approved_remote
+            .or_else(|| progressive.as_ref()?.remote.clone())
+            .or_else(|| project_remote.clone());
+        let project_remote_send = project_remote.is_some();
+        if project_remote_send
+            && (self.chat_session.read_original
+                || self.chat_session.has_clipboard_draft()
+                || self.has_workspace())
+        {
+            // The project review covers the folder and its tools. A document analysis, a clipboard
+            // import or the application's own workspace copies are different evidence, and must not
+            // ride on that consent.
+            let message = self.t("dev.scope.remote_project_only");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let mut pin = if remote.is_some() && !project_remote_send {
             None
         } else {
             progressive
@@ -2532,9 +2595,9 @@ impl Model {
                 .and_then(|pass| pass.pin.clone())
                 .or_else(|| turn.pin.clone())
         };
-        if let Some(project_pin) = self.chat_session.project_pin.clone() {
-            if remote.is_some()
-                || self.chat_session.remote_model_selected
+        if let Some(project_pin) = project_pin.clone() {
+            if (!project_remote_send
+                && (remote.is_some() || self.chat_session.remote_model_selected))
                 || pin.as_ref().map_or_else(
                     || {
                         self.developer_provider_pin()

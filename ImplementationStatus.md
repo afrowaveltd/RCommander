@@ -1,5 +1,54 @@
 # Implementation Status
 
+## 2026-12-14 — A remote model can be given a folder only through a reviewed destination (STAB.10a, partial)
+
+The owner's Windows correction was concrete: granting project access with a remote model produced
+"Select an on-device model before granting access to this folder" instead of a review. The early
+refusal was in `developer_provider_pin`, but it was not the only gate: `composer_selection` refused a
+remote selection while a project pin existed, and no project-scoped disclosure run existed for the
+send path. Removing only the first check would have sent folder work to a remote model without an
+egress approval.
+
+An explicitly selected remote binding now produces a reviewable pin when remote model use is
+enabled. The existing DeveloperScopeReview shows the canonical folder, model, provider and endpoint,
+and adds a plain warning that file names, file contents, tool results and context derived from them
+may cross the internet. Approving creates the folder grant and, as a separate fact, a project-scoped
+`RemoteRun` through the existing egress broker for the exact destination and model the dialog named. The audit record of the grant
+says that the remote-folder disclosure was reviewed. Declining grants nothing and creates no run.
+
+The send path uses that reviewed run instead of opening a second disclosure prompt. Chat history,
+including earlier private history, is not sent: the project turn carries the current input and the
+project tools' results. A document analysis, clipboard import or application workspace is refused
+rather than carrying other evidence under the folder approval. A missing run, a changed endpoint,
+model or folder, or `allow_remote_models` turned off refuses the turn and sends nothing; a stale run
+is revoked. The run is revoked with the grant and replaced only by a new review.
+
+**Tests.** Seven new tests in `model::developer::tests`: the remote review opens and its Yes creates
+the run; declining grants nothing; a missing run refuses; a moved endpoint refuses and revokes; a
+remote project turn starts with its reviewed run and no second prompt; disabling remote models
+refuses both the original grant and an already-granted turn. The existing developer tests, including
+the project grant/traversal/denial checks, still pass (20 in the module); `model::chat::tests` passed
+197 with 2 ignored, and the document suite passed 29.
+
+**Local flow.** Local project grants still use the same review and the same on-device pin. The only
+change for a local model is that `developer_provider_pin` now checks `allow_remote_models` before
+considering a remote selection; local eligibility is unchanged.
+
+**Local checks.** `cargo fmt --all --check` and
+`cargo clippy --locked --workspace --all-targets -- -D warnings` passed;
+`cargo test --locked --workspace` passed **3,788** with 33 ignored (68 binaries), and
+`--all-targets` passed **3,765** with 33 ignored (55 binaries), both with zero failures.
+`cargo build --locked --workspace --release` and the Windows GNU `cargo check` exited 0.
+
+**Not implemented or verified.** A single Yes does not resume an already-pending Send (there was no
+pending send in the grant action; the owner still sends the first turn). Paid or unknown-cost
+approval is not added; the existing remote review has no cost path either, so a paid route remains a
+known gap. The reviewed project run sends only the current input, not the project conversation's
+earlier turns, and its 128-exchange broker allowance is not renewed by a visible prompt. Embedded
+and detached chat are not exercised beyond the shared composer path, no live remote provider is
+used, traversal/write checks are covered by the existing grant tests rather than re-run against a
+remote model, and native Windows remains unverified.
+
 ## 2026-12-14 — An orderly worker stop is not a disconnect (STAB.10/STAB.11)
 
 The paused-analysis repair exposed a class of terminal states. A worker can return

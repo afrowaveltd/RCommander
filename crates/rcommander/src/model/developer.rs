@@ -34,11 +34,18 @@ pub struct DeveloperScopeState {
 pub struct DeveloperScopeReview {
     scope: Arc<ProjectScope>,
     pin: Pin,
+    /// The pin names a model that is not running on this machine.
+    remote: bool,
 }
 
 impl DeveloperScopeReview {
     pub fn folder(&self) -> &std::path::Path {
         &self.scope.roots()[0]
+    }
+
+    /// True when approving this review also discloses the folder's work to a remote provider.
+    pub fn remote(&self) -> bool {
+        self.remote
     }
 
     pub fn binding(&self) -> &GenerationBinding {
@@ -70,7 +77,13 @@ impl Model {
             return CommandOutcome::Failed(message);
         };
         let Some(pin) = self.developer_provider_pin() else {
-            let message = self.t("dev.scope.select_local");
+            let message = if self.chat_session.remote_model_selected
+                && !self.settings.agent.allow_remote_models
+            {
+                self.t("dev.scope.remote_disabled")
+            } else {
+                self.t("dev.scope.select_local")
+            };
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         };
@@ -93,9 +106,11 @@ impl Model {
                 return CommandOutcome::Failed(message);
             }
         };
+        let remote = self.project_pin_is_remote(&pin);
         self.open_dialog(super::Dialog::DeveloperScopeReview(DeveloperScopeReview {
             scope,
             pin,
+            remote,
         }));
         CommandOutcome::Ok
     }
@@ -128,7 +143,25 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        let DeveloperScopeReview { scope, pin } = review;
+        if self.project_pin_is_remote(&review.pin) != review.remote {
+            return self.project_provider_changed();
+        }
+        let remote_disclosure = review.remote;
+        // The dialog is the disclosure review for a remote pin: approving it must not grant a
+        // folder to a provider the owner did not see, and it must not leave the turn able to send
+        // to a different destination later.
+        let project_remote = if review.remote {
+            match self.approve_project_remote(&review.pin, &folder) {
+                Ok(run) => Some(run),
+                Err(message) => {
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            }
+        } else {
+            None
+        };
+        let DeveloperScopeReview { scope, pin, .. } = review;
         let binding = pin.binding().clone();
         let mut grant = Grant::new(
             scope.id(),
@@ -154,6 +187,10 @@ impl Model {
             backups,
         });
         self.chat_stop();
+        if let Some(old) = self.chat_session.project_remote.take() {
+            old.access.revoke();
+        }
+        self.chat_session.project_remote = project_remote;
         self.chat_session.project_pin = Some(pin);
         self.chat_session
             .privacy
@@ -165,10 +202,15 @@ impl Model {
             binding.endpoint(),
             rc_core::audit::Verdict::Approved,
             &format!(
-                "the owner gave this project scope to {} ({}, connection {})",
+                "the owner gave this project scope to {} ({}, connection {}){}",
                 binding.name(),
                 binding.provider(),
-                binding.connection().unwrap_or("direct")
+                binding.connection().unwrap_or("direct"),
+                if remote_disclosure {
+                    ", with a reviewed remote-folder disclosure"
+                } else {
+                    ""
+                }
             ),
         );
         let summary = self.tf(
@@ -202,6 +244,9 @@ impl Model {
         let Some(state) = self.developer_scope.take() else {
             return false;
         };
+        if let Some(run) = self.chat_session.project_remote.take() {
+            run.access.revoke();
+        }
         self.audit().record(
             &format!("agent:{}", state.scope.id()),
             "grant",

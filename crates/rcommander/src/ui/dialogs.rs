@@ -6643,6 +6643,12 @@ fn developer_scope_review(
     if let Some(connection) = binding.connection() {
         ui.label(model.tf("dev.scope.connection", &[("connection", connection)]));
     }
+    if review.remote() {
+        ui.label(
+            egui::RichText::new(model.t("dev.scope.remote_warning"))
+                .color(ui.visuals().warn_fg_color),
+        );
+    }
     ui.label(model.t("dev.scope.limits"));
     let mut result = DialogAction::None;
     ui.horizontal_wrapped(|ui| {

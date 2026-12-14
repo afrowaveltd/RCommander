@@ -1,3 +1,28 @@
+## 2026-12-14 — Remote project folders are reviewed as a destination, not refused as a local-only task
+
+**Goal and branch.** Continue STAB.10a from `036f45c` on
+`development/saturday-workspace-followup`: the owner reported that granting project access with a
+remote model said "Select an on-device model…" instead of offering consent.
+
+**Delivered.** `developer_provider_pin` now offers an explicitly selected remote binding when
+`allow_remote_models` is on. The same DeveloperScopeReview names the folder, model, provider and
+endpoint and warns that file data, tool results and derived context may cross the internet.
+Approving creates the folder grant plus a project-scoped `RemoteRun` approved through the existing
+egress broker for that exact destination; declining grants nothing. The send path uses the run
+without a second prompt, sends no chat history, refuses a missing/stale run or a disabled remote
+capability, refuses to carry a document/clipboard/workspace under the folder approval, revokes a
+stale run, and revokes it with the grant.
+
+**Evidence.** Seven new developer tests cover review/approve, decline, missing run, moved endpoint,
+the reviewed-turn start without a second prompt, and the global off switch. The existing
+developer tests still pass (20 in the module), including project grant, traversal, denial and revocation; chat tests
+197/2 ignored and document tests 29 pass. fmt and clippy are clean; workspace **3,788 / 0 / 33**,
+all-targets **3,765 / 0 / 33**, release and Windows GNU check exit 0.
+
+**Not done.** No pending Send is resumed by the review; paid/unknown-cost approval, earlier project
+turns in the remote context, renewal of the 128-exchange allowance, embedded/detached and live
+provider acceptance, and native Windows verification remain open.
+
 ## 2026-12-14 — Every orderly worker stop is marked, so only a real crash reads as one
 
 **Goal and branch.** Continue the STAB.10/STAB.11 terminal-state work from `2e57a56` on
