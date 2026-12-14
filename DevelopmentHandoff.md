@@ -17,12 +17,13 @@ and `Docs/Agent chat/{en,cs}.md` describe the behaviour.
 **Evidence.** The new application test failed with "the section was never read to its end" with the
 reader's whole-unit bound restored. The workspace resume test failed before the journal kept the
 cursor and through three validation defects; it now passes and joins every stated span across the
-pause and the resume. A second application test covers oversized PDF pages through Poppler. Local
-gates: fmt and clippy clean; workspace **3,776 passed / 0 failed / 33 ignored**, all-targets
-**3,753 / 0 / 33**, rc-runtime on 1.88 **415 / 0 / 2**, release build and the Windows GNU check exit
+pause and the resume. Further application tests cover oversized PDF pages through Poppler and oversized sheet ranges,
+slides and an ODF section. Local
+gates: fmt and clippy clean; workspace **3,777 passed / 0 failed / 33 ignored**, all-targets
+**3,754 / 0 / 33**, rc-runtime on 1.88 **415 / 0 / 2**, release build and the Windows GNU check exit
 0. The status entry records the exact focused counts.
 
-**Gate note.** Local workspace suite **3,776 / 0 / 33** and all-targets **3,753 / 0 / 33** on the
+**Gate note.** Local workspace suite **3,777 / 0 / 33** and all-targets **3,754 / 0 / 33** on the
 final tree. One intermediate workspace run hit `Busy` in the session-lockout test, which passed
 three isolated repetitions and the rerun; the status entry records it. Hosted run for `9eda1eb` is
 pending.

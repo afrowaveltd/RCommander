@@ -1085,6 +1085,82 @@ fn an_oversized_pdf_page_is_continued_without_reading_the_container() {
     );
 }
 
+/// The same continuation serves the other containers: a workbook, a deck and an ODF text.
+///
+/// The scheduler slices extracted unit text, so the format decides only what a unit is called. These
+/// three keep the assertion honest: a wide sheet range, slide or ODF section is labelled as part of
+/// its own unit, and the container's XML never reaches the model.
+#[test]
+fn oversized_workbook_deck_and_odf_units_are_read_in_fragments() {
+    use std::io::{Cursor, Write};
+
+    fn odt_paragraph(text: &str) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r#"<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+               xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><o:body><o:text><t:p>{text}</t:p></o:text></o:body></o:document-content>"#
+        )
+        .unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    let body = format!("{}THE-END-OF-THE-UNIT", "detail ".repeat(400));
+    let cases: Vec<(
+        &str,
+        Vec<u8>,
+        rc_runtime::analysis_sources::SourceUnit,
+        &str,
+    )> = vec![
+        (
+            "figures.xlsx",
+            crate::model::toolchat::synthetic_xlsx_sheets(&[("Data", &body)]),
+            rc_runtime::analysis_sources::SourceUnit::SheetRanges,
+            "xl/worksheets",
+        ),
+        (
+            "deck.pptx",
+            crate::model::toolchat::synthetic_pptx_slides(&[(None, &body)]),
+            rc_runtime::analysis_sources::SourceUnit::Slides,
+            "ppt/slides",
+        ),
+        (
+            "report.odt",
+            odt_paragraph(&body),
+            rc_runtime::analysis_sources::SourceUnit::Sections,
+            "content.xml",
+        ),
+    ];
+    for (name, bytes, unit, container) in cases {
+        let (mut model, calls, dir) = small_window_model(4_096);
+        std::fs::write(dir.path().join(name), bytes).unwrap();
+        mark(&mut model, dir.path(), name);
+        analyse(&mut model, "Summarize the unit");
+        let requests = calls.lock().unwrap();
+        let all = requests.join("\n");
+        assert!(all.contains("This request covers part of"), "{name}: {all}");
+        assert!(
+            all.matches("(bytes ").count() >= 2,
+            "{name}: every fragment must state its span: {all}"
+        );
+        assert!(all.contains("THE-END-OF-THE-UNIT"), "{name}: {all}");
+        assert!(
+            requests.iter().all(|request| !request.contains(container)),
+            "{name}: the container must never be handed to the model"
+        );
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert!(coverage.complete, "{name}: {coverage:?}");
+        assert_eq!(
+            (coverage.covered_units, coverage.total_units),
+            (1, 1),
+            "{name}"
+        );
+        assert_eq!(coverage.document_unit, Some(unit), "{name}");
+    }
+}
+
 /// The journal's cursor is the fragment: an interrupted long section resumes inside it.
 ///
 /// A workspace analysis commits each accepted range to its journal. A fragment covers no whole

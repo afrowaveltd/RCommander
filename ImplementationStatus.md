@@ -13,8 +13,10 @@ offered while a fragment is pending, and text whose length does not match the sp
 declares, even when it exceeds one request, and the scheduler slices what does not fit. The
 selected-document path therefore continues a long section instead of refusing it: a synthetic Word
 section of 92,472 bytes against a 4,096-token window completed across successive fragment requests
-(the first carried 1,937 bytes), each labelled with its part and no container bytes. The equivalent oversized PDF pages complete through Poppler,
-which re-extracts the page for each fragment and is revision-checked each time.
+(the first carried 1,937 bytes), each labelled with its part and no container bytes. The equivalent oversized PDF pages complete through
+Poppler, which re-extracts the page for each fragment and is revision-checked each time; a workbook
+sheet range, a deck slide and an ODF text section take the same route in a separate application
+test.
 
 **Journal and recovery.** A workspace source record stores the exact cursor beside the
 completed-unit count; records that carry one, or that hold a fragment finding, are version 3, while version 2 still
@@ -40,8 +42,8 @@ recording provider. `cargo fmt --all --check` passed. `cargo test --locked -p rc
 document_analysis` passed 16; `cargo test --locked -p rcommander --lib
 model::chat::tests::document_pages` passed 25; `cargo test --locked -p rcommander --lib
 workspace_checkpoint` passed 10; `cargo test --locked -p rc-i18n` passed 68 plus 5 and 10 doctests.
-`cargo test --locked --workspace` passed **3,776** with 33 ignored (68 binaries);
-`cargo test --locked --workspace --all-targets` passed **3,753** with 33 ignored (55 binaries).
+`cargo test --locked --workspace` passed **3,777** with 33 ignored (68 binaries);
+`cargo test --locked --workspace --all-targets` passed **3,754** with 33 ignored (55 binaries).
 Both had zero failures. One earlier invocation of the workspace suite aborted once on
 `model::sessions::tests::lockout_refuses_interactive_and_headless_connection_before_worker_starts`
 with `Busy`; that test passed three isolated repetitions and the full rerun, and the session lockout
