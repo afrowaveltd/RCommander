@@ -53,10 +53,15 @@ it exercises is not touched by this slice. `cargo clippy --locked --workspace --
 --check` exited 0. On the declared minimum, `cargo +1.88.0 test --locked -p rc-runtime --lib`
 passed 415 with 2 ignored, and the focused document tests passed 16.
 
-**Not verified.** The application runs used the recording provider, not a live model; reviewed
-remote analysis over a real provider and native Windows execution were not exercised here. The
-tool-facing cursor path was verified in the previous entry; this entry does not re-verify it on
-Windows. Hosted CI for this revision has not run yet.
+**Hosted.** On `6590795` the Linux workspace job passed **3,777** tests with 33 ignored and built the
+release; the Windows test build and the Windows authentication/chat guard passed. The application
+fragment test, the workspace-resume test and the workbook/deck/ODF test ran and passed on the hosted
+Windows runner as well as on Linux. [Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49381820171).
+
+**Not verified.** These application runs used the recording provider, not a live model; reviewed
+remote analysis over the fragment path was not exercised, and the owner's Windows workstation was
+not used (the hosted runner is a native MSVC build, not the installed portable app). The
+tool-facing cursor path was verified in the previous entry; this entry does not re-verify it.
 
 **Next.** Feed the opened document's extracted volume into the adaptive STAB.1 recommendation
 (today a document source contributes no byte total, so the window rests on memory and the ceiling).

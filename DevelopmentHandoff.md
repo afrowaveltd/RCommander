@@ -25,8 +25,10 @@ gates: fmt and clippy clean; workspace **3,777 passed / 0 failed / 33 ignored**,
 
 **Gate note.** Local workspace suite **3,777 / 0 / 33** and all-targets **3,754 / 0 / 33** on the
 final tree. One intermediate workspace run hit `Busy` in the session-lockout test, which passed
-three isolated repetitions and the rerun; the status entry records it. Hosted run for `9eda1eb` is
-pending.
+three isolated repetitions and the rerun; the status entry records it. The hosted run on `6590795`
+passed the Linux workspace (3,777 / 0 / 33), the release build, the Windows test build and the
+Windows authentication/chat guard, and the three new document tests passed on the hosted Windows
+runner too. [Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49381820171).
 
 **Next.** Feed the opened document's extracted volume into the STAB.1 recommendation. Then STAB.8a
 (offer, install, verify and resume a missing Poppler), and the STAB.10/STAB.11 worker terminal-state
