@@ -208,8 +208,8 @@ fn a_trusted_host_connects_without_a_new_question_and_without_a_duplicate_entry(
 fn a_key_exchange_mismatch_is_reported_as_negotiation_not_as_a_rejected_password() {
     let dir = scratch("rcommander-sftp-kex-");
     let known_hosts = dir.path().join("known_hosts");
-    // The fixture server on this port offers only `sntrup761x25519-sha512`, which
-    // libssh2 does not implement, so the intersection of the two offer lists is empty.
+    // The fixture offers only OpenSSH's vendor spelling of the hybrid NTRU Prime/X25519
+    // exchange. The loaded libssh2 has no matching method.
     let spec = spec("RC_SFTP_TEST_MISMATCH_PORT", &known_hosts);
 
     let error = match connect(&spec) {

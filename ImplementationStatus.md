@@ -1,20 +1,37 @@
 # Implementation Status
 
+## 2026-12-14 — Real SFTP fixture supports the hosted OpenSSH version (STAB.2)
+
+In [quality run 49358124020](https://github.com/afrowaveltd/RCommander/actions/runs/49358124020/job/151897474477),
+the opt-in SFTP job used Ubuntu 24.04 with OpenSSH `1:9.6p1-3ubuntu13.20`. It exited 255 at
+`sshd -t` for the mismatch configuration, before any client test. The fixture used the IANA name
+added in [OpenSSH 9.9](https://www.openssh.org/txt/release-9.9). It now offers the same hybrid
+exchange using the older `@openssh.com` spelling. The locked libssh2 still has no matching method,
+and the existing assertion still requires a genuine key-exchange failure before host-key trust
+or credential rejection. Configuration validation now exposes stderr. Listener threads observe
+their shutdown flag before the sockets close, addressing the `EBADF` tracebacks seen locally.
+
+`python3 .github/scripts/test-local-sftp.py` passed all six scenarios with Debian OpenSSH
+10.0p2 (`1:10.0p1-7+deb13u4`) after the fix, exit 0 with clean teardown. The run covered key-based
+login, file and directory transfers, host-key policies, and a real negotiation failure.
+`cargo fmt --all --check` and `git diff --check` also passed. The fixture's native Ubuntu check is
+tracked in the hosted gates. Native Windows SFTP with the owner's server and a password remains
+open under STAB.2.
+
 ## 2026-12-14 — Edit with AI sizes its window from the current copies (STAB.1 / STAB.8)
 
 The first direct edit turn looked for a previous session's source volume before the new session
 was published. The routed worker omitted the volume entirely. Both plans now use the same
 `ProgressiveSession::source_bytes` calculation over the pinned sources for the current turn.
 The recommendation records the supplied total even when model or memory evidence requires a fallback.
-Structured documents still need their own validated extracted-text volume. Container size is not
-used for that estimate.
+Structured documents still need their own validated extracted-text volume.
 
 **Regression.** `a_fresh_large_edit_turn_recommends_a_window_from_its_selected_copies` starts the
 normal edit action with two files and no previous pass. With the recommendation evidence present
-and the call sites still unfixed, the direct and routed results were `[None, None]` instead of
-`[Some(102426), Some(102426)]`. Both now supply the exact total and the test checks that each
-request and its budget use the resolved allocation. The portable fixture does not depend on host
-RAM. The core generation tests cover the 65,536-token decision with fixed model and memory facts.
+and the call sites still unfixed, the direct and routed results were `[None, None]`. Both now
+supply all 102,426 B and the test checks that each request and its budget use the resolved
+allocation. The core generation tests cover the 65,536-token decision with fixed model and memory
+facts.
 
 **Real local application path.** On x86-64 Linux, Ollama 0.40.21 and `granite4.1:8b`, the existing
 `live_edit` harness edited two synthetic files (58 B and 102,793 B) with automatic context.

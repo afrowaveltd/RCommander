@@ -12,6 +12,12 @@ two-copy regression failed in both paths before the fix and passed afterward. Th
 run covered 102,851 B, used a 65,536-token allocation in five calls, and completed reviewed
 copy edits and separate promotion. The status entry records local gate commands and counts.
 
+**SFTP validation.** The opt-in job on `5dadb6a` found an older OpenSSH spelling requirement
+before it started the Rust tests. `.github/scripts/test-local-sftp.py` now starts the same
+negotiation-mismatch server with the spelling that OpenSSH 9.6 accepts, reports configuration
+stderr, and shuts down without the observed listener errors. All six real loopback tests passed
+locally. See the status entry for the original hosted failure and the version evidence.
+
 **Next.** Continue STAB.8 with bounded continuation inside a logical document unit. Reuse its
 existing revision-bound reader and progressive checkpoint so an incomplete section cannot be
 counted as covered. STAB.2 still needs the actual native MSVC endpoint diagnostic, password/key
