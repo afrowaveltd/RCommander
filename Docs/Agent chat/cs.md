@@ -89,6 +89,11 @@ nástrojů může požádat o chráněné čtení jednoho vybraného originálu.
 vypíše volání jako text, RCommander použije stávající opakování se strukturovaným
 voláním.
 
+Když místní model použije nástroj pro čtení vybraného dokumentu, může dlouhou
+stránku, sekci, oblast tabulky nebo snímek dostat po úryvcích do 8 KiB. Každý
+úryvek nese revizi dokumentu a bajtový rozsah ve vytaženém textu. Nástroj modelu
+vrací kurzor pro pokračování ve stejné části.
+
 ## Analýza velkého originálu
 
 Vyberte jeden místní soubor v UTF-8 a použijte **Analyzovat agentem**.

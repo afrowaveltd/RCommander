@@ -1,3 +1,21 @@
+## 2026-12-14 — Revision-bound continuation for the selected-document tool
+
+**Goal and branch.** Continue STAB.8 from `ede0b92` on
+`development/saturday-workspace-followup` with bounded reads inside a document's logical unit.
+
+**Delivered.** `model/toolchat/document.rs` returns explicit extracted-text fragments and a cursor
+bound to selection and revision. `model/toolchat/original.rs` checks the pinned original before
+returning a fragment. `rc-runtime::document_analysis::UnitTextSpan` owns UTF-8 splitting and can
+be reused by the scheduler. The Office and PDF fixtures exercise actual extraction, and the new
+Windows quality-gate step runs the same tool suite. The English and Czech chat help describe the
+tool entry point. The Rust 1.88 test-only compatibility fix is in `rc-runtime/src/original_analysis.rs`.
+
+**Next.** Use `UnitTextSpan` in the progressive request, commit and restore path. Start with
+**Analyze with agent** on a synthetic 92,472-byte DOCX, then extend the workspace journal and
+reviewed remote acceptance. Store the exact byte cursor beside the number of completed units so
+the UI, retries and final synthesis can all use confirmed coverage. The tool regression above
+is independent of the four-round cap in ordinary chat and exercises every returned cursor.
+
 ## 2026-12-14 — Current edit sources reach both generation plans
 
 **Goal and branch.** Continue the stabilization queue from `9ce0b65` on

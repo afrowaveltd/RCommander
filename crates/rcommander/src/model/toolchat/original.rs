@@ -32,6 +32,8 @@ struct OriginalReadTransport {
     /// text file, pages for a document — without either reader being offered something it cannot
     /// honestly read.
     documents: super::document::ApprovedDocuments,
+    /// Pinned originals used to check the revision of tool-facing document fragments.
+    document_targets: BTreeMap<String, Arc<TextTarget>>,
     policy: Policy,
     include_source_bytes: bool,
     /// The largest single range this caller may ask for.
@@ -55,6 +57,7 @@ impl OriginalReadTransport {
         Self {
             targets,
             documents: super::document::ApprovedDocuments::default(),
+            document_targets: BTreeMap::new(),
             policy,
             include_source_bytes,
             max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
@@ -75,6 +78,7 @@ impl OriginalReadTransport {
                 document,
                 max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
             ),
+            document_targets: BTreeMap::new(),
             policy,
             include_source_bytes: false,
             max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
@@ -88,7 +92,23 @@ impl ToolTransport for OriginalReadTransport {
             .as_object()
             .ok_or("Expected an object for selected original reading.")?;
         if server == SERVER && tool == super::document::TOOL {
-            return self.documents.call(tool, arguments);
+            let result = self.documents.call(tool, arguments)?;
+            if result.get("fragment").is_some() {
+                let expected = result["revision"]
+                    .as_str()
+                    .and_then(|revision| revision.strip_prefix("sha256:"));
+                let target = args["path"]
+                    .as_str()
+                    .and_then(|path| self.document_targets.get(path));
+                if !target.is_some_and(|target| {
+                    target
+                        .checkpoint_identity(&self.policy, chrono::Utc::now().timestamp(), 0)
+                        .is_ok_and(|(digest, _)| Some(digest.as_str()) == expected)
+                }) {
+                    return Err(super::document::describe(&DocumentError::Changed));
+                }
+            }
+            return Ok(result);
         }
         if server != SERVER || tool != TOOL {
             return Err("Only the exact selected original may be read.".into());
@@ -169,25 +189,33 @@ impl ToolRound {
         // Split by what each file's own bytes are, before either reader is offered. A document must
         // never reach the byte reader: decoding a PDF's container is not reading the document, and a
         // model given object syntax will reason about the container instead of its content.
-        let approved: Vec<(String, std::path::PathBuf)> = targets
-            .iter()
-            .map(|target| {
-                (
-                    target.path().to_string_lossy().into_owned(),
-                    target.path().to_path_buf(),
-                )
-            })
-            .collect();
-        let documents = if open_documents {
-            super::document::ApprovedDocuments::classify(&approved)
+        let (document_targets, targets): (Vec<_>, Vec<_>) = targets
+            .into_iter()
+            .partition(|target| super::document::document_format(target.path()).is_some());
+        let (documents, document_targets) = if open_documents {
+            let approved: Vec<_> = document_targets
+                .iter()
+                .map(|target| {
+                    (
+                        target.path().to_string_lossy().into_owned(),
+                        target.path().to_path_buf(),
+                    )
+                })
+                .collect();
+            let documents = super::document::ApprovedDocuments::classify(&approved);
+            let by_path = approved
+                .into_iter()
+                .zip(document_targets)
+                .map(|((spelling, _), target)| (spelling, target))
+                .collect();
+            (documents, by_path)
         } else {
-            super::document::ApprovedDocuments::default()
+            (
+                super::document::ApprovedDocuments::default(),
+                BTreeMap::new(),
+            )
         };
         let document_tool = documents.offered();
-        let targets: Vec<Arc<TextTarget>> = targets
-            .into_iter()
-            .filter(|target| super::document::document_format(target.path()).is_none())
-            .collect();
         // Nothing this reader can honestly serve. The document tool, if there is one, is the whole
         // answer for this turn.
         if targets.is_empty() {
@@ -195,6 +223,7 @@ impl ToolRound {
             self.transport = Arc::new(OriginalReadTransport {
                 targets: BTreeMap::new(),
                 documents,
+                document_targets,
                 policy: self.policy.clone(),
                 include_source_bytes: false,
                 max_bytes: MAX_TEXT_BYTES,
@@ -260,6 +289,7 @@ impl ToolRound {
         self.transport = Arc::new(OriginalReadTransport {
             targets: by_path,
             documents,
+            document_targets,
             policy: self.policy.clone(),
             include_source_bytes: false,
             max_bytes: MAX_TEXT_BYTES,
@@ -496,6 +526,132 @@ mod tests {
             discovery: None,
         }
         .with_original_readers(targets)
+    }
+
+    fn oversized_docx_round() -> (tempfile::TempDir, ToolRound, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.docx");
+        let paragraph = format!("A{}konec!!", "Ž🙂ع".repeat(11_558));
+        assert_eq!(paragraph.len(), 92_472);
+        assert!(!paragraph.is_char_boundary(super::super::document::MAX_CALL_BYTES));
+        std::fs::write(
+            &path,
+            super::super::document::synthetic_docx_sections(&[
+                ("Introduction", "First section"),
+                ("Results", &paragraph),
+                ("Appendix", "Last section"),
+            ]),
+        )
+        .unwrap();
+        let copied = dir.path().join("copy.docx");
+        std::fs::copy(&path, &copied).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let targets = [&path, &copied]
+            .into_iter()
+            .map(|path| Arc::new(TextTarget::capture(path, &policy, 0).unwrap()))
+            .collect();
+        (dir, round_with(&policy, targets), paragraph)
+    }
+
+    #[test]
+    fn oversized_docx_tool_continues_inside_a_section_without_losing_text() {
+        let (dir, round, paragraph) = oversized_docx_round();
+        let path = dir.path().join("report.docx");
+        let read = |args: Value| round.transport.call(SERVER, "read_document_units", &args);
+        let start = read(json!({"path": path, "first_unit": 1, "last_unit": 3}))
+            .expect("a large second section must not discard the first");
+        assert_eq!(start["units"].as_array().unwrap().len(), 1);
+        assert_eq!(start["last_unit"], 1);
+        assert_eq!(start["next_unit"], 2);
+
+        let mut result = read(json!({"path": path, "first_unit": 2}))
+            .expect("an oversized section starts with a bounded fragment");
+        let revision = start["revision"].as_str().unwrap();
+        assert!(revision.starts_with("sha256:"));
+        let mut reconstructed = String::new();
+        loop {
+            assert_eq!(result["revision"], revision);
+            assert_eq!(result["units_total"], 3);
+            assert_eq!(result["units"], json!([]));
+            assert_eq!(result["last_unit"], Value::Null);
+            assert_eq!(result["eof"], false);
+            let fragment = &result["fragment"];
+            let text = fragment["text"].as_str().unwrap();
+            let start = reconstructed.len();
+            let end = start + text.len();
+            assert!(!text.is_empty());
+            assert!(text.len() <= super::super::document::MAX_CALL_BYTES);
+            assert_eq!(result["text_bytes"], text.len());
+            assert_eq!(fragment["unit"], 2);
+            assert_eq!(fragment["name"], "Results");
+            assert_eq!(fragment["start_byte"], start);
+            assert_eq!(fragment["end_byte"], end);
+            assert_eq!(fragment["total_bytes"], paragraph.len());
+            assert_eq!(paragraph.get(start..end), Some(text));
+            reconstructed.push_str(text);
+
+            let cursor = &result["next_cursor"];
+            if cursor.is_null() {
+                assert_eq!(result["next_unit"], 3);
+                assert_eq!(result["truncated"], false);
+                break;
+            }
+            assert_eq!(result["next_unit"], Value::Null);
+            assert_eq!(result["truncated"], true);
+            assert_eq!(cursor["unit"], 2);
+            assert_eq!(cursor["byte_offset"], end);
+            result = read(json!({"path": path, "cursor": cursor})).unwrap();
+        }
+        assert_eq!(reconstructed, paragraph);
+        let last = read(json!({"path": path, "first_unit": result["next_unit"]})).unwrap();
+        assert_eq!(last["units"][0]["text"], "Last section");
+        assert_eq!(last["eof"], true);
+    }
+
+    #[test]
+    fn oversized_docx_tool_rejects_invalid_and_stale_cursors() {
+        let (dir, round, paragraph) = oversized_docx_round();
+        let path = dir.path().join("report.docx");
+        let read = |args: Value| round.transport.call(SERVER, "read_document_units", &args);
+        let first = read(json!({"path": path, "first_unit": 2})).unwrap();
+        let cursor = &first["next_cursor"];
+        for (field, invalid) in [
+            ("revision", json!("stale revision")),
+            ("unit", json!(0)),
+            ("unit", json!(4)),
+            ("byte_offset", json!(0)),
+            ("byte_offset", json!(2)), // Inside Ž.
+            ("byte_offset", json!(paragraph.len())),
+            ("byte_offset", json!(paragraph.len() + 1)),
+            ("extra", json!(true)),
+        ] {
+            let mut bad = cursor.clone();
+            bad[field] = invalid;
+            assert!(
+                read(json!({"path": path, "cursor": bad})).is_err(),
+                "{field}"
+            );
+        }
+        assert!(read(json!({"path": path, "cursor": cursor, "first_unit": 1})).is_err());
+        assert!(read(json!({"path": dir.path().join("other.docx"), "cursor": cursor})).is_err());
+        assert!(
+            read(json!({"path": dir.path().join("copy.docx"), "cursor": cursor})).is_err(),
+            "even an approved byte-identical copy has its own cursor"
+        );
+
+        // Change a ZIP header byte without changing the container length or the extracted text.
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let mut replacement = std::fs::read(&path).unwrap();
+        replacement[10] ^= 1;
+        std::fs::write(&path, replacement).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let error = read(json!({"path": path, "cursor": cursor})).unwrap_err();
+        assert!(error.contains("viewer.document.changed"), "{error}");
     }
 
     #[test]

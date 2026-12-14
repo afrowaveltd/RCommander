@@ -36,6 +36,47 @@ use crate::analysis_sources::SourceUnit;
 use crate::original_analysis::{AnalysisError, AnalysisRangeBudget, RangeRefusal, SourceRef};
 use rc_llm::Message;
 
+/// A half-open UTF-8 byte span within the extracted text of a single logical unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitTextSpan {
+    pub start: usize,
+    pub end: usize,
+    pub total: usize,
+}
+
+impl UnitTextSpan {
+    /// Find a nonempty fragment within the byte budget, preferring a nearby line or word break.
+    pub fn bounded(text: &str, start: usize, maximum_bytes: usize) -> Option<Self> {
+        let remaining = text.get(start..)?;
+        let mut length = remaining.len().min(maximum_bytes);
+        while !remaining.is_char_boundary(length) {
+            length -= 1;
+        }
+        if length == 0 {
+            return None;
+        }
+        if length < remaining.len() {
+            let prefix = &remaining[..length];
+            let minimum = length - length / 4;
+            let line_end = prefix.rfind('\n').map(|offset| offset + 1);
+            let word_end = prefix
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| ch.is_whitespace())
+                .map(|(offset, ch)| offset + ch.len_utf8());
+            length = line_end
+                .filter(|&end| end >= minimum)
+                .or_else(|| word_end.filter(|&end| end >= minimum))
+                .unwrap_or(length);
+        }
+        Some(Self {
+            start,
+            end: start + length,
+            total: text.len(),
+        })
+    }
+}
+
 /// One unit of a document as it was extracted: its position, its own name and its text.
 ///
 /// The number is the unit's position in the document, counting from 1, because that is where a reader
@@ -630,6 +671,25 @@ fn tail(text: &str, limit: usize) -> &str {
 mod tests {
     use super::*;
     use crate::analysis_budget::AnalysisBudgetRequest;
+
+    #[test]
+    fn extracted_fragments_prefer_line_and_word_breaks_and_preserve_every_byte() {
+        let text = "abc def\ngh ijklm";
+        let first = UnitTextSpan::bounded(text, 0, 10).unwrap();
+        assert_eq!(&text[first.start..first.end], "abc def\n");
+        let second = UnitTextSpan::bounded(text, first.end, 4).unwrap();
+        assert_eq!(&text[second.start..second.end], "gh ");
+        let last = UnitTextSpan::bounded(text, second.end, 8).unwrap();
+        assert_eq!(&text[last.start..last.end], "ijklm");
+        assert_eq!(last.end, last.total);
+
+        let unicode = "🙂عŽ";
+        let first = UnitTextSpan::bounded(unicode, 0, 5).unwrap();
+        assert_eq!(first.end, 4);
+        assert_eq!(UnitTextSpan::bounded(unicode, 0, 3), None);
+        assert_eq!(UnitTextSpan::bounded(unicode, 2, 8), None);
+        assert_eq!(UnitTextSpan::bounded(unicode, unicode.len(), 8), None);
+    }
 
     fn budget(context: u64) -> AnalysisBudget {
         AnalysisBudget::new(AnalysisBudgetRequest {

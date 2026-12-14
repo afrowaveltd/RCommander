@@ -90,6 +90,11 @@ Panel metadata covers names and attributes. A verified local, tool-capable
 model can also request a guarded read of one selected original. If the model
 prints a call as text, RCommander uses the existing structured-call retry.
 
+When a local model uses the selected-document tool, long pages, sections, sheet
+ranges or slides can arrive in fragments of up to 8 KiB. Each fragment carries
+the document revision and byte offsets in the extracted text. The tool gives
+the model a cursor to continue within the same unit.
+
 ## Analyze a large original
 
 Select one local UTF-8 file and choose **Analyze with agent**. Send a question

@@ -1,5 +1,49 @@
 # Implementation Status
 
+## 2026-12-14 — Selected-document tool continues within a long unit (partial STAB.8)
+
+`read_document_units` serves long extracted units as bounded fragments. The result identifies
+the logical unit, its name where available, and a half-open UTF-8 byte span within the extracted
+text. Complete units still use the `units` list. A fragment appears separately, with the original
+document revision and a cursor for the same selected path. `next_unit` advances when the fragment
+reaches the end of its unit. The core splitter prefers a nearby line or word break and retains
+each byte. The tool still budgets up to 8,192 text bytes and the format extractors enforce their
+existing per-unit safety bounds.
+
+Before a tool fragment is returned the selected original's guarded handle is checked against the
+document digest. A changed source, an offset inside a UTF-8 character, an out-of-range offset and
+a cursor copied to another path are refused. The scheduler still uses its full-unit reader.
+
+**RED → GREEN.** Two tests on the normal selected-document tool transport reproduced the exact
+92,472-byte DOCX refusal. A second red check established that a revision alone allowed reusing a
+cursor on a byte-identical selected copy. The fixed path reconstructs the entire multilingual
+paragraph, keeps its heading, then reads the following section. It rejects the copied cursor
+and a same-length source rewrite with restored modification time. The same reader reconstructed
+oversized ODT sections, XLSX sheet ranges, PPTX slides and a PDF page. The PDF test used installed
+Poppler 25.03.0 on Linux.
+
+**Minimum compiler.** `cargo +1.88.0 test --locked -p rc-runtime --lib document_analysis` exposed
+an existing E0658 in `original_analysis.rs` unit tests. That fixture used two UTF-8 helpers added
+after the declared minimum. Its boundary selection now uses `is_char_boundary` and the same
+byte sequence. The full `cargo +1.88.0 test --locked -p rc-runtime --lib` passed 412 tests with
+0 failures and 2 ignored.
+
+**Local checks.** On x86-64 Linux, Rust/Cargo 1.97.1, with isolated profiles, `cargo test --locked
+-p rc-runtime --lib document_analysis` passed 13 tests, `cargo test --locked -p rc-viewer` passed
+198, and `cargo test --locked -p rcommander --lib model::toolchat` passed 93 with 10 ignored.
+`cargo test --locked --workspace` passed 3,769 with 33 ignored. `cargo test --locked --workspace
+--all-targets` passed 3,746 with 33 ignored. Each suite had zero failures. `cargo fmt --all
+--check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo build --locked
+--workspace --release`, `cargo check --locked --workspace --all-targets --target
+x86_64-pc-windows-gnu`, and `git diff --check` exited 0. The implementing agent ran these checks.
+
+**Next.** Carry the accepted fragment span through `UnitCheckpoint`, progress and the workspace
+journal. General chat has a four-round tool-call budget. The application-owned **Analyze with
+agent** schedule is the path for reading a whole oversized unit across batches, including 4K
+windows, Stop, recovery and reviewed remote inference. Those application paths still need
+implementation and acceptance. The 1 MiB extraction-level safety cap remains in scope for the
+separate oversized-extraction investigation named by the plan.
+
 ## 2026-12-14 — Real SFTP fixture supports the hosted OpenSSH version (STAB.2)
 
 The first hosted SFTP job used Ubuntu 24.04 with OpenSSH `1:9.6p1-3ubuntu13.20`. It exited 255 at
