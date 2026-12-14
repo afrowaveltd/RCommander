@@ -1169,6 +1169,11 @@ fn a_workspace_section_resumes_at_its_saved_byte_cursor_after_reopening() {
     assert!(coverage.complete, "{coverage:?}");
     assert_eq!((coverage.covered_units, coverage.total_units), (1, 1));
     assert_eq!(reopened.workspace_recoveries().unwrap()[0].confirmed, 1);
+    // A completed record keeps the version that explains its partial findings.
+    let finished: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(finished["version"], 3);
+    assert!(finished["sources"][0]["cursor"].is_null());
 
     // The resumed request starts exactly at the saved byte, not at the start of the section.
     let resumed = requests.lock().unwrap();

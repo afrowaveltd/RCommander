@@ -22,7 +22,8 @@ use std::sync::Arc;
 
 const BYTE_VERSION: u32 = 1;
 const DOCUMENT_VERSION: u32 = 2;
-/// A document record that also carries the exact cursor inside one partially read unit.
+/// A document record that carries the exact cursor inside one partially read unit, or the empty
+/// findings that cursor produced before the unit completed.
 ///
 /// Separate from [`DOCUMENT_VERSION`] because an older build resumes at the next whole unit and
 /// would silently skip the rest of the unit in between; refusing the record is the safe reading.
@@ -1202,7 +1203,15 @@ impl Record {
     fn version_for(sources: &[Source]) -> u32 {
         if sources.iter().all(|source| source.measure.is_bytes()) {
             BYTE_VERSION
-        } else if sources.iter().any(|source| source.cursor.is_some()) {
+        } else if sources.iter().any(|source| {
+            source.cursor.is_some()
+                || source
+                    .findings
+                    .iter()
+                    .any(|finding| finding.end == finding.start)
+        }) {
+            // A completed record keeps the version that explains its partial findings: an older
+            // build must refuse it even though no cursor remains.
             FRAGMENT_VERSION
         } else {
             DOCUMENT_VERSION

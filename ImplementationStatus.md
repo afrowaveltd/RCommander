@@ -17,8 +17,8 @@ section of 92,472 bytes against a 4,096-token window completed across successive
 which re-extracts the page for each fragment and is revision-checked each time.
 
 **Journal and recovery.** A workspace source record stores the exact cursor beside the
-completed-unit count; records that carry one are version 3, while version 2 still means whole-unit
-coverage and an older build therefore refuses rather than mis-resumes. A fragment finding is an
+completed-unit count; records that carry one, or that hold a fragment finding, are version 3, while version 2 still
+means whole-unit coverage and an older build therefore refuses rather than mis-resumes. A fragment finding is an
 empty span at the confirmed boundary, so the synthesis and the panel's progress never count a
 partially read section as read; the pending request carries its fragment flag. `Source::valid`
 checks the cursor against the layout and the trailing finding. Recovery rebuilds the checkpoint at

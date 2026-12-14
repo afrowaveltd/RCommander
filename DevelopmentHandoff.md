@@ -9,7 +9,7 @@ in the application path, and store the exact cursor beside the completed-unit co
 `accept` advances coverage only at the unit's last byte. `model/chat/progressive.rs` slices the
 extracted unit to the request's room and passes the span; `model/toolchat/document.rs` returns an
 oversized first unit whole to the scheduler on the application path while the model-facing tool
-keeps its bounded fragments. `workspace_checkpoint` records `Source.cursor` (version 3), validates
+keeps its bounded fragments. `workspace_checkpoint` records `Source.cursor` (version 3, kept for a completed record that holds fragment findings), validates
 it, commits a fragment finding as an empty span at the confirmed boundary, and restores the
 checkpoint at that byte. The transcript names the part and its span; EN/CS/AR carry the new string,
 and `Docs/Agent chat/{en,cs}.md` describe the behaviour.
