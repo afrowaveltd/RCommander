@@ -1,5 +1,51 @@
 # Implementation Status
 
+## 2026-12-14 — A document analysis pauses when nothing can be read, instead of looking disconnected (partial STAB.8a)
+
+The owner's Windows report ended with "the chat worker disconnected before reporting completion"
+after the application had already identified the missing Poppler tools. The cause was a silent
+terminal path: when every source was a document that could not be opened, the progressive pass
+returned `RoundError::Reported` without emitting a terminal event, so `poll_chat` saw the channel
+close, treated the turn as unfinished and wrote the worker-disconnect sentence.
+
+The pass now emits `ChatEvent::AnalysisUnavailable` with the viewer's own reason when no source is
+readable and no source failed. The handler ends the turn cleanly (`finished`, no failure) and keeps
+the analysis. The source note still names the component and how to obtain it; a new panel states
+that reading is paused, offers **Try again** and **Not now**, and explains that the question and its
+sources are kept. `Try again` continues the same request through `chat_continue_original`; no new
+question is typed and nothing is re-sent as bytes. `Not now` hides the offer and keeps the paused
+analysis and its evidence.
+
+A missing component is now treated as pending work: `ProgressiveSource::pending` keeps a document
+retryable when its `Unreadable` names a component, so the Continue/retry action is reachable. The
+retry is explicit. `clear_retryable_unreadable` clears the pause and the revision only for a missing
+component; a damaged, encrypted or unsupported document stays final and is not reopened.
+
+**RED → GREEN.** With the new event temporarily removed, the existing damaged-PDF test failed with
+exactly the reported sentence, `The chat worker disconnected before reporting completion`;
+restoring the event made it pass. The new
+`a_missing_tool_pauses_the_analysis_and_keeps_it_retryable` test changes the failed source's reason
+to a missing Poppler, proves the retryable state and the clearing rule (a damaged reason is not
+cleared), records the offer, and asserts: the paused sentence is present, no disconnect sentence is
+present, the transcript still has exactly one question, no provider request was made, and Not now
+hides the offer while `chat_can_continue_analysis` stays true.
+
+**Locales.** `workspace.read_paused_missing`, `workspace.missing_tool.title`,
+`workspace.missing_tool.message`, `.retry`, `.retry_hint` and `.not_now` were added to English,
+Czech and Arabic in both locale trees.
+
+**Local checks.** `cargo fmt --all --check` and
+`cargo clippy --locked --workspace --all-targets -- -D warnings` passed; the document suite passed
+**29** tests; the full workspace run is recorded with the hosted result below.
+
+**Scope and next.** This is the recoverable half of STAB.8a, and the plan says a useful diagnosis is
+only half of the feature. No installation or verified existing-installation configuration is
+implemented yet: the panel names the package and offers a retry, but it does not run a package
+manager or verify a chosen directory. The reviewed acquisition route remains the next slice, and it
+needs the owner's decision between a distribution package with OS-mediated elevation and a pinned
+portable build, because the trusted publisher and licence must be verified before anything is
+downloaded or executed.
+
 ## 2026-12-14 — A document analysis recommends its window from the extracted text (STAB.1 / STAB.8)
 
 The adaptive recommendation's data term now includes a document's own extracted text.

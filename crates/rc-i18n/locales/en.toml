@@ -2512,3 +2512,10 @@ authors = ["RCommander contributors"]
 "trust.remembered" = "Server identity trusted and remembered."
 "trust.once.done" = "Server identity accepted for this connection only."
 "trust.cancelled" = "Cancelled. Nothing was sent to the server and nothing was trusted."
+
+"workspace.read_paused_missing" = "Reading is paused, not finished. Supply the missing component, then try this same question again; your sources and any evidence already read are kept."
+"workspace.missing_tool.title" = "Reading is paused"
+"workspace.missing_tool.message" = "Reading this document needs {component}, which is not available on this computer. Your question and its selected sources are kept."
+"workspace.missing_tool.retry" = "Try again"
+"workspace.missing_tool.retry_hint" = "Opens the selected sources again and continues the same analysis. Nothing is sent until a source can be read."
+"workspace.missing_tool.not_now" = "Not now"

@@ -2454,3 +2454,10 @@ authors = ["RCommander contributors"]
 "trust.remembered" = "تمّت الثقة بهوية الخادم وحُفظت."
 "trust.once.done" = "تمّ قبول هوية الخادم لهذا الاتصال فقط."
 "trust.cancelled" = "أُلغي. لم يُرسل شيء إلى الخادم ولم تُمنح ثقة."
+
+"workspace.read_paused_missing" = "تم إيقاف القراءة مؤقتًا، ولم تنتهِ. ثبّت المكوّن المفقود ثم أعد المحاولة على السؤال نفسه؛ تبقى المصادر والأدلة المقروءة محفوظة."
+"workspace.missing_tool.title" = "القراءة متوقفة مؤقتًا"
+"workspace.missing_tool.message" = "تتطلب قراءة هذا المستند {component}، وهو غير متوفر على هذا الحاسوب. يبقى سؤالك والمصادر المحددة محفوظين."
+"workspace.missing_tool.retry" = "أعد المحاولة"
+"workspace.missing_tool.retry_hint" = "يفتح المصادر المحددة مجددًا ويكمل التحليل نفسه. لا يُرسل شيء حتى يصبح المصدر قابلًا للقراءة."
+"workspace.missing_tool.not_now" = "ليس الآن"

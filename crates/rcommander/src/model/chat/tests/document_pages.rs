@@ -593,6 +593,105 @@ fn a_document_that_cannot_be_read_says_which_capability_is_missing() {
             .is_none_or(|coverage| !coverage.complete),
         "nothing was read, so nothing is covered"
     );
+    // The turn stops because there is nothing to read, not because a worker vanished. The old
+    // silence looked exactly like a broken worker in the transcript.
+    assert!(
+        !transcript.contains("worker disconnected"),
+        "a source that cannot be read is not a disconnected worker: {transcript}"
+    );
+}
+
+#[test]
+fn a_missing_tool_pauses_the_analysis_and_keeps_it_retryable() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("broken.pdf"), b"%PDF-1.4\nnot a document\n").unwrap();
+    mark(&mut model, dir.path(), "broken.pdf");
+    analyse(&mut model, "Summarize the report");
+
+    let missing = crate::model::chat::progressive::Unreadable {
+        key: "viewer.gap.poppler",
+        component: Some("viewer.gap.poppler"),
+        obtain: Some("viewer.gap.poppler.obtain.unix"),
+    };
+    {
+        let pass = model
+            .chat_session
+            .progressive
+            .as_mut()
+            .expect("the analysis is kept after its source failed");
+        let crate::model::chat::progressive::SourceReader::Document(pages) =
+            &mut pass.sources[0].reader
+        else {
+            panic!("the fixture is a document analysis");
+        };
+        // A damaged file is final: reinstalling anything cannot make it readable.
+        assert!(!crate::model::chat::progressive::clear_retryable_unreadable(pages));
+        pages.unreadable = Some(missing);
+    }
+    assert!(
+        model.chat_can_continue_analysis(),
+        "a missing component is something the owner can supply"
+    );
+    // The state a missing extractor leaves is retryable and is cleared by the retry, while a
+    // damaged file above is not.
+    {
+        let pass = model.chat_session.progressive.as_mut().unwrap();
+        let crate::model::chat::progressive::SourceReader::Document(pages) =
+            &mut pass.sources[0].reader
+        else {
+            panic!("the fixture is a document analysis");
+        };
+        assert!(crate::model::chat::progressive::clear_retryable_unreadable(
+            pages
+        ));
+        assert!(pages.unreadable.is_none());
+    }
+
+    model.record_analysis_unavailable(missing);
+    assert!(
+        model.chat_missing_tool().is_some(),
+        "the offer names the component that stopped the turn"
+    );
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("Reading is paused"),
+        "the pause is stated, not implied: {transcript}"
+    );
+    assert!(
+        !transcript.contains("worker disconnected"),
+        "the turn is paused, not disconnected: {transcript}"
+    );
+    let questions = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == crate::model::chat::Speaker::User)
+        .count();
+    assert_eq!(questions, 1, "the retry keeps the question that was asked");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "a source that cannot be read is never sent as bytes"
+    );
+
+    model.chat_decline_missing_tool();
+    assert!(
+        model.chat_missing_tool().is_none(),
+        "Not now stops the offer"
+    );
+    assert!(
+        model.chat_can_continue_analysis(),
+        "Not now keeps the paused analysis and its evidence"
+    );
 }
 
 /// The destination a document may be created in: only this user can write there.

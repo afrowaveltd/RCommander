@@ -512,6 +512,7 @@ fn body(
             });
             provisional_analysis(ui, model, palette, rtl);
             craft_offer_panel(ui, model, running);
+            missing_tool_panel(ui, model, running);
             reasoning(ui, model, ui_state, palette, rtl);
             chat_status(ui, model, ui_state, palette, rtl, wait_status.as_deref());
         });
@@ -608,6 +609,47 @@ fn body(
         _ => {}
     }
     actions
+}
+
+/// Keep a paused analysis visible: what is missing, how to obtain it, and the same request.
+///
+/// The panel does not offer to install anything by itself. It exists so a missing extractor is a
+/// recoverable pause with one retry, not a lost question and a worker that looks disconnected.
+fn missing_tool_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) {
+    let Some(tool) = model.chat_missing_tool().cloned() else {
+        return;
+    };
+    ui.group(|ui| {
+        ui.label(egui::RichText::new(model.t("workspace.missing_tool.title")).strong());
+        ui.label(model.tf(
+            "workspace.missing_tool.message",
+            &[("component", &model.t(tool.component))],
+        ));
+        if let Some(obtain) = tool.obtain {
+            ui.label(model.t(obtain));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !chat_running && model.chat_can_continue_analysis(),
+                    egui::Button::new(model.t("workspace.missing_tool.retry")),
+                )
+                .on_hover_text(model.t("workspace.missing_tool.retry_hint"))
+                .clicked()
+            {
+                let _ = model.chat_retry_missing_tool();
+            }
+            if ui
+                .add_enabled(
+                    !chat_running,
+                    egui::Button::new(model.t("workspace.missing_tool.not_now")),
+                )
+                .clicked()
+            {
+                model.chat_decline_missing_tool();
+            }
+        });
+    });
 }
 
 /// Wrap controls in reading order while retaining each widget's keyboard behavior.

@@ -2507,3 +2507,10 @@ authors = ["RCommander contributors"]
 "trust.remembered" = "Identitě serveru důvěřováno a byla zapamatována."
 "trust.once.done" = "Identita serveru přijata jen pro toto spojení."
 "trust.cancelled" = "Zrušeno. Serveru nebylo nic odesláno a ničemu se nedůvěřuje."
+
+"workspace.read_paused_missing" = "Čtení je pozastaveno, ne dokončeno. Doplňte chybějící součást a zkuste stejnou otázku znovu; zdroje i již přečtené důkazy zůstávají."
+"workspace.missing_tool.title" = "Čtení je pozastaveno"
+"workspace.missing_tool.message" = "Ke čtení tohoto dokumentu je potřeba {component}, což v tomto počítači není k dispozici. Vaše otázka a vybrané zdroje zůstávají."
+"workspace.missing_tool.retry" = "Zkusit znovu"
+"workspace.missing_tool.retry_hint" = "Znovu otevře vybrané zdroje a bude pokračovat ve stejné analýze. Nic se neodešle, dokud zdroj nelze přečíst."
+"workspace.missing_tool.not_now" = "Teď ne"

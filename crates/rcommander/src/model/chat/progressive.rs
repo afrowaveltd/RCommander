@@ -91,6 +91,16 @@ pub(crate) struct Unreadable {
     pub obtain: Option<&'static str>,
 }
 
+impl Unreadable {
+    /// True when obtaining a missing component and trying again can change the outcome.
+    ///
+    /// An encrypted file or a container this build does not support stays unreadable whatever
+    /// the owner installs, so those are not offered as a retry.
+    pub(super) fn is_retryable(self) -> bool {
+        self.component.is_some()
+    }
+}
+
 pub(super) const WORKSPACE_DOCUMENT: Unreadable = Unreadable {
     key: "workspace.read_document_pending",
     component: None,
@@ -171,8 +181,9 @@ impl ProgressiveSource {
                 self.reads == 0 || checkpoint.next_offset() < self.target.total_bytes()
             }
             SourceReader::Document(pages) => match pages.total {
-                // Not opened yet is exactly "there is reading to do".
-                None => pages.unreadable.is_none(),
+                // Not opened yet is exactly "there is reading to do". A missing component is
+                // still pending because the owner can supply it and retry this same request.
+                None => pages.unreadable.is_none_or(Unreadable::is_retryable),
                 Some(total) => {
                     self.reads == 0
                         || !pages
@@ -337,6 +348,14 @@ impl ProgressiveSource {
         match &self.reader {
             SourceReader::Document(pages) => pages.unreadable.is_some(),
             SourceReader::Bytes(_) => false,
+        }
+    }
+
+    /// The reason this source is unreadable, when it is a document that was not opened.
+    pub(super) fn unreadable_reason(&self) -> Option<Unreadable> {
+        match &self.reader {
+            SourceReader::Document(pages) => pages.unreadable,
+            SourceReader::Bytes(_) => None,
         }
     }
 
@@ -980,6 +999,16 @@ impl ProgressivePass {
                 .any(|source| source.failed.is_some())
             {
                 emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
+            } else if let Some(reason) = self
+                .session
+                .sources
+                .iter()
+                .find_map(ProgressiveSource::unreadable_reason)
+            {
+                // No source could be read, so there is no answer to write. Saying that explicitly
+                // keeps the turn recoverable: the worker is not disconnected, the prompt and the
+                // evidence are still here, and a missing component can be supplied and retried.
+                emit(ChatEvent::AnalysisUnavailable(reason));
             }
             return Err(RoundError::Reported);
         }
@@ -1002,7 +1031,13 @@ impl ProgressivePass {
             let SourceReader::Document(pages) = &mut source.reader else {
                 continue;
             };
-            if source.failed.is_some() || pages.document.is_some() || pages.unreadable.is_some() {
+            if source.failed.is_some() || pages.document.is_some() {
+                continue;
+            }
+            // A missing component may have been supplied since the last attempt. Retrying is
+            // explicit: this runs when the owner continues the paused analysis, so a file that
+            // stays unreadable is not reopened behind their back.
+            if !clear_retryable_unreadable(pages) {
                 continue;
             }
             emit(ChatEvent::AnalysisDocumentClassified { source: source.id });
@@ -1561,6 +1596,23 @@ const PAGES_PER_REQUEST: u32 = 16;
 /// so the refusal that follows can name the page's size instead of the reader's payload bound. One
 /// page of slack, not a second budget: anything larger would extract pages this request cannot use.
 const PAGE_SLACK_BYTES: usize = 16 * 1024;
+
+/// Clear a pause a supplied component could repair, and say whether opening may proceed.
+///
+/// A damaged, encrypted or unsupported file stays unreadable whatever is installed, so it is not
+/// reopened; only a missing component is worth another attempt.
+pub(super) fn clear_retryable_unreadable(pages: &mut DocumentSource) -> bool {
+    match pages.unreadable {
+        Some(reason) if !reason.is_retryable() => false,
+        Some(_) => {
+            pages.unreadable = None;
+            pages.total = None;
+            pages.revision = None;
+            true
+        }
+        None => true,
+    }
+}
 
 /// The reader's own vocabulary for a document it could not open.
 fn unreadable_of(error: &rc_viewer::DocumentError) -> Unreadable {

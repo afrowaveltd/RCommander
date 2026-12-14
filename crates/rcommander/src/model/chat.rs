@@ -143,6 +143,20 @@ const MAX_PROVISIONAL_BYTES: usize = 8 * 1024;
 /// grow the session without limit, and the transcript is not the place for it.
 const MAX_REASONING_BYTES: usize = 32 * 1024;
 
+/// A missing component that stopped an analysis, and whether its offer is still shown.
+///
+/// The task stays recoverable whether the owner accepts the offer or not; this only decides
+/// whether the panel keeps asking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingTool {
+    /// Localisation key naming the component, e.g. `viewer.gap.poppler`.
+    pub component: &'static str,
+    /// Localisation key saying how to obtain it, when there is a way to say it.
+    pub obtain: Option<&'static str>,
+    /// False once the owner chose Not now; a later retry offers it again.
+    pub offered: bool,
+}
+
 /// The chat panel's state.
 #[derive(Default)]
 pub struct ChatSession {
@@ -183,6 +197,8 @@ pub struct ChatSession {
     /// until the owner answers Add / Replace / Keep / Cancel.
     pending_consent: Option<PendingConsent>,
     pending_remote: Option<remote::Review>,
+    /// The component that stopped the last analysis, while its offer is relevant.
+    pub missing_tool: Option<MissingTool>,
     /// Explicit opt-out of local panel context for ordinary external-tool chat.
     pub context_free: bool,
     /// The system prompt sent before the conversation.
@@ -1249,6 +1265,11 @@ pub(crate) enum ChatEvent {
         name: String,
         reason: progressive::Unreadable,
     },
+    /// No source could be read at all, so this turn stops without an answer.
+    ///
+    /// Unlike a failure, the turn is not lost: the prompt, the sources and the evidence remain,
+    /// and a missing component can be supplied before the owner continues the same analysis.
+    AnalysisUnavailable(progressive::Unreadable),
     AnalysisError(AnalysisError),
     /// The checkpoint's content fingerprint was checked against the file.
     AnalysisVerified {
@@ -1717,6 +1738,47 @@ impl Model {
             None,
             TurnSelection::default(),
         )
+    }
+
+    /// Record that no source could be read, keeping the turn retryable when a component is missing.
+    ///
+    /// The source note has already named the component and how to obtain it. This stops the turn
+    /// cleanly instead of looking like a disconnected worker; the pass stays, so the same request
+    /// can be tried again once the component is available.
+    fn record_analysis_unavailable(&mut self, reason: progressive::Unreadable) {
+        self.chat_session.missing_tool = reason.component.map(|component| MissingTool {
+            component,
+            obtain: reason.obtain,
+            offered: true,
+        });
+        if reason.is_retryable() {
+            self.chat_session
+                .note_beside_answer(self.t("workspace.read_paused_missing"));
+        }
+    }
+
+    /// The missing component whose offer the panel should show, while it is still relevant.
+    pub fn chat_missing_tool(&self) -> Option<&MissingTool> {
+        self.chat_session
+            .missing_tool
+            .as_ref()
+            .filter(|tool| tool.offered)
+    }
+
+    /// Try the paused analysis again after the owner supplied the missing component.
+    ///
+    /// The request, its sources and its evidence are the ones already held; this only opens the
+    /// documents again. Nothing is retried automatically, and a component that is still missing
+    /// produces the same clear pause instead of a failure or a disconnected worker.
+    pub fn chat_retry_missing_tool(&mut self) -> CommandOutcome {
+        self.chat_continue_original()
+    }
+
+    /// Keep the paused analysis but stop offering the component panel.
+    pub fn chat_decline_missing_tool(&mut self) {
+        if let Some(tool) = &mut self.chat_session.missing_tool {
+            tool.offered = false;
+        }
     }
 
     pub(crate) fn chat_can_continue_analysis(&self) -> bool {
@@ -2420,6 +2482,7 @@ impl Model {
         self.chat_session.progressive = None;
         self.chat_session.workspace_checkpoint = None;
         self.chat_session.pending_consent = None;
+        self.chat_session.missing_tool = None;
         self.chat_document_cancel();
     }
 
@@ -2441,6 +2504,7 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
+        self.chat_session.missing_tool = None;
         let continuing = continuation.is_some();
         let (mut progressive, analysis_operation) = continuation
             .map_or((None, AnalysisOperation::Read), |(pass, operation)| {
@@ -5171,6 +5235,12 @@ impl Model {
                         &[("name", &name), ("reason", &reason)],
                     );
                     self.chat_session.note_beside_answer(note);
+                    changed = true;
+                }
+                Ok(ChatEvent::AnalysisUnavailable(reason)) => {
+                    self.record_analysis_unavailable(reason);
+                    failure = None;
+                    finished = true;
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisVerified {

@@ -1,3 +1,30 @@
+## 2026-12-14 — A missing extractor pauses the analysis instead of disconnecting
+
+**Goal and branch.** Continue STAB.8a from `9992d0c` on
+`development/saturday-workspace-followup`: the Windows report ended with "the chat worker
+disconnected before reporting completion" after the missing Poppler tools had been identified.
+
+**Delivered.** A silent `RoundError::Reported` path made an unreadable-only analysis look like a
+closed channel. `ProgressivePass` now emits `AnalysisUnavailable` with the viewer's reason; the
+handler ends the turn cleanly and keeps the pass. A `MissingTool` offer states that reading is
+paused, names the component and its package route, and offers **Try again** (the same request, no
+retyping) and **Not now** (hide, keep the task). A missing component is retryable pending work;
+`clear_retryable_unreadable` clears only a missing-component pause, never a damaged, encrypted or
+unsupported document.
+
+**Evidence.** Removing the new event reproduced the exact reported sentence in the damaged-PDF
+test; restoring it made the test pass. The new missing-tool test exercises the retryable state, the
+clearing rule, the paused note, one question only, no provider request, and Not now preserving the
+analysis.
+
+**Gates.** fmt and clippy clean; document suite **29 passed**; full workspace and hosted results are
+recorded after the run.
+
+**Next.** The reviewed acquisition/installation route and verified existing-installation paths.
+This is deliberately not implemented here: choosing a distribution package with OS-mediated
+elevation versus a pinned portable build is a licensing/trust decision that must be made with the
+owner, and nothing may be downloaded or executed before that review.
+
 ## 2026-12-14 — The window advice reads the document's extracted text
 
 **Goal and branch.** Continue STAB.1's volume work from `6f17198` on
