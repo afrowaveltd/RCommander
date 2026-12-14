@@ -36,7 +36,15 @@ Czech and Arabic in both locale trees.
 
 **Local checks.** `cargo fmt --all --check` and
 `cargo clippy --locked --workspace --all-targets -- -D warnings` passed; the document suite passed
-**29** tests; the full workspace run is recorded with the hosted result below.
+**29** tests; `cargo test --locked --workspace` passed **3,780** with 33 ignored (68 binaries) and
+`cargo test --locked --workspace --all-targets` passed **3,757** with 33 ignored (55 binaries), both
+with zero failures. `cargo build --locked --workspace --release` and the Windows GNU `cargo check`
+exited 0; `git diff --check` was clean.
+
+**Hosted.** On `3beb599` the Linux workspace job passed **3,780** tests with 33 ignored, the release
+build, the Windows test build and the Windows authentication/chat guard (751 passed, 11 ignored).
+The new paused-analysis test passed on the hosted Windows runner as well as on Linux.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49396332945).
 
 **Scope and next.** This is the recoverable half of STAB.8a, and the plan says a useful diagnosis is
 only half of the feature. No installation or verified existing-installation configuration is

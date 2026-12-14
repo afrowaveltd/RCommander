@@ -17,8 +17,11 @@ test; restoring it made the test pass. The new missing-tool test exercises the r
 clearing rule, the paused note, one question only, no provider request, and Not now preserving the
 analysis.
 
-**Gates.** fmt and clippy clean; document suite **29 passed**; full workspace and hosted results are
-recorded after the run.
+**Gates.** fmt and clippy clean; document suite **29 passed**; workspace **3,780 / 0 / 33**,
+all-targets **3,757 / 0 / 33**; release build and Windows GNU check exit 0. The hosted run on
+`3beb599` passed the Linux workspace, release, Windows test build and Windows guard; the new test
+passed on the hosted Windows runner too.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49396332945).
 
 **Next.** The reviewed acquisition/installation route and verified existing-installation paths.
 This is deliberately not implemented here: choosing a distribution package with OS-mediated
