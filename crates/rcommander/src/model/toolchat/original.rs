@@ -465,25 +465,27 @@ mod tests {
                 other => panic!("unexpected tool {other}"),
             }
         }
-        // And the transport really reads it: page one of the selected document, with its revision.
-        let result = round
-            .transport
-            .call(
-                SERVER,
-                "read_document_units",
-                &json!({"path": pdf.to_string_lossy(), "first_unit": 1}),
-            )
-            .expect("the selected document reads");
-        assert_eq!(result["units_total"], 2);
-        assert_eq!(result["units"][0]["unit"], 1);
-        assert!(
-            result["units"][0]["text"]
-                .as_str()
-                .unwrap()
-                .contains("page one text"),
-            "{}",
-            result["units"][0]["text"]
+        let result = round.transport.call(
+            SERVER,
+            "read_document_units",
+            &json!({"path": pdf.to_string_lossy(), "first_unit": 1}),
         );
+        if super::super::document::poppler_on_path() {
+            let result = result.expect("the selected PDF reads with Poppler installed");
+            assert_eq!(result["units_total"], 2);
+            assert_eq!(result["units"][0]["unit"], 1);
+            assert!(
+                result["units"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("page one text"),
+                "{}",
+                result["units"][0]["text"]
+            );
+        } else {
+            let error = result.expect_err("reading the selected PDF requires Poppler");
+            assert!(error.contains("viewer.gap.poppler"), "{error}");
+        }
         // A PDF named through the byte reader is refused, not decoded.
         assert!(
             round

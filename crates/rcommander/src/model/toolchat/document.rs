@@ -749,6 +749,15 @@ pub(crate) fn synthetic_column_letters(mut column: u32) -> String {
 }
 
 #[cfg(test)]
+pub(super) fn poppler_on_path() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["pdftotext", "pdfinfo"].into_iter().all(|program| {
+        let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+        std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(&name).is_file())
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1120,14 +1129,6 @@ mod tests {
         out.into_bytes()
     }
 
-    /// Poppler is an optional program, so the tests that need it state that precondition.
-    fn poppler() -> bool {
-        ["pdftotext", "pdfinfo"].iter().all(|program| {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .any(|dir| dir.join(program).is_file())
-        })
-    }
-
     /// One approved document plus the file it came from, kept alive for the test's duration.
     fn approved(pages: u32, text: Option<&str>) -> (tempfile::TempDir, ApprovedDocuments) {
         let dir = tempfile::tempdir().unwrap();
@@ -1213,7 +1214,8 @@ mod tests {
 
     #[test]
     fn oversized_pdf_page_uses_the_same_fragment_cursor() {
-        if !poppler() {
+        if !poppler_on_path() {
+            eprintln!("PDF fragment extraction requires pdfinfo and pdftotext on PATH.");
             return;
         }
         let row = "PDF evidence line with enough visible text 0123456789. ".repeat(12);
@@ -1305,7 +1307,7 @@ mod tests {
     /// A real page read carries the revision, the page number and the page's own text.
     #[test]
     fn a_page_read_carries_the_revision_and_the_page_number() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(3, Some("Hello from page one"));
@@ -1345,7 +1347,7 @@ mod tests {
     /// OCR rather than reporting an empty document.
     #[test]
     fn a_page_without_a_text_layer_is_not_an_empty_page() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(3, Some("text on page one only"));
@@ -1384,7 +1386,7 @@ mod tests {
     /// A range is bounded by bytes and by pages, and says where to continue.
     #[test]
     fn a_range_is_bounded_and_reports_where_to_continue() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         // Four pages of dense text that cannot share one 8 KiB payload.
@@ -1440,7 +1442,7 @@ mod tests {
     /// Pages come back in document order, one entry each, with no gaps invented or filled.
     #[test]
     fn pages_are_returned_in_order_and_none_are_invented() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(5, Some("words"));
@@ -1467,7 +1469,7 @@ mod tests {
     /// Every way of naming something the turn did not approve is refused, and no read happens.
     #[test]
     fn an_unapproved_spelling_argument_or_page_is_refused() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(2, Some("text"));
@@ -1559,10 +1561,12 @@ mod tests {
         let broken_error = documents
             .call(TOOL, &json!({"path": broken.to_string_lossy()}))
             .expect_err("a broken document cannot be read");
-        assert!(
-            broken_error.contains("viewer.document.malformed"),
-            "{broken_error}"
-        );
+        let expected = if poppler_on_path() {
+            "viewer.document.malformed"
+        } else {
+            "viewer.gap.poppler"
+        };
+        assert!(broken_error.contains(expected), "{broken_error}");
         let word_error = documents
             .call(TOOL, &json!({"path": damaged_word.to_string_lossy()}))
             .expect_err("a damaged Word file cannot be read");
@@ -1647,7 +1651,7 @@ mod tests {
     /// the revision the turn was told about.
     #[test]
     fn a_changed_document_is_refused() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(2, Some("first revision"));

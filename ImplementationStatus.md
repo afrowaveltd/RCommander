@@ -22,6 +22,14 @@ and a same-length source rewrite with restored modification time. The same reade
 oversized ODT sections, XLSX sheet ranges, PPTX slides and a PDF page. The PDF test used installed
 Poppler 25.03.0 on Linux.
 
+**Local Writer DOCX acceptance.** LibreOffice 26.8.3.1 converted two synthetic flat ODF documents
+to DOCX with `--headless --convert-to docx` and a temporary Writer profile. A disposable application
+probe drove ordinary `chat_send_from`, the selected-document offer and the real tool broker with a
+scripted local provider. The 12,001-byte document arrived in ranges `0..8191` and `8191..12001`.
+The probe also reproduced the remaining explicit **Analyze with agent** refusal on the 92,472-byte
+section. The provider reported a 4,096-token context and received zero generation calls before
+the 18,208-byte reader refusal. Both probe assertions passed in an isolated application profile.
+
 **Minimum compiler.** `cargo +1.88.0 test --locked -p rc-runtime --lib document_analysis` exposed
 an existing E0658 in `original_analysis.rs` unit tests. That fixture used two UTF-8 helpers added
 after the declared minimum. Its boundary selection now uses `is_char_boundary` and the same
@@ -36,6 +44,16 @@ byte sequence. The full `cargo +1.88.0 test --locked -p rc-runtime --lib` passed
 --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, `cargo build --locked
 --workspace --release`, `cargo check --locked --workspace --all-targets --target
 x86_64-pc-windows-gnu`, and `git diff --check` exited 0. The implementing agent ran these checks.
+
+**First hosted run.** On `25a7237`, hosted Linux passed 3,769 tests with 33 ignored and built the
+release. Windows MSVC built the test executable. The Windows chat suite passed, and the newly
+enabled tool suite passed the oversized DOCX and Office regressions. Its two failures came from
+older PDF fixtures that assumed optional Poppler was installed on the runner. Both failures also
+reproduced locally by starting the test executable with an empty `PATH`. The assertions now check
+page content or malformed-PDF diagnostics with Poppler and the named capability gap without it.
+The selected-PDF fixture always checks that the byte reader refuses the document. Local toolchat
+passed 93 tests with 10 ignored with Poppler. Both changed tests passed with an empty `PATH`.
+[First hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49367043111).
 
 **Next.** Carry the accepted fragment span through `UnitCheckpoint`, progress and the workspace
 journal. General chat has a four-round tool-call budget. The application-owned **Analyze with

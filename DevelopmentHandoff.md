@@ -9,6 +9,10 @@ returning a fragment. `rc-runtime::document_analysis::UnitTextSpan` owns UTF-8 s
 be reused by the scheduler. The Office and PDF fixtures exercise actual extraction, and the new
 Windows quality-gate step runs the same tool suite. The English and Czech chat help describe the
 tool entry point. The Rust 1.88 test-only compatibility fix is in `rc-runtime/src/original_analysis.rs`.
+An isolated probe confirmed the ordinary chat tool path through the broker on a LibreOffice-made
+DOCX. The same probe reproduced the explicit progressive refusal on a second real Writer DOCX.
+The first native run exposed two older test assumptions about optional Poppler. The corrected
+fixtures assert both dependency states and preserve the positive extraction checks on Linux.
 
 **Next.** Use `UnitTextSpan` in the progressive request, commit and restore path. Start with
 **Analyze with agent** on a synthetic 92,472-byte DOCX, then extend the workspace journal and
