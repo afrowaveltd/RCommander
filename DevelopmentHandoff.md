@@ -19,7 +19,10 @@ before it started the Rust tests. `.github/scripts/test-local-sftp.py` now start
 negotiation-mismatch server with the spelling that OpenSSH 9.6 accepts, reports configuration
 stderr, and shuts down without the observed listener errors. All six real loopback tests passed
 locally and on hosted Ubuntu. The runtime change is `5dadb6a` and the fixture change is `04a6a1c`.
-The hosted Linux and Windows gates and portable build track the latter revision.
+The hosted Linux and Windows gates and Windows build passed on the latter revision. The Linux
+workspace counted 3,764 passed with 33 ignored. The native Windows gate counted 678 passed with 11
+ignored. A local portable ZIP under the ignored `work/` directory packages the verified MSVC
+executable with the exact revision's runtime data. The status entry records both checksums.
 [Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209).
 
 **Next.** Continue STAB.8 with bounded continuation inside a logical document unit. Reuse its

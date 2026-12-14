@@ -62,8 +62,23 @@ ignored), `cargo clippy --locked --workspace --all-targets -- -D warnings`, and 
 `cargo build --locked --workspace --release`. The new behavior was tested locally by the
 implementing agent. The Linux release binary opened a real application window under Xvfb with two
 temporary panes and an isolated profile. Its startup smoke was separate from the model-driven
-edit tests. The hosted native Windows check is tracked in
-[quality run 49358761209](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209).
+edit tests.
+
+**Hosted checks and Windows test package.** On `04a6a1cb9bc66119cfcc13561034e7b696a1415b`, Rust
+1.100.1, the Linux workspace gate passed (3,764 passed, 0 failed, 33 ignored). The native Windows
+MSVC gate passed 678 tests with 11 ignored across 36 groups. That includes the new direct and
+routed regression in the chat group (186 passed, 2 ignored). The Ubuntu SFTP job and Windows
+build passed. The optional snapshot job was skipped.
+[Quality run 49358761209](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209).
+
+The downloaded CI archive matched SHA-256
+`c257a0a22609abe18064c5d1ad8f05614aedd40e8710471b95974032a8737788`. It contained a 40,371,200-byte
+PE32+ x86-64 GUI executable and a `BUILD.txt` identifying the checked revision. A local portable
+ZIP adds `Docs`, `locales`, `themes`, `prompts`, and `plugins` from that exact revision. Archive
+integrity passed and the local ZIP SHA-256 is
+`d42fb0759ee5899d68e79cde2745482b67f845f8ff25e97c1fa740396287ba61`. Interactive Windows acceptance
+remains open.
+[Native CI artifact](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209/artifacts/16795033078).
 
 **Remaining scope.** STAB.8 oversized sections and remote analysis, native Windows endpoint
 acceptance including STAB.2 SFTP, and hosted model limits need separate evidence.
