@@ -1,3 +1,20 @@
+## 2026-12-15 — The failed prompt waits beside a newer draft (STAB.10, partial)
+
+**Goal.** A newer draft must not be overwritten, but the failed prompt should still be one action away.
+
+**Delivered.** The failed/stopped prompt is parked beside the composer. A localized button swaps it
+with the current draft ("Restore failed prompt" / "Restore my draft") and swaps back; nothing is
+sent. A clipboard draft is never displaced, and a new turn clears the parked text.
+
+**Tests and evidence.** A model test covers parking and two swaps; a widget test clicks the real
+button in EN, CS and AR and checks both directions. Disabling the parking code failed the model test.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,808 passed,
+0 failed, 33 ignored**; all-targets **3,785 / 0 / 33**; release exit 0; Windows GNU check exit 0.
+
+**Scope.** Stop and terminal failures; recovery while running, paid/fallback/approval and attachments
+remain open.
+
 ## 2026-12-15 — A failed turn keeps its prompt (STAB.10, partial)
 
 **Goal.** A provider failure is the other way a turn ends without an answer; the composer was empty.

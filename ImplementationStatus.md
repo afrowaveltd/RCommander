@@ -1,5 +1,28 @@
 # Implementation Status
 
+## 2026-12-15 — The failed prompt waits beside a newer draft (STAB.10, partial)
+
+When a turn failed or was stopped after the owner had started a newer draft, the old prompt was left
+only in the transcript. It is now **parked beside the composer**: a small localized button above the
+input says **Restore failed prompt** and swaps the two texts in one click; the button then says
+**Restore my draft** and swaps back. Nothing is sent by the swap, a clipboard draft is never
+displaced, and starting a new turn clears the parked text.
+
+**Tests, with red evidence.**
+
+* `a_newer_draft_parks_the_failed_prompt_for_one_click_restore` — failure with a newer draft parks
+  the exact prompt; two swaps return both texts and the button state.
+* `a_failed_prompt_and_a_newer_draft_swap_in_one_click` — widget test in EN, CS and AR: the real
+  button is clicked, the composer and the parked text swap, and the label changes to the other action.
+
+Red: disabling the parking code failed the model test. Focused: both tests pass; `i18n_keys` 5 pass.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,808 passed,
+0 failed, 33 ignored**; all-targets **3,785 / 0 / 33**; release exit 0; Windows GNU check exit 0.
+
+**Scope.** Stop and terminal failures. Recovery while it runs, paid/fallback/approval paths and the
+attachment part of STAB.10 remain open. The parked text is a draft, not an automatic resend.
+
 ## 2026-12-15 — A failed turn keeps its prompt (STAB.10, partial)
 
 Stop was one way a turn can end without an answer; a provider failure is the other. When a turn

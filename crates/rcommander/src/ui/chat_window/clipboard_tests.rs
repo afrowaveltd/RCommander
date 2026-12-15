@@ -314,6 +314,43 @@ fn a_reader_scrolled_up_keeps_their_place_while_the_answer_grows() {
 }
 
 #[test]
+fn a_failed_prompt_and_a_newer_draft_swap_in_one_click() {
+    for language in ["en", "cs", "ar"] {
+        let (mut harness, _) = fixture(language, false, Vec::new());
+        {
+            let model = &mut harness.state_mut().0;
+            model.chat_session.replace_draft("a newer draft".into());
+            model
+                .chat_session
+                .park_draft_for_test("the failed prompt", true);
+        }
+        harness.run();
+
+        click(&mut harness, "ai.chat.restore_failed");
+        harness.run();
+        {
+            let model = &harness.state().0;
+            assert_eq!(model.chat_session.input, "the failed prompt", "{language}");
+            assert_eq!(
+                model.chat_session.parked_draft(),
+                Some(("a newer draft", false)),
+                "{language}"
+            );
+        }
+
+        click(&mut harness, "ai.chat.restore_newer");
+        harness.run();
+        let model = &harness.state().0;
+        assert_eq!(model.chat_session.input, "a newer draft", "{language}");
+        assert_eq!(
+            model.chat_session.parked_draft(),
+            Some(("the failed prompt", true)),
+            "{language}"
+        );
+    }
+}
+
+#[test]
 fn remote_file_confirmation_shows_the_destination_and_preserves_a_declined_draft() {
     for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
         let (mut harness, _) = fixture(language, embedded, Vec::new());

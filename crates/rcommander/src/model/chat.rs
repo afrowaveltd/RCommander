@@ -173,6 +173,10 @@ pub struct ChatSession {
     clipboard_draft: bool,
     /// The import this draft carries, when it carries one.
     clipboard_import: Option<ClipboardImport>,
+    /// A prompt the failed or stopped turn wanted to give back while a newer draft occupied the box.
+    parked_draft: Option<String>,
+    /// True when [`Self::parked_draft`] is the failed prompt, false when it is the newer draft.
+    parked_is_failed: bool,
     /// Which local evidence entered this conversation. Application-owned.
     pub privacy: super::privacy::ConversationPrivacy,
     /// Explicit local-only analysis of sources chosen by the user.
@@ -494,6 +498,46 @@ impl ChatSession {
     pub(crate) fn replace_draft(&mut self, text: String) {
         self.input = text;
         self.clipboard_draft = false;
+    }
+
+    /// The prompt or draft waiting beside the composer, and whether it is the failed prompt.
+    pub(crate) fn parked_draft(&self) -> Option<(&str, bool)> {
+        self.parked_draft
+            .as_deref()
+            .map(|text| (text, self.parked_is_failed))
+    }
+
+    /// Put the parked text into the composer and keep the displaced draft parked.
+    ///
+    /// This is a swap, not a replacement: clicking again returns the other text. A clipboard draft
+    /// is never displaced here, because its provenance is carried by the draft, not by its words.
+    pub(crate) fn swap_parked_draft(&mut self) -> bool {
+        if self.clipboard_draft {
+            return false;
+        }
+        let Some(parked) = self.parked_draft.take() else {
+            return false;
+        };
+        let current = std::mem::take(&mut self.input);
+        self.input = parked;
+        self.clipboard_draft = false;
+        if !current.trim().is_empty() {
+            self.parked_draft = Some(current);
+            self.parked_is_failed = !self.parked_is_failed;
+        }
+        true
+    }
+
+    /// Forget a parked prompt when a new turn begins; it belongs to the turn that failed.
+    pub(crate) fn clear_parked_draft(&mut self) {
+        self.parked_draft = None;
+        self.parked_is_failed = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn park_draft_for_test(&mut self, text: &str, failed: bool) {
+        self.parked_draft = Some(text.to_string());
+        self.parked_is_failed = failed;
     }
 
     pub(crate) fn reset_empty_draft_privacy(&mut self) -> bool {
@@ -3049,6 +3093,7 @@ impl Model {
             // refusal leaves the data available for the user to act on.
             if !clipboard_turn {
                 self.chat_session.replace_draft(String::new());
+                self.chat_session.clear_parked_draft();
             }
         }
         messages.push(Message::user(outgoing_input));
@@ -3774,6 +3819,7 @@ impl Model {
             .is_some_and(|line| line.text == self.chat_session.input.trim());
         if sent {
             self.chat_session.replace_draft(String::new());
+            self.chat_session.clear_parked_draft();
         }
     }
 
@@ -5844,14 +5890,20 @@ impl Model {
     /// kept its draft, so its composer is not empty and this does nothing. The transcript still
     /// holds the question as the user line, so the prompt was never the only copy.
     fn restore_turn_draft(&mut self) {
-        if !self.chat_session.input.trim().is_empty() {
-            return;
-        }
         let prompt = self.chat_session.turn_input.clone();
         if prompt.is_empty() {
             return;
         }
-        self.chat_session.replace_draft(prompt);
+        if self.chat_session.input.trim().is_empty() {
+            self.chat_session.replace_draft(prompt);
+            self.chat_session.clear_parked_draft();
+            return;
+        }
+        if self.chat_session.clipboard_draft || self.chat_session.input == prompt {
+            return;
+        }
+        self.chat_session.parked_draft = Some(prompt);
+        self.chat_session.parked_is_failed = true;
     }
 
     /// Clear the transcript.
@@ -6483,6 +6535,33 @@ mod tests {
             .find(|line| line.speaker == Speaker::System)
             .expect("the failure note");
         assert!(note.text.contains("connection lost"));
+    }
+
+    #[test]
+    fn a_newer_draft_parks_the_failed_prompt_for_one_click_restore() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, _seen) = chat_model(Vec::new(), Some("connection lost"));
+        model.chat().input = "the failed prompt".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat().input = "a newer draft".into();
+        settle(&mut model);
+
+        assert_eq!(model.chat().input, "a newer draft");
+        assert_eq!(
+            model.chat().parked_draft(),
+            Some(("the failed prompt", true))
+        );
+
+        assert!(model.chat().swap_parked_draft());
+        assert_eq!(model.chat().input, "the failed prompt");
+        assert_eq!(model.chat().parked_draft(), Some(("a newer draft", false)));
+
+        assert!(model.chat().swap_parked_draft());
+        assert_eq!(model.chat().input, "a newer draft");
+        assert_eq!(
+            model.chat().parked_draft(),
+            Some(("the failed prompt", true))
+        );
     }
 
     #[derive(Debug)]

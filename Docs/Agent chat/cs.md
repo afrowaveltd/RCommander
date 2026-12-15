@@ -11,6 +11,10 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
   zatím neověřeno*, dokud není její rozsah přijat; přijaté zprávy zůstávají ve
   stejné zprávě. *Zastavit* nebo chyba zachová už zobrazený text a pod něj
   doplní důvod.
+- Když turn selže nebo ho zastavíte, přesný prompt se vrátí do prázdného vstupu.
+  Novější koncept se nikdy nepřepíše: selhaný prompt zůstane odložený vedle
+  vstupu a jedním kliknutím se oba texty prohodí, takže můžete pokračovat
+  kterýmkoli z nich. Prohození nic neodešle.
 - Doplňující otázky mohou využít dřívější zprávy. U modelu s nastaveným
   limitem kontextu vybírá RCommander relevantní historii a může použít
   citace z předchozích výměn. Transkript zůstává celý. Soukromý kontext

@@ -11,6 +11,10 @@ can ask about what you are looking at without switching windows. Open it from
   marked *Being read now — not yet verified* until its range is accepted; accepted
   reports stay in the same message. *Stop* or a failure keeps the text already
   shown and adds the reason below it.
+- If a turn fails or you stop it, its exact prompt returns to the box when the
+  box is empty. A newer draft is never overwritten: the failed prompt waits
+  beside the box, and one click swaps the two so you can continue with either.
+  The swap sends nothing.
 - Follow-up questions can recall earlier eligible messages. When a configured
   model has a known context limit, RCommander fits relevant history around the
   current turn and may quote excerpts of earlier exchanges. The transcript

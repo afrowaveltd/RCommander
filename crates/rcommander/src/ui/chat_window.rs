@@ -410,6 +410,20 @@ fn body(
             if model.prompt_picker.open {
                 prompt_picker(ui, model, palette);
             }
+            if let Some((_, failed)) = model.chat().parked_draft() {
+                let key = if failed {
+                    "ai.chat.restore_failed"
+                } else {
+                    "ai.chat.restore_newer"
+                };
+                if ui
+                    .button(model.t(key))
+                    .on_hover_text(model.t("ai.chat.restore_hint"))
+                    .clicked()
+                {
+                    model.chat_session.swap_parked_draft();
+                }
+            }
             let width = ui.available_width();
             let height = ui.text_style_height(&egui::TextStyle::Body) * rows + 8.0;
             let input = egui::ScrollArea::vertical()
