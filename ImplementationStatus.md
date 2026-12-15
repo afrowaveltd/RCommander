@@ -1,5 +1,27 @@
 # Implementation Status
 
+## 2026-12-15 — the transcript does not move a scrolled-up reader (STAB.11 evidence)
+
+The previous STAB.11 entry named the unconditional `stick_to_bottom(true)` as an open scroll risk.
+It was checked rather than assumed: a widget test scrolls the transcript up and then grows a live
+answer in the message below, and egui 0.37 keeps the reader's offset. No production change was
+needed; the test now pins the behaviour so a future scroll change cannot regress it.
+
+**Test.** `ui::chat_window::clipboard_tests::a_reader_scrolled_up_keeps_their_place_while_the_answer_grows`
+loads 80 lines, sends a wheel event over the transcript, appends a streaming message with 40
+paragraphs of provisional text, and asserts that the view is still away from the bottom and its offset
+moved by less than 0.5 px. It passes against the pre-existing implementation. There is **no red
+evidence of a production defect** because none was found; the first run failed only because the test
+used the wrong wheel direction, which is a test error, not a product failure.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,801 passed,
+0 failed, 33 ignored**; all-targets **3,778 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Remaining STAB.11.** Reopening a persisted conversation was not checked. Copying unsettled analysis
+text is deliberately not offered: unverified analysis is not accepted evidence, and the footer still
+copies accepted findings. Reasoning is visually separate from the answer, but its ordering when
+interleaved with answer deltas is not separately pinned.
+
 ## 2026-12-15 — the analysis answer is read in its transcript message (STAB.11, partial)
 
 STAB.11 and issue #63: while an analysis range streamed, the answer text was drawn in the lower

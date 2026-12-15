@@ -1,3 +1,22 @@
+## 2026-12-15 — The transcript does not move a scrolled-up reader (STAB.11 evidence)
+
+**Goal.** The previous STAB.11 entry listed the unconditional `stick_to_bottom(true)` as an open risk:
+a growing live tail might yank a reader who scrolled up.
+
+**Finding.** It does not, in egui 0.37. `a_reader_scrolled_up_keeps_their_place_while_the_answer_grows`
+loads 80 lines, scrolls up with a wheel event, appends a streaming message with 40 paragraphs of
+provisional text, and asserts the view stays away from the bottom with its offset within 0.5 px. The
+test passes against the pre-existing implementation, so this is a regression guard, not a fix; no
+red evidence of a production defect exists because none was found. The first run was red only because
+the test used the wrong wheel direction.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,801 passed,
+0 failed, 33 ignored**; all-targets **3,778 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Remaining STAB.11.** Reopening persisted history was not checked; copying unsettled analysis text is
+deliberately not offered because it is not accepted evidence; interleaved reasoning ordering is not
+separately pinned.
+
 ## 2026-12-15 — The analysis answer is read in its transcript message (STAB.11, partial)
 
 **Goal.** STAB.11 and issue #63: the answer for an analysis range streamed in the lower live-status

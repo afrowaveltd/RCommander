@@ -240,6 +240,79 @@ fn accepted_analysis_ranges_stay_visible_beside_the_live_tail() {
     );
 }
 
+/// A reader who scrolled up keeps their place while the answer grows. Follow-to-bottom is a
+/// convenience for someone at the bottom, not a rule imposed on someone reading older messages.
+#[test]
+fn a_reader_scrolled_up_keeps_their_place_while_the_answer_grows() {
+    let (mut harness, _) = fixture("en", false, Vec::new());
+    for index in 0..80 {
+        harness
+            .state_mut()
+            .0
+            .chat_session
+            .push(Speaker::User, format!("older line {index}"));
+    }
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .1
+            .transcript_scroll
+            .as_ref()
+            .expect("tracked")
+            .at_bottom,
+        "the transcript starts at the bottom"
+    );
+
+    // Scroll up with the pointer over the transcript.
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(200.0, 200.0)));
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    });
+    harness.run();
+    let before = harness
+        .state()
+        .1
+        .transcript_scroll
+        .as_ref()
+        .expect("tracked")
+        .offset;
+    assert!(
+        !harness
+            .state()
+            .1
+            .transcript_scroll
+            .as_ref()
+            .unwrap()
+            .at_bottom,
+        "the test must leave the bottom"
+    );
+
+    // A live answer grows in the message below while the reader is looking at older messages.
+    let index = harness.state_mut().0.chat_session.push_streaming(true);
+    harness.state_mut().0.chat_session.lines[index].text = "accepted range".into();
+    harness
+        .state_mut()
+        .0
+        .chat_session
+        .push_analysis_provisional(&"live line\n\n".repeat(40));
+    harness.step();
+    let after = harness.state().1.transcript_scroll.as_ref().unwrap();
+    assert!(!after.at_bottom);
+    assert!(
+        (after.offset - before).abs() < 0.5,
+        "the reader's position moved from {before} to {}",
+        after.offset
+    );
+}
+
 #[test]
 fn remote_file_confirmation_shows_the_destination_and_preserves_a_declined_draft() {
     for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {
