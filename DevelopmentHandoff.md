@@ -1,3 +1,20 @@
+## 2026-12-15 — Windows toolchain and current-branch build (STAB.2 evidence)
+
+**Goal.** Provision the disposable Windows VM so the current branch can be built and tested natively.
+
+**Delivered.** rustup 1.29.3 / rustc 1.100.1 MSVC; VS 2026 Build Tools with VCTools (preinstalled);
+vcpkg OpenSSL 3.5.10 `x64-windows-static-md`. Branch head `343ed35` cloned and built; `--version`
+reports the exact label and commit. Windows tests: 1 drive test, 20 session tests, 1 F3/F4 UI smoke
+test, all passing.
+
+**Not verified.** The current build's GUI window did not appear in the console session
+(`MainWindowHandle = 0`), so the current-build UI is unverified. The older CI artifact's UI and F3
+PDF preview were verified earlier. RDP still rejects the account; SSH/VMware console remain the
+channels.
+
+**Environment.** Guest Windows 10.0.29716.1013, AMD64, 32 GiB RAM; OpenSSH `sshd` Automatic; Poppler
+26.09.0; Rust and vcpkg under the `vmware` profile.
+
 ## 2026-12-15 — First Windows acceptance run (STAB.2 evidence)
 
 **Goal.** Get onto the Windows 11 test VM and verify the native build/preview path.

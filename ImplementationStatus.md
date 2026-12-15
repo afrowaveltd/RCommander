@@ -1,5 +1,24 @@
 # Implementation Status
 
+## 2026-12-15 — Windows toolchain and current-branch build (STAB.2 evidence)
+
+The Windows test VM now has the native toolchain: **rustup 1.29.3 / rustc 1.100.1 MSVC**, the already
+installed Visual Studio 2026 Build Tools with the VCTools workload, and **vcpkg OpenSSL 3.5.10**
+(`x64-windows-static-md`). The current branch head (`343ed35`) was cloned and built with
+`VCPKG_ROOT`, `VCPKGRS_TRIPLET=x64-windows-static-md`, `OPENSSL_DIR` and `OPENSSL_STATIC=1`.
+
+`rcommander.exe --version` reports
+`rcommander 20261215-212925-0.1.0-alpha-local (commit 343ed35c368a)` — a clean local build of the
+branch under test, not the older CI artifact.
+
+**Windows tests passed:** `windows_volumes_use_drive_letter_roots` (1), `model::sessions::tests`
+(20), and the `ui_smoke` F3/F4 document-surface test (1).
+
+**Not verified:** the current build's GUI window did not appear when launched through an interactive
+scheduled task (`MainWindowHandle = 0` in console session 3), so its UI is unverified. The older CI
+artifact (`bd42f72`) was previously seen with the two-pane UI and a working F3 PDF preview. RDP
+visual access remains rejected; SSH and the VMware console are the working channels.
+
 ## 2026-12-15 — First Windows acceptance run (STAB.2 evidence)
 
 The Windows 11 test VM (`192.168.1.27`) is reachable, but FreeRDP's NLA authentication rejects the
