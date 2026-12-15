@@ -5825,7 +5825,24 @@ impl Model {
         let index = self.chat_session.push(Speaker::System, &note);
         self.chat_session.lines[index].local_context |= local_context;
         self.report(note);
+        self.restore_stopped_draft();
         CommandOutcome::Ok
+    }
+
+    /// Put the stopped turn's prompt back when the composer is empty.
+    ///
+    /// A newer draft is never overwritten: the owner's current words win. A clipboard turn already
+    /// kept its draft, so its composer is not empty and this does nothing. The transcript still
+    /// holds the question as the user line, so the prompt was never the only copy.
+    fn restore_stopped_draft(&mut self) {
+        if !self.chat_session.input.trim().is_empty() {
+            return;
+        }
+        let prompt = self.chat_session.turn_input.clone();
+        if prompt.is_empty() {
+            return;
+        }
+        self.chat_session.replace_draft(prompt);
     }
 
     /// Clear the transcript.
@@ -6078,6 +6095,8 @@ mod tests {
     mod selection;
     mod workspace_editing;
 
+    use std::time::Duration;
+
     /// The offer after a failed request is made only for the one failure this application can repair.
     ///
     /// Each of the four facts rules out a different mistake, and the test names them: a stopped
@@ -6277,6 +6296,141 @@ mod tests {
                 reasoning: None,
             })
         }
+    }
+
+    /// A provider that pauses inside the request until the test releases it, so a turn can be
+    /// stopped while it is genuinely still running.
+    struct GatedProvider {
+        entered: std::sync::mpsc::Sender<()>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl std::fmt::Debug for GatedProvider {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("GatedProvider")
+        }
+    }
+
+    impl Provider for GatedProvider {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(vec![LlmModel {
+                id: "stub:1b".into(),
+                size: None,
+                digest: None,
+                parameters: None,
+                capabilities: vec!["completion".into()],
+                context_tokens: None,
+            }])
+        }
+        fn model_details(&self, _model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+            Ok(Some(rc_llm::ModelDetails {
+                capabilities: vec!["completion".into()],
+                local_weights: true,
+            }))
+        }
+        fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            Ok(ChatReply {
+                content: "stopped answer".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: None,
+                answer_tokens: None,
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+        fn chat_stream(
+            &self,
+            request: &ChatRequest,
+            on_chunk: &mut dyn FnMut(&str),
+        ) -> Result<ChatReply, LlmError> {
+            let _ = self.entered.send(());
+            let (lock, cvar) = &*self.gate;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = cvar.wait(released).unwrap();
+            }
+            on_chunk("stopped answer");
+            Ok(ChatReply {
+                content: "stopped answer".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(4),
+                answer_tokens: Some(2),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+    type GatedFixture = (
+        tempfile::TempDir,
+        Model,
+        std::sync::mpsc::Receiver<()>,
+        Gate,
+    );
+
+    fn gated_model() -> GatedFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        let (entered, seen) = std::sync::mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        model.set_ai_provider(Some(Arc::new(GatedProvider {
+            entered,
+            gate: gate.clone(),
+        })));
+        model.settings.agent.model = "stub:1b".into();
+        (dir, model, seen, gate)
+    }
+
+    fn release(gate: &Gate) {
+        let (lock, cvar) = &**gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+
+    #[test]
+    fn stopping_a_turn_restores_its_prompt_when_the_composer_is_empty() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, entered, gate) = gated_model();
+        model.chat().input = "the question I want back".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the provider was reached");
+        assert!(model.chat().input.is_empty(), "send clears the composer");
+
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        assert_eq!(model.chat().input, "the question I want back");
+        release(&gate);
+    }
+
+    #[test]
+    fn stopping_a_turn_does_not_overwrite_a_newer_draft() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, entered, gate) = gated_model();
+        model.chat().input = "the original question".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the provider was reached");
+        model.chat().input = "a newer draft".into();
+
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        assert_eq!(model.chat().input, "a newer draft");
+        release(&gate);
     }
 
     #[derive(Debug)]

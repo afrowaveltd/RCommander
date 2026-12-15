@@ -1,3 +1,22 @@
+## 2026-12-15 — Stop puts the prompt back (STAB.10, partial)
+
+**Goal.** STAB.10: an unsuccessful termination must leave the task with its owner. Send cleared the
+composer, and Stop did not restore it.
+
+**Delivered.** `chat_stop` calls `restore_stopped_draft`: if the composer is empty it puts back exactly
+`turn_input`, the prompt the turn actually sent. A newer draft is never overwritten; a clipboard turn
+already kept its draft. The transcript user line remains a second copy.
+
+**Tests and evidence.** Two tests with a gated provider blocked inside `chat_stream`: Stop restores the
+prompt when empty, and Stop preserves a newer draft. Removing the restore call failed the first test
+with an empty composer; restoring it passes.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,804 passed,
+0 failed, 33 ignored**; all-targets **3,781 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** Stop only. Provider failures/recovery, a one-action restore beside a newer draft,
+attachments beyond the clipboard draft, paid/fallback paths and the rest of STAB.10 remain open.
+
 ## 2026-12-15 — `--version` names the exact build (issue #39)
 
 **Goal.** The status bar and About carried the build identity; the command line still printed only the

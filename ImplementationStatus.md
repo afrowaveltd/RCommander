@@ -1,5 +1,31 @@
 # Implementation Status
 
+## 2026-12-15 — Stop puts the prompt back (STAB.10, partial)
+
+STAB.10 requires an unsuccessful termination to leave the task with its owner. `chat_stop` did not
+clear the composer itself, but Send had already emptied it, and the stop note did not restore it.
+`chat_stop` now restores exactly `turn_input` — the prompt the turn actually sent — when the composer
+is empty. A newer draft is never overwritten, and a clipboard turn already kept its draft. The
+transcript user line remains a second copy of the question.
+
+**Tests, with red evidence.** Two tests use a gated provider that blocks inside `chat_stream`, so the
+turn is genuinely running when `Stop` is pressed:
+
+* `stopping_a_turn_restores_its_prompt_when_the_composer_is_empty` — the composer is empty after Send,
+  Stop returns it to the exact prompt.
+* `stopping_a_turn_does_not_overwrite_a_newer_draft` — a draft typed during the turn survives Stop.
+
+Red: removing the restore call failed the first test with `left: ""`, `right: "the question I want
+back"`. Restoring it passes. Focused: 2 passed.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,804 passed, 0 failed, 33 ignored**; all-targets **3,781 / 0 / 33**; release build and
+the Windows GNU check exit 0.
+
+**Scope.** Stop only. Provider failures and recovery, a one-action restore when a newer draft exists,
+attachments beyond the clipboard draft, paid/fallback paths and the rest of STAB.10 remain open. The
+restored prompt is text and clipboard provenance, not a re-sent request.
+
 ## 2026-12-15 — `--version` names the exact build (issue #39)
 
 The status bar and About already carried the build identity, but the command line still printed only
