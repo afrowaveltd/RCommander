@@ -1,5 +1,21 @@
 # Implementation Status
 
+## 2026-12-15 — Open issue triage and a single delivery map
+
+Nineteen open issues were read against the code, tests, status and the current
+roadmap. [#55](https://github.com/afrowaveltd/RCommander/issues/55) was the only
+one whose acceptance was fully met, and it was closed. The unmarked cursor
+target, empty/one-byte file, detached surface and routed text-only path are
+covered by three tests; all three were executed natively on the Windows test VM
+at `343ed35` and passed (1 + 1 + 1, zero failures).
+
+The remaining open issues are not obsolete. They are now mapped once in
+`ImplementationPlan.md` → **Open issue delivery map (owner triage, 2026-12-15)**,
+with their existing owner, current state and next bounded slice. #52 is
+implemented in its core scope but remains open for authenticated non-loopback
+instances; #62 is code-complete on main but remains open for native Windows chat
+and clipboard acceptance. No issue body is a second roadmap.
+
 ## 2026-12-15 — Windows toolchain and current-branch build (STAB.2 evidence)
 
 The Windows test VM now has the native toolchain: **rustup 1.29.3 / rustc 1.100.1 MSVC**, the already

@@ -1,3 +1,21 @@
+## 2026-12-15 — Open issue triage and a single delivery map
+
+**Goal.** Read every open GitHub issue, distinguish implemented, partial, planned
+and obsolete work, close only what is truly resolved, and keep one roadmap.
+
+**Result.** #55 is closed as completed after three native Windows tests at
+`343ed35` (unmarked cursor, tiny/empty file, routed text-only model, detached
+surface). No other open issue was found obsolete. The rest are mapped exactly
+once in `ImplementationPlan.md` under **Open issue delivery map (owner triage,
+2026-12-15)**; that map is now the only issue-level roadmap.
+
+**Kept open deliberately.** #52 is implemented in its core scope with live
+loopback evidence but still lacks authenticated non-loopback instance
+acceptance. #62 is code-complete on main but still lacks native Windows chat and
+clipboard acceptance. #64, #63, #30, #58, #59, #57, #39, #33, #31, #28 and #2
+are partial; #27, #32, #34, #35 and #36 are planned/backlog. No paid or external
+live service was used for this triage.
+
 ## 2026-12-15 — Windows toolchain and current-branch build (STAB.2 evidence)
 
 **Goal.** Provision the disposable Windows VM so the current branch can be built and tested natively.

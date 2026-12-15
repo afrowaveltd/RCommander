@@ -3092,6 +3092,45 @@ ahead of Stage C public research and download exposure.
   communication preferences only. Canonical requirements, deliverables,
   permissions, budgets, engineering quality and verification are identical.
 
+### Open issue delivery map (owner triage, 2026-12-15)
+
+This is the **single** delivery map for open GitHub issues. An issue body is a
+requirement record, not a second roadmap; keep the issue open while any
+acceptance item below remains, and update this table when a slice lands or an
+issue closes. No row grants paid inference, live external access, installation,
+privilege or data disclosure.
+
+| Issue | State | Existing owner | Next bounded slice / exit gate |
+| --- | --- | --- | --- |
+| [#55](https://github.com/afrowaveltd/RCommander/issues/55) | **closed 2026-12-15** | PA/CM explicit analysis | Unmarked cursor target, empty/one-byte files and a routed text-only model are covered; three native Windows tests passed at `343ed35`. |
+| [#64](https://github.com/afrowaveltd/RCommander/issues/64) | partial | STAB.10a, PA, egress broker | Reviewed remote original analysis exists. Remaining: an explicit session-scoped source grant, local-model alternative, and fail-closed revalidation for every snapshot/source/destination change. |
+| [#63](https://github.com/afrowaveltd/RCommander/issues/63) | partial | STAB.11, CM.2a | Live analysis text is in its transcript message (`e529ccf`). Remaining: scroll policy, persisted-conversation reopen, interleaved reasoning ordering, deterministic stream replay. |
+| [#62](https://github.com/afrowaveltd/RCommander/issues/62) | code complete | 14.8/14.9, 16 chat UI | Collapsible details, bottom model status and complete-response copy are on main. Keep open only for native Windows chat/clipboard acceptance. |
+| [#59](https://github.com/afrowaveltd/RCommander/issues/59) | partial | 17/31.2, STAB.4 | Shared decoder covers the first DOS/OEM pages. Remaining: CP775/855/857/858/869, stateful/regional codecs, malformed-range diagnostics and actual model-request tests. |
+| [#58](https://github.com/afrowaveltd/RCommander/issues/58) | partial | 16.10c, 17, 31.2 | New-document synthesis and bounded directory inventory landed. Remaining: multi-directory/incremental documentation, reviewed overwrite/restore paths and native live acceptance. |
+| [#57](https://github.com/afrowaveltd/RCommander/issues/57) | partial | 16.10c, PA | Source set, per-turn snapshot and Add/Replace/Keep/Cancel consent are wired. Remaining: authenticated live Windows/Linux acceptance, hidden/detached edge cases, changed-source continuation. |
+| [#52](https://github.com/afrowaveltd/RCommander/issues/52) | implemented core | 16.2/39, provider catalogue | Strata discovery, Chat Completions streaming, cancellation, tools, reasoning controls, usage and live loopback acceptance passed. Remaining: authenticated non-loopback instances and any additional configured-instance acceptance. |
+| [#39](https://github.com/afrowaveltd/RCommander/issues/39) | partial | 16.20/25/38, status rows | Chat usage and the permanent build identity are delivered. Remaining: dedicated local model usage/performance status screen and durable performance aggregates. |
+| [#36](https://github.com/afrowaveltd/RCommander/issues/36) | planned | 16/17, accessibility | Speech/OCR adapters, consented single-frame capture and keyboard/screen-reader acceptance. No implementation claimed. |
+| [#35](https://github.com/afrowaveltd/RCommander/issues/35) | planned | 21/34, #2 wallet | Reviewed AD/Linux service-identity lifecycle. Depends on office-scoped wallets and provisioning contracts. |
+| [#34](https://github.com/afrowaveltd/RCommander/issues/34) | planned | 27, #33 inventory | Capability-gap recovery, plugin generation and human activation. Reuse the existing broker; no implementation claimed. |
+| [#33](https://github.com/afrowaveltd/RCommander/issues/33) | partial | 21.1/36.1 | Read-only inventory and `get_system_info` are reachable. Remaining: extended hardware/identity sections, authorized version probes, advisor/manual System Information UI. |
+| [#32](https://github.com/afrowaveltd/RCommander/issues/32) | planned | 21, native typed actions | Manual and agent-assisted SMB map/disconnect through the same policy/audit path. |
+| [#31](https://github.com/afrowaveltd/RCommander/issues/31) | partial | 19, 42, #30 | Manual clipboard workflow and copy/paste exist. Remaining: shared ToClipboardTool library/CLI, terminal-output return and reviewed terminal actions. |
+| [#30](https://github.com/afrowaveltd/RCommander/issues/30) | partial | PA, 16.10a/c | Read-only/progressive/reviewed remote analysis works. Remaining: explicit safe editing with verified versioned backups, restore, preflight and alternate backup roots. |
+| [#28](https://github.com/afrowaveltd/RCommander/issues/28) | partial | 16.2/16.12/39 | A reusable OpenAI-compatible adapter now serves Strata. Remaining: candidate-profile validation (llama.cpp, LM Studio, LocalAI, etc.) and live Windows/Linux smoke checks. |
+| [#27](https://github.com/afrowaveltd/RCommander/issues/27) | planned | 39.4/39.6 | Quick AI setup, Ollama install/start/model management and hardware-fit guidance. No implementation claimed. |
+| [#2](https://github.com/afrowaveltd/RCommander/issues/2) | partial foundation | 16.0f–h/16.0i, 13.4 | SecretStore and quota wallet exist; stable agent identity, task-scoped credential brokerage, trusted sinks and revocation remain. |
+| [#1](https://github.com/afrowaveltd/RCommander/issues/1) | partial | 5.5/5.6 | ZIP/TAR baseline and optional 7z detection exist. Remaining: capability registry, writers, RAR/ARJ/CAB, encryption/wallet binding and mountless image browsing. |
+
+**Recommended next issue work.** Continue the already-approved STAB queue
+first. When an issue-sized slice is free, take #64 (explicit remote consent
+completion), #63 (streaming/reasoning completion), #30 (safe edit/backup) and
+#58 (documentation completion) in that order; #62 is waiting on native Windows
+UI acceptance. #27, #32, #34, #35 and #36 stay backlog until their existing
+stage dependencies are funded. No open issue was found obsolete: #55 was the
+only one whose acceptance is fully met.
+
 ### Provider ecosystem and AI service management (owner direction, 2026-12-05)
 
 The owner's goal is a unified, provider-independent AI working environment that
