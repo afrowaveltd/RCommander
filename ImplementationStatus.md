@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-15 — STAB.1a: Ollama/DeepSeek context refusal (priority, pending)
+
+Owner reports a working local model and a context-too-small refusal from
+DeepSeek through Ollama, despite an expected 1M-class context. Prioritized
+under STAB.1a in the plan (commit `b13926e`). Initial read-only inspection:
+catalogue min-of-limits, missing hosted context metadata, generation fallback
+and generic projection-error message are investigation leads, not confirmed
+root causes. Exact RC operation/error, selected model tag and connection,
+runtime limit and installed revision are not yet captured. No code change,
+reproduction, live provider call or test execution in this documentation
+update. Next: reproduce with sanitized diagnostics, follow STAB.1a's
+test-first acceptance and verify local-model non-regression. Independent
+stabilization may continue; optional feature expansion is lower priority.
+
 ## 2026-12-13 — Midnight Indigo palette (Phase 14.2 follow-up)
 
 Owner-requested additive, screenshot-inspired Hermes Agent palette in
