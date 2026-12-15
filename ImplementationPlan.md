@@ -174,6 +174,30 @@ not proof of the reported failure.
   explicit owner choices. An unknown provider capacity is not proof of
   exhaustion; retain bounded estimation, progressive processing and honest
   diagnostics without inventing capacity or automatically increasing cost.
+- **Owner clarification (2026-12-15): ask once when context capacity is
+  unknown.** When reliable model-specific metadata and a saved user choice
+  are both absent, offer a simple context selector at discovery/configuration
+  or before the first workload that needs a context budget, rather than
+  silently imposing an 8K or 4K working window. The prominent choices are
+  16K, 32K, 64K, 128K, 256K, 512K and 1M (1,048,576 tokens); retain the
+  existing advanced/custom selector, exact values and smaller local-model
+  options under STAB.1. Show an evidence-backed recommendation if available;
+  otherwise label the capacity unknown and the selected value a user
+  assumption, not a confirmed provider maximum. For hosted models present
+  256K–1M choices prominently without assuming all cloud models support
+  256K or more. Never silently preselect an unsupported hard limit.
+  Preserve a previously confirmed choice per connection/model identity and
+  across restarts and rediscovery; do not repeatedly ask for the same
+  information. Reopen the choice on meaningful model/endpoint changes or
+  contradictory fresh evidence, explaining why. Offer cancel/defer without
+  losing the prompt or automatically switching models. Respect an explicit
+  smaller working window and genuine reported ceilings. An unknown
+  architecture/runtime capacity is distinct from a conservative budgeting
+  recommendation, and selecting a working context does not itself configure
+  remote runtime allocation, change output limits or authorize new spending.
+  Test first-use selection, persistence, no repeated prompt, explicit
+  override, conflicting metadata, local 8K model, hosted unknown model,
+  cancellation and actual downstream use of the selected capacity.
 - TDD: fixtures with 1,000,000 and 1,048,576 tokens, missing/zero or stale
   metadata, a smaller genuine provider limit, manual 512K/1M settings,
   legacy settings, proxy routing and alias/version changes. Exercise
