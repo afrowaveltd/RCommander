@@ -1,5 +1,28 @@
 # Implementation Status
 
+## 2026-12-15 — First Windows acceptance run (STAB.2 evidence)
+
+The Windows 11 test VM (`192.168.1.27`) is reachable, but FreeRDP's NLA authentication rejects the
+local `vmware` account even though `net localgroup "Remote Desktop Users"` lists it and
+`fDenyTSConnections` is 0. RDP is therefore **not** the route used. Through the VMware console and
+an elevated Administrator command prompt, OpenSSH Server was installed, `sshd` set to Automatic and
+started, and an inbound TCP 22 firewall rule added. SSH as `vmware` now works, including elevated
+commands (`net session` returns 0).
+
+Poppler **26.09.0** was installed with Chocolatey (`pdftotext`/`pdftoppm` on PATH). The quality-gates
+Windows test build (`rcommander.exe`, commit `bd42f72`, explicitly a test build, not a release) was
+copied to the Desktop. It starts and shows the ordinary two-pane Windows UI; **F3** opens the internal
+PDF viewer and renders a synthetic one-page PDF after Poppler is present, including readable text and
+working zoom.
+
+**Verified on the guest:** Windows `10.0.29716.1013`, AMD64, 32 GiB RAM, 330 GB free on C:, Git,
+winget and Chocolatey present; Rust/MSVC not installed. The test build predates the current branch,
+so it does not include the `--version` build-label change.
+
+**Not verified:** RDP visual access (authentication still rejected), native MSVC build from this
+branch, the owner's real endpoint, and any release packaging. The VM is a disposable test guest; no
+private owner data was used.
+
 ## 2026-12-15 — One grouped model selector (STAB.9, partial)
 
 The chat surface had two dropdowns: a provider, then only that provider's models. It now has one

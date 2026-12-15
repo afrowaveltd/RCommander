@@ -1,3 +1,19 @@
+## 2026-12-15 — First Windows acceptance run (STAB.2 evidence)
+
+**Goal.** Get onto the Windows 11 test VM and verify the native build/preview path.
+
+**Delivered.** RDP's NLA rejects the local account, so the VMware console plus an elevated command
+prompt was used. OpenSSH Server is installed, `sshd` runs automatically with an inbound TCP 22 rule,
+and SSH as `vmware` works with elevated commands. Poppler 26.09.0 is installed. The quality-gates
+Windows test build (`bd42f72`, a test artifact) starts on the guest; F3 renders a synthetic PDF in
+the internal viewer, including text and zoom.
+
+**Evidence.** Guest: Windows 10.0.29716.1013, AMD64, 32 GiB RAM, 330 GB free; Git/winget/Chocolatey;
+no Rust/MSVC. SSH verified from the host; the UI and PDF were inspected through the VMware console.
+
+**Not verified.** RDP visual access, an MSVC build of the current branch, the owner's real endpoint,
+and release packaging. The build predates this branch's `--version` change.
+
 ## 2026-12-15 — One grouped model selector (STAB.9, partial)
 
 **Goal.** The chat selector showed one provider's models at a time; the owner wanted one fast list of
