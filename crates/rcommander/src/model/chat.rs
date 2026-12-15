@@ -5670,6 +5670,8 @@ impl Model {
                     }),
                 };
             }
+            let turn_failed = failure.is_some();
+            let mut recovering = false;
             if let Some(mut message) = failure {
                 if self.chat_session.settle_failed_synthesis() {
                     // The original reading already produced evidence. Service recovery
@@ -5706,6 +5708,7 @@ impl Model {
                         // The turn did not happen, so its lines are withdrawn: the retry adds exactly
                         // one question and one answer, and the owner's transcript never shows two.
                         self.chat_session.lines.truncate(job.turn_lines);
+                        recovering = true;
                         let _ = self.begin_provider_recovery(attempt, frozen);
                     } else {
                         // No catalogue entry to start: this is not a startable provider at all.
@@ -5749,6 +5752,12 @@ impl Model {
                     None => self.tf("ai.chat.finished", &[("model", &model)]),
                 };
                 self.report_done(text, Some(crate::model::desktop_sound::Sound::Done));
+            }
+            // A terminal failure leaves the task with the owner. Recovery is still working on the
+            // frozen turn, so nothing is put back until it has finished; an analysis pause is not a
+            // failure and has no reason to touch the composer.
+            if turn_failed && !done && !recovering {
+                self.restore_turn_draft();
             }
         } else {
             self.chat_session.job = Some(job);
@@ -5825,16 +5834,16 @@ impl Model {
         let index = self.chat_session.push(Speaker::System, &note);
         self.chat_session.lines[index].local_context |= local_context;
         self.report(note);
-        self.restore_stopped_draft();
+        self.restore_turn_draft();
         CommandOutcome::Ok
     }
 
-    /// Put the stopped turn's prompt back when the composer is empty.
+    /// Put the failed or stopped turn's prompt back when the composer is empty.
     ///
     /// A newer draft is never overwritten: the owner's current words win. A clipboard turn already
     /// kept its draft, so its composer is not empty and this does nothing. The transcript still
     /// holds the question as the user line, so the prompt was never the only copy.
-    fn restore_stopped_draft(&mut self) {
+    fn restore_turn_draft(&mut self) {
         if !self.chat_session.input.trim().is_empty() {
             return;
         }
@@ -6096,6 +6105,8 @@ mod tests {
     mod workspace_editing;
 
     use std::time::Duration;
+
+    use crate::model::chat::Speaker;
 
     /// The offer after a failed request is made only for the one failure this application can repair.
     ///
@@ -6431,6 +6442,47 @@ mod tests {
         assert_eq!(model.chat_stop(), CommandOutcome::Ok);
         assert_eq!(model.chat().input, "a newer draft");
         release(&gate);
+    }
+
+    #[test]
+    fn a_failed_turn_restores_its_prompt_before_the_first_token() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, _seen) = chat_model(Vec::new(), Some("connection lost"));
+        model.chat().input = "the task that failed".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+
+        settle(&mut model);
+        assert_eq!(model.chat().input, "the task that failed");
+    }
+
+    #[test]
+    fn a_failed_turn_keeps_a_newer_draft_and_the_partial_answer() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, _seen) =
+            chat_model(vec!["The first half."], Some("connection lost"));
+        model.chat().input = "the task".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat().input = "a newer draft".into();
+
+        settle(&mut model);
+        assert_eq!(model.chat().input, "a newer draft");
+        let answer = model
+            .chat()
+            .lines
+            .iter()
+            .rev()
+            .find(|line| line.speaker == Speaker::Model)
+            .expect("the answer line");
+        assert_eq!(answer.text, "The first half.");
+        assert!(!answer.streaming);
+        let note = model
+            .chat()
+            .lines
+            .iter()
+            .rev()
+            .find(|line| line.speaker == Speaker::System)
+            .expect("the failure note");
+        assert!(note.text.contains("connection lost"));
     }
 
     #[derive(Debug)]

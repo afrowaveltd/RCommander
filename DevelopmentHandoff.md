@@ -1,3 +1,22 @@
+## 2026-12-15 — A failed turn keeps its prompt (STAB.10, partial)
+
+**Goal.** A provider failure is the other way a turn ends without an answer; the composer was empty.
+
+**Delivered.** After a terminal failure, `poll_chat` restores the exact prompt when the composer is
+empty. A newer draft and a partial answer already shown are preserved. A failure that starts service
+recovery is excluded while it runs; an analysis pause is not a failure. If recovery later fails as its
+own turn, that terminal failure restores the prompt.
+
+**Tests and evidence.** Two tests: failure before the first token restores the prompt; failure after a
+partial answer keeps a newer draft, the partial text and a separate failure note. Commenting out the
+call failed the first test with an empty composer.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,806 passed,
+0 failed, 33 ignored**; all-targets **3,783 / 0 / 33**; release exit 0; Windows GNU check exit 0.
+
+**Scope.** Recovery while running, paid/fallback/approval paths and a one-action restore beside a newer
+draft remain open in STAB.10.
+
 ## 2026-12-15 — Stop puts the prompt back (STAB.10, partial)
 
 **Goal.** STAB.10: an unsuccessful termination must leave the task with its owner. Send cleared the

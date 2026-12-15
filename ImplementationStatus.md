@@ -1,5 +1,35 @@
 # Implementation Status
 
+## 2026-12-15 — A failed turn keeps its prompt (STAB.10, partial)
+
+Stop was one way a turn can end without an answer; a provider failure is the other. When a turn
+fails before it can hand over a usable answer, `poll_chat` now puts the exact prompt back when the
+composer is empty, after the failure note is recorded. A newer draft is never overwritten, and a
+partial answer that was already shown stays in the transcript.
+
+A failure that starts service recovery is deliberately excluded: the frozen turn is still being
+worked on, and putting the prompt back would suggest a resend the owner does not want. An analysis
+pause is not a failure and does not touch the composer. If recovery later fails as its own turn, that
+turn's terminal failure restores the prompt.
+
+**Tests, with red evidence.**
+
+* `a_failed_turn_restores_its_prompt_before_the_first_token` — a provider error with no output leaves
+  the composer empty after Send; the failure puts the exact prompt back.
+* `a_failed_turn_keeps_a_newer_draft_and_the_partial_answer` — a draft typed during the turn survives
+  the failure, the partial answer line is non-streaming and still holds its text, and the failure
+  notice is a separate system line.
+
+Red: commenting out the restore call failed the first test with `left: ""`, `right: "the task that
+failed"`. Focused: 2 passed, and the two Stop tests still pass.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,806 passed,
+0 failed, 33 ignored**; all-targets **3,783 / 0 / 33**; release exit 0; Windows GNU check exit 0.
+
+**Scope.** Automatic recovery while it runs, paid/fallback/approval paths and a one-action restore
+beside a newer draft remain open in STAB.10. The restored prompt is the text and clipboard provenance,
+not a re-sent request or a restored cost.
+
 ## 2026-12-15 — Stop puts the prompt back (STAB.10, partial)
 
 STAB.10 requires an unsuccessful termination to leave the task with its owner. `chat_stop` did not
