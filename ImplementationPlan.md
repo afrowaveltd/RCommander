@@ -131,6 +131,71 @@ no unauthorized disclosure/writes and non-regression of working analysis.
 Do not treat a provider's length stop or a local hard cap as proof of exhausted
 model context. Use bounded owner-approved live acceptance only if authorized.
 
+**STAB.1a — Priority regression: DeepSeek through Ollama reports too small
+a context (owner report, 2026-12-15).** Treat this as the next blocking
+STAB.1 investigation/fix, before optional expansion and without delaying
+independent stabilization. The owner reports the local model works, while
+DeepSeek through Ollama refuses with a context-too-small error despite an
+expected 1M-class window. The actual operation, exact error text, installed
+revision, model tag, endpoint and effective provider limit are not yet
+captured. The Hermes screenshot concerns DiskChecker tasks, not RC's error.
+Do not declare a provider limit or a confirmed root cause from this report.
+
+Initial source inspection (main, 2026-12-15) identifies concrete suspects:
+`rc-core/src/model_catalog.rs` takes the minimum of configured, separately
+recorded and listed context; stale or differently scoped metadata can
+therefore constrain a new cloud model. `rc-llm/src/lib.rs`
+(`OllamaModelDetails::has_local_weights`, `loaded_local_context`,
+`generation_capabilities`) correctly declines to treat local /api/ps as
+remote runner evidence, but missing hosted metadata must not become a
+fictitious small provider ceiling. `rc-llm/src/ollama_generation.rs`
+reads architecture-specific context metadata. `rcommander/src/model/chat/generation.rs`
+uses a conservative unknown-context budget in some paths and projects
+against the resolved window and output reserve. `ProjectionError::Incomplete`
+also shares the generic context-too-small locale key; distinguish request
+construction failure from a measured shortage. These are inspection leads,
+not proof of the reported failure.
+
+- Reproduce with the exact selected model/connection and action when known.
+  Cover both direct Ollama Cloud and a local Ollama daemon forwarding a
+  cloud alias, with fixture metadata matching the actual returned schema.
+  Compare local model, hosted alias, native DeepSeek and provider switching.
+  Keep exact model tag/revision and connection provenance; inspect /api/tags,
+  /api/show and supported hosted metadata, not local /api/ps as remote
+  capacity. Verify upstream docs for the relevant version before relying on
+  any specific numerical hosted limit or requested num_ctx behavior.
+- Trace catalogue discovery, saved owner override, stale recorded caps,
+  capability resolution, requested working window, output/reasoning reserve,
+  actual serialized request, admission, transport and provider response.
+  Distinguish tokens from bytes, provider maximum from working context,
+  unknown from observed limits, and local allocation from remote capacity.
+  Do not silently clamp a valid 1M-class model to a fallback or to the
+  previous local model's limit. Preserve legitimate narrower limits and
+  explicit owner choices. An unknown provider capacity is not proof of
+  exhaustion; retain bounded estimation, progressive processing and honest
+  diagnostics without inventing capacity or automatically increasing cost.
+- TDD: fixtures with 1,000,000 and 1,048,576 tokens, missing/zero or stale
+  metadata, a smaller genuine provider limit, manual 512K/1M settings,
+  legacy settings, proxy routing and alias/version changes. Exercise
+  actual chat and the relevant analysis/edit/tool path, including a request
+  above the conservative fallback but within the verified working budget;
+  assert dispatch to the chosen provider, correct model and preserved
+  result, not a silent fallback to a local model. Verify the small local
+  model still behaves correctly. Do not retry an uncertain paid request
+  automatically or relax disclosure policy.
+- Report source of each limit, measured/estimated input, reserved output,
+  remaining tokens, actual rejecting layer, HTTP/provider error if present,
+  and model/connection identity in sanitized EN/CS/AR diagnostics. If the
+  exact live endpoint cannot be tested within existing authorization,
+  record that acceptance as pending; never claim fixture success proves
+  the owner's installation is repaired.
+
+**Exit gate:** regression test demonstrating the false refusal before the
+fix, green targeted and relevant workspace tests after it, actual
+selected-provider request evidence and no regression of local inference.
+Owner's real Ollama/DeepSeek endpoint acceptance remains explicit. Update
+ImplementationStatus and handoff with the exact revision and evidence.
+
 **STAB.2 — Windows SFTP.** Build on the existing OpenSSL MSVC change,
 `SshFailure::report`, explicit HostTrust flow and auth guard. The documented
 windows-test-52 artifact is a compiled candidate, not native endpoint
