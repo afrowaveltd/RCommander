@@ -1673,14 +1673,24 @@ where
     // round: a definition the model asked about may be bound for the next one. Everything else about
     // the loop — the broker, the questions, the audit — is unchanged by that growth.
     let mut all_offered: Vec<OfferedTool> = round.tools.clone();
+    // Definitions the owner approved for this task, moved in from the policy: a nested call bound to
+    // one of these does not have to be described again in this answer. They are kept apart from the
+    // reviews below because they are not this answer's to make — the answer reads them, and only a
+    // fresh description of the same app tool may take precedence over one.
+    let approved_reviews: Vec<craft::ReviewedTarget> = round
+        .policy
+        .reviewed_targets()
+        .map(|(_, held)| held.clone())
+        .collect();
     // The app tools this answer may run through a generic gateway, each bound to the exact
-    // definition that was described. Held here rather than in the model: a review authorizes one
-    // answer, and nothing about it survives the request that produced it.
-    let mut nested_reviews: Vec<ReviewedNested> = Vec::new();
+    // definition that was described *in this answer*. Held here rather than in the model: a review
+    // authorizes one answer, and only a "for the session" answer reports one back to the policy.
+    let mut nested_reviews: Vec<craft::ReviewedTarget> = Vec::new();
     // Scopes the owner approved for the task during this answer. The model persists them (a round
     // is built from a copy of the policy), and this set makes the approval effective for the rest
     // of the answer too, so one task does not ask twice for the same reviewed definition.
-    let mut approved_scopes: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut approved_scopes: std::collections::BTreeSet<rc_core::policy::ScopeKey> =
+        std::collections::BTreeSet::new();
     let mut retried_printed_call = false;
     let broker = ToolBroker::new(round.transport.clone());
     let call_tool = |audit: &mut AuditForward, request: &ToolCallRequest| {
@@ -1794,9 +1804,14 @@ where
                 model: model.to_string(),
                 connection_id: connection.map(str::to_string),
                 // A nested gateway call is bound to the exact definition that was described and
-                // reviewed earlier in this answer. Without one the broker refuses it, so a model
-                // cannot reach an app tool by naming it.
-                nested: reviewed_nested(&nested_reviews, &called, &call.arguments),
+                // reviewed — in this answer, or by an answer that approved it for the task. Without
+                // one the broker refuses it, so a model cannot reach an app tool by naming it.
+                nested: reviewed_nested(
+                    &nested_reviews,
+                    &approved_reviews,
+                    &called,
+                    &call.arguments,
+                ),
                 ..ToolCallRequest::new(
                     format!(
                         "chat-{}-{}-{}",
@@ -1814,7 +1829,10 @@ where
             // next: the broker reads the policy, and this covers the case where the approval was
             // given a moment ago and the round's policy predates it.
             if let Ok(Some(scope)) = request.gateway_scope()
-                && approved_scopes.contains(&scope)
+                && approved_scopes.contains(&rc_core::policy::ScopeKey::new(
+                    request.server.as_str(),
+                    scope,
+                ))
             {
                 request.approved_once = true;
             }
@@ -1843,11 +1861,26 @@ where
                         // "Always" on a gateway call approves the exact target the tool named — an
                         // app for a lookup, `app/tool@fingerprint` for a reviewed definition — for
                         // the rest of the task. It is never a permanent answer, and it cannot widen:
-                        // a different app, tool or definition is a different string.
+                        // a different app, tool or definition is a different string. When the target
+                        // is a reviewed definition, the definition itself is reported with it, so a
+                        // later answer needs no fresh description.
                         if answer.decision == ApprovalDecision::Always {
                             if let Ok(Some(scope)) = request.gateway_scope() {
-                                approved_scopes.insert(scope.clone());
-                                emit(ChatEvent::ScopeApproved { scope });
+                                approved_scopes.insert(rc_core::policy::ScopeKey::new(
+                                    request.server.as_str(),
+                                    scope.clone(),
+                                ));
+                                emit(ChatEvent::ScopeApproved {
+                                    server: request.server.clone(),
+                                    scope,
+                                    reviewed: request.nested.as_ref().map(|nested| {
+                                        Box::new(craft::ReviewedTarget {
+                                            server: request.server.clone(),
+                                            target: nested.target.clone(),
+                                            catalogue: nested.catalogue.clone(),
+                                        })
+                                    }),
+                                });
                             } else if called.server != original::SERVER {
                                 permanent_confirmation = Some(answer.confirmation);
                             }
@@ -1899,7 +1932,13 @@ where
                     // An app tool the gateway described may be run through the gateway next, but
                     // only as exactly the definition that was described and, if it runs, only
                     // after its own per-call approval.
-                    review_described(&mut nested_reviews, &called, &call.arguments, &result);
+                    review_described(
+                        &mut nested_reviews,
+                        &approved_reviews,
+                        &called,
+                        &call.arguments,
+                        &result,
+                    );
                     // An app's own command list, when that is what it just returned, becomes what
                     // a dispatcher call's commands are checked against.
                     review_command_list(&mut nested_reviews, &request, &result);
@@ -1956,29 +1995,24 @@ where
     }
 }
 
-/// One app tool this answer reviewed, with the app's command list when this answer read one.
-#[derive(Clone)]
-struct ReviewedNested {
-    server: String,
-    target: craft::NestedTarget,
-    catalogue: Option<craft::CommandCatalogue>,
-}
-
 /// How many app tools one answer may hold a reviewed definition for.
 ///
 /// A review is small but it is another application's data, and a model that keeps describing tools
-/// must not be able to fill memory with them.
+/// must not be able to fill memory with them. Definitions the owner approved for the task are not
+/// counted against this: they were kept because a person answered, not because a model asked.
 pub const MAX_NESTED_REVIEWS: usize = 8;
 
 /// Remember the exact definition a gateway description produced.
 ///
-/// This is the only way a nested call becomes callable: the definition is the app's own data, so it
-/// is fingerprinted and bounded ([`craft::NestedTarget::review`]) instead of being trusted, and it
-/// is held per server because two configured gateways are two peers. Nothing is authorized here —
-/// the call that follows asks the owner and is checked by the broker, and the transport compares
-/// this definition with the app's live one immediately before running it.
+/// This is the only way a nested call becomes callable in this answer: the definition is the app's
+/// own data, so it is fingerprinted and bounded ([`craft::NestedTarget::review`]) instead of being
+/// trusted, and it is held per server because two configured gateways are two peers. Nothing is
+/// authorized here — the call that follows asks the owner (or runs on the approval the owner already
+/// gave) and is checked by the broker, and the transport compares this definition with the app's
+/// live one immediately before running it.
 fn review_described(
-    reviews: &mut Vec<ReviewedNested>,
+    reviews: &mut Vec<craft::ReviewedTarget>,
+    approved: &[craft::ReviewedTarget],
     called: &OfferedTool,
     arguments: &Value,
     result: &Value,
@@ -1992,16 +2026,20 @@ fn review_described(
     let Ok(reviewed) = craft::NestedTarget::review(&app, &tool, result) else {
         return;
     };
-    // Keep the app's command list when a tool is described before or after that list was read.
+    // Keep the app's command list when a tool is described before or after that list was read — in
+    // this answer or by the answer that approved the definition for the task. An older list only
+    // narrows what can be named: the transport reads the app's live one again before any dispatcher
+    // call and refuses a command it no longer publishes.
     let catalogue = reviews
         .iter()
+        .chain(approved)
         .filter(|held| held.server == called.server && held.target.app == app)
         .find_map(|held| held.catalogue.clone());
     reviews.retain(|held| !(held.server == called.server && held.target.names(&app, &tool)));
     if reviews.len() >= MAX_NESTED_REVIEWS {
         reviews.remove(0);
     }
-    reviews.push(ReviewedNested {
+    reviews.push(craft::ReviewedTarget {
         server: called.server.clone(),
         target: reviewed,
         catalogue,
@@ -2011,7 +2049,11 @@ fn review_described(
 /// Remember the command list an app's own listing tool just returned.
 ///
 /// Only an approved listing tool can supply the query the transport may repeat.
-fn review_command_list(reviews: &mut [ReviewedNested], request: &ToolCallRequest, result: &Value) {
+fn review_command_list(
+    reviews: &mut [craft::ReviewedTarget],
+    request: &ToolCallRequest,
+    result: &Value,
+) {
     let Some(nested) = &request.nested else {
         return;
     };
@@ -2031,7 +2073,15 @@ fn review_command_list(reviews: &mut [ReviewedNested], request: &ToolCallRequest
 /// Forget the review for the app tool this call named, so a changed definition has to be described
 /// and approved again. When the arguments cannot be read, every review of that server goes: a
 /// refusal must never leave a definition behind that someone might approve blindly.
-fn forget_nested(reviews: &mut Vec<ReviewedNested>, called: &OfferedTool, arguments: &Value) {
+///
+/// Only this answer's own reviews are dropped. A definition the owner approved for the task is not
+/// this answer's to forget — it is the policy's, and `verify_nested` refuses it before it can run
+/// while its scope stays approved, so nothing is left bindable by the omission.
+fn forget_nested(
+    reviews: &mut Vec<craft::ReviewedTarget>,
+    called: &OfferedTool,
+    arguments: &Value,
+) {
     match craft::nested_target_from(arguments) {
         Ok((app, tool)) => {
             reviews.retain(|held| !(held.server == called.server && held.target.names(&app, &tool)))
@@ -2040,12 +2090,16 @@ fn forget_nested(reviews: &mut Vec<ReviewedNested>, called: &OfferedTool, argume
     }
 }
 
-/// The review a nested call must be bound to, when this call names one this answer reviewed.
+/// The review a nested call must be bound to: the one this answer described, or the one the owner
+/// approved for the task.
 ///
-/// `None` is not "no route needed": the broker refuses a nested call without a review, so a model
-/// that names an app tool it never described learns why instead of reaching it.
+/// This answer's own description comes first, because it is the newer fact: an app that changed its
+/// tool is a different definition, and only a fresh description may bind a call to it. `None` is not
+/// "no route needed": the broker refuses a nested call without a review, so a model that names an
+/// app tool it never described learns why instead of reaching it.
 fn reviewed_nested(
-    reviews: &[ReviewedNested],
+    reviews: &[craft::ReviewedTarget],
+    approved: &[craft::ReviewedTarget],
     called: &OfferedTool,
     arguments: &Value,
 ) -> Option<craft::NestedCall> {
@@ -2055,6 +2109,7 @@ fn reviewed_nested(
     let (app, tool) = craft::nested_target_from(arguments).ok()?;
     let held = reviews
         .iter()
+        .chain(approved)
         .find(|held| held.server == called.server && held.target.names(&app, &tool))?;
     // The commands are resolved here, from the app tool's own arguments, so the broker can name and
     // check them. A shape that cannot resolve them yields no operations, and the broker refuses the
@@ -2370,7 +2425,17 @@ mod tests {
                     // "Always" with the confirmation word: an approval for the task, not a call.
                     assert!(reply.send(ApprovalDecision::Always, "yes"));
                 }
-                ChatEvent::ScopeApproved { scope } => scopes.push(scope),
+                ChatEvent::ScopeApproved {
+                    server,
+                    scope,
+                    reviewed,
+                } => {
+                    // A lookup approves an app, not a definition: nothing of the app's own data
+                    // travels with it. The gateway is part of the answer.
+                    assert!(reviewed.is_none(), "a lookup holds no definition");
+                    assert_eq!(server, "craft", "the approval names its gateway");
+                    scopes.push(scope);
+                }
                 _ => {}
             }
         };
@@ -2399,7 +2464,7 @@ mod tests {
 
         // What the model's event handler does with it.
         for scope in &scopes {
-            model.policy.approve_scope_for_session(scope);
+            model.policy.approve_scope_for_session("craft", scope);
         }
         // The next round, built from the updated policy, asks nothing for the same target.
         let second = round(&model, transport.clone());

@@ -20,7 +20,7 @@ use rc_core::original_text::{TextRead, TextTarget};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
 use rc_runtime::analysis_sources::{SourceId, SourceSnapshot, SourceUnit};
-use rc_runtime::document_analysis::{UnitCheckpoint, UnitText};
+use rc_runtime::document_analysis::{UnitCheckpoint, UnitText, UnitTextSpan};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
 };
@@ -89,6 +89,16 @@ pub(crate) struct Unreadable {
     pub component: Option<&'static str>,
     /// How to obtain it, when there is something to obtain.
     pub obtain: Option<&'static str>,
+}
+
+impl Unreadable {
+    /// True when obtaining a missing component and trying again can change the outcome.
+    ///
+    /// An encrypted file or a container this build does not support stays unreadable whatever
+    /// the owner installs, so those are not offered as a retry.
+    pub(super) fn is_retryable(self) -> bool {
+        self.component.is_some()
+    }
 }
 
 pub(super) const WORKSPACE_DOCUMENT: Unreadable = Unreadable {
@@ -171,8 +181,9 @@ impl ProgressiveSource {
                 self.reads == 0 || checkpoint.next_offset() < self.target.total_bytes()
             }
             SourceReader::Document(pages) => match pages.total {
-                // Not opened yet is exactly "there is reading to do".
-                None => pages.unreadable.is_none(),
+                // Not opened yet is exactly "there is reading to do". A missing component is
+                // still pending because the owner can supply it and retry this same request.
+                None => pages.unreadable.is_none_or(Unreadable::is_retryable),
                 Some(total) => {
                     self.reads == 0
                         || !pages
@@ -187,6 +198,14 @@ impl ProgressiveSource {
     /// What this source's progress is counted in.
     pub(super) fn unit(&self) -> Option<SourceUnit> {
         self.reader.unit()
+    }
+
+    /// The part of the next unit already read, when the document is being read in fragments.
+    pub(super) fn document_fragment(&self) -> Option<UnitTextSpan> {
+        match &self.reader {
+            SourceReader::Document(document) => document.checkpoint.as_ref()?.fragment(),
+            SourceReader::Bytes(_) => None,
+        }
     }
 
     pub(super) fn document_revision(&self) -> Option<&str> {
@@ -329,6 +348,14 @@ impl ProgressiveSource {
         match &self.reader {
             SourceReader::Document(pages) => pages.unreadable.is_some(),
             SourceReader::Bytes(_) => false,
+        }
+    }
+
+    /// The reason this source is unreadable, when it is a document that was not opened.
+    pub(super) fn unreadable_reason(&self) -> Option<Unreadable> {
+        match &self.reader {
+            SourceReader::Document(pages) => pages.unreadable,
+            SourceReader::Bytes(_) => None,
         }
     }
 
@@ -475,6 +502,32 @@ pub(super) struct ProgressiveSession {
 }
 
 impl ProgressiveSession {
+    /// Bytes this turn expects to read, when every source states its own volume.
+    ///
+    /// The recommendation turns this into a window big enough for a range, its notes and the answer —
+    /// not for the whole file, because progressive reading does not hold a file at once. A text
+    /// source states its size directly. A document states the text its format extracted, once the
+    /// worker has opened it; a PDF extracts pages on demand and states nothing, and an unopened
+    /// document states nothing either, so a set containing one reports `None` and the recommendation
+    /// rests on memory and the ceiling alone.
+    pub(super) fn source_bytes(&self) -> Option<u64> {
+        let mut total = 0u64;
+        for source in &self.sources {
+            match &source.reader {
+                SourceReader::Bytes(_) => {
+                    total = total.saturating_add(source.target.total_bytes());
+                }
+                SourceReader::Document(document) => {
+                    let opened = document.document.as_ref()?;
+                    total = total.saturating_add(opened.text_bytes()?);
+                }
+            }
+        }
+        Some(total)
+    }
+}
+
+impl ProgressiveSession {
     pub fn new(
         snapshot: SourceSnapshot,
         objective: String,
@@ -560,6 +613,12 @@ pub(super) enum AnalysisOperation {
 pub(super) struct ProgressivePass {
     pub operation: AnalysisOperation,
     pub session: ProgressiveSession,
+    /// What the application recommended for this turn, when it made a recommendation.
+    ///
+    /// Carried to the budget diagnostic so the reader can see the advice, the reason it was given and
+    /// what was actually resolved — three different facts, which is the whole point of distinguishing
+    /// them.
+    pub recommendation: Option<rc_core::generation::ContextRecommendation>,
     pub context_limit: Option<(u64, WorkingContextSource)>,
     pub retry_output_tokens: u64,
     pub minimum_output_tokens: u64,
@@ -642,6 +701,7 @@ impl ProgressivePass {
                     .context_limit
                     .map_or(WorkingContextSource::Fallback, |(_, source)| source),
                 budget,
+                recommendation: self.recommendation.clone(),
                 range: None,
                 refusal: None,
                 stage,
@@ -939,6 +999,16 @@ impl ProgressivePass {
                 .any(|source| source.failed.is_some())
             {
                 emit(ChatEvent::AnalysisError(AnalysisError::SourceChanged));
+            } else if let Some(reason) = self
+                .session
+                .sources
+                .iter()
+                .find_map(ProgressiveSource::unreadable_reason)
+            {
+                // No source could be read, so there is no answer to write. Saying that explicitly
+                // keeps the turn recoverable: the worker is not disconnected, the prompt and the
+                // evidence are still here, and a missing component can be supplied and retried.
+                emit(ChatEvent::AnalysisUnavailable(reason));
             }
             return Err(RoundError::Reported);
         }
@@ -951,7 +1021,7 @@ impl ProgressivePass {
     /// never on the thread drawing the window. A document that cannot be opened is reported in the
     /// viewer's own vocabulary — a missing extractor is a gap in the installation and an encrypted
     /// file is not — and stops contributing instead of failing the whole turn.
-    fn open_documents(
+    pub(super) fn open_documents(
         &mut self,
         round: &ToolRound,
         control: &StreamControl,
@@ -961,7 +1031,13 @@ impl ProgressivePass {
             let SourceReader::Document(pages) = &mut source.reader else {
                 continue;
             };
-            if source.failed.is_some() || pages.document.is_some() || pages.unreadable.is_some() {
+            if source.failed.is_some() || pages.document.is_some() {
+                continue;
+            }
+            // A missing component may have been supplied since the last attempt. Retrying is
+            // explicit: this runs when the owner continues the paused analysis, so a file that
+            // stays unreadable is not reopened behind their back.
+            if !clear_retryable_unreadable(pages) {
                 continue;
             }
             emit(ChatEvent::AnalysisDocumentClassified { source: source.id });
@@ -1166,6 +1242,8 @@ impl ProgressivePass {
                     // nothing to read.
                     return Err(AttemptRefusal::SourceStopped);
                 };
+                // The cursor the previous fragment committed, before this request replaces it.
+                let pending = checkpoint.fragment();
                 let input = match checkpoint.prepare(
                     prompt_ref,
                     instructions,
@@ -1233,21 +1311,62 @@ impl ProgressivePass {
                     return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
                 }
                 let room = input.available_for_units();
+                let cursor = pending.map_or(0, |span| span.end);
                 let mut chosen = Vec::new();
                 let mut used = 0usize;
-                for unit in read.units {
-                    if !chosen.is_empty() && used + unit.bytes() > room {
-                        break;
-                    }
-                    used += unit.bytes();
+                let mut first_span = None;
+                for (position, unit) in read.units.into_iter().enumerate() {
+                    let bytes = unit.bytes();
                     // A section carries the heading it was found under, so the request labels it the
                     // way the owner's document does; a page has only its number.
-                    chosen.push(match unit.name {
-                        Some(name) => UnitText::named(unit.number, name, unit.text),
-                        None => UnitText::new(unit.number, unit.text),
-                    });
+                    let named = |text: String| match unit.name {
+                        Some(name) => UnitText::named(unit.number, name, text),
+                        None => UnitText::new(unit.number, text),
+                    };
+                    if position == 0 {
+                        if let Some(pending) = pending
+                            && pending.total != bytes
+                        {
+                            // The extractor no longer produces the text the cursor was measured
+                            // against, although the source revision is unchanged. Continuing would
+                            // attribute the rest of the unit to offsets that moved.
+                            source.invalidate(emit);
+                            return Err(AttemptRefusal::SourceStopped);
+                        }
+                        if cursor == 0 && bytes <= room {
+                            used += bytes;
+                            chosen.push(named(unit.text));
+                            continue;
+                        }
+                        let available = room.saturating_sub(used);
+                        let Some(span) = UnitTextSpan::bounded(&unit.text, cursor, available)
+                        else {
+                            // The room is smaller than one addressable character of this unit.
+                            return Err(AttemptRefusal::report(
+                                emit,
+                                AnalysisError::ContextTooSmall,
+                            ));
+                        };
+                        chosen.push(named(unit.text[span.start..span.end].to_owned()));
+                        used += span.end - span.start;
+                        first_span = Some(span);
+                        if span.end < span.total {
+                            // The rest of this unit is the next request's first business.
+                            break;
+                        }
+                        continue;
+                    }
+                    if used + bytes > room {
+                        break;
+                    }
+                    used += bytes;
+                    chosen.push(named(unit.text));
                 }
-                let request = match input.with_units(&chosen) {
+                let request = match first_span {
+                    Some(span) => input.with_fragment(&chosen, span),
+                    None => input.with_units(&chosen),
+                };
+                let request = match request {
                     Ok(request) => request,
                     Err((error, refusal)) => {
                         emit(ChatEvent::AnalysisRangeRefused(refusal));
@@ -1428,10 +1547,17 @@ impl AttemptCommit {
                 start: range.start_offset,
                 end: range.next_offset,
             },
-            AttemptCommit::Pages { range, .. } => rc_runtime::workspace_synthesis::RangeSpan {
-                start: u64::from(range.first_unit.saturating_sub(1)),
-                end: u64::from(range.last_unit),
-            },
+            AttemptCommit::Pages { range, .. } => {
+                let start = u64::from(range.first_unit.saturating_sub(1));
+                // A partial fragment covers no whole unit, so its span begins and ends where the
+                // confirmed coverage already is. Only a fragment that reached the end of its unit
+                // advances the span, exactly as the checkpoint advances.
+                let end = match range.first_span {
+                    Some(span) if span.end < span.total => start,
+                    _ => u64::from(range.last_unit),
+                };
+                rc_runtime::workspace_synthesis::RangeSpan { start, end }
+            }
         }
     }
 }
@@ -1470,6 +1596,23 @@ const PAGES_PER_REQUEST: u32 = 16;
 /// so the refusal that follows can name the page's size instead of the reader's payload bound. One
 /// page of slack, not a second budget: anything larger would extract pages this request cannot use.
 const PAGE_SLACK_BYTES: usize = 16 * 1024;
+
+/// Clear a pause a supplied component could repair, and say whether opening may proceed.
+///
+/// A damaged, encrypted or unsupported file stays unreadable whatever is installed, so it is not
+/// reopened; only a missing component is worth another attempt.
+pub(super) fn clear_retryable_unreadable(pages: &mut DocumentSource) -> bool {
+    match pages.unreadable {
+        Some(reason) if !reason.is_retryable() => false,
+        Some(_) => {
+            pages.unreadable = None;
+            pages.total = None;
+            pages.revision = None;
+            true
+        }
+        None => true,
+    }
+}
 
 /// The reader's own vocabulary for a document it could not open.
 fn unreadable_of(error: &rc_viewer::DocumentError) -> Unreadable {

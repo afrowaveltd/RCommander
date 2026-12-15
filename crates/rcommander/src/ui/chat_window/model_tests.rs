@@ -6,7 +6,10 @@
 
 use super::*;
 use crate::model::chat_recovery::ModelSelection;
-use egui_kittest::{Harness, kittest::Queryable};
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
 use rc_core::config::Settings;
 use rc_core::location::Location;
 use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
@@ -56,13 +59,72 @@ fn harness(
     embedded: bool,
 ) -> (tempfile::TempDir, Harness<'static, (Model, ChatUi)>) {
     let dir = tempfile::tempdir().unwrap();
-    let mut model = routed(dir.path());
+    let model = routed(dir.path());
+    (dir, harness_with(model, language, embedded))
+}
+
+/// The selector fixture: two local models, one switched off, one without text capability, and a
+/// remote model with a duplicate name on another connection.
+fn selector_model(dir: &std::path::Path) -> Model {
+    let mut model = routed(dir);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.models[0].model_id = "shared:1b".into();
+    catalogue.connections.push(ProviderConnection {
+        id: "remote".into(),
+        kind: ProviderKind::DeepSeek,
+        base_url: "https://api.deepseek.com".into(),
+        ..ProviderConnection::default()
+    });
+    let mut remote = catalogue.models[0].clone();
+    remote.id = "remote-model".into();
+    remote.connection_id = "remote".into();
+    remote.model_id = "shared:1b".into();
+    remote.local = false;
+    catalogue.models.push(remote);
+    let mut remote_off = catalogue.models.last().unwrap().clone();
+    remote_off.id = "remote-off".into();
+    remote_off.model_id = "remote-off:1b".into();
+    remote_off.enabled = false;
+    catalogue.models.push(remote_off);
+    let mut switched_off = catalogue.models[0].clone();
+    switched_off.id = "off-model".into();
+    switched_off.model_id = "off:1b".into();
+    switched_off.enabled = false;
+    catalogue.models.push(switched_off);
+    let mut no_text = catalogue.models[1].clone();
+    no_text.id = "no-text".into();
+    no_text.model_id = "embed:1b".into();
+    no_text.capabilities = [Capability::Embeddings].into_iter().collect();
+    catalogue.models.push(no_text);
+    let route = &mut catalogue.routes[0];
+    for id in ["off-model", "no-text", "remote-model", "remote-off"] {
+        if !route.model_ids.iter().any(|listed| listed == id) {
+            route.model_ids.push(id.into());
+        }
+    }
+    model
+}
+
+fn selector_harness(
+    language: &str,
+    embedded: bool,
+) -> (tempfile::TempDir, Harness<'static, (Model, ChatUi)>) {
+    let dir = tempfile::tempdir().unwrap();
+    let model = selector_model(dir.path());
+    (dir, harness_with(model, language, embedded))
+}
+
+fn harness_with(
+    mut model: Model,
+    language: &str,
+    embedded: bool,
+) -> Harness<'static, (Model, ChatUi)> {
     let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
     model.strings = Box::new(crate::i18n::TranslatorStrings::discover(
         &locale_dir,
         language,
     ));
-    let harness = Harness::builder()
+    Harness::builder()
         .allow_missing_glyphs()
         .with_max_steps(32)
         .build_ui_state(
@@ -76,8 +138,7 @@ fn harness(
                 }
             },
             (model, ChatUi::default()),
-        );
-    (dir, harness)
+        )
 }
 
 #[test]
@@ -101,6 +162,107 @@ fn detaching_the_chat_reveals_the_panel_and_keeps_the_composer() {
     assert_eq!(
         model.model_selection(),
         ModelSelection::Only("ollama-model".into())
+    );
+}
+
+#[test]
+fn the_selector_lists_four_groups_and_activates_a_switched_off_model() {
+    for language in ["en", "cs", "ar"] {
+        let (_dir, mut ui) = selector_harness(language, false);
+        ui.run();
+        let caption = ui.state().0.t("ai.chat.provider");
+        ui.get_by_label(&caption).click();
+        ui.run();
+        for key in [
+            "ai.model.group.local",
+            "ai.model.group.remote",
+            "ai.model.group.local_disabled",
+            "ai.model.group.remote_disabled",
+        ] {
+            let heading = ui.state().0.t(key);
+            ui.get_by_label(&heading);
+        }
+        // The same model name on two connections stays two distinct entries.
+        assert_eq!(
+            ui.query_all_by_label_contains("shared:1b").count(),
+            2,
+            "{language}: a duplicate name must not collapse into one entry"
+        );
+        // A switched-off model is visible and one click enables and selects it.
+        ui.query_all_by_label_contains("off:1b")
+            .next()
+            .expect("the switched-off model is listed")
+            .click();
+        ui.run();
+        let model = &ui.state().0;
+        assert!(
+            model
+                .settings
+                .agent
+                .model_catalog
+                .models
+                .iter()
+                .find(|entry| entry.id == "off-model")
+                .is_some_and(|entry| entry.enabled),
+            "{language}: clicking activates the model"
+        );
+        assert_eq!(
+            model.model_selection(),
+            ModelSelection::Only("off-model".into()),
+            "{language}"
+        );
+    }
+}
+
+#[test]
+fn the_selector_refuses_an_unavailable_model_instead_of_implying_repair() {
+    let (_dir, mut ui) = selector_harness("en", false);
+    ui.run();
+    let caption = ui.state().0.t("ai.chat.provider");
+    ui.get_by_label(&caption).click();
+    ui.run();
+    let disabled = {
+        let unavailable = ui
+            .query_all_by_label_contains("embed:1b")
+            .next()
+            .expect("the non-text model is listed");
+        unavailable.accesskit_node().is_disabled()
+    };
+    assert!(
+        disabled,
+        "a model with no text capability is not selectable"
+    );
+    assert!(
+        ui.state_mut()
+            .0
+            .selectable_models()
+            .iter()
+            .find(|entry| entry.model == "no-text")
+            .is_some_and(|entry| !entry.enabled && !entry.owner_disabled),
+        "unavailable is distinct from switched off"
+    );
+}
+
+#[test]
+fn the_selector_can_choose_a_remote_model_explicitly() {
+    let (_dir, mut ui) = selector_harness("en", false);
+    ui.run();
+    let caption = ui.state().0.t("ai.chat.provider");
+    ui.get_by_label(&caption).click();
+    ui.run();
+    ui.query_all_by_label_contains("DeepSeek")
+        .next()
+        .expect("the remote model is listed")
+        .click();
+    ui.run();
+    let model = &ui.state().0;
+    assert_eq!(
+        model.model_selection(),
+        ModelSelection::Only("remote-model".into())
+    );
+    assert!(
+        model.chat_session.remote_model_selected,
+        "choosing a remote model is an explicit remote selection"
     );
 }
 

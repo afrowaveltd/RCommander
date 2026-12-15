@@ -644,11 +644,16 @@ impl Model {
     /// Take back one target the owner approved for this session, leaving the others in place.
     ///
     /// The stop button clears every one of them; this is the narrower answer for a page that
-    /// lists them, so an owner who mistrusts one reviewed definition does not lose the rest.
-    pub fn revoke_agent_scope(&mut self, scope: &str) -> bool {
-        let revoked = self.policy.revoke_scope(scope);
+    /// lists them, so an owner who mistrusts one reviewed definition does not lose the rest. The
+    /// gateway is named with the target because the two together are the decision: another
+    /// installation publishing the same definition is a different answer.
+    pub fn revoke_agent_scope(&mut self, server: &str, scope: &str) -> bool {
+        let revoked = self.policy.revoke_scope(server, scope);
         if revoked {
-            self.report(self.tf("agent.scope.revoked", &[("scope", scope)]));
+            // The report names the peer and the target, because with two gateways configured a
+            // bare scope string would not say which answer was taken back.
+            let target = format!("{server} · {scope}");
+            self.report(self.tf("agent.scope.revoked", &[("scope", &target)]));
         }
         revoked
     }
@@ -722,22 +727,81 @@ mod tests {
         let mut model = model_in(dir.path());
         model
             .policy
-            .approve_scope_for_session("pdfcraft/recognize@6f1c");
-        model
-            .policy
-            .approve_scope_for_session("pdfcraft/export@6f1c");
+            .approve_scope_for_session("craft", "pdfcraft/recognize@6f1c");
+        // A definition held for the task goes with its approval: the page revokes both by naming the
+        // scope, so there is no second button for "the same target, but its definition too".
+        let reviewable = rc_core::mcptools::craft::NestedTarget::review(
+            "pdfcraft",
+            "export",
+            &serde_json::json!({
+                "name": "export",
+                "inputSchema": {"type": "object", "properties": {"page": {"type": "integer"}}},
+            }),
+        )
+        .unwrap();
+        let scope = reviewable.scope();
+        assert!(model.policy.approve_target_for_session(
+            rc_core::mcptools::craft::ReviewedTarget {
+                server: "craft".into(),
+                target: reviewable,
+                catalogue: None,
+            }
+        ));
 
-        assert!(model.revoke_agent_scope("pdfcraft/recognize@6f1c"));
-        assert!(model.policy().is_scope_approved("pdfcraft/export@6f1c"));
-        assert!(!model.policy().is_scope_approved("pdfcraft/recognize@6f1c"));
+        assert!(model.revoke_agent_scope("craft", "pdfcraft/recognize@6f1c"));
+        assert!(model.policy().is_scope_approved("craft", &scope));
+        assert!(model.policy().reviewed_target("craft", &scope).is_some());
         assert!(
-            !model.revoke_agent_scope("pdfcraft/recognize@6f1c"),
+            !model
+                .policy()
+                .is_scope_approved("craft", "pdfcraft/recognize@6f1c")
+        );
+        assert!(
+            !model.revoke_agent_scope("craft", "pdfcraft/recognize@6f1c"),
             "nothing left to revoke"
         );
+        // A second gateway is a different answer for the same target: revoking through the first
+        // leaves the other in place, and the definition held for the first goes with it.
+        assert!(
+            model
+                .policy
+                .approve_scope_for_session("craft-scratch", &scope)
+        );
+        assert!(model.revoke_agent_scope("craft", &scope));
+        assert!(
+            model.policy().is_scope_approved("craft-scratch", &scope),
+            "the other gateway's approval is not this one's to take back"
+        );
+        assert!(
+            model.policy().reviewed_target("craft", &scope).is_none(),
+            "the definition held for “craft” went with its approval"
+        );
+        assert!(
+            !model.revoke_agent_scope("craft", &scope),
+            "nothing is left to revoke through that gateway"
+        );
+        assert!(model.revoke_agent_scope("craft-scratch", &scope));
 
-        // The stop button still clears what remains, and counts it.
+        // The stop button still clears what remains, including a held definition, and counts it.
+        let kept = rc_core::mcptools::craft::NestedTarget::review(
+            "figcraft",
+            "rename",
+            &serde_json::json!({
+                "name": "rename",
+                "inputSchema": {"type": "object", "properties": {"page": {"type": "integer"}}},
+            }),
+        )
+        .unwrap();
+        assert!(model.policy.approve_target_for_session(
+            rc_core::mcptools::craft::ReviewedTarget {
+                server: "craft".into(),
+                target: kept,
+                catalogue: None,
+            }
+        ));
         assert_eq!(model.revoke_agent_grants(), 1);
         assert!(model.policy().scope_approvals().next().is_none());
+        assert!(model.policy().reviewed_targets().next().is_none());
     }
 
     fn ask_push(model: &mut Model) -> CommandOutcome {

@@ -25,6 +25,17 @@ All settings are stored in a single human readable file:
 Set the environment variable `RCOMMANDER_CONFIG_DIR` to keep the configuration
 next to the program (portable installation).
 
+## Which build is running
+
+The status bar always carries a build label such as
+`20261213-120000-0.1.0-alpha-7`: the UTC build time, the Cargo version, the
+release phase and the distribution's build sequence. A build made outside a
+release job ends in `local`, and `+dirty` marks a checkout with uncommitted
+changes. Hover over the label for the short commit and build time, or click it
+to copy the complete identity (full commit, build time and sequence) for a bug
+report. The About dialog shows the same identity, and `rcommander --version`
+prints it as one line.
+
 ## Tips
 
 - Typing a letter jumps to the first file starting with that letter; keep

@@ -426,6 +426,11 @@ pub struct PluginSummary {
     pub directory: PathBuf,
     /// Whether it is registered right now.
     pub enabled: bool,
+    /// The third-party work the plugin declares, so the page can credit it with a real link.
+    ///
+    /// Empty means the manifest declares nothing; the page then shows no credit rather than a
+    /// guessed one. Nothing here is fetched — a credit is a label and an official URL.
+    pub credits: Vec<rc_core::plugin::Credit>,
 }
 
 impl PluginSummary {
@@ -592,6 +597,7 @@ impl Model {
                             capabilities: source.capabilities(),
                             directory: source.manifest().directory.clone(),
                             enabled: settings.plugins.is_enabled(source.id()),
+                            credits: source.manifest().plugin.credits.clone(),
                         };
                         if summary.enabled {
                             self.sources.register(Box::new(source));
@@ -1187,6 +1193,54 @@ code = "cs"
         assert!(model.sources.source_of(&location).is_some());
         assert!(model.settings.plugins.disabled.is_empty());
         assert!(model.plugin_entries()[0].enabled);
+    }
+
+    #[test]
+    fn the_manager_page_receives_the_credits_a_plugin_declares() {
+        // STAB.6: the credit is the plugin's own declaration, and the page is where a person sees
+        // it. The summary carries the record — name, author and the official link — and a manifest
+        // that declares nothing yields an empty list, never a guess.
+        let dir = tempfile::tempdir().unwrap();
+        let notes = dir.path().join("plugins").join("notes");
+        std::fs::create_dir_all(&notes).unwrap();
+        std::fs::write(notes.join("plugin.toml"), MANIFEST).unwrap();
+        let mut model = model_with_config(dir.path());
+        model.load_plugins();
+        assert!(
+            model.plugin_entries()[0].credits.is_empty(),
+            "a manifest with no credits claims none"
+        );
+
+        let credited = format!(
+            "{MANIFEST}\n[[plugin.credits]]\nname = \"quick-xml\"\nauthor = \"Johann Tuffe\"\nurl = \"https://github.com/tafia/quick-xml\"\nlicense = \"MIT\"\nprovenance = \"https://github.com/tafia/quick-xml/tree/v0.41.0\"\n"
+        );
+        std::fs::write(notes.join("plugin.toml"), &credited).unwrap();
+        model.load_plugins();
+        assert_eq!(
+            model.plugin_entries()[0].credits,
+            vec![rc_core::plugin::Credit {
+                name: "quick-xml".into(),
+                author: "Johann Tuffe".into(),
+                url: "https://github.com/tafia/quick-xml".into(),
+                license: Some("MIT".into()),
+                provenance: Some("https://github.com/tafia/quick-xml/tree/v0.41.0".into()),
+            }]
+        );
+
+        // A credit that is not an official web page refuses the whole manifest, and the page says
+        // why: an attribution nobody can check is worse than none.
+        let broken = credited.replace("https://github.com/tafia/quick-xml", "file:///etc/passwd");
+        std::fs::write(notes.join("plugin.toml"), broken).unwrap();
+        model.load_plugins();
+        assert!(model.plugin_entries().is_empty());
+        assert!(
+            model.plugin_problems[0]
+                .reason
+                .to_string()
+                .contains("credit"),
+            "{}",
+            model.plugin_problems[0].reason
+        );
     }
 
     #[test]

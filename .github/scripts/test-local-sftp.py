@@ -12,8 +12,8 @@ Scenarios:
     ed25519        only an Ed25519 host key.
     ecdsa          only an ECDSA host key.
     rsa            only an RSA host key.
-    mismatch       a server offering only `sntrup761x25519-sha512`, which libssh2 does
-                   not implement, so a genuine key-exchange incompatibility happens.
+    mismatch       a server offering only `sntrup761x25519-sha512@openssh.com`, so
+                   key exchange with the bundled libssh2 fails.
 
 What this cannot cover: password and keyboard-interactive authentication both need
 root (PAM or `/etc/shadow`), so those two paths stay at unit-test level.
@@ -38,8 +38,9 @@ TESTS = [
     "each_single_host_key_type_the_fixture_offers_can_complete_a_session",
 ]
 
-# A server whose only key-exchange method the client does not implement.
-UNSUPPORTED_KEX = "sntrup761x25519-sha512"
+# Keep the vendor spelling supported by Ubuntu 24.04's OpenSSH 9.6. OpenSSH 9.9
+# introduced the unqualified name for the same key-exchange method.
+UNSUPPORTED_KEX = "sntrup761x25519-sha512@openssh.com"
 
 
 def generate_key(path, kind, *, bits=None):
@@ -73,9 +74,7 @@ def sshd_config(base, host_keys, extra="", authorized_keys=None):
     path = base["dir"] / f"sshd_config_{base['name']}"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     # A configuration error must be caught here rather than looking like a failed test.
-    subprocess.run(
-        ["/usr/sbin/sshd", "-t", "-f", str(path)], check=True, capture_output=True
-    )
+    subprocess.run(["/usr/sbin/sshd", "-t", "-f", str(path)], check=True)
     return path
 
 
@@ -186,10 +185,10 @@ def main():
 
         for _, state in threads:
             state["done"] = True
-        for listener in listeners.values():
-            listener.close()
         for thread, _ in threads:
             thread.join(timeout=5)
+        for listener in listeners.values():
+            listener.close()
 
         if status == 0 and any(remote.iterdir()):
             print("the SFTP tests left files in the remote scratch directory")

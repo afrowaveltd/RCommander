@@ -43,6 +43,53 @@ fn model_in(root: &std::path::Path, profile: &std::path::Path) -> Model {
     model
 }
 
+/// A model whose explicitly selected chat binding is a hosted (remote) provider.
+///
+/// The endpoint is never dialled by these tests: the review and the send gate are decided before a
+/// provider is called.
+fn remote_model_in(root: &std::path::Path, profile: &std::path::Path) -> Model {
+    remote_model_at(root, profile, "https://cloud.example.test")
+}
+
+fn remote_model_at(root: &std::path::Path, profile: &std::path::Path, base_url: &str) -> Model {
+    use rc_core::ai_configuration::ChatPreference;
+    use rc_core::model_catalog::{ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    let mut model = model_in(root, profile);
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let connection = ProviderConnection {
+        id: "cloud".into(),
+        kind: ProviderKind::OllamaCloud,
+        base_url: base_url.into(),
+        ..ProviderConnection::default()
+    };
+    let entry = ModelProfile {
+        id: "cloud-model".into(),
+        connection_id: "cloud".into(),
+        model_id: "remote-chat".into(),
+        enabled: true,
+        capabilities: [rc_core::model_catalog::Capability::Text].into(),
+        ..ModelProfile::default()
+    };
+    model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![connection],
+        models: vec![entry],
+        ..ModelCatalog::default()
+    };
+    let resolved =
+        rc_core::providers::resolve(&model.effective_catalogue(), "cloud-model").unwrap();
+    model.settings.agent.remote_chat_model = Some(ChatPreference::Manual {
+        id: "cloud-model".into(),
+        binding: rc_core::generation::GenerationBinding::routed(&resolved),
+        fallback: false,
+    });
+    model.chat_session.remote_model_selected = true;
+    model.settings.agent.allow_remote_models = true;
+    model
+}
+
 fn grant_project(model: &mut Model) -> CommandOutcome {
     let outcome = model.request_developer_scope();
     if outcome == CommandOutcome::Ok {
@@ -695,4 +742,177 @@ fn a_denied_path_inside_a_granted_project_never_reaches_the_model() {
     assert_eq!(searched["hits"], serde_json::json!([]));
     assert_eq!(searched["denied"], 1);
     assert!(!searched.to_string().contains("secrets"), "{searched}");
+}
+
+#[test]
+fn a_remote_project_review_names_the_destination_and_creates_the_reviewed_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = remote_model_in(&root, dir.path());
+
+    assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+    let Some(crate::model::Dialog::DeveloperScopeReview(review)) = model.top_dialog() else {
+        panic!("the remote folder must open the same review, not refuse it");
+    };
+    assert!(
+        review.remote(),
+        "the review must state that inference is remote"
+    );
+    assert_eq!(review.folder(), root.canonicalize().unwrap());
+    assert!(
+        model.chat_session.project_remote.is_none(),
+        "nothing is approved before the owner answers"
+    );
+
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    assert!(model.has_developer_scope());
+    let run = model
+        .chat_session
+        .project_remote
+        .as_ref()
+        .expect("yes approves this destination for this project");
+    let project = run.project.as_ref().expect("a project-scoped run");
+    assert_eq!(project.root, root.canonicalize().unwrap());
+    assert_eq!(run.target.connection.base_url, "https://cloud.example.test");
+    assert_eq!(run.target.model, "remote-chat");
+    assert!(
+        run.target
+            .resolved
+            .as_ref()
+            .is_some_and(|resolved| !resolved.local),
+        "the approved target is the hosted binding the dialog named"
+    );
+}
+
+#[test]
+fn declining_a_remote_project_review_grants_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = remote_model_in(&root, dir.path());
+
+    assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+    model.close_top_dialog();
+    assert!(!model.has_developer_scope());
+    assert!(model.chat_session.project_pin.is_none());
+    assert!(model.chat_session.project_remote.is_none());
+}
+
+#[test]
+fn a_remote_project_turn_without_its_review_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = remote_model_in(&root, dir.path());
+    assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    // The folder grant survives, but the reviewed destination is gone: nothing may be sent.
+    model.chat_session.project_remote = None;
+    model.chat_session.input = "work in this folder".into();
+
+    let outcome = model.chat_send();
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(ref message) if message.contains("remote review is no longer current")),
+        "a missing disclosure review must refuse rather than send: {outcome:?}"
+    );
+    assert!(!model.chat_is_running(), "no worker was started");
+    assert!(model.chat_session.project_pin.is_some(), "the task is kept");
+}
+
+#[test]
+fn a_changed_remote_destination_invalidates_the_project_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = remote_model_in(&root, dir.path());
+    assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    // Moving the endpoint after the review is a different destination, even with the same model.
+    model.settings.agent.model_catalog.connections[0].base_url =
+        "https://other.example.test".into();
+    model.chat_session.input = "work in this folder".into();
+
+    let outcome = model.chat_send();
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(ref message) if message.contains("remote review is no longer current")),
+        "the old approval cannot cover a moved destination: {outcome:?}"
+    );
+    assert!(!model.chat_is_running());
+    assert!(
+        model.chat_session.project_remote.is_none(),
+        "the stale approval is revoked"
+    );
+}
+
+#[test]
+fn a_remote_project_turn_starts_with_its_reviewed_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    // A closed loopback port: the reviewed backend is reached, fails fast and never leaves the
+    // machine. The assertion is about the gate, not about a provider answer.
+    let mut model = remote_model_at(&root, dir.path(), "http://127.0.0.1:9");
+    assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    model.chat_session.input = "work in this folder".into();
+
+    assert_eq!(
+        model.chat_send(),
+        CommandOutcome::Ok,
+        "the reviewed project run is the disclosure approval; it must not ask again"
+    );
+    assert!(model.chat_is_running(), "the project turn started");
+    assert!(
+        model.chat_remote_review().is_none(),
+        "the project review already approved this destination; no second disclosure prompt"
+    );
+    assert!(
+        model.chat_session.project_remote.is_some(),
+        "the reviewed run carried the turn"
+    );
+    let questions = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == crate::model::chat::Speaker::User)
+        .count();
+    assert_eq!(questions, 1);
+    model.chat_stop();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while model.chat_is_running() && std::time::Instant::now() < deadline {
+        model.poll_chat();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(!model.chat_is_running());
+}
+
+#[test]
+fn remote_models_offered_nothing_when_remote_use_is_disabled() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = remote_model_at(&root, dir.path(), "https://cloud.example.test");
+    model.settings.agent.allow_remote_models = false;
+
+    let outcome = model.request_developer_scope();
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(ref message) if message.contains("Remote model use is turned off")),
+        "a disabled remote capability is not reviewed, it is refused: {outcome:?}"
+    );
+    assert!(model.top_dialog().is_none());
+    assert!(!model.has_developer_scope());
+}
+
+#[test]
+fn turning_remote_models_off_refuses_the_granted_project_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = remote_model_at(&root, dir.path(), "https://cloud.example.test");
+    assert_eq!(model.request_developer_scope(), CommandOutcome::Ok);
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    model.settings.agent.allow_remote_models = false;
+    model.chat_session.input = "work in this folder".into();
+
+    let outcome = model.chat_send();
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(ref message) if message.contains("Remote model use is turned off")),
+        "the global off switch must outrank an earlier review: {outcome:?}"
+    );
+    assert!(!model.chat_is_running());
+    assert!(model.chat_session.project_pin.is_some(), "the task is kept");
 }

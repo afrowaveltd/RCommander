@@ -6,8 +6,15 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 
 ## Co umí
 
-- Odpověď **proudí**: text se objevuje už během generování. Tlačítko *Zastavit*
-  zachová, co už dorazilo, místo aby text zahodilo.
+- Odpověď **proudí přímo do své zprávy** v transkriptu: text se objevuje tam,
+  kde zůstane, už během generování. Odpověď analýzy je označená *Právě se čte —
+  zatím neověřeno*, dokud není její rozsah přijat; přijaté zprávy zůstávají ve
+  stejné zprávě. *Zastavit* nebo chyba zachová už zobrazený text a pod něj
+  doplní důvod.
+- Když turn selže nebo ho zastavíte, přesný prompt se vrátí do prázdného vstupu.
+  Novější koncept se nikdy nepřepíše: selhaný prompt zůstane odložený vedle
+  vstupu a jedním kliknutím se oba texty prohodí, takže můžete pokračovat
+  kterýmkoli z nich. Prohození nic neodešle.
 - Doplňující otázky mohou využít dřívější zprávy. U modelu s nastaveným
   limitem kontextu vybírá RCommander relevantní historii a může použít
   citace z předchozích výměn. Transkript zůstává celý. Soukromý kontext
@@ -89,6 +96,11 @@ nástrojů může požádat o chráněné čtení jednoho vybraného originálu.
 vypíše volání jako text, RCommander použije stávající opakování se strukturovaným
 voláním.
 
+Když místní model použije nástroj pro čtení vybraného dokumentu, může dlouhou
+stránku, sekci, oblast tabulky nebo snímek dostat po úryvcích do 8 KiB. Každý
+úryvek nese revizi dokumentu a bajtový rozsah ve vytaženém textu. Nástroj modelu
+vrací kurzor pro pokračování ve stejné části.
+
 ## Analýza velkého originálu
 
 Vyberte jeden místní soubor v UTF-8 a použijte **Analyzovat agentem**.
@@ -122,6 +134,11 @@ U vybraných souborů DOCX a ODT chat uvádí pokrytí po sekcích vymezených
 nadpisy. U XLSX a ODS uvádí rozsahy buněk a u PPTX a ODP čísla snímků.
 RCommander získává jejich text místně. Analýza ODS může citovat uložené
 hodnoty buněk i vzorce. Vzorce se při čtení nevyhodnocují.
+
+Pokud je text stránky, sekce, rozsahu buněk nebo snímku větší než jeden
+požadavek, čte se po částech. Každé zjištění uvede část a její bajtový rozsah,
+jednotka se počítá za přečtenou až po dodání jejího posledního bajtu a změna
+zdroje analýzu i tak zastaví.
 
 Dokud zbývá nepřečtený obsah, volba **Shrnout dosud přečtené** sloučí
 potvrzená zjištění a označí odpověď ověřeným rozsahem. Po částečné
@@ -225,8 +242,16 @@ umístění. Koncept i probíhající požadavky zůstanou v konverzaci.
 
 ## Modely
 
-V nabídkách **Poskytovatel** a **Model** pod konceptem vyberte připojení a
-model pro příští otázku. Seznam modelů odpovídá zvolenému poskytovateli.
+V nabídce modelu pod konceptem vyberte přesné připojení a model pro příští
+otázku. Nabídka uvádí všechny známé modely ve čtyřech skupinách v tomto pořadí:
+na tomto počítači, vzdálené, na tomto počítači vypnuté a vzdálené vypnuté.
+Každý záznam uvádí poskytovatele, model a místo běhu, takže dva modely se
+stejným názvem na různých připojeních zůstávají rozlišitelné. Vypnutý model je
+ztlumený, ale stále volitelný: jedním kliknutím se zapne a vybere. Skutečně
+nedostupný model — bez podpory textu, nenainstalovaný nebo nekompatibilní — je
+neaktivní a uvede důvod; kliknutím se nic neinstaluje, neopravuje ani
+nezpřístupňuje.
+
 Chat si nezávisle pamatuje místní a vzdálený model i při změně konverzace nebo
 po restartu. Vzdálený model vyberete po zaškrtnutí **Použít vzdálený
 model**. Tato volba zůstává aktivní po odeslání i po odmítnutí souhlasu.

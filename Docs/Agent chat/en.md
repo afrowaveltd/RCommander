@@ -6,8 +6,15 @@ can ask about what you are looking at without switching windows. Open it from
 
 ## What it does
 
-- The answer is **streamed**: text appears while the model is still generating.
-  *Stop* keeps what already arrived instead of throwing it away.
+- The answer is **streamed into its message** in the transcript: text appears
+  where it will stay while the model is still generating. An analysis answer is
+  marked *Being read now — not yet verified* until its range is accepted; accepted
+  reports stay in the same message. *Stop* or a failure keeps the text already
+  shown and adds the reason below it.
+- If a turn fails or you stop it, its exact prompt returns to the box when the
+  box is empty. A newer draft is never overwritten: the failed prompt waits
+  beside the box, and one click swaps the two so you can continue with either.
+  The swap sends nothing.
 - Follow-up questions can recall earlier eligible messages. When a configured
   model has a known context limit, RCommander fits relevant history around the
   current turn and may quote excerpts of earlier exchanges. The transcript
@@ -90,6 +97,11 @@ Panel metadata covers names and attributes. A verified local, tool-capable
 model can also request a guarded read of one selected original. If the model
 prints a call as text, RCommander uses the existing structured-call retry.
 
+When a local model uses the selected-document tool, long pages, sections, sheet
+ranges or slides can arrive in fragments of up to 8 KiB. Each fragment carries
+the document revision and byte offsets in the extracted text. The tool gives
+the model a cursor to continue within the same unit.
+
 ## Analyze a large original
 
 Select one local UTF-8 file and choose **Analyze with agent**. Send a question
@@ -125,6 +137,11 @@ For a selected DOCX or ODT, chat reports coverage by heading-based section.
 For XLSX or ODS it uses named cell ranges, and for PPTX or ODP it uses slide
 numbers. RCommander extracts their text locally. ODS analysis can cite stored
 cell values and formula expressions. It leaves the formulas unevaluated.
+
+A page, section, sheet range or slide whose extracted text is larger than one
+request is read in parts. Each finding names the part and its byte span, the
+unit is counted as covered only after its last byte was supplied, and a
+changed source still stops the analysis.
 
 While unread content remains, **Summarize what has been read** combines the
 confirmed findings and labels the answer with its verified coverage.
@@ -229,9 +246,17 @@ the conversation while you move it.
 
 ## Models
 
-Use **Provider** and **Model** under the draft to choose the exact connection
-and model for your next question. The model list follows the provider. Chat
-remembers a local choice and a separate remote choice across conversations
+Use the model selector under the draft to choose the exact connection and
+model for your next question. It lists every known model in four groups, in
+this order: on this computer, remote, on this computer but switched off, and
+remote but switched off. Each entry names its provider, model and locality, so
+two models with the same name on different connections stay distinct. A
+switched-off model is subdued but still selectable: one click switches it on
+and selects it. A model that is genuinely unavailable — no text capability,
+not installed or incompatible — is disabled and explains why; clicking it does
+not install, repair or grant anything.
+
+Chat remembers a local choice and a separate remote choice across conversations
 and restarts. Check **Use a remote model** to select the remote provider and
 model. That choice stays active while the application is open, including
 after a Send or a declined disclosure. RCommander starts in local mode when

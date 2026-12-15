@@ -25,7 +25,9 @@
 use super::OfferedTool;
 use rc_core::capabilities::acquisition::CapabilityGoal;
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
-use rc_viewer::{Content, Document, DocumentError, DocumentFormat};
+use rc_runtime::document_analysis::UnitTextSpan;
+use rc_viewer::{Block, Content, Document, DocumentError, DocumentFormat};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -109,6 +111,8 @@ pub(super) struct ApprovedDocuments {
     open: BTreeMap<String, Arc<Approved>>,
     unopenable: BTreeMap<String, DocumentError>,
     max_bytes: usize,
+    /// Tool calls can name a cursor. The progressive scheduler still requests complete units.
+    allow_fragments: bool,
 }
 
 impl ApprovedDocuments {
@@ -122,6 +126,7 @@ impl ApprovedDocuments {
             open: BTreeMap::new(),
             unopenable: BTreeMap::new(),
             max_bytes: MAX_CALL_BYTES,
+            allow_fragments: true,
         };
         for (spelling, path) in targets {
             let Some(format) = document_format(path) else {
@@ -160,6 +165,7 @@ impl ApprovedDocuments {
             open,
             unopenable: BTreeMap::new(),
             max_bytes,
+            allow_fragments: false,
         }
     }
 
@@ -206,30 +212,19 @@ impl ApprovedDocuments {
         if self.is_empty() {
             return None;
         }
-        let single = self.spellings().len() == 1;
         // The unit is the document's, so the description names both what this turn holds and what
         // the tool returns: a PDF is read in pages, a Word file in sections, and the model is told
         // which before it asks for a range.
         let units = self.units_named();
-        let description = if single {
-            format!(
-                "Read a document through the structure it has. This turn holds {units}; `unit` in \
-                 every result names which, and positions are 1-based. Omit last_unit for one unit; \
-                 one call returns at most 32 units and 8192 bytes of text. Continue at next_unit \
-                 until eof. Cite the unit and the revision with every finding. A unit with \
-                 has_text=false carries no text, which is not the same as being empty; never claim \
-                 a unit was read when it was not returned. Read-only, local only."
-            )
-        } else {
-            format!(
-                "Read one of the selected documents, named by `path`. This turn holds {units}; \
-                 `unit` in every result names which, and positions are 1-based. Omit last_unit for \
-                 one unit; one call returns at most 32 units and 8192 bytes of text. Continue at \
-                 next_unit until eof, per document. Cite the unit and the revision with every \
-                 finding. A unit with has_text=false carries no text, which is not the same as being \
-                 empty; never claim a unit was read when it was not returned. Read-only, local only."
-            )
-        };
+        let description = format!(
+            "Read a selected document by path. This turn holds {units}; positions are 1-based. \
+             Omit last_unit for one unit. Each call returns at most 32 units and 8192 bytes of text. \
+             A long unit is returned in `fragment` with UTF-8 byte offsets within its extracted \
+             text. Pass next_cursor as cursor with the same path until that unit ends. Then \
+             continue at next_unit. Cite the unit, any fragment offsets and the revision. Claim a \
+             unit read only after receiving its entire text. A unit with has_text=false has no \
+             extractable text. Read-only, local only."
+        );
         Some(OfferedTool {
             offered_name: format!("{SERVER}__{TOOL}"),
             server: SERVER.into(),
@@ -257,13 +252,25 @@ impl ApprovedDocuments {
                             "type": "integer",
                             "minimum": 1,
                             "description": "Last unit of the range; omit for a single unit. Capped at 32 units and 8192 bytes."
+                        },
+                        "cursor": {
+                            "type": "object",
+                            "description": "Copy next_cursor from the previous result. Omit first_unit and last_unit.",
+                            "properties": {
+                                "path": { "type": "string" },
+                                "unit": { "type": "integer", "minimum": 1 },
+                                "byte_offset": { "type": "integer", "minimum": 1 },
+                                "revision": { "type": "string" }
+                            },
+                            "required": ["path", "unit", "byte_offset", "revision"],
+                            "additionalProperties": false
                         }
                     },
                     "required": ["path"],
                     "additionalProperties": false
                 })
                 .to_string(),
-                fingerprint: "builtin-document-text-v2".into(),
+                fingerprint: "builtin-document-text-v3".into(),
             },
             configuration: None,
         })
@@ -283,14 +290,30 @@ impl ApprovedDocuments {
             .ok_or("Name one of the approved documents with `path`.")?;
         if args
             .keys()
-            .any(|key| !matches!(key.as_str(), "path" | "first_unit" | "last_unit"))
+            .any(|key| !matches!(key.as_str(), "path" | "first_unit" | "last_unit" | "cursor"))
         {
             return Err("Unsupported document-reading argument.".into());
         }
-        let first = unit_argument(args.get("first_unit"), 1)?;
-        let wanted = unit_argument(args.get("last_unit"), first)?;
-        let read = self.read(spelling, first, wanted)?;
-        Ok(read.to_json())
+        if let Some(cursor) = args.get("cursor") {
+            if !self.allow_fragments
+                || args.contains_key("first_unit")
+                || args.contains_key("last_unit")
+            {
+                return Err(
+                    "A document cursor must be used on its own with the document path.".into(),
+                );
+            }
+            let cursor: UnitCursor = serde_json::from_value(cursor.clone())
+                .map_err(|_| "Copy the continuation cursor from the document result.")?;
+            if cursor.unit == 0 || cursor.byte_offset == 0 {
+                return Err("A continuation must name a unit and a positive text offset.".into());
+            }
+            self.read(spelling, cursor.unit, cursor.unit, Some(cursor))
+        } else {
+            let first = unit_argument(args.get("first_unit"), 1)?;
+            let wanted = unit_argument(args.get("last_unit"), first)?;
+            self.read(spelling, first, wanted, None)
+        }
     }
 
     /// Read a unit range, in the vocabulary a caller can act on.
@@ -299,7 +322,13 @@ impl ApprovedDocuments {
     /// the application's own progressive schedule, which needs the units themselves so it can choose
     /// the largest range that fits its request. Extraction, the unit cap, the byte bound and the
     /// revision check live here so neither caller can be more permissive than the other.
-    pub(super) fn read(&self, spelling: &str, first: u32, wanted: u32) -> Result<UnitRead, String> {
+    fn read(
+        &self,
+        spelling: &str,
+        first: u32,
+        wanted: u32,
+        cursor: Option<UnitCursor>,
+    ) -> Result<Value, String> {
         let Some(approved) = self.open.get(spelling) else {
             return match self.unopenable.get(spelling) {
                 Some(error) => Err(describe(error)),
@@ -308,6 +337,14 @@ impl ApprovedDocuments {
             };
         };
         let document = approved.document.as_ref();
+        if let Some(cursor) = &cursor {
+            if cursor.path != approved.spelling {
+                return Err("The continuation cursor belongs to another selected document.".into());
+            }
+            if cursor.revision != document.source().revision {
+                return Err(describe(&DocumentError::Changed));
+            }
+        }
         let unit = document.unit();
         let noun = unit_noun(unit);
         let total = document.units();
@@ -328,17 +365,35 @@ impl ApprovedDocuments {
             let block = document
                 .unit_at(number, &cancel)
                 .map_err(|error| describe(&error))?;
-            if block.text.len() > self.max_bytes {
-                // One unit bigger than the whole payload. Returning it would break the bound the
-                // caller was promised; returning part of it would present a fragment as a unit.
-                return Err(format!(
-                    "That {noun} carries {} bytes of text, more than one read may return ({}).",
-                    block.text.len(),
-                    self.max_bytes
-                ));
-            }
             if !units.is_empty() && bytes + block.text.len() > self.max_bytes {
                 next_unit = Some(number);
+                break;
+            }
+            if let Some(cursor) = &cursor {
+                return approved.fragment(
+                    number,
+                    wanted,
+                    &block,
+                    cursor.byte_offset,
+                    self.max_bytes,
+                );
+            }
+            if block.text.len() > self.max_bytes {
+                if self.allow_fragments {
+                    return approved.fragment(number, wanted, &block, 0, self.max_bytes);
+                }
+                // The application's progressive scheduler assembles its own request and slices an
+                // oversized unit into bounded fragments. It needs the unit's full extracted text to
+                // measure the fragments; the viewer's per-unit cap bounds it, and the request the
+                // scheduler builds stays inside its own room.
+                bytes += block.text.len();
+                units.push(ReadUnit {
+                    number,
+                    name: block.location.name(),
+                    text: block.text,
+                    has_text: block.content == Content::Text,
+                });
+                next_unit = (number < total).then_some(number.saturating_add(1));
                 break;
             }
             bytes += block.text.len();
@@ -376,7 +431,67 @@ impl ApprovedDocuments {
             truncated: covered_to < wanted.min(total),
             next_unit,
             no_text_layer,
-        })
+        }
+        .to_json())
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct UnitCursor {
+    path: String,
+    unit: u32,
+    byte_offset: usize,
+    revision: String,
+}
+
+impl Approved {
+    fn fragment(
+        &self,
+        number: u32,
+        wanted: u32,
+        block: &Block,
+        start: usize,
+        maximum: usize,
+    ) -> Result<Value, String> {
+        let span = UnitTextSpan::bounded(&block.text, start, maximum)
+            .ok_or("The cursor must point to a UTF-8 boundary within the unit text.")?;
+        let document = &self.document;
+        let revision = &document.source().revision;
+        let total_units = document.units();
+        let remaining = span.end < span.total;
+        let cursor = remaining.then(|| UnitCursor {
+            path: self.spelling.clone(),
+            unit: number,
+            byte_offset: span.end,
+            revision: revision.clone(),
+        });
+        Ok(json!({
+            "path": self.spelling,
+            "format": document.source().format.suffix(),
+            "unit": unit_noun(document.unit()),
+            "revision": revision,
+            "units_total": total_units,
+            "first_unit": number,
+            "last_unit": null,
+            "units": [],
+            "fragment": {
+                "unit": number,
+                "name": block.location.name(),
+                "start_byte": span.start,
+                "end_byte": span.end,
+                "total_bytes": span.total,
+                "text": &block.text[span.start..span.end],
+            },
+            "text_bytes": span.end - span.start,
+            "maximum_bytes": maximum,
+            "truncated": remaining || number < wanted.min(total_units),
+            "next_cursor": cursor,
+            "next_unit": (!remaining && number < total_units).then_some(number.saturating_add(1)),
+            "eof": !remaining && number == total_units,
+            "no_text_layer": false,
+            "unsupported": [],
+        }))
     }
 }
 
@@ -639,6 +754,15 @@ pub(crate) fn synthetic_column_letters(mut column: u32) -> String {
     }
     letters.reverse();
     String::from_utf8(letters).unwrap_or_default()
+}
+
+#[cfg(test)]
+pub(super) fn poppler_on_path() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    ["pdftotext", "pdfinfo"].into_iter().all(|program| {
+        let name = format!("{program}{}", std::env::consts::EXE_SUFFIX);
+        std::env::split_paths(&path).any(|dir| dir.is_absolute() && dir.join(&name).is_file())
+    })
 }
 
 #[cfg(test)]
@@ -1013,14 +1137,6 @@ mod tests {
         out.into_bytes()
     }
 
-    /// Poppler is an optional program, so the tests that need it state that precondition.
-    fn poppler() -> bool {
-        ["pdftotext", "pdfinfo"].iter().all(|program| {
-            std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-                .any(|dir| dir.join(program).is_file())
-        })
-    }
-
     /// One approved document plus the file it came from, kept alive for the test's duration.
     fn approved(pages: u32, text: Option<&str>) -> (tempfile::TempDir, ApprovedDocuments) {
         let dir = tempfile::tempdir().unwrap();
@@ -1029,6 +1145,103 @@ mod tests {
         let spelling = path.to_string_lossy().into_owned();
         let documents = ApprovedDocuments::classify(&[(spelling, path)]);
         (dir, documents)
+    }
+
+    fn assert_fragmented_unit(path: PathBuf, noun: &str) {
+        let spelling = path.to_string_lossy().into_owned();
+        let documents = ApprovedDocuments::classify(&[(spelling.clone(), path)]);
+        let document = &documents.open[&spelling].document;
+        let expected = document.unit_at(1, &AtomicBool::new(false)).unwrap().text;
+        assert!(
+            expected.len() > MAX_CALL_BYTES,
+            "{noun}: {}",
+            expected.len()
+        );
+        let mut result = documents.call(TOOL, &json!({"path": spelling})).unwrap();
+        let mut text = String::new();
+        loop {
+            assert_eq!(result["unit"], noun);
+            assert_eq!(result["units"], json!([]));
+            assert_eq!(result["last_unit"], Value::Null);
+            let fragment = &result["fragment"];
+            let piece = fragment["text"].as_str().unwrap();
+            assert!(!piece.is_empty() && piece.len() <= MAX_CALL_BYTES);
+            assert_eq!(fragment["start_byte"], text.len());
+            text.push_str(piece);
+            assert!(expected.starts_with(&text));
+            assert_eq!(fragment["end_byte"], text.len());
+            if result["next_cursor"].is_null() {
+                assert_eq!(result["eof"], true);
+                break;
+            }
+            assert_eq!(result["eof"], false);
+            result = documents
+                .call(
+                    TOOL,
+                    &json!({"path": spelling, "cursor": result["next_cursor"]}),
+                )
+                .unwrap();
+        }
+        assert_eq!(text, expected);
+    }
+
+    #[test]
+    fn oversized_office_units_share_the_fragment_reader() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dense = "Unicode účet تقرير 🙂 ".repeat(530);
+        let deck = dir.path().join("deck.pptx");
+        std::fs::write(
+            &deck,
+            synthetic_pptx_slides(&[(Some("Slide title"), &dense)]),
+        )
+        .unwrap();
+        assert_fragmented_unit(deck, "slide");
+
+        let workbook = dir.path().join("report.xlsx");
+        let rows = format!("{}\n", "Unicode účet تقرير 🙂".repeat(16)).repeat(50);
+        std::fs::write(&workbook, synthetic_xlsx_sheets(&[("Sheet1", &rows)])).unwrap();
+        assert_fragmented_unit(workbook, "sheet range");
+
+        let document = dir.path().join("report.odt");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&document).unwrap());
+        zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r#"<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0">
+                <o:body><o:text><t:h>Results</t:h><t:p>{dense}</t:p></o:text></o:body>
+                </o:document-content>"#
+        )
+        .unwrap();
+        zip.finish().unwrap();
+        assert_fragmented_unit(document, "section");
+    }
+
+    #[test]
+    fn oversized_pdf_page_uses_the_same_fragment_cursor() {
+        if !poppler_on_path() {
+            eprintln!("PDF fragment extraction requires pdfinfo and pdftotext on PATH.");
+            return;
+        }
+        let row = "PDF evidence line with enough visible text 0123456789. ".repeat(12);
+        let lines: String = (0..24)
+            .map(|number| format!("({number} {row}) Tj T*\n"))
+            .collect();
+        let stream = format!("BT /F1 2 Tf 4 TL 20 780 Td\n{lines}ET");
+        let pdf = assemble(vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+            format!("<< /Length {} >>\nstream\n{stream}\nendstream", stream.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.pdf");
+        std::fs::write(&path, pdf).unwrap();
+        assert_fragmented_unit(path, "page");
     }
 
     /// A path's own bytes decide whether it is a document, not its name.
@@ -1102,7 +1315,7 @@ mod tests {
     /// A real page read carries the revision, the page number and the page's own text.
     #[test]
     fn a_page_read_carries_the_revision_and_the_page_number() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(3, Some("Hello from page one"));
@@ -1142,7 +1355,7 @@ mod tests {
     /// OCR rather than reporting an empty document.
     #[test]
     fn a_page_without_a_text_layer_is_not_an_empty_page() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(3, Some("text on page one only"));
@@ -1181,7 +1394,7 @@ mod tests {
     /// A range is bounded by bytes and by pages, and says where to continue.
     #[test]
     fn a_range_is_bounded_and_reports_where_to_continue() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         // Four pages of dense text that cannot share one 8 KiB payload.
@@ -1237,7 +1450,7 @@ mod tests {
     /// Pages come back in document order, one entry each, with no gaps invented or filled.
     #[test]
     fn pages_are_returned_in_order_and_none_are_invented() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(5, Some("words"));
@@ -1264,7 +1477,7 @@ mod tests {
     /// Every way of naming something the turn did not approve is refused, and no read happens.
     #[test]
     fn an_unapproved_spelling_argument_or_page_is_refused() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(2, Some("text"));
@@ -1356,10 +1569,12 @@ mod tests {
         let broken_error = documents
             .call(TOOL, &json!({"path": broken.to_string_lossy()}))
             .expect_err("a broken document cannot be read");
-        assert!(
-            broken_error.contains("viewer.document.malformed"),
-            "{broken_error}"
-        );
+        let expected = if poppler_on_path() {
+            "viewer.document.malformed"
+        } else {
+            "viewer.gap.poppler"
+        };
+        assert!(broken_error.contains(expected), "{broken_error}");
         let word_error = documents
             .call(TOOL, &json!({"path": damaged_word.to_string_lossy()}))
             .expect_err("a damaged Word file cannot be read");
@@ -1444,7 +1659,7 @@ mod tests {
     /// the revision the turn was told about.
     #[test]
     fn a_changed_document_is_refused() {
-        if !poppler() {
+        if !poppler_on_path() {
             return;
         }
         let (dir, documents) = approved(2, Some("first revision"));

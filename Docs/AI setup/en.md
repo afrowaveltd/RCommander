@@ -94,6 +94,13 @@ allowed in general, never what a particular request did. Private files and clipb
 content are handled separately and still require a model whose local weights were
 verified for that exact request.
 
+**Check model capabilities** in the generation settings asks the provider one read-only
+question and reports what it can measure. The result is kept beside the model in
+**Models and Routing**, with the date of the check: the model's architecture maximum, the
+effective window the runtime reported, and the provider's output ceiling where it states
+one. A check that reports nothing still records that it ran. The record is evidence, not a
+setting: it never raises a limit, and a changed artifact or a rebound connection clears it.
+
 When you approve starting a local engine you can also allow it to start automatically
 when a request needs it. RCommander then starts exactly the command you reviewed,
 without asking again, and asks again if the program, run configuration, arguments or

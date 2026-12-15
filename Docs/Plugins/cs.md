@@ -100,6 +100,37 @@ schvalovat.
 Ani deklarovaná schopnost není oprávnění. Pluginový zdroj je *místo*, a i tam, kde mazání
 deklaruje, rozhoduje politika, schvalovací dialog a audit stejně jako u místního souboru.
 
+## Zásluhy
+
+Když plugin staví na práci někoho jiného — knihovně, kterou volá, službě, na kterou sahá, nástroji,
+který řídí — napište to a stránka pluginů to pod pluginem ukáže s odkazem, který si člověk může
+ověřit:
+
+```toml
+[[plugin.credits]]
+name = "quick-xml"                                  # nástroj, jak mu říká jeho vlastní projekt
+author = "Johann Tuffe"                             # kdo ho vytvořil
+url = "https://github.com/tafia/quick-xml"          # oficiální stránka
+license = "MIT"                                     # volitelné: licence, jak ji uvádí projekt
+provenance = "https://github.com/tafia/quick-xml/tree/v0.41.0"  # volitelné: přesný zdroj
+```
+
+Přijme se až osm zásluh, každá se jménem a autorem do 120 znaků a s oficiálním odkazem `https://`
+(nebo `http://`) s hostitelem do 400 znaků. Odkaz, který není webová stránka — `file:`,
+`javascript:`, cokoli bez hostitele — odmítne celý manifest se zprávou, která zásluhu pojmenuje:
+uvedení, které nikdo nemůže sledovat, je horší než žádné. Nic se nestahuje: zásluha je popisek
+a odkaz, nikdy požadavek.
+
+`license` a `provenance` jsou volitelné a zobrazí se vedle zásluhy, když je uvedete. `license` je
+krátký popisek nejvýše 64 tisknutelných znaků (vejde se i výraz SPDX jako `Apache-2.0 OR MIT`);
+`provenance` je druhý webový odkaz stejného tvaru a limitu jako oficiální stránka, který míří na
+přesný zdroj nebo revizi, ze které plugin vychází. Chybná hodnota se odmítne, nikdy se tiše nezahodí,
+a aplikace ji nevykládá: licence se neporovnává s žádnou politikou a uvedená zásluha nikdy
+nenahrazuje licenční a NOTICE soubory upstreamu.
+
+Tak zůstává práce třetích stran vidět, aniž by si to musel někdo pamatovat — licenční a provenienční
+poznámky, které se dodávají vedle kódu, najdete v `Docs/ThirdParty/`.
+
 ## Druhá backendová vrstva: nástroj místo programu
 
 Všechno výš popisuje program, který vypíše řádky. Stejný manifest může místo toho jmenovat **nástroj

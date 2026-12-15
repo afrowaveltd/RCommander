@@ -58,16 +58,45 @@ pub(super) enum DisclosurePreflight {
     WorkspaceRanges,
 }
 
-pub(super) struct RemoteRun {
+pub(crate) struct RemoteRun {
     pub target: Target,
     pub access: InferenceAccess,
     pub workspace_prompt: Option<String>,
     pub workspace_versions: Option<Vec<WorkspaceVersion>>,
     pub workspace_edits: bool,
     composer: Option<ComposerReview>,
+    /// Present when this run was reviewed for a project folder rather than one turn.
+    pub project: Option<ProjectRemoteScope>,
+}
+
+/// The folder a project-scoped reviewed run may work in.
+#[derive(Clone, Debug)]
+pub(crate) struct ProjectRemoteScope {
+    pub root: std::path::PathBuf,
 }
 
 impl RemoteRun {
+    /// A reviewed run for a project folder: the owner approved this destination and this root.
+    ///
+    /// It carries no per-turn prompt or source list. The project's grant confines every tool
+    /// operation, and the reviewed backend refuses a different resolved model, so the run cannot
+    /// silently grow into an ordinary remote conversation.
+    pub(crate) fn project(
+        target: Target,
+        access: InferenceAccess,
+        root: std::path::PathBuf,
+    ) -> Self {
+        Self {
+            target,
+            access,
+            workspace_prompt: None,
+            workspace_versions: None,
+            workspace_edits: false,
+            composer: None,
+            project: Some(ProjectRemoteScope { root }),
+        }
+    }
+
     pub(super) fn composer_binding(&self) -> Option<Pin> {
         self.composer?;
         if let Some(resolved) = &self.target.resolved {
@@ -177,7 +206,7 @@ impl Model {
         self.disclosure_target(id, &self.settings.agent.model)
     }
 
-    fn disclosure_target(
+    pub(crate) fn disclosure_target(
         &self,
         id: Option<&str>,
         legacy_model: &str,
@@ -230,6 +259,35 @@ impl Model {
     fn disclosure_failed(&mut self, message: String) -> CommandOutcome {
         self.report_error(&message);
         CommandOutcome::Failed(message)
+    }
+
+    /// Approve inference for a project the owner has just reviewed.
+    ///
+    /// The folder grant and this approval are separate facts: the grant confines tool operations to
+    /// the reviewed root, while this gives the reviewed destination and model permission to receive
+    /// the work. It is bound to the exact target the dialog showed; a later endpoint or model change
+    /// fails `remote_target_current` and the project refuses the turn instead of reusing it.
+    pub(crate) fn approve_project_remote(
+        &mut self,
+        pin: &Pin,
+        root: &std::path::Path,
+    ) -> Result<std::sync::Arc<RemoteRun>, String> {
+        let (id, legacy) = match pin {
+            Pin::Routed { id, .. } => (Some(id.as_str()), String::new()),
+            Pin::Direct(binding) => (None, binding.name().to_owned()),
+        };
+        let target = self
+            .disclosure_target(id, &legacy)
+            .map_err(|key| self.t(key))?;
+        let access = self
+            .egress_broker()
+            .approve_inference(target.destination.clone(), &target.model, REVIEW_EXCHANGES)
+            .map_err(|error| error.to_string())?;
+        Ok(std::sync::Arc::new(RemoteRun::project(
+            target,
+            access,
+            root.to_path_buf(),
+        )))
     }
 
     pub(super) fn remote_target(&self, id: Option<&str>) -> Option<Target> {
@@ -851,6 +909,7 @@ impl Model {
                 workspace_versions,
                 workspace_edits: edits,
                 composer: review.composer,
+                project: None,
             })),
             TurnSelection::default(),
         )

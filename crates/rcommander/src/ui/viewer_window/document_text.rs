@@ -6,7 +6,7 @@ use rc_core::{capabilities::acquisition::CapabilityGoal, format::format_size_uni
 use rc_viewer::{
     Block, CapabilityGap, Content, Document, DocumentError, DocumentFormat, LogicalLocation,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -22,10 +22,27 @@ struct Reading {
     result: Receiver<Result<ReadUnit, DocumentError>>,
 }
 
+/// How the text worker opens a document.
+///
+/// The real one is [`Document::open`]. Making it a field lets a test hold the open at a known
+/// point and close the preview there, which is the only deterministic way to exercise cancellation
+/// during opening; a timing-based test would be a race with the filesystem.
+type Opener =
+    dyn Fn(&Path, DocumentFormat, &AtomicBool) -> Result<Document, DocumentError> + Send + Sync;
+
+fn open_document(
+    path: &Path,
+    format: DocumentFormat,
+    cancel: &AtomicBool,
+) -> Result<Document, DocumentError> {
+    Document::open(path, format, cancel)
+}
+
 pub(super) struct DocumentText {
     path: PathBuf,
     format: DocumentFormat,
     cancel: Arc<AtomicBool>,
+    opener: Arc<Opener>,
     document: Option<Arc<Document>>,
     reading: Option<Reading>,
     displayed: Option<(u32, Result<Block, DocumentError>)>,
@@ -44,11 +61,39 @@ impl DocumentText {
             path,
             format,
             cancel: Arc::new(AtomicBool::new(false)),
+            opener: Arc::new(open_document),
             document: None,
             reading: None,
             displayed: None,
             show_ocr_options: false,
         }
+    }
+
+    /// A reader with a test-owned opener, so an open can be held and then cancelled.
+    #[cfg(test)]
+    pub(super) fn with_opener<F>(path: PathBuf, format: DocumentFormat, opener: F) -> Self
+    where
+        F: Fn(&Path, DocumentFormat, &AtomicBool) -> Result<Document, DocumentError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            path,
+            format,
+            cancel: Arc::new(AtomicBool::new(false)),
+            opener: Arc::new(opener),
+            document: None,
+            reading: None,
+            displayed: None,
+            show_ocr_options: false,
+        }
+    }
+
+    /// The shared stop flag, so a test can observe that closing the preview set it.
+    #[cfg(test)]
+    pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
     }
 
     pub fn units(&self) -> Option<u32> {
@@ -64,6 +109,7 @@ impl DocumentText {
         let path = self.path.clone();
         let format = self.format;
         let cancel = self.cancel.clone();
+        let opener = self.opener.clone();
         let current = self.document.clone();
         let (sender, result) = mpsc::channel();
         let spawned = std::thread::Builder::new()
@@ -72,7 +118,7 @@ impl DocumentText {
                 let read = || {
                     let document = match current {
                         Some(document) => document,
-                        None => Arc::new(Document::open(&path, format, &cancel)?),
+                        None => Arc::new((opener)(&path, format, &cancel)?),
                     };
                     let block = document.unit_at(number, &cancel);
                     Ok(ReadUnit { document, block })
@@ -216,6 +262,33 @@ impl OfficePreview {
             text: DocumentText::new(path, format),
             number: 1,
         }
+    }
+
+    /// A preview whose open can be held by a test.
+    #[cfg(test)]
+    pub(super) fn with_opener<F>(path: PathBuf, format: DocumentFormat, opener: F) -> Self
+    where
+        F: Fn(&std::path::Path, DocumentFormat, &AtomicBool) -> Result<Document, DocumentError>
+            + Send
+            + Sync
+            + 'static,
+    {
+        Self {
+            text: DocumentText::with_opener(path, format, opener),
+            number: 1,
+        }
+    }
+
+    /// Start the same worker the window starts, without needing a frame.
+    #[cfg(test)]
+    pub(super) fn request(&mut self, number: u32) {
+        self.text.request(number);
+    }
+
+    /// The shared stop flag, so a test can observe the close reaching the worker.
+    #[cfg(test)]
+    pub(super) fn cancel_flag(&self) -> Arc<AtomicBool> {
+        self.text.cancel_flag()
     }
 
     pub fn show(&mut self, ui: &mut Ui, model: &Model, wraps: &mut bool) {

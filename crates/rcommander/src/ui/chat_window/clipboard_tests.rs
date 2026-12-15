@@ -180,6 +180,176 @@ fn settle(harness: &mut Harness<'_, (Model, ChatUi)>) {
     harness.run();
 }
 
+/// The answer for an uncommitted analysis range is read in the assistant message that will hold
+/// the accepted report, not in the live-status area below the transcript.
+#[test]
+fn a_streaming_analysis_answer_is_read_in_the_transcript() {
+    let (mut harness, _) = fixture("en", false, Vec::new());
+    harness.state_mut().0.chat_session.push_streaming(true);
+    harness
+        .state_mut()
+        .0
+        .chat_session
+        .push_analysis_provisional("The answer so far is **visible**.");
+    harness.run();
+
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("The answer so far is")
+            .count()
+            > 0,
+        "the provisional answer must be rendered in the transcript"
+    );
+    let label = harness.state().0.t("ai.chat.analysis_provisional");
+    assert_eq!(
+        harness.root().query_all_by_label_contains(&label).count(),
+        1,
+        "the unverified marker belongs to the same message"
+    );
+}
+
+/// Accepted ranges already in the message are not hidden while the next range streams.
+#[test]
+fn accepted_analysis_ranges_stay_visible_beside_the_live_tail() {
+    let (mut harness, _) = fixture("en", false, Vec::new());
+    let index = harness.state_mut().0.chat_session.push_streaming(true);
+    harness.state_mut().0.chat_session.lines[index].text = "**Accepted:** first range".into();
+    harness
+        .state_mut()
+        .0
+        .chat_session
+        .push_analysis_provisional("The next range is being read.");
+    harness.run();
+
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("Accepted: first range")
+            .count()
+            > 0,
+        "an accepted range must not disappear behind the live tail"
+    );
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("The next range is being read")
+            .count()
+            > 0,
+        "the live tail must be visible after it"
+    );
+}
+
+/// A reader who scrolled up keeps their place while the answer grows. Follow-to-bottom is a
+/// convenience for someone at the bottom, not a rule imposed on someone reading older messages.
+#[test]
+fn a_reader_scrolled_up_keeps_their_place_while_the_answer_grows() {
+    let (mut harness, _) = fixture("en", false, Vec::new());
+    for index in 0..80 {
+        harness
+            .state_mut()
+            .0
+            .chat_session
+            .push(Speaker::User, format!("older line {index}"));
+    }
+    harness.run();
+    assert!(
+        harness
+            .state()
+            .1
+            .transcript_scroll
+            .as_ref()
+            .expect("tracked")
+            .at_bottom,
+        "the transcript starts at the bottom"
+    );
+
+    // Scroll up with the pointer over the transcript.
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(egui::pos2(200.0, 200.0)));
+    harness.input_mut().events.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 2000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: Default::default(),
+    });
+    harness.run();
+    let before = harness
+        .state()
+        .1
+        .transcript_scroll
+        .as_ref()
+        .expect("tracked")
+        .offset;
+    assert!(
+        !harness
+            .state()
+            .1
+            .transcript_scroll
+            .as_ref()
+            .unwrap()
+            .at_bottom,
+        "the test must leave the bottom"
+    );
+
+    // A live answer grows in the message below while the reader is looking at older messages.
+    let index = harness.state_mut().0.chat_session.push_streaming(true);
+    harness.state_mut().0.chat_session.lines[index].text = "accepted range".into();
+    harness
+        .state_mut()
+        .0
+        .chat_session
+        .push_analysis_provisional(&"live line\n\n".repeat(40));
+    harness.step();
+    let after = harness.state().1.transcript_scroll.as_ref().unwrap();
+    assert!(!after.at_bottom);
+    assert!(
+        (after.offset - before).abs() < 0.5,
+        "the reader's position moved from {before} to {}",
+        after.offset
+    );
+}
+
+#[test]
+fn a_failed_prompt_and_a_newer_draft_swap_in_one_click() {
+    for language in ["en", "cs", "ar"] {
+        let (mut harness, _) = fixture(language, false, Vec::new());
+        {
+            let model = &mut harness.state_mut().0;
+            model.chat_session.replace_draft("a newer draft".into());
+            model
+                .chat_session
+                .park_draft_for_test("the failed prompt", true);
+        }
+        harness.run();
+
+        click(&mut harness, "ai.chat.restore_failed");
+        harness.run();
+        {
+            let model = &harness.state().0;
+            assert_eq!(model.chat_session.input, "the failed prompt", "{language}");
+            assert_eq!(
+                model.chat_session.parked_draft(),
+                Some(("a newer draft", false)),
+                "{language}"
+            );
+        }
+
+        click(&mut harness, "ai.chat.restore_newer");
+        harness.run();
+        let model = &harness.state().0;
+        assert_eq!(model.chat_session.input, "a newer draft", "{language}");
+        assert_eq!(
+            model.chat_session.parked_draft(),
+            Some(("the failed prompt", true)),
+            "{language}"
+        );
+    }
+}
+
 #[test]
 fn remote_file_confirmation_shows_the_destination_and_preserves_a_declined_draft() {
     for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {

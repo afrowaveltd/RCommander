@@ -363,10 +363,9 @@ impl Source {
 
 /// Largest text one unit of any format may occupy.
 ///
-/// A page, a section, a slide or a sheet range is the smallest piece a schedule offers, so a unit
-/// whose text does not fit is refused rather than truncated: half a unit presented as a unit is a
-/// report about text nobody read whole. The PDF reader's `MAX_PAGE_TEXT_BYTES` and the Word reader's
-/// `MAX_SECTION_TEXT_BYTES` are this same number under their own names.
+/// Extractors apply this safety bound before a caller can divide text into request-sized fragments.
+/// The PDF reader's `MAX_PAGE_TEXT_BYTES` and the Word reader's `MAX_SECTION_TEXT_BYTES` apply the
+/// same bound to their own units.
 pub const MAX_UNIT_TEXT_BYTES: usize = 1024 * 1024;
 
 /// One open document, whichever format it is.
@@ -483,6 +482,20 @@ impl Document {
             Self::Xlsx(document) => document.extract(first, last, cancel),
             Self::Pptx(document) => document.extract(first, last, cancel),
             Self::Odf(document) => document.extract(first, last, cancel),
+        }
+    }
+
+    /// Bytes of text this document would deliver across all its units, when already extracted.
+    ///
+    /// A PDF extracts its pages on demand, so its text volume is unknown until each page has been
+    /// read; saying so is more honest than reporting the container's size as if it were text.
+    pub fn text_bytes(&self) -> Option<u64> {
+        match self {
+            Self::Pdf(_) => None,
+            Self::Docx(document) => Some(document.text_bytes()),
+            Self::Xlsx(document) => Some(document.text_bytes()),
+            Self::Pptx(document) => Some(document.text_bytes()),
+            Self::Odf(document) => Some(document.text_bytes()),
         }
     }
 }

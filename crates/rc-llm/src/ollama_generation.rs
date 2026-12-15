@@ -1,6 +1,8 @@
 //! Translate Ollama discovery metadata into the shared generation capabilities.
 
-use rc_core::generation::{GenerationCapabilities, ReasoningControl, ReasoningOptions, Support};
+use rc_core::generation::{
+    GenerationCapabilities, ModelMemory, ReasoningControl, ReasoningOptions, Support,
+};
 use serde_json::Value;
 use std::num::NonZeroU64;
 
@@ -24,10 +26,62 @@ pub(super) fn capabilities(
     GenerationCapabilities {
         architecture_context,
         runtime_context,
+        memory: cache_cost(model_info),
         reasoning: thinking(thinking_metadata),
         ..GenerationCapabilities::default()
     }
 }
+
+/// Cache bytes one token of context costs, derived from the model's own architecture metadata.
+///
+/// A transformer keeps one key and one value vector per layer and KV head, at the head width, in the
+/// engine's working precision. Ollama reports every figure that needs (`block_count`,
+/// `attention.head_count_kv`, `embedding_length` or the two head lengths), so this is a derivation
+/// from the model's own numbers rather than a constant: granite 4.1 8B comes out at 160 KiB per token,
+/// which is what the runner's own memory figure confirms at 131,072 tokens.
+///
+/// `None` when any input is missing: an engine whose cache cost cannot be derived must fall back to the
+/// stated conservative window rather than be handed an invented one.
+fn cache_cost(model_info: &Value) -> ModelMemory {
+    let Some(architecture) = model_info["general.architecture"].as_str() else {
+        return ModelMemory::default();
+    };
+    let number = |suffix: &str| model_info[format!("{architecture}.{suffix}")].as_u64();
+    let (Some(layers), Some(heads), Some(kv_heads)) = (
+        number("block_count"),
+        number("attention.head_count"),
+        match &model_info[format!("{architecture}.attention.head_count_kv")] {
+            // Grouped-query models state one figure; some state a list per layer.
+            Value::Number(_) => number("attention.head_count_kv"),
+            Value::Array(values) => values.iter().filter_map(Value::as_u64).max(),
+            _ => None,
+        },
+    ) else {
+        return ModelMemory::default();
+    };
+    let head_dim = number("attention.key_length")
+        .or_else(|| {
+            number("embedding_length")
+                .filter(|_| heads > 0)
+                .map(|width| width / heads)
+        })
+        .filter(|dim| *dim > 0);
+    let Some(head_dim) = head_dim else {
+        return ModelMemory::default();
+    };
+    // Two vectors (key and value) per layer and KV head, at two bytes each in the usual f16 cache.
+    let per_token = layers
+        .saturating_mul(kv_heads.max(1))
+        .saturating_mul(head_dim)
+        .saturating_mul(2 * KV_CACHE_BYTES_PER_VALUE);
+    ModelMemory {
+        weights_bytes: None,
+        kv_bytes_per_token: (per_token > 0).then_some(per_token),
+    }
+}
+
+/// Bytes one cached value occupies in the engine's working precision.
+const KV_CACHE_BYTES_PER_VALUE: u64 = 2;
 
 fn thinking(metadata: &Value) -> Support<ReasoningOptions> {
     let Some(values) = metadata["values"]

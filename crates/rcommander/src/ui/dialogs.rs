@@ -6,6 +6,8 @@ use egui::{Context, RichText};
 use rc_core::config::SavedConnection;
 
 #[cfg(test)]
+mod plugins_tests;
+#[cfg(test)]
 mod responsiveness_tests;
 #[cfg(test)]
 mod search_mode_tests;
@@ -2560,6 +2562,70 @@ fn model_context_control(
             ui.label(RichText::new(model.t("ai.route.context_assumed")).small());
         }
     });
+    // Where the recommendation comes from, and how old it is. This is the evidence the plan asks
+    // the catalogue to keep beside the number: the provider's own listing (with its date) and a
+    // separately recorded cap are different facts, and an owner deciding whether to trust a
+    // recommendation needs to see which one is in play. The effective/warning line above still
+    // decides what applies; this line only names the source.
+    let mut evidence = Vec::new();
+    if let Some(tokens) = row.listed_context {
+        evidence.push(match row.listed_at {
+            Some(at) => model.tf(
+                "ai.route.context_listed",
+                &[("tokens", &tokens.to_string()), ("date", &date_text(at))],
+            ),
+            None => model.tf(
+                "ai.route.context_listed_undated",
+                &[("tokens", &tokens.to_string())],
+            ),
+        });
+    }
+    if let Some(cap) = row.recorded_cap
+        && Some(cap) != row.listed_context
+    {
+        evidence.push(model.tf("ai.route.context_cap", &[("tokens", &cap.to_string())]));
+    }
+    if !evidence.is_empty() {
+        ui.label(
+            RichText::new(evidence.join(" · "))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    // What an explicit check measured, with the date it ran. This is the only place the
+    // architecture maximum can come from: the provider's listing does not state it, and the
+    // catalogue must not call the provider just to draw a row. A check that reported nothing is
+    // still shown, because "checked, nothing known" is not "never checked".
+    if let Some(probed) = &row.probed {
+        let mut parts = Vec::new();
+        if let Some(tokens) = probed.architecture_context {
+            parts.push(model.tf(
+                "ai.route.probed_architecture",
+                &[("tokens", &tokens.to_string())],
+            ));
+        }
+        if let Some(tokens) = probed.effective_context {
+            parts.push(model.tf(
+                "ai.route.probed_effective",
+                &[("tokens", &tokens.to_string())],
+            ));
+        }
+        if let Some(tokens) = probed.max_generated {
+            parts.push(model.tf("ai.route.probed_output", &[("tokens", &tokens.to_string())]));
+        }
+        if parts.is_empty() {
+            parts.push(model.t("ai.route.probed_nothing"));
+        }
+        let checked = model.tf(
+            "ai.route.probed_checked",
+            &[("date", &date_text(probed.probed_at))],
+        );
+        ui.label(
+            RichText::new(format!("{checked} {}", parts.join(" · ")))
+                .small()
+                .color(palette.hidden),
+        );
+    }
     egui::CollapsingHeader::new(model.t("ai.route.context_custom"))
         .id_salt(("custom-model-context", &row.id))
         .show(ui, |ui| {
@@ -2616,6 +2682,17 @@ struct ModelRow {
     context: Option<u64>,
     reported_context: Option<u64>,
     effective_context: Option<u64>,
+    /// The window the provider's own listing stated, and when it said so.
+    ///
+    /// Kept apart from [`Self::reported_context`] because the two answer different questions:
+    /// this is the evidence the owner can check, while the effective figure may also be bounded
+    /// by a separately recorded provider cap. `None` means no listing was ever read.
+    listed_context: Option<u64>,
+    listed_at: Option<i64>,
+    /// A provider cap recorded outside the listing, with no date of its own.
+    recorded_cap: Option<u64>,
+    /// What the last explicit capability check measured, when one has run.
+    probed: Option<rc_core::model_catalog::ProbedCapacity>,
     output: Option<u64>,
     quotas: String,
     features: usize,
@@ -2627,6 +2704,11 @@ impl ModelRow {
         catalogue: &rc_core::model_catalog::ModelCatalog,
     ) -> ModelRow {
         let evidence = rc_core::providers::model_locality(catalogue, entry);
+        let listed_context = entry
+            .observed
+            .as_ref()
+            .and_then(|observed| observed.context_tokens)
+            .map(std::num::NonZeroU64::get);
         ModelRow {
             id: entry.id.clone(),
             provider_model: entry.model_id.clone(),
@@ -2637,6 +2719,14 @@ impl ModelRow {
             context: entry.context_tokens,
             reported_context: entry.reported_context_tokens(),
             effective_context: entry.effective_context_tokens(),
+            listed_context,
+            listed_at: entry
+                .observed
+                .as_ref()
+                .map(|observed| observed.observed_at)
+                .filter(|at| *at > 0),
+            recorded_cap: entry.provider_context_tokens,
+            probed: entry.probed.clone(),
             output: entry.max_output_tokens,
             quotas: entry.quota_ids.join(", "),
             features: entry
@@ -3210,22 +3300,41 @@ fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
         ui.label(model.t("plugins.none"));
     }
     // Collected first: the list borrows the model that the toggle needs.
-    let entries: Vec<(String, String, String, String, bool, bool, String)> = model
+    struct Row {
+        id: String,
+        name: String,
+        version: String,
+        description: String,
+        enabled: bool,
+        read_only: bool,
+        backend: String,
+        credits: Vec<rc_core::plugin::Credit>,
+    }
+    let entries: Vec<Row> = model
         .plugin_entries()
         .iter()
-        .map(|plugin| {
-            (
-                plugin.id.clone(),
-                plugin.name.clone(),
-                plugin.version.clone(),
-                plugin.description.clone(),
-                plugin.enabled,
-                plugin.is_read_only(),
-                plugin.backend.to_string(),
-            )
+        .map(|plugin| Row {
+            id: plugin.id.clone(),
+            name: plugin.name.clone(),
+            version: plugin.version.clone(),
+            description: plugin.description.clone(),
+            enabled: plugin.enabled,
+            read_only: plugin.is_read_only(),
+            backend: plugin.backend.to_string(),
+            credits: plugin.credits.clone(),
         })
         .collect();
-    for (id, name, version, description, enabled, read_only, backend) in entries {
+    for Row {
+        id,
+        name,
+        version,
+        description,
+        enabled,
+        read_only,
+        backend,
+        credits,
+    } in entries
+    {
         ui.separator();
         ui.horizontal(|ui| {
             let mut on = enabled;
@@ -3266,6 +3375,42 @@ fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
                     palette.readonly
                 }),
         );
+        // The work this plugin is built on, named by the plugin itself and linked to the project's
+        // own page. A credit is inert data from the manifest: it is shown or refused when the
+        // manifest is read, never fetched, and it claims nothing the author did not write.
+        if !credits.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(model.t("plugins.credits"))
+                        .small()
+                        .color(palette.hidden),
+                );
+                for credit in &credits {
+                    ui.hyperlink_to(
+                        egui::RichText::new(format!("{} — {}", credit.name, credit.author)).small(),
+                        &credit.url,
+                    );
+                    // The two facts STAB.6's record shape adds, each shown only when the plugin's
+                    // own manifest states it. The licence stays a label the author wrote; the
+                    // provenance is a second link, so it is easy to see which revision is meant.
+                    if let Some(license) = &credit.license {
+                        ui.label(
+                            egui::RichText::new(format!("· {license}"))
+                                .small()
+                                .color(palette.hidden),
+                        );
+                    }
+                    if let Some(provenance) = &credit.provenance {
+                        ui.hyperlink_to(
+                            egui::RichText::new(format!("· {}", model.t("plugins.credit.source")))
+                                .small(),
+                            provenance,
+                        )
+                        .on_hover_text(provenance);
+                    }
+                }
+            });
+        }
     }
     // A manifest that did not load is worth showing here: this is the page where somebody
     // would come to look for the plugin that "does not appear".
@@ -3467,11 +3612,13 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
     }
     // The exact targets approved for this session, one line each and revocable one at a time:
     // they are narrower than an operation approval, and losing all of them to take back one is a
-    // worse answer than showing what was approved.
-    let targets: Vec<String> = model
+    // worse answer than showing what was approved. Each line names the gateway too: with two
+    // gateways configured the same target can be approved through one and not the other, and the
+    // target itself stays exactly as the tool printed it.
+    let targets: Vec<(String, String)> = model
         .policy()
         .scope_approvals()
-        .map(str::to_string)
+        .map(|key| (key.server.clone(), key.scope.clone()))
         .collect();
     if !targets.is_empty() {
         ui.label(
@@ -3479,9 +3626,10 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
                 .strong()
                 .color(palette.accent),
         );
-        let mut revoke: Option<String> = None;
-        for scope in &targets {
+        let mut revoke: Option<(String, String)> = None;
+        for (server, scope) in &targets {
             ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(server).small().color(palette.hidden));
                 ui.label(egui::RichText::new(scope).monospace());
                 if ui
                     .button(
@@ -3490,12 +3638,12 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
                     )
                     .clicked()
                 {
-                    revoke = Some(scope.clone());
+                    revoke = Some((server.clone(), scope.clone()));
                 }
             });
         }
-        if let Some(scope) = revoke {
-            model.revoke_agent_scope(&scope);
+        if let Some((server, scope)) = revoke {
+            model.revoke_agent_scope(&server, &scope);
         }
     }
     ui.horizontal(|ui| {
@@ -6383,6 +6531,13 @@ fn sync(ui: &mut egui::Ui, model: &mut Model, state: &mut SyncState) -> DialogAc
 fn about(ui: &mut egui::Ui, model: &mut Model) -> DialogAction {
     ui.heading("RCommander");
     ui.label(model.tf("app.version", &[("version", crate::VERSION)]));
+    ui.label(model.tf(
+        "app.build",
+        &[
+            ("label", &crate::build_info::BUILD.label()),
+            ("commit", &crate::build_info::BUILD.short_commit()),
+        ],
+    ));
     ui.label(model.t("about.description"));
     ui.label(model.t("about.independent"));
     ui.separator();
@@ -6494,6 +6649,12 @@ fn developer_scope_review(
     ));
     if let Some(connection) = binding.connection() {
         ui.label(model.tf("dev.scope.connection", &[("connection", connection)]));
+    }
+    if review.remote() {
+        ui.label(
+            egui::RichText::new(model.t("dev.scope.remote_warning"))
+                .color(ui.visuals().warn_fg_color),
+        );
     }
     ui.label(model.t("dev.scope.limits"));
     let mut result = DialogAction::None;

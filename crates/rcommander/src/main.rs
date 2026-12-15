@@ -49,7 +49,7 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!("rcommander {}", rcommander::VERSION);
+        println!("{}", rcommander::build_info::BUILD.version_line());
         return;
     }
     if args.first().map(|a| a.as_str()) == Some("mcp") {

@@ -16,10 +16,16 @@ use crate::model::dialogs::OptionsState;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use rc_core::config::Settings;
+use rc_core::generation::{
+    ContextCapacity, ContextSource, GenerationBinding, GenerationCapabilities,
+};
 use rc_core::location::Location;
-use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile, RoutingPreference};
+use rc_core::model_catalog::{
+    Capability, ModelCatalog, ModelProfile, ObservedMetadata, ProbedCapacity, RoutingPreference,
+};
 use rc_core::providers::{ProviderConnection, ProviderKind};
 use rc_llm::{ChatReply, ChatRequest, LlmError};
+use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -318,6 +324,224 @@ fn models_and_routing_saves_exact_and_preset_working_contexts_and_returns_to_aut
     let automatic = &harness.state().1.draft.agent.model_catalog.models[0];
     assert_eq!(automatic.context_tokens, None);
     assert_eq!(automatic.effective_context_tokens(), Some(1_048_576));
+}
+
+#[test]
+fn the_catalogue_names_where_the_context_figure_came_from_and_when() {
+    // STAB.1 asks the catalogue for the recommended working context with evidence and date. The
+    // provider's listing and a separately recorded cap are two different facts, so both are shown,
+    // the listing with the moment it was read; the effective figure still decides what applies.
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let observed_at = 1_766_000_000;
+    let entry = &mut model.settings.agent.model_catalog.models[0];
+    entry.observed = Some(ObservedMetadata {
+        observed_at,
+        context_tokens: NonZeroU64::new(1_048_576),
+        ..ObservedMetadata::default()
+    });
+    entry.provider_context_tokens = Some(524_288);
+    entry.context_tokens = Some(262_144);
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    let evidence = format!(
+        "Provider listed 1048576 tokens on {} · Recorded provider cap: 524288 tokens",
+        date_text(observed_at)
+    );
+    harness.get_by_label(&evidence);
+    // The owner's setting is still the smaller effective limit, and the row says so separately.
+    assert_eq!(
+        harness.state().1.draft.agent.model_catalog.models[0].effective_context_tokens(),
+        Some(262_144)
+    );
+
+    // A listing recorded without a date must not pretend to a 1970 timestamp, and an equal cap
+    // adds no second sentence.
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let entry = &mut model.settings.agent.model_catalog.models[0];
+    entry.observed = Some(ObservedMetadata {
+        observed_at: 0,
+        context_tokens: NonZeroU64::new(1_048_576),
+        ..ObservedMetadata::default()
+    });
+    entry.provider_context_tokens = Some(1_048_576);
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    harness.get_by_label("Provider listed 1048576 tokens (the listing has no date)");
+    assert!(
+        harness
+            .query_by_label("Recorded provider cap: 1048576 tokens")
+            .is_none(),
+        "a cap equal to the listing is one fact, not two"
+    );
+
+    // No evidence at all: the default fixture has neither a listing nor a cap, and the row adds
+    // no sentence it cannot support.
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    assert!(
+        harness
+            .query_by_label("Provider listed 1048576 tokens (the listing has no date)")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_capability_check_is_recorded_against_the_entry_it_checked() {
+    // The dialog's Check button measures one binding. The result is evidence for the catalogue,
+    // attached only to the entry whose connection and provider model the binding names.
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    let binding = GenerationBinding::new(
+        Some("local"),
+        "Ollama",
+        "http://127.0.0.1:11434",
+        "qwen3:8b",
+    )
+    .unwrap();
+    let capabilities = GenerationCapabilities {
+        architecture_context: NonZeroU64::new(32_768),
+        effective_context: Some(ContextCapacity {
+            tokens: NonZeroU64::new(4_096).unwrap(),
+            source: ContextSource::ProviderReported,
+        }),
+        max_generated: NonZeroU64::new(2_048),
+        ..GenerationCapabilities::default()
+    };
+    assert!(model.record_generation_probe(&binding, &capabilities, 1_766_000_900));
+    assert_eq!(
+        model.settings.agent.model_catalog.models[0].probed,
+        Some(ProbedCapacity {
+            architecture_context: Some(32_768),
+            effective_context: Some(4_096),
+            max_generated: Some(2_048),
+            probed_at: 1_766_000_900,
+        })
+    );
+    assert!(
+        model.settings_dirty,
+        "recorded evidence is saved with settings"
+    );
+
+    // A different connection is a different peer, even when it publishes the same model name.
+    let elsewhere = GenerationBinding::new(
+        Some("elsewhere"),
+        "Ollama",
+        "http://127.0.0.1:11434",
+        "qwen3:8b",
+    )
+    .unwrap();
+    assert!(!model.record_generation_probe(&elsewhere, &capabilities, 1_766_000_901));
+    assert_eq!(
+        model.settings.agent.model_catalog.models[0]
+            .probed
+            .as_ref()
+            .map(|probed| probed.probed_at),
+        Some(1_766_000_900),
+        "the checked entry keeps its own date"
+    );
+
+    // A direct binding has no catalogue connection id; the endpoint still identifies the peer.
+    let direct =
+        GenerationBinding::new(None, "Ollama", "http://127.0.0.1:11434", "qwen3:8b").unwrap();
+    assert!(model.record_generation_probe(&direct, &capabilities, 1_766_000_902));
+    assert_eq!(
+        model.settings.agent.model_catalog.models[0]
+            .probed
+            .as_ref()
+            .map(|probed| probed.probed_at),
+        Some(1_766_000_902)
+    );
+}
+
+#[test]
+fn the_catalogue_shows_what_an_explicit_check_measured() {
+    // The architecture maximum exists only after a check; the catalogue must show it with the
+    // date and must not turn an all-unknown answer into "never checked".
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    let at = 1_766_000_900;
+    model.settings.agent.model_catalog.models[0].probed = Some(ProbedCapacity {
+        architecture_context: Some(32_768),
+        effective_context: Some(4_096),
+        max_generated: Some(2_048),
+        probed_at: at,
+    });
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    let measured = format!(
+        "Checked {}: architecture maximum 32768 tokens · measured window 4096 tokens · provider output cap 2048 tokens",
+        date_text(at)
+    );
+    harness.get_by_label(&measured);
+
+    let Fixture {
+        _profile,
+        mut model,
+        ..
+    } = fixture();
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en"));
+    model.settings.agent.model_catalog.models[0].probed = Some(ProbedCapacity {
+        probed_at: at,
+        ..ProbedCapacity::default()
+    });
+    let state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let harness = Harness::builder().with_size([960.0, 680.0]).build_ui_state(
+        |ui, (model, state)| {
+            let palette = crate::theme::Palette::for_model(model);
+            model_rows(ui, model, state, &palette);
+        },
+        (model, state),
+    );
+    harness.get_by_label(&format!("Checked {}: nothing was reported", date_text(at)));
 }
 
 /// Render one configuration page, returning what the page asked the application to do.

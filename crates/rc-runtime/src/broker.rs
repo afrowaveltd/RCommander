@@ -516,9 +516,11 @@ impl<T: ToolTransport> ToolBroker<T> {
         // the tool's own name for it — an app for a lookup, `app/tool@fingerprint` for a reviewed
         // definition — so a changed definition, another app or another tool is a different string
         // and reaches the question below.
+        // … through this gateway: an approval given for one installation says nothing about
+        // another that happens to publish the same app, tool and definition.
         let scope_approved = gateway_target
             .as_deref()
-            .is_some_and(|scope| policy.is_scope_approved(scope));
+            .is_some_and(|scope| policy.is_scope_approved(&request.server, scope));
         if !request.approved_once
             && !scope_approved
             && (request.trust == ToolTrust::Ask || gateway_target.is_some())

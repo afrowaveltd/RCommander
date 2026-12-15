@@ -94,6 +94,42 @@ live results.
 - It never turns a monetary balance into a token allowance or a percentage.
 - It never runs automatically: without `RCOMMANDER_LIVE_PROVIDER` the test is skipped.
 
+## Live edit acceptance against a local engine, when the owner wants it
+
+The owner reported that ordinary analysis works while **Edit with AI** reports an exhausted context,
+even on a model with a large window. Fixtures prove the pipeline's bookkeeping; this acceptance is what
+shows what a real engine does with a real project. It costs nothing and contacts nothing but the engine
+the owner names on this machine.
+
+```sh
+RCOMMANDER_LIVE_EDIT=1 \
+RCOMMANDER_LIVE_EDIT_MODEL=granite4.1:8b \
+cargo test --locked -p rcommander --lib live_edit -- --ignored --nocapture --test-threads=1
+```
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `RCOMMANDER_LIVE_EDIT=1` | the authorization; without it the test prints why it did nothing | — |
+| `RCOMMANDER_LIVE_EDIT_MODEL` | the model, exactly as the engine names it | required |
+| `RCOMMANDER_LIVE_EDIT_URL` | the endpoint | `http://127.0.0.1:11434` |
+| `RCOMMANDER_LIVE_EDIT_LARGE_LINES` | how many untouched lines the large file carries | `1500` |
+| `RCOMMANDER_LIVE_EDIT_BUDGET_SECONDS` | how long the run may take before the test reports a timeout | `1800` |
+| `RCOMMANDER_LIVE_EDIT_WORKING_CONTEXT` | optional explicit context size in tokens | automatic recommendation |
+
+The run uses the application's own path — a temporary project, `Edit with AI`, the real
+`rc_llm::OllamaProvider` — and writes only inside that temporary directory. The output shows
+file sizes, provider calls, wall time, token use and confirmed coverage. The context diagnostics
+show the source bytes supplied to the recommendation, the requested window and the allocation
+reported by the runner. For an automatic-context check with a roughly 100 KB source, set
+`RCOMMANDER_LIVE_EDIT_LARGE_LINES=5000` and leave `RCOMMANDER_LIVE_EDIT_WORKING_CONTEXT` unset.
+The recommended value depends on the selected model and the available memory. At the timeout, the
+progress line shows how far the run got. The test only contacts the named loopback engine and opens
+its temporary project files.
+
+What it asserts, in order: the analysis read every range before an edit was proposed; an edit review
+exists (a model that proposes nothing usable is reported, not asserted away); applying it changes the
+copies and never the originals; promotion is a separate decision and writes the proposed text.
+
 ## Workload acceptance, when the owner wants it
 
 Once the three calls above are green, a bounded workload acceptance can be authorized separately:

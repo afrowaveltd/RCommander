@@ -399,15 +399,65 @@ pub struct Policy {
     /// session grants clears it, so the stop button also stops these.
     #[serde(default, skip_serializing)]
     pub approved_this_session: BTreeSet<Operation>,
-    /// Exact scopes the owner approved for this task, as the tool itself names them.
+    /// Exact scopes the owner approved for this task, each under the gateway that answered.
     ///
     /// An operation approval says "may write" or "may execute"; this says something narrower and
     /// more useful about a gateway: *this reviewed definition*, or *this app's lookups*, and no
     /// other. The scope a Craft nested call produces carries the fingerprint of the definition a
     /// person read, so an app that changes its tool produces a different scope and is asked about
     /// again — revocation by construction rather than by a second mechanism.
-    #[serde(default, skip_serializing)]
-    pub approved_scopes: BTreeSet<String>,
+    ///
+    /// The gateway is part of the key because two configured gateways are two peers: the answer a
+    /// person gave about one installation says nothing about another that happens to publish the
+    /// same app, tool and definition.
+    ///
+    /// `serde(skip)` like the definitions: a session approval is memory, and no settings round-trip
+    /// may read or write one.
+    #[serde(skip)]
+    pub approved_scopes: BTreeSet<ScopeKey>,
+    /// The reviewed definitions some of those scopes cover, under the same key.
+    ///
+    /// A scope is a string, and a string cannot be dispatched: a nested call is bound to the
+    /// definition a person read, which this application holds rather than the model. Keeping it
+    /// beside the scope is what lets a *later* answer in the same task run the reviewed tool
+    /// without describing it again — the definition is only ever reused, never trusted, because the
+    /// transport re-describes the tool on the connection that would run it and refuses a changed
+    /// one. Like the scopes, it is session-only, it travels with a copy of the policy into a round,
+    /// and it is revoked with its scope.
+    ///
+    /// `serde(skip)` rather than `skip_serializing` because the definitions are held data, not
+    /// configuration: neither direction of a settings round-trip may carry them.
+    #[serde(skip)]
+    pub reviewed_targets: BTreeMap<ScopeKey, crate::mcptools::craft::ReviewedTarget>,
+}
+
+/// One exact target approved for this run, and the gateway the approval was given through.
+///
+/// It is the key of an approval rather than a formatted string because both halves are load-bearing:
+/// the scope names *what* may run, and the server names *where*. Approving one peer's installation
+/// must not answer a question about another's, even when the definition's fingerprint matches.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScopeKey {
+    /// The configured gateway that answered, exactly as the round names it.
+    pub server: String,
+    /// The target exactly as the tool itself named it (`app`, `app/tool`, `app/tool@fingerprint`).
+    pub scope: String,
+}
+
+impl ScopeKey {
+    pub fn new(server: impl Into<String>, scope: impl Into<String>) -> ScopeKey {
+        ScopeKey {
+            server: server.into(),
+            scope: scope.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ScopeKey {
+    /// `server · scope`, for the one place that shows both: the list of what is approved.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} · {}", self.server, self.scope)
+    }
 }
 
 impl Policy {
@@ -427,6 +477,7 @@ impl Policy {
             preapproved: BTreeMap::new(),
             approved_this_session: BTreeSet::new(),
             approved_scopes: BTreeSet::new(),
+            reviewed_targets: BTreeMap::new(),
         }
     }
 
@@ -435,27 +486,83 @@ impl Policy {
         self.approved_this_session.insert(operation);
     }
 
-    /// Allow one exact scope — a reviewed definition, or one app's lookups — for the rest of this
-    /// run. It is remembered by the name the tool itself produced, never by a model's spelling of
-    /// it, so approving one definition cannot approve a neighbour.
-    pub fn approve_scope_for_session(&mut self, scope: impl Into<String>) -> bool {
-        self.approved_scopes.insert(scope.into())
+    /// Allow one exact scope — a reviewed definition, or one app's lookups — through one exact
+    /// gateway, for the rest of this run. It is remembered by the name the tool itself produced,
+    /// never by a model's spelling of it, so approving one definition cannot approve a neighbour.
+    pub fn approve_scope_for_session(
+        &mut self,
+        server: impl Into<String>,
+        scope: impl Into<String>,
+    ) -> bool {
+        self.approved_scopes.insert(ScopeKey::new(server, scope))
     }
 
-    /// True when this exact scope was approved for this run.
-    pub fn is_scope_approved(&self, scope: &str) -> bool {
-        self.approved_scopes.contains(scope)
+    /// Approve one exact scope **and** keep the definition it names for the rest of this run.
+    ///
+    /// This is the "allow this target for the session" answer about a nested gateway call. The
+    /// definition and the approval are stored together because neither is useful alone: the scope
+    /// answers "may this run without asking", the definition answers "what exactly is it". The
+    /// gateway and the scope are both taken from the reviewed target, so a caller cannot approve one
+    /// target while holding another's definition.
+    ///
+    /// One definition per app tool per gateway is held — a newer approval of the same app tool
+    /// supersedes an older one, so a stale definition cannot stay reachable beside the one the app
+    /// now publishes. Bounded by confirmed answers a person gave, not by anything a model can
+    /// generate.
+    pub fn approve_target_for_session(
+        &mut self,
+        reviewed: crate::mcptools::craft::ReviewedTarget,
+    ) -> bool {
+        let key = ScopeKey::new(reviewed.server.clone(), reviewed.target.scope());
+        // One app tool of one gateway has one definition in force. A *different* gateway is a
+        // different peer and keeps its own.
+        self.reviewed_targets.retain(|held_key, held| {
+            held_key == &key
+                || held_key.server != key.server
+                || held.target.app != reviewed.target.app
+                || held.target.tool != reviewed.target.tool
+        });
+        self.reviewed_targets.insert(key.clone(), reviewed);
+        self.approved_scopes.insert(key)
+    }
+
+    /// True when this exact scope was approved for this run **through this gateway**.
+    pub fn is_scope_approved(&self, server: &str, scope: &str) -> bool {
+        self.approved_scopes.contains(&ScopeKey::new(server, scope))
     }
 
     /// The targets approved for this run, in a stable order, for the page that lets the owner take
     /// one back without dropping the others.
-    pub fn scope_approvals(&self) -> impl Iterator<Item = &str> {
-        self.approved_scopes.iter().map(String::as_str)
+    pub fn scope_approvals(&self) -> impl Iterator<Item = &ScopeKey> {
+        self.approved_scopes.iter()
     }
 
-    /// Take back one approved target; false when it was not approved.
-    pub fn revoke_scope(&mut self, scope: &str) -> bool {
-        self.approved_scopes.remove(scope)
+    /// The definitions approved for this run, by the key that approved them, in a stable order.
+    ///
+    /// This is what an answer seeds its own reviews from, so a task that approved one reviewed
+    /// definition does not have to describe it again for every message.
+    pub fn reviewed_targets(
+        &self,
+    ) -> impl Iterator<Item = (&ScopeKey, &crate::mcptools::craft::ReviewedTarget)> {
+        self.reviewed_targets.iter()
+    }
+
+    /// The definition approved for this run under this key, if one is held.
+    pub fn reviewed_target(
+        &self,
+        server: &str,
+        scope: &str,
+    ) -> Option<&crate::mcptools::craft::ReviewedTarget> {
+        self.reviewed_targets.get(&ScopeKey::new(server, scope))
+    }
+
+    /// Take back one approved target; false when it was not approved through this gateway.
+    ///
+    /// The definition goes with the approval: a target nobody approved must not stay bindable.
+    pub fn revoke_scope(&mut self, server: &str, scope: &str) -> bool {
+        let key = ScopeKey::new(server, scope);
+        self.reviewed_targets.remove(&key);
+        self.approved_scopes.remove(&key)
     }
 
     /// Forget every session approval (the "stop everything" button).
@@ -463,6 +570,7 @@ impl Policy {
         let count = self.approved_this_session.len() + self.approved_scopes.len();
         self.approved_this_session.clear();
         self.approved_scopes.clear();
+        self.reviewed_targets.clear();
         count
     }
 
@@ -714,6 +822,7 @@ impl Policy {
             preapproved: BTreeMap::new(),
             approved_this_session: BTreeSet::new(),
             approved_scopes: BTreeSet::new(),
+            reviewed_targets: BTreeMap::new(),
         };
         for entry in &agent.preapproved {
             if let Some(operation) = parse_operation(&entry.operation) {
@@ -971,23 +1080,27 @@ mod tests {
         // Approving one must never approve a neighbour, and the stop button must revoke both.
         let mut policy = Policy::for_user_profile(None);
         let approved = "pdfcraft/recognize@6f1c";
-        assert!(policy.approve_scope_for_session(approved));
-        assert!(policy.is_scope_approved(approved));
+        assert!(policy.approve_scope_for_session("craft", approved));
+        assert!(policy.is_scope_approved("craft", approved));
         assert!(
-            !policy.is_scope_approved("pdfcraft/recognize@9ab2"),
+            !policy.is_scope_approved("craft", "pdfcraft/recognize@9ab2"),
             "a changed definition"
         );
         assert!(
-            !policy.is_scope_approved("pdfcraft"),
+            !policy.is_scope_approved("craft", "pdfcraft"),
             "the app is not the definition"
         );
         assert!(
-            !policy.is_scope_approved("figcraft/rename@6f1c"),
+            !policy.is_scope_approved("craft", "figcraft/rename@6f1c"),
             "another app"
         );
         assert!(
-            !policy.is_scope_approved("pdfcraft/export@6f1c"),
+            !policy.is_scope_approved("craft", "pdfcraft/export@6f1c"),
             "another tool"
+        );
+        assert!(
+            !policy.is_scope_approved("craft-scratch", approved),
+            "another gateway is another peer, even for the same target"
         );
         assert!(
             !policy.is_approved_this_session(Operation::Write),
@@ -996,21 +1109,28 @@ mod tests {
 
         // One target can be taken back on its own; the rest stay approved.
         let other = "figcraft/rename@7c2d";
-        policy.approve_scope_for_session(other);
-        let mut listed: Vec<&str> = policy.scope_approvals().collect();
+        policy.approve_scope_for_session("craft", other);
+        let mut listed: Vec<String> = policy
+            .scope_approvals()
+            .map(|key| key.to_string())
+            .collect();
         listed.sort_unstable();
-        let mut expected = vec![approved, other];
+        let mut expected = vec![format!("craft · {approved}"), format!("craft · {other}")];
         expected.sort_unstable();
         assert_eq!(listed, expected);
-        assert!(policy.revoke_scope(approved));
+        assert!(policy.revoke_scope("craft", approved));
         assert!(
-            !policy.revoke_scope(approved),
+            !policy.revoke_scope("craft", approved),
             "revoking twice is not a second success"
         );
-        assert!(!policy.is_scope_approved(approved));
+        assert!(!policy.is_scope_approved("craft", approved));
         assert!(
-            policy.is_scope_approved(other),
+            policy.is_scope_approved("craft", other),
             "a neighbour keeps its approval"
+        );
+        assert!(
+            !policy.revoke_scope("craft-scratch", other),
+            "another gateway has nothing to revoke"
         );
 
         // The stop button clears both kinds, and reports how much it dropped.
@@ -1020,7 +1140,7 @@ mod tests {
             2,
             "one scope and one operation"
         );
-        assert!(!policy.is_scope_approved(other));
+        assert!(!policy.is_scope_approved("craft", other));
         assert!(!policy.is_approved_this_session(Operation::Write));
     }
 
@@ -1029,11 +1149,164 @@ mod tests {
         // A round is built from a copy of the policy; the approval has to travel with it, and a
         // fresh policy built from settings must not inherit it (an approval belongs to one run).
         let mut policy = Policy::for_user_profile(None);
-        policy.approve_scope_for_session("pdfcraft/recognize@6f1c");
+        policy.approve_scope_for_session("craft", "pdfcraft/recognize@6f1c");
         let copy = policy.clone();
-        assert!(copy.is_scope_approved("pdfcraft/recognize@6f1c"));
+        assert!(copy.is_scope_approved("craft", "pdfcraft/recognize@6f1c"));
         let rebuilt = Policy::from_settings(&crate::config::Agent::default(), &[]);
-        assert!(!rebuilt.is_scope_approved("pdfcraft/recognize@6f1c"));
+        assert!(!rebuilt.is_scope_approved("craft", "pdfcraft/recognize@6f1c"));
+    }
+
+    /// One reviewed app-tool definition, as a gateway description produces it.
+    fn reviewed_target(
+        app: &str,
+        tool: &str,
+        page_type: &str,
+    ) -> crate::mcptools::craft::NestedTarget {
+        let published = serde_json::json!({
+            "name": tool,
+            "description": "does something",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"page": {"type": page_type}},
+            },
+        });
+        crate::mcptools::craft::NestedTarget::review(app, tool, &published)
+            .expect("a reviewable definition")
+    }
+
+    #[test]
+    fn an_approved_definition_is_held_with_its_scope_and_revoked_with_it() {
+        // The scope says *which* target may run without a question; the definition says what that
+        // target was, and a later answer needs the second one to bind a nested call. They are
+        // stored together and taken back together: one decision, one revocation.
+        let target = reviewed_target("pdfcraft", "recognize", "integer");
+        let scope = target.scope();
+        let mut policy = Policy::for_user_profile(None);
+        assert!(
+            policy.reviewed_targets().next().is_none(),
+            "nothing is held before an approval"
+        );
+        assert!(
+            policy.approve_target_for_session(crate::mcptools::craft::ReviewedTarget {
+                server: "craft".into(),
+                target: target.clone(),
+                catalogue: None,
+            })
+        );
+        assert!(
+            policy.is_scope_approved("craft", &scope),
+            "approving the definition approves the target it names"
+        );
+        let stored = policy
+            .reviewed_target("craft", &scope)
+            .expect("the definition is held");
+        assert_eq!(stored.target, target);
+        assert_eq!(stored.server, "craft");
+        assert_eq!(
+            policy
+                .reviewed_targets()
+                .map(|(key, _)| key.to_string())
+                .collect::<Vec<_>>(),
+            vec![format!("craft · {scope}")]
+        );
+        // A neighbour is a different decision and holds no definition of its own; so is the same
+        // target read through another gateway, which is another peer.
+        let changed = reviewed_target("pdfcraft", "recognize", "string");
+        assert_ne!(changed.scope(), scope);
+        assert!(policy.reviewed_target("craft", &changed.scope()).is_none());
+        assert!(policy.reviewed_target("craft-scratch", &scope).is_none());
+        assert!(
+            !policy.is_scope_approved("craft-scratch", &scope),
+            "an approval names the gateway as well as the target"
+        );
+
+        // Taking back the target takes the definition with it, which is what makes a revoked
+        // approval impossible to reuse.
+        assert!(policy.revoke_scope("craft", &scope));
+        assert!(!policy.is_scope_approved("craft", &scope));
+        assert!(policy.reviewed_target("craft", &scope).is_none());
+        assert!(policy.reviewed_targets().next().is_none());
+    }
+
+    #[test]
+    fn a_held_definition_travels_with_a_copy_but_not_a_rebuild_or_the_stop_button() {
+        // A round is built from a copy of the policy, so the definition has to travel with it. It
+        // must not survive a rebuild from settings, and the stop button must clear it beside the
+        // scope it belongs to.
+        let target = reviewed_target("pdfcraft", "recognize", "integer");
+        let scope = target.scope();
+        let mut policy = Policy::for_user_profile(None);
+        assert!(
+            policy.approve_target_for_session(crate::mcptools::craft::ReviewedTarget {
+                server: "craft".into(),
+                target: target.clone(),
+                catalogue: None,
+            })
+        );
+        let copy = policy.clone();
+        assert_eq!(
+            copy.reviewed_target("craft", &scope)
+                .map(|held| &held.target),
+            Some(&target)
+        );
+        let rebuilt = Policy::from_settings(&crate::config::Agent::default(), &[]);
+        assert!(
+            rebuilt.reviewed_targets().next().is_none(),
+            "an approval belongs to one run"
+        );
+
+        policy.approve_for_session(Operation::Write);
+        assert_eq!(
+            policy.clear_session_approvals(),
+            2,
+            "one scope with its definition, and one operation"
+        );
+        assert!(policy.reviewed_targets().next().is_none());
+        assert!(!policy.is_scope_approved("craft", &scope));
+    }
+
+    #[test]
+    fn a_newer_definition_of_the_same_app_tool_supersedes_the_older_definition() {
+        // An app that changed its tool produces a different scope, so a later answer must bind to
+        // the definition the person approved last: the older definition is not reachable beside it,
+        // and an answer that looked one up by app and tool could never find the stale one first.
+        let older = reviewed_target("pdfcraft", "recognize", "integer");
+        let newer = reviewed_target("pdfcraft", "recognize", "string");
+        assert_ne!(older.scope(), newer.scope());
+        let review = |server: &str, target: crate::mcptools::craft::NestedTarget| {
+            crate::mcptools::craft::ReviewedTarget {
+                server: server.to_string(),
+                target,
+                catalogue: None,
+            }
+        };
+        let mut policy = Policy::for_user_profile(None);
+        policy.approve_target_for_session(review("craft", older.clone()));
+        policy.approve_target_for_session(review("craft", newer.clone()));
+        let held: Vec<String> = policy
+            .reviewed_targets()
+            .map(|(key, _)| key.to_string())
+            .collect();
+        assert_eq!(
+            held,
+            vec![format!("craft · {}", newer.scope())],
+            "one definition per app tool and gateway"
+        );
+        assert!(policy.reviewed_target("craft", &older.scope()).is_none());
+        // The approval of the old target is still the owner's answer about that exact definition,
+        // which is what the scope string names; only the definition it can no longer meet is gone.
+        assert!(policy.is_scope_approved("craft", &older.scope()));
+        assert!(policy.is_scope_approved("craft", &newer.scope()));
+
+        // Another gateway keeps its own definition for the same app tool: two peers, two answers.
+        policy.approve_target_for_session(review("craft-scratch", older.clone()));
+        assert!(
+            policy
+                .reviewed_target("craft-scratch", &older.scope())
+                .is_some(),
+            "one gateway's approval does not replace another's definition"
+        );
+        assert!(policy.reviewed_target("craft", &older.scope()).is_none());
     }
 
     #[test]

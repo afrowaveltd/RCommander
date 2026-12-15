@@ -1,3 +1,952 @@
+## 2026-12-15 — Open issue triage and a single delivery map
+
+**Goal.** Read every open GitHub issue, distinguish implemented, partial, planned
+and obsolete work, close only what is truly resolved, and keep one roadmap.
+
+**Result.** #55 is closed as completed after three native Windows tests at
+`343ed35` (unmarked cursor, tiny/empty file, routed text-only model, detached
+surface). No other open issue was found obsolete. The rest are mapped exactly
+once in `ImplementationPlan.md` under **Open issue delivery map (owner triage,
+2026-12-15)**; that map is now the only issue-level roadmap.
+
+**Kept open deliberately.** #52 is implemented in its core scope with live
+loopback evidence but still lacks authenticated non-loopback instance
+acceptance. #62 is code-complete on main but still lacks native Windows chat and
+clipboard acceptance. #64, #63, #30, #58, #59, #57, #39, #33, #31, #28 and #2
+are partial; #27, #32, #34, #35 and #36 are planned/backlog. No paid or external
+live service was used for this triage.
+
+## 2026-12-15 — Windows toolchain and current-branch build (STAB.2 evidence)
+
+**Goal.** Provision the disposable Windows VM so the current branch can be built and tested natively.
+
+**Delivered.** rustup 1.29.3 / rustc 1.100.1 MSVC; VS 2026 Build Tools with VCTools (preinstalled);
+vcpkg OpenSSL 3.5.10 `x64-windows-static-md`. Branch head `343ed35` cloned and built; `--version`
+reports the exact label and commit. Windows tests: 1 drive test, 20 session tests, 1 F3/F4 UI smoke
+test, all passing.
+
+**Not verified.** The current build's GUI window did not appear in the console session
+(`MainWindowHandle = 0`), so the current-build UI is unverified. The older CI artifact's UI and F3
+PDF preview were verified earlier. RDP still rejects the account; SSH/VMware console remain the
+channels.
+
+**Environment.** Guest Windows 10.0.29716.1013, AMD64, 32 GiB RAM; OpenSSH `sshd` Automatic; Poppler
+26.09.0; Rust and vcpkg under the `vmware` profile.
+
+## 2026-12-15 — First Windows acceptance run (STAB.2 evidence)
+
+**Goal.** Get onto the Windows 11 test VM and verify the native build/preview path.
+
+**Delivered.** RDP's NLA rejects the local account, so the VMware console plus an elevated command
+prompt was used. OpenSSH Server is installed, `sshd` runs automatically with an inbound TCP 22 rule,
+and SSH as `vmware` works with elevated commands. Poppler 26.09.0 is installed. The quality-gates
+Windows test build (`bd42f72`, a test artifact) starts on the guest; F3 renders a synthetic PDF in
+the internal viewer, including text and zoom.
+
+**Evidence.** Guest: Windows 10.0.29716.1013, AMD64, 32 GiB RAM, 330 GB free; Git/winget/Chocolatey;
+no Rust/MSVC. SSH verified from the host; the UI and PDF were inspected through the VMware console.
+
+**Not verified.** RDP visual access, an MSVC build of the current branch, the owner's real endpoint,
+and release packaging. The build predates this branch's `--version` change.
+
+## 2026-12-15 — One grouped model selector (STAB.9, partial)
+
+**Goal.** The chat selector showed one provider's models at a time; the owner wanted one fast list of
+everything known.
+
+**Delivered.** One selector, four ordered groups (local, remote, both switched-off groups), provider
+and locality named per entry, duplicates kept distinct, Automatic first. A switched-off model is
+clickable and one action enables model/connection, persists, selects it. An unavailable model is
+disabled with its reason. A remote entry sets the explicit remote selection.
+
+**Tests and evidence.** Three widget tests click the real selector: groups and duplicate names,
+switched-off activation (EN/CS/AR), non-text disabled, and explicit remote choice. Disabling the
+activation call failed the group test.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,811 passed,
+0 failed, 33 ignored** on rerun; all-targets **3,788 / 0 / 33**; release exit 0; Windows GNU check exit
+0. One `provider_recovery` timing flake on the first workspace pass; it passed alone and on rerun.
+
+**Scope.** Chat surface only; other AI model-choice surfaces were not audited. Search and a
+narrow-window pass remain open. Selecting an entry sends no request.
+
+## 2026-12-15 — An exhausted recovery gives the prompt back (STAB.10, partial)
+
+**Goal.** When every provider the recovery could try failed, the prompt was only in the recovery panel.
+
+**Delivered.** `recovery_exhausted` restores the frozen turn prompt through the same path as any
+terminal failure: empty box gets the exact text, a newer draft wins and parks the failed prompt, a
+clipboard draft is untouched.
+
+**Tests and evidence.** The existing exhausted-recovery test now sets the frozen input and asserts it
+returns; removing the restore call failed it.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,808 passed,
+0 failed, 33 ignored**; all-targets **3,785 / 0 / 33** on rerun (one timing flake on the first pass,
+also passing alone); release exit 0; Windows GNU check exit 0.
+
+**Scope.** Closes "all models fail, prompt restored". Paid/unknown-cost remote fallback is still not
+implemented; the current rule is local fallback or an explicit owner decision.
+
+## 2026-12-15 — The failed prompt waits beside a newer draft (STAB.10, partial)
+
+**Goal.** A newer draft must not be overwritten, but the failed prompt should still be one action away.
+
+**Delivered.** The failed/stopped prompt is parked beside the composer. A localized button swaps it
+with the current draft ("Restore failed prompt" / "Restore my draft") and swaps back; nothing is
+sent. A clipboard draft is never displaced, and a new turn clears the parked text.
+
+**Tests and evidence.** A model test covers parking and two swaps; a widget test clicks the real
+button in EN, CS and AR and checks both directions. Disabling the parking code failed the model test.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,808 passed,
+0 failed, 33 ignored**; all-targets **3,785 / 0 / 33**; release exit 0; Windows GNU check exit 0.
+
+**Scope.** Stop and terminal failures; recovery while running, paid/fallback/approval and attachments
+remain open.
+
+## 2026-12-15 — A failed turn keeps its prompt (STAB.10, partial)
+
+**Goal.** A provider failure is the other way a turn ends without an answer; the composer was empty.
+
+**Delivered.** After a terminal failure, `poll_chat` restores the exact prompt when the composer is
+empty. A newer draft and a partial answer already shown are preserved. A failure that starts service
+recovery is excluded while it runs; an analysis pause is not a failure. If recovery later fails as its
+own turn, that terminal failure restores the prompt.
+
+**Tests and evidence.** Two tests: failure before the first token restores the prompt; failure after a
+partial answer keeps a newer draft, the partial text and a separate failure note. Commenting out the
+call failed the first test with an empty composer.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,806 passed,
+0 failed, 33 ignored**; all-targets **3,783 / 0 / 33**; release exit 0; Windows GNU check exit 0.
+
+**Scope.** Recovery while running, paid/fallback/approval paths and a one-action restore beside a newer
+draft remain open in STAB.10.
+
+## 2026-12-15 — Stop puts the prompt back (STAB.10, partial)
+
+**Goal.** STAB.10: an unsuccessful termination must leave the task with its owner. Send cleared the
+composer, and Stop did not restore it.
+
+**Delivered.** `chat_stop` calls `restore_stopped_draft`: if the composer is empty it puts back exactly
+`turn_input`, the prompt the turn actually sent. A newer draft is never overwritten; a clipboard turn
+already kept its draft. The transcript user line remains a second copy.
+
+**Tests and evidence.** Two tests with a gated provider blocked inside `chat_stream`: Stop restores the
+prompt when empty, and Stop preserves a newer draft. Removing the restore call failed the first test
+with an empty composer; restoring it passes.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,804 passed,
+0 failed, 33 ignored**; all-targets **3,781 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** Stop only. Provider failures/recovery, a one-action restore beside a newer draft,
+attachments beyond the clipboard draft, paid/fallback paths and the rest of STAB.10 remain open.
+
+## 2026-12-15 — `--version` names the exact build (issue #39)
+
+**Goal.** The status bar and About carried the build identity; the command line still printed only the
+Cargo version, so scripts and terminal users could not distinguish two builds.
+
+**Delivered.** `BuildInfo::version_line` returns `rcommander <label> (commit <short>)`; `--version`
+prints it. The real local output was
+`rcommander 20261215-190526-0.1.0-alpha-local+dirty (commit f7af95d9e30c)`, including the dirty marker
+the tree actually had. A distribution build shows its supplied sequence instead of `local`.
+
+**Tests and evidence.** `the_command_line_names_the_exact_build` pins a distribution and a local/dirty
+line; omitting the commit failed it. The command was also run and its output inspected.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,802 passed,
+0 failed, 33 ignored**; all-targets **3,779 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** Identification, not signed provenance. No release workflow or sequence was added.
+
+## 2026-12-15 — The transcript does not move a scrolled-up reader (STAB.11 evidence)
+
+**Goal.** The previous STAB.11 entry listed the unconditional `stick_to_bottom(true)` as an open risk:
+a growing live tail might yank a reader who scrolled up.
+
+**Finding.** It does not, in egui 0.37. `a_reader_scrolled_up_keeps_their_place_while_the_answer_grows`
+loads 80 lines, scrolls up with a wheel event, appends a streaming message with 40 paragraphs of
+provisional text, and asserts the view stays away from the bottom with its offset within 0.5 px. The
+test passes against the pre-existing implementation, so this is a regression guard, not a fix; no
+red evidence of a production defect exists because none was found. The first run was red only because
+the test used the wrong wheel direction.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,801 passed,
+0 failed, 33 ignored**; all-targets **3,778 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Remaining STAB.11.** Reopening persisted history was not checked; copying unsettled analysis text is
+deliberately not offered because it is not accepted evidence; interleaved reasoning ordering is not
+separately pinned.
+
+## 2026-12-15 — The analysis answer is read in its transcript message (STAB.11, partial)
+
+**Goal.** STAB.11 and issue #63: the answer for an analysis range streamed in the lower live-status
+area and only the accepted report reached the transcript. The answer should be read where it will
+stay, labelled while it is unverified, and must not vanish on failure or **Stop**.
+
+**Delivered.** `ChatSession::take_analysis_provisional` and `Model::finish_chat_fragment` now move the
+visible provisional text into the answer line when a turn fails or is stopped, before the localized
+reason note; reasoning alone is never promoted. The transcript finds the last streaming assistant
+line and renders the stored accepted text first, then the *Being read now — not yet verified* marker
+and the live tail. A committed range clears the buffer and appends its report to the same entry, so
+accepted ranges stay visible and the words are not duplicated. The lower provisional panel was
+removed; reasoning and progress remain there.
+
+**Tests and evidence.** Five new tests: the placement rule (last streaming assistant line, never a
+system or finished line), the live text and single marker in the transcript, accepted text staying
+visible beside the live tail, and failure retention with a separate reason note. Red evidence: an
+empty live body failed the transcript test; hiding stored text when live failed the accepted-tail
+test; disabling the materialization failed the model retention test. Focused `ui::chat_window` 36 and
+`model::chat` 252 tests pass.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,800 passed,
+0 failed, 33 ignored**; all-targets **3,777 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** This is partial STAB.11: live placement and partial retention for progressive analysis.
+It does not change the unconditional `stick_to_bottom` scroll policy, add copying the live text before
+settlement, test reopening a persisted conversation, or pin interleaved reasoning ordering. Analysis
+copy still returns accepted findings, not unverified words. Issue #63 remains open.
+
+**Next.** The plan queue still has STAB.8a (Poppler acquisition, deferred to the Windows weekend) and
+the STAB.10/11 acceptance above. On Linux, the next ready items are the scroll/copy/reopen parts of
+STAB.11 or STAB.9's shared fast model selector.
+
+## 2026-12-15 — The running build names itself in the status bar (issue #39)
+
+**Goal.** Issue #39's follow-up: a person testing an artifact must be able to say which artifact is
+running without opening a dialog. Before this slice only the Cargo version was shown, and only in
+About; the status bar had no build identity.
+
+**Delivered.** `crates/rcommander/build.rs` embeds the UTC build epoch, full commit, dirtiness, channel
+and optional sequence, with overrides for release jobs (`RCOMMANDER_BUILD_SHA`,
+`RCOMMANDER_BUILD_DIRTY`, `RCOMMANDER_BUILD_SEQUENCE`, `RCOMMANDER_BUILD_CHANNEL`,
+`SOURCE_DATE_EPOCH`). `rcommander::build_info` formats the chronological label; a local build says
+`local`, and a modified or unknown tree is marked `+dirty` / `+unknown` rather than pretending. The
+status bar shows the full label when it fits and the narrow form otherwise; hover names the short
+commit and build time; clicking copies the exact identity. About shows the label and commit. Keys are
+EN/CS/AR in both trees, and Getting started EN/CS documents it.
+
+**Tests and evidence.** Five unit tests cover UTC formatting (epoch, leap day, year end), the
+sequence/local/dirty/unknown labels and the unknown-commit rule; two UI tests cover the status bar and
+click-to-copy. Removing the status-bar call failed the UI test; restoring it passes. The build script
+was probed with pinned commit/sequence/channel/epoch and with/without an explicit dirty flag. A
+release build ran on Xvfb 1280×800 with an isolated profile; the label was readable at the bottom
+right as `20261215-181355-0.1.0-alpha-local+dirty`, and both panels rendered.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,795 passed,
+0 failed, 33 ignored**; all-targets **3,772 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** This is the build-identity part of #39; the issue's local model usage/performance screen is
+not claimed. A distribution build must pass the sequence and channel; no workflow was changed. The
+label is identification, not signed release provenance.
+
+**Next.** The plan queue is unchanged: STAB.8a (Poppler acquisition) and STAB.10/11's remaining
+acceptance. Issue triage: #63 (live answer/reasoning) is STAB.11 and still open; #64, #59, #55 and #62
+look historically covered but were not treated as verified here, so none was closed.
+
+## 2026-12-14 — Remote project folders are reviewed as a destination, not refused as a local-only task
+
+**Goal and branch.** Continue STAB.10a from `036f45c` on
+`development/saturday-workspace-followup`: the owner reported that granting project access with a
+remote model said "Select an on-device model…" instead of offering consent.
+
+**Delivered.** `developer_provider_pin` now offers an explicitly selected remote binding when
+`allow_remote_models` is on. The same DeveloperScopeReview names the folder, model, provider and
+endpoint and warns that file data, tool results and derived context may cross the internet.
+Approving creates the folder grant plus a project-scoped `RemoteRun` approved through the existing
+egress broker for that exact destination; declining grants nothing. The send path uses the run
+without a second prompt, sends no chat history, refuses a missing/stale run or a disabled remote
+capability, refuses to carry a document/clipboard/workspace under the folder approval, revokes a
+stale run, and revokes it with the grant.
+
+**Evidence.** Seven new developer tests cover review/approve, decline, missing run, moved endpoint,
+the reviewed-turn start without a second prompt, and the global off switch. The existing
+developer tests still pass (20 in the module), including project grant, traversal, denial and revocation; chat tests
+197/2 ignored and document tests 29 pass. fmt and clippy are clean; workspace **3,788 / 0 / 33**,
+all-targets **3,765 / 0 / 33**, release and Windows GNU check exit 0. Hosted run 49411939751 on
+`bd42f72` passed the Linux workspace, release, clippy, Windows build and Windows guard (752 / 11).
+The new developer tests ran on Linux only; the Windows jobs do not execute that module.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49411939751).
+
+**Not done.** No pending Send is resumed by the review; paid/unknown-cost approval, earlier project
+turns in the remote context, renewal of the 128-exchange allowance, embedded/detached and live
+provider acceptance, and native Windows verification remain open.
+
+## 2026-12-14 — Every orderly worker stop is marked, so only a real crash reads as one
+
+**Goal and branch.** Continue the STAB.10/STAB.11 terminal-state work from `2e57a56` on
+`development/saturday-workspace-followup`; the owner deferred the Poppler acquisition half of
+STAB.8a until the weekend, when Windows is available.
+
+**Delivered.** Both workers now send `ChatEvent::Reported` when they return
+`RoundError::Reported`, including the pre-plan document-open refusal. `poll_chat` treats it as a
+clean stop and adds no failure. A channel closing without the marker still reports a disconnected
+worker, so real crashes remain visible. This generalises the unreadable-source repair: a refused
+context, policy decline or pre-open refusal no longer ends in a false disconnect sentence.
+
+**Evidence.** New `a_reported_stop_is_not_a_disconnected_worker`; the existing
+`terminal_events_distinguish_output_limit_and_worker_disconnect` still proves the failure is
+reported when the marker is absent. fmt/clippy clean, workspace 3,781 / 0 / 33, all-targets
+3,758 / 0 / 33, release and Windows check exit 0. Hosted run 49401273069 on `21c4985` passed Linux,
+release, Windows test build and Windows guard; the new test passed there too.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49401273069).
+
+**Owner direction.** The STAB.8a acquisition route (existing-installation verification and the
+reviewed install) is deferred to the weekend; nothing was installed or downloaded.
+
+## 2026-12-14 — A missing extractor pauses the analysis instead of disconnecting
+
+**Goal and branch.** Continue STAB.8a from `9992d0c` on
+`development/saturday-workspace-followup`: the Windows report ended with "the chat worker
+disconnected before reporting completion" after the missing Poppler tools had been identified.
+
+**Delivered.** A silent `RoundError::Reported` path made an unreadable-only analysis look like a
+closed channel. `ProgressivePass` now emits `AnalysisUnavailable` with the viewer's reason; the
+handler ends the turn cleanly and keeps the pass. A `MissingTool` offer states that reading is
+paused, names the component and its package route, and offers **Try again** (the same request, no
+retyping) and **Not now** (hide, keep the task). A missing component is retryable pending work;
+`clear_retryable_unreadable` clears only a missing-component pause, never a damaged, encrypted or
+unsupported document.
+
+**Evidence.** Removing the new event reproduced the exact reported sentence in the damaged-PDF
+test; restoring it made the test pass. The new missing-tool test exercises the retryable state, the
+clearing rule, the paused note, one question only, no provider request, and Not now preserving the
+analysis.
+
+**Gates.** fmt and clippy clean; document suite **29 passed**; workspace **3,780 / 0 / 33**,
+all-targets **3,757 / 0 / 33**; release build and Windows GNU check exit 0. The hosted run on
+`3beb599` passed the Linux workspace, release, Windows test build and Windows guard; the new test
+passed on the hosted Windows runner too.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49396332945).
+
+**Next.** The reviewed acquisition/installation route and verified existing-installation paths.
+This is deliberately not implemented here: choosing a distribution package with OS-mediated
+elevation versus a pinned portable build is a licensing/trust decision that must be made with the
+owner, and nothing may be downloaded or executed before that review.
+
+## 2026-12-14 — The window advice reads the document's extracted text
+
+**Goal and branch.** Continue STAB.1's volume work from `6f17198` on
+`development/saturday-workspace-followup`: a document analysis recommended without its source
+volume because documents state no byte total and are opened only after the plan resolves.
+
+**Delivered.** `rc_viewer::Document::text_bytes` sums delivered unit text for DOCX/ODF/XLSX/PPTX and
+reports `None` for PDF. `ProgressiveSession::source_bytes` includes an opened document. Both the
+direct and routed workers open the turn's documents before the generation plan resolves, gated to a
+turn with no findings and no covered unit, and pass the volume into `GenerationPlan::reading`. The
+recommendation therefore reaches the runtime allocation request. `open_documents` was made
+`pub(super)` for that call; the pass still skips an already-opened document.
+
+**Evidence.** The new two-path test asserts the exact extracted volume in the recommendation and
+the recommended window on every provider request; temporarily reverting `source_bytes` made it fail
+`None` vs `Some(2822)`. The first version opened on every turn, and the existing stale-PDF test
+caught the regression (11 calls instead of 8 because the reopen erased the stale revision); the
+fresh-turn gate fixed it. The multi-format test now pins the volume for XLSX, PPTX and ODT, and a
+PDF test pins the honest `None`.
+
+**Gates.** fmt and clippy clean; workspace **3,779 passed / 0 failed / 33 ignored**, all-targets
+**3,756 / 0 / 33**; rc-viewer on its declared 1.89 **188 + 5 + 5**; release build and Windows GNU
+check exit 0. The hosted run on `906c938` passed the Linux workspace (3,779 / 0 / 33), the release
+build, the Windows test build and the Windows guard; the new recommendation tests passed on the
+hosted Windows runner too.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49389075103).
+
+**Next.** STAB.8a (offer/install/verify/resume missing Poppler) and the STAB.10/STAB.11 worker
+terminal-state diagnosis. Reviewed remote inference over the fragment path remains unverified.
+
+## 2026-12-14 — Fragments inside a logical unit, committed and resumed
+
+**Goal and branch.** Continue STAB.8 from `25d6176` on
+`development/saturday-workspace-followup`: make a document unit larger than one request traversable
+in the application path, and store the exact cursor beside the completed-unit count.
+
+**Delivered.** `rc_runtime::document_analysis` carries a `UnitTextSpan` cursor in `UnitCheckpoint`;
+`UnitRange.first_span` and `UnitInput::with_fragment` state and commit a partial first unit, and
+`accept` advances coverage only at the unit's last byte. `model/chat/progressive.rs` slices the
+extracted unit to the request's room and passes the span; `model/toolchat/document.rs` returns an
+oversized first unit whole to the scheduler on the application path while the model-facing tool
+keeps its bounded fragments. `workspace_checkpoint` records `Source.cursor` (version 3, kept for a completed record that holds fragment findings), validates
+it, commits a fragment finding as an empty span at the confirmed boundary, and restores the
+checkpoint at that byte. The transcript names the part and its span; EN/CS/AR carry the new string,
+and `Docs/Agent chat/{en,cs}.md` describe the behaviour.
+
+**Evidence.** The new application test failed with "the section was never read to its end" with the
+reader's whole-unit bound restored. The workspace resume test failed before the journal kept the
+cursor and through three validation defects; it now passes and joins every stated span across the
+pause and the resume. Further application tests cover oversized PDF pages through Poppler and oversized sheet ranges,
+slides and an ODF section. Local
+gates: fmt and clippy clean; workspace **3,777 passed / 0 failed / 33 ignored**, all-targets
+**3,754 / 0 / 33**, rc-runtime on 1.88 **415 / 0 / 2**, release build and the Windows GNU check exit
+0. The status entry records the exact focused counts.
+
+**Gate note.** Local workspace suite **3,777 / 0 / 33** and all-targets **3,754 / 0 / 33** on the
+final tree. One intermediate workspace run hit `Busy` in the session-lockout test, which passed
+three isolated repetitions and the rerun; the status entry records it. The hosted run on `6590795`
+passed the Linux workspace (3,777 / 0 / 33), the release build, the Windows test build and the
+Windows authentication/chat guard, and the three new document tests passed on the hosted Windows
+runner too. [Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49381820171).
+
+**Next.** Feed the opened document's extracted volume into the STAB.1 recommendation. Then STAB.8a
+(offer, install, verify and resume a missing Poppler), and the STAB.10/STAB.11 worker terminal-state
+diagnosis. The application runs above used the recording provider; a live local model and reviewed
+remote analysis over the fragment path are still to verify, as is native Windows.
+
+## 2026-12-14 — Revision-bound continuation for the selected-document tool
+
+**Goal and branch.** Continue STAB.8 from `ede0b92` on
+`development/saturday-workspace-followup` with bounded reads inside a document's logical unit.
+
+**Delivered.** `model/toolchat/document.rs` returns explicit extracted-text fragments and a cursor
+bound to selection and revision. `model/toolchat/original.rs` checks the pinned original before
+returning a fragment. `rc-runtime::document_analysis::UnitTextSpan` owns UTF-8 splitting and can
+be reused by the scheduler. The Office and PDF fixtures exercise actual extraction, and the new
+Windows quality-gate step runs the same tool suite. The English and Czech chat help describe the
+tool entry point. The Rust 1.88 test-only compatibility fix is in `rc-runtime/src/original_analysis.rs`.
+An isolated probe confirmed the ordinary chat tool path through the broker on a LibreOffice-made
+DOCX. The same probe reproduced the explicit progressive refusal on a second real Writer DOCX.
+The first native run exposed two older test assumptions about optional Poppler. The corrected
+fixtures assert both dependency states and preserve the positive extraction checks on Linux.
+
+**Next.** Use `UnitTextSpan` in the progressive request, commit and restore path. Start with
+**Analyze with agent** on a synthetic 92,472-byte DOCX, then extend the workspace journal and
+reviewed remote acceptance. Store the exact byte cursor beside the number of completed units so
+the UI, retries and final synthesis can all use confirmed coverage. The tool regression above
+is independent of the four-round cap in ordinary chat and exercises every returned cursor.
+
+## 2026-12-14 — Current edit sources reach both generation plans
+
+**Goal and branch.** Continue the stabilization queue from `9ce0b65` on
+`development/saturday-workspace-followup`. This slice closes the recorded STAB.1 edit-volume
+gap and supplies the plain-text part of the STAB.8 volume requirement.
+
+**Files and evidence.** `crates/rcommander/src/model/chat.rs` passes the pinned current
+turn's text size into direct and routed generation. `crates/rc-core/src/generation.rs` retains
+that value in recommendation evidence. `chat/tests/live_editing.rs` prints it and
+`Docs/LiveProviderAcceptance.md` records how to reproduce the automatic-context run. The new
+two-copy regression failed in both paths before the fix and passed afterward. The live Granite
+run covered 102,851 B, used a 65,536-token allocation in five calls, and completed reviewed
+copy edits and separate promotion. Two local 1M-class Nemotron models separately honored a 512K
+override and read both files. Both returned `workspace.edits.none` at review. The status entry
+records local gate commands and counts.
+
+**SFTP validation.** The opt-in job on `5dadb6a` found an older OpenSSH spelling requirement
+before it started the Rust tests. `.github/scripts/test-local-sftp.py` now starts the same
+negotiation-mismatch server with the spelling that OpenSSH 9.6 accepts, reports configuration
+stderr, and shuts down without the observed listener errors. All six real loopback tests passed
+locally and on hosted Ubuntu. The runtime change is `5dadb6a` and the fixture change is `04a6a1c`.
+The hosted Linux and Windows gates and Windows build passed on the latter revision. The Linux
+workspace counted 3,764 passed with 33 ignored. The native Windows gate counted 678 passed with 11
+ignored. A local portable ZIP under the ignored `work/` directory packages the verified MSVC
+executable with the exact revision's runtime data. The status entry records both checksums.
+[Exact hosted run](https://github.com/afrowaveltd/RCommander/actions/runs/49358761209).
+
+**Next.** Continue STAB.8 with bounded continuation inside a logical document unit. Reuse its
+existing revision-bound reader and progressive checkpoint so an incomplete section cannot be
+counted as covered. STAB.2 still needs the actual native MSVC endpoint diagnostic, password/key
+authentication and transfer evidence. The automatic-context measurement ran in the Linux
+application model with the real local provider. The routed path used a recording fixture.
+
+## 2026-12-13 — The recommendation reads this machine (STAB.1, adaptive half)
+
+The capacity contract decided whether to ask an engine for a window; this decides how much, from facts.
+Nothing here is a second mechanism: the recommendation is one value computed from the shared contract
+and delivered through `GenerationLimits.recommended_runtime_context`, where the owner's setting still
+wins and the architecture still caps.
+
+**What was added.** `rc_core::hardware::DeviceMemoryFacts` reads the kernel's `amdgpu` counters once and
+reports `Unavailable` with a reason elsewhere; it is a tier beside system RAM, never a limit.
+`rc_core::generation::{ModelMemory, recommend_window}` turn four facts — architecture ceiling, the
+model's derived cache cost per token, the free memory in both tiers, and the source volume the
+operation expects — into advice with a basis (`Measured`/`Assumed`/`Constrained`) and named reasons.
+The Ollama adapter derives the cache cost from the model's own `block_count`, `attention.head_count_kv`
+and head width (160 KiB/token for granite 4.1 8B, which the runner's own figure confirms) and reads
+the weight size from the listing. The analysis details draw one line — *Recommended for this machine: N
+tokens (reasons)* — in EN, CS and AR.
+
+**Measured here.** granite4.1:8b, 15 KB file: the recommendation is 32,768 with a stated estimate of
+12.6 GB against 112 GB available, the request carries 32,768, `/api/ps` confirms it, and the turn
+finishes in 2 calls and 20 s with both originals promoted. The first run of the slice reported
+`Assumed / unknown_model`; reading the size from the listing turned it into `Measured`, which is the
+honesty the owner asked for.
+
+**One gap, recorded rather than hidden.** For an *edit* turn the source volume does not reach the plan —
+the worker prepares the sources after the plan is built — so a 100 KB file stayed at 32,768 where the
+data term would ask for 65,536. The mechanism and its tests are in place; wiring the volume for that
+call site is the next small step, and the 100 KB run above says so.
+
+**Tests.** Ten pure-function contract tests (small and large documents, the architecture cap, a tight
+machine, a machine without a card, unknown model cost, unreadable memory, no per-request control, and
+the value reaching the engine through the shared limits), an adapter test over real metadata shape,
+and the device facts' measured-or-explained test.
+
+**Gates.** fmt and clippy clean; workspace **3,763 passed / 0 failed / 33 ignored**; all-targets
+**3,740 / 0 / 33**; release build and the Windows GNU check exit 0.
+
+**Next.** Wire the source volume for the edit call site; weigh how many models an owner keeps loaded;
+the 512K/1M-class example needs a provider that offers that capacity.
+
+## 2026-12-13 — One capacity contract, measured before and after against a real engine
+
+The owner's Edit-with-AI report is fixed at the decision that caused it. The previous handoff recorded
+the symptom; this closes it and states the contract in one place.
+
+**The defect, in two sentences.** The direct path built the generation plan with no context and the
+plan returned early when no generation profile matched the binding, so RCommander never asked Ollama
+for a window — and it would have budgeted in the runner's leftover 4,096-token allocation even if it
+had. The result was 2 KiB ranges, one provider call per fragment, a 768-token output cap and a 100 KB
+file a quarter read after thirty minutes.
+
+**The contract, now in `rc_core::generation` and used by every path.** Seven quantities are kept
+distinct (architecture maximum, provider-declared capacity, recorded binding capacity, requested
+runtime allocation, RCommander recommendation, owner setting, effective capacity for the operation)
+and combined in one precedence order. The rule that matters: *the window a request asks for is the
+window it budgets in*; an owner's number is requested from the engine and never overwritten; the
+architecture always caps; a recommendation is offered only where the adapter reports a per-request
+control, so a hosted alias asks for nothing and its budget is marked as an assumption. Only a document
+operation asks (a conversation keeps the conservative default) because a large allocation costs memory
+and prefill. Output scales with the range instead of a universal constant.
+
+**Measured here, before → after**, granite4.1:8b (architecture 131,072) on loopback:
+
+| Large file | Before | After |
+| --- | --- | --- |
+| 15 KB / 800 lines | 99 calls, 754 s, edit **refused** | **2 calls, 51 s**, complete, promotion wrote both (window 32,768, range 16 KiB) |
+| 100 KB / 5,000 lines | 207 calls, 1,800 s budget, 28% read | 8 calls, 315 s, all read (16 KiB ranges) — edit refused; **5 calls, 347 s, complete** at 65,536 (32 KiB ranges) |
+
+Explicit 65,536 and 131,072 were requested *and allocated* (proved through `/api/ps`), with runner
+memory 10 GB and 27 GB respectively and the rest on the CPU as authorised. qwen3.8:latest also
+completed the 100 KB file. The anchor refusal was a consequence of the range size — at 16 KiB ranges
+granite copied an anchor from another range and was correctly refused; at 32 KiB it completes. Nothing
+was loosened to make a test pass; the refusal now names the range span and quotes the anchor.
+
+**Tests.** Eight new contract tests in `rc-core/tests/generation.rs`, one app-level test that drives the
+same edit turn through **both** the direct path and the dispatcher (verified red by forcing
+`RuntimeContextRequest::Never`), a diagnosable-refusal test in `rc-runtime::workspace_edits`, and three
+existing tests whose contract changed deliberately and say so in their comments.
+
+**Gates.** fmt and clippy clean, workspace **3,751 passed / 0 failed / 33 ignored**, all-targets
+**3,728 / 0 / 33**, release build and the Windows GNU check exit 0.
+
+**Next.** The recommendation is one constant bounded by the architecture; a value that also accounts
+for free memory and model size is the next refinement, and the 512K / 1M-class acceptance example needs
+a provider that really offers that window. STAB.4's OCR and native-Windows items and STAB.2's native
+Windows evidence remain.
+
+## 2026-12-13 — Edit with AI measured against a real local engine, and what the numbers show
+
+The colleague's queue left STAB.1's owner-facing half open: reproduce the Edit-with-AI path with a
+small and a large file, not just analysis. This adds that acceptance and runs it against the engines
+installed on this machine.
+
+**What was added.** `crates/rcommander/src/model/chat/tests/live_editing.rs`, opt-in and ignored,
+drives the application's own path end to end — `process_with_agent`, `chat_send_workspace_edits`, the
+edit review, promotion — with the **real** `rc_llm::OllamaProvider`, a temporary project and a small
+plus a configurable large file. `RCOMMANDER_LIVE_EDIT=1` authorizes it, `_MODEL` names the model, and
+`_URL`, `_LARGE_LINES`, `_BUDGET_SECONDS`, `_WORKING_CONTEXT`, `_MAX_GENERATED` adjust the run. It
+asserts coverage-before-edit, that the review is an *edits* review, that applying it changes only the
+copies, and that promotion writes them; a timeout is reported as a result with the progress line, not
+as a panic. The procedure is documented beside the paid-provider one in
+[Docs/LiveProviderAcceptance.md](Docs/LiveProviderAcceptance.md).
+
+**Measured here** (Ollama 0.40.21 on loopback, fresh temporary project each run):
+
+| Model | Large file | Calls | Time | In/out tokens | Outcome |
+| --- | --- | --- | --- | --- | --- |
+| `qwen3.8:latest` | 3.6 KB / 200 lines | 6 | 217 s | — | whole chain, promotion wrote both files |
+| `granite4.1:8b` | 15 KB / 800 lines | 99 | 754 s | 53.6k / 9.3k | read every byte, edit **refused**: “anchor not found inside the confirmed range” |
+| `granite4.1:8b` + stated 32K profile | 15 KB / 800 lines | 25 | 192 s | 22.1k / 2.0k | same refusal, ranges unchanged |
+| `granite4.1:8b` | 100 KB / 5,000 lines | 207 | 1,800 s (budget) | 111k / 22k | **did not finish**: 29,107 of 102,851 bytes read |
+
+**The finding.** In the direct-provider path the analysis budget falls back to
+`rc_runtime::analysis_budget::FALLBACK_CONTEXT` (4,096 tokens): `chat.rs:3042` builds the generation
+plan with `context: None`, and `GenerationPlan::resolve` returns early when no generation profile
+matches the binding, so every request ran with `runtime context requested None`, an output cap of 768
+tokens and 2–3 KB prompts. One provider call per small range is the consequence — and, on any file
+larger than one range, an edit review refused with a message about anchors rather than about capacity.
+A 58-byte file goes through the whole chain, which is why the existing fixtures (all small) never
+showed it.
+
+**Stated limits.** The harness exercises the *direct* path; which path the owner's GUI takes for their
+own profile (manual `chat_model.binding` → dispatcher → catalogue capacity) is not established here,
+and the finding is claimed for the direct path only. The next slice should make that path ask the
+provider for the window or refuse honestly when it cannot know it — it changes a budget, so it gets its
+own verified pass.
+
+**Gates.** fmt and clippy clean; workspace **3,741 passed / 0 failed / 33 ignored**; all-targets
+**3,718 / 0 / 33**; release build and the Windows GNU check exit 0. The ignored count rose by exactly
+one: this slice adds evidence, not behaviour.
+
+**Next.** The capacity plumbing above (direct path), then STAB.4's OCR/native-Windows items and
+STAB.2's native Windows evidence from the owner's endpoint.
+
+## 2026-12-13 — Closing the preview during a document open cancels the worker
+
+The reader API already took a cancellation flag and `DocumentText` already set it on drop, but the
+application path had no evidence that closing F3 during a document open actually reaches the worker.
+Real files open too fast for a timing test, so the text preview now holds its opener as a field —
+`Document::open` in production — and a test can hold an open at a known point.
+
+**What the test does.** `closing_the_viewer_during_an_office_open_cancels_the_worker` starts the same
+worker the window starts, waits until the opener is reached, asserts the flag is clear, calls
+`ViewerUi::cancel_document_workers`, asserts the preview is gone and the shared flag is set, then
+releases the held opener and asserts it observed cancellation and returned `Cancelled`. The worker
+sends into a receiver that no longer exists, so a result cannot reach a closed preview. Removing the
+`Drop` store failed the test at “and the worker's own flag is set”; restoring it passes. All waits are
+bounded at five seconds.
+
+**Scope.** The held opener is a stand-in; the real readers honour the same flag (PDF through the
+pinned snapshot, DOCX/XLSX/PPTX in their open paths, ODF in its XML reader), and the reader suites
+pin cancellation for the snapshot and every format, including a cancelled OpenDocument open. This
+proves the application close reaches the worker and a held open observes it; it does not race a real
+file, and it adds no OCR or provider call.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,741 passed,
+0 failed, 32 ignored**; all-targets **3,718 / 0 / 32**; release build and the Windows GNU check exit 0.
+
+**Next.** STAB.4 still needs optional OCR, native Windows PDF runtime and live-provider acceptance.
+With cancellation evidence in place, STAB.1's remaining provider coverage and the owner's live edit
+path are the other queue items.
+
+## 2026-12-13 — A capability check is kept with the model it measured
+
+The architecture maximum STAB.1 asks for now has an owner. The generation dialog could measure it,
+but the answer lived only in the open dialog and the catalogue had no field for it. This slice saves
+a successful check beside the exact catalogue entry, so **Models and Routing** can show it later
+without asking the provider to draw a row.
+
+**What was added.** `rc_core::model_catalog::ProbedCapacity` (architecture maximum, measured
+effective window, provider output cap, `probed_at`) and `ModelProfile.probed`. A check that reported
+nothing still records that it ran; validation refuses a zero date or zero fact. The generation
+dialog's `apply_probe` calls `Model::record_generation_probe` on success, which matches the entry by
+connection id and provider model (or by endpoint for a direct binding) and marks settings dirty. The
+catalogue draws `Checked <date>: architecture maximum … · measured window … · provider output cap …`,
+omitting absent facts and saying `nothing was reported` for an empty answer.
+
+**Invalidation, because evidence belongs to what was measured.** A rebound connection clears the
+record with its listing; a changed artifact digest in discovery clears it and reports the model as
+`replaced`; a failed check leaves the previous successful record rather than erasing it. No probe
+runs on its own: the owner presses **Check model capabilities**, which is the consent for the
+read-only request.
+
+**Tests and red evidence.** Six new tests: the settings round-trip now includes a probe; core
+validation and rebind retirement; digest-change retirement; the dialog hook; the store's
+connection/endpoint matching; and the rendered row (three facts, and the empty-check wording). Each
+new behaviour was verified red by disabling the store, forcing `probed: None`, and removing the
+dialog's record call. `Docs/AI setup/en.md` and `cs.md` state what is kept and that it never raises a
+limit.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,740
+passed, 0 failed, 32 ignored**; all-targets **3,717 / 0 / 32**; release build and the Windows GNU
+check exit 0; `rc-i18n` 68 + 5 + 10 and `i18n_keys` 5.
+
+**Still open in STAB.1.** Cloud-specific metadata remains only what a provider publishes; the
+complete diagnostic/acceptance coverage and the owner's live edit acceptance are unchanged. The
+stored check is evidence for the catalogue and for the generation dialog; it does not silently widen
+or replace the owner's working-context setting.
+
+**Next.** With the architecture and freshness both visible, the remaining STAB.1 work is provider
+coverage and the owner's live edit path; STAB.4's cancellation-during-opening evidence is the other
+ready queue item.
+
+## 2026-12-13 — The catalogue names its context evidence, and when it was read
+
+STAB.1's "recommended working context with evidence and date" now reaches the Models and Routing
+page. The row already showed the effective number and the clamping/assumption warning; it did not
+say which provider listing produced the recommendation, when that listing was read, or whether a
+separately recorded cap was the narrower fact.
+
+**What changed.** `ModelRow` keeps `listed_context`, `listed_at` and `recorded_cap` apart from the
+effective figure, and the context control draws one small line beneath the selector: *Provider listed
+1048576 tokens on 2026-12-10 14:33 · Recorded provider cap: 524288 tokens*. The listing appears only
+when the provider listed a window; its date only when `observed_at > 0` (an older record carries `0`
+and reads as *the listing has no date*, never 1970); the cap only when it differs from the listing.
+With no evidence the row adds nothing. The warning line still decides what applies; this names the
+source.
+
+**Tests.** `the_catalogue_names_where_the_context_figure_came_from_and_when` renders the real
+`model_rows` code three times: a dated listing plus a narrower cap and a smaller owner setting (the
+combined line appears, the effective limit stays 262,144); an undated listing with an equal cap (the
+undated wording appears, no duplicate cap); and the default fixture with no evidence (no line). It
+failed when the evidence vector was temporarily emptied. The three new keys are in EN/CS/AR in both
+locale trees; `rc-i18n` is 68 + 5 + 10.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+workspace tests **3,734 passed, 0 failed, 32 ignored**; all-targets **3,711 / 0 / 32**; release build
+and the Windows GNU check exit 0.
+
+**Still open in STAB.1.** The catalogue does not store the architectural maximum the Generation
+dialog can probe; cloud-specific metadata is only what a provider publishes; the complete diagnostic
+and acceptance coverage across every path, and the owner's live edit acceptance, remain open. This is
+a surface of existing evidence, not a new capacity source.
+
+**Next.** Continue STAB.1 with the architectural maximum in the catalogue, or take STAB.4's remaining
+cancellation-during-document-opening gap; a real plugin credit and STAB.7 remain the optional tail.
+
+## 2026-12-13 — The third-party notices are checked, not just remembered
+
+STAB.6's record half is closed. The repository carried one licence text (`quick-xml`) in
+`Docs/ThirdParty/`, and nothing tied any record to the build; two native libraries were compiled from
+vendored source with no notice beside them.
+
+**What the build actually vendors.** `git2` selects `vendored-libgit2` in `rc-git` and `rcommander`,
+so libgit2 1.9.7 comes from the source carried by `libgit2-sys 0.18.8+1.9.7`. `rc-remote`'s `sftp`
+feature pulls `ssh2 0.9.7` and `libssh2-sys 0.3.4`, whose build script compiles the libssh2 source it
+carries unless a system copy is explicitly selected; its header says `1.11.2_DEV`. The slice records
+those two plus quick-xml, and says plainly in `Docs/ThirdParty/README.md` that this is not a full
+dependency audit: ordinary registry crates stay covered by their own licences and `Cargo.lock`, and
+zlib/OpenSSL are not claimed.
+
+**What was added.** `records.toml` with version, licence, record file, SHA-256, the crate/feature
+that brings it in, official source and required markers for each component; the upstream `COPYING`
+texts for libgit2 (GPL-2.0 with the libgit2 linking exception) and libssh2 (BSD-3-Clause), copied
+byte-for-byte with matching source/destination hashes; a README stating the scope; and
+`crates/rcommander/tests/third_party_records.rs`, which checks every record exists, stays inside the
+directory, matches its digest, contains its markers, and that the features which make libgit2 and
+libssh2 bundled are still present. `sha2 = "0.10"` is a dev-dependency; it was already in the lock,
+so only the rcommander edge is added.
+
+**Tests and red evidence.** Two tests in the new binary pass. Setting libssh2's digest to zeros made
+the record test fail with `a83a4d…` against `0000…`; restoring it passes. The vendor check fails if
+`rc-git`/`rcommander` stop selecting `vendored-libgit2` or `rc-remote` loses `ssh2`/`sftp`, because a
+removed component must be reviewed rather than left with a stale notice.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+workspace tests **3,733 passed, 0 failed, 32 ignored**; all-targets **3,710 / 0 / 32**; release build
+and the Windows GNU check exit 0.
+
+**Hosted note, not caused by this slice.** The latest manual Windows quality-gates run
+([49095401777](https://github.com/afrowaveltd/RCommander/actions/runs/49095401777), commit `f2d68ab`)
+failed in `rc-llm` before this work: `deepseek::tests::a_chat_answer_separates_reasoning_from_the_answer_and_reports_usage`
+panicked at `crates/rc-llm/src/tests.rs:18` with Windows socket error 10055 (WSAENOBUFS) while
+binding the fixture listener. It is a socket-buffer exhaustion under parallel Windows CI, not a
+result of this change, and a rerun is pending; this slice does not touch `rc-llm`.
+
+**Next.** A real plugin that credits what it is built on, then STAB.7's Pabaru plugin. The hosted
+Windows rerun and the owner's native endpoint remain the evidence STAB.2 needs; STAB.1/STAB.3/STAB.4
+remain the queue ahead of optional work.
+
+## 2026-12-13 — A credit can state its licence and where it came from
+
+STAB.6's record shape is `name, author(s), official URL, license/provenance where applicable`. The
+previous slice built the first three fields; this one completes the record on
+`development/saturday-workspace-followup`, started from `17c08bb` with a clean tree.
+
+**What changed.** `rc_core::plugin::Credit` gained `license: Option<String>` and
+`provenance: Option<String>`, declared as `license = "…"` and `provenance = "…"` in a
+`[[plugin.credits]]` table. Both are optional: a plugin may credit a service whose licence is not its
+own code, or a tool it reaches without carrying a revision. Both are validated when written:
+
+* `license` is trimmed and must be 1–64 printable characters. Internal spaces are allowed, so
+  `Apache-2.0 OR MIT` fits; control characters and an explicitly empty value are refused.
+* `provenance` uses the same web-URL rule as the official page — `https`/`http`, a host, no
+  whitespace or control characters, at most 400 characters — so `file:` and `javascript:` are
+  refused. One shared function, because two link rules would drift.
+* A refusal names the credit's position, its name and the field. A credit without either key parses
+  unchanged and claims neither.
+
+**In the page.** The plugins page draws `· MIT` beside the credit and a second localized `· source`
+hyperlink to the provenance, with the URL on hover. Nothing is fetched; both are inert manifest data.
+The label is EN/CS/AR in both locale trees.
+
+**Tests, with red evidence.** The core test
+`a_credit_may_state_a_licence_and_where_the_work_came_from` parses the two fields, checks the absent
+default, and refuses the empty licence, an embedded tab, the empty provenance and five non-web links;
+it failed with `left: None, right: Some("MIT")` when the licence parse was temporarily replaced with
+`None`. The model test now carries both facts to the page. The rendered test
+`a_credit_states_its_licence_and_source_beside_the_link` draws `· MIT` and exactly one `· source`
+link, while the second credit declares neither extra fact and adds nothing; it failed when the
+rendering block was temporarily removed. Existing credit tests (multiple credits, eight official-link
+refusals, bounds, no-credit default, working switch) still pass.
+
+**Docs and example.** `Docs/Plugins/en.md` and `cs.md` show both keys, the bounds and the rule, and
+state that a declared credit supplements — never replaces — the upstream licence and NOTICE files.
+The example manifest carries both keys in its commented template and still credits nobody.
+
+**Gates.** `cargo fmt --all --check` and `git diff --check` clean; strict workspace Clippy exit 0;
+workspace tests **3,731 passed, 0 failed, 32 ignored**; all-targets **3,708 / 0 / 32**; release build
+and the Windows GNU check exit 0. Focused: `rc-core::plugin` 24, `rcommander::model::plugins` 26,
+`rcommander::ui::dialogs::plugins_tests` 5, `rc-i18n` 68 + 5 + 10.
+
+**Real window.** The release binary ran against an isolated profile on Xvfb (`DISPLAY=:109`,
+`WAYLAND_DISPLAY` unset): its 1100×700 window appears with both panel paths in the title, both panels
+render with their `..` parent row, the drives row and the status line, and it stays alive until the
+timeout. The captured screenshot was inspected; the layout is intact. This profile has no plugins, so
+the credit row itself is covered by the rendered harness rather than the screenshot.
+
+**Next.** The other half STAB.6 named: a `Docs/ThirdParty/` completeness check so a bundled
+dependency with a licence obligation is a test rather than a habit — the records exist for quick-xml
+only, and the repository still makes no full dependency-licence claim. Then a real plugin that
+credits what it is built on, and STAB.7's Pabaru plugin. STAB.1/STAB.3/STAB.4 remain the queue ahead
+of optional work; STAB.2 still needs the owner's native Windows endpoint evidence.
+
+## 2026-12-13 — An approval names its gateway, and the window shows it
+
+The finding the previous entry recorded is closed, with the analysis it came with. A session scope
+approval was a bare string, so two configured Craft gateways were one decision: the same
+`app/tool@fingerprint` approved through one silenced the question about the other, and held
+definitions keyed by scope alone would have collided.
+
+**What changed.** `rc_core::policy::ScopeKey { server, scope }` keys both `approved_scopes` and
+`reviewed_targets`; `approve_target_for_session` takes **only** the reviewed target and derives both
+halves from it, so an approval and the definition it covers cannot name different peers.
+`broker::check_policy` asks with `request.server`, `ChatEvent::ScopeApproved` carries the server (and
+boxes the definition, because it is the largest thing that enum can carry), and
+`Model::revoke_agent_scope(server, scope)` reports the peer beside the target. The supersede rule is
+per `(server, app, tool)`: a newer definition replaces the older one of the *same* peer and leaves the
+other gateway's definition alone. Both sets are now `serde(skip)`: no settings round-trip may read or
+write a session approval. The security page draws the gateway above each target and revokes by the
+pair.
+
+**Verification, this time in three layers — and two of them are the real thing.**
+
+* *Decision*: `rc-core::policy` and `rc-runtime::broker` tests, each verified **red** by making
+  `is_scope_approved` ignore the server — the identical target through `craft-scratch` then reached no
+  question and the broker test failed on it.
+* *Two real gateways*: `live_craft_two_real_gateways_are_two_decisions` starts two `craft-ai-mcp`
+  processes, each with its own `apps.json` naming the installed PdfCraft, approves
+  `pdfcraft/doc_open` through the first for the session, and then asks the second — 2 questions in
+  each answer, both really opening the document through their own peer. The whole live module ran
+  again: **10 passed, 0 failed**.
+* *In the window*: three rendered tests call the real widget code through `egui_kittest`
+  (`ui::dialogs::plugins_tests`: the credit links, the no-credit default, the switch beside them, and
+  the security page's per-gateway rows with a revoke that bites), and two more drive the **whole
+  application** in `tests/ui_smoke.rs` — `cm_Config` opens the options dialog, the Plugins tab shows
+  the credit link, the Security tab shows the same target twice with both gateway names.
+* *Start-up on a real display*: the release binary was launched against an isolated profile on an
+  Xvfb X11 display (`WINIT_X11` via `DISPLAY=:99`, `WAYLAND_DISPLAY` unset): it creates its 1100×700
+  window titled with both panel paths and stays alive. What the pages contain is verified by the
+  harness, which runs the same widget code; this environment has no image-capable reviewer, so no
+  screenshot was interpreted.
+
+Gates: fmt and clippy clean, workspace 3,729 passed / 0 failed / 32 ignored, all-targets 3,706 / 0 /
+32, release build and the Windows GNU check exit 0.
+
+**Next.** The Craft grant thread is now consistent end to end: per-gateway approvals, reusable
+definitions, revocation, and every decision audited with the peer it belongs to. What is left of
+TR.3 is breadth (the remaining STAB.5 research work and STAB.6's license/provenance half), and the
+queue items ahead of optional work are STAB.1 (shared model capacity) and STAB.3/STAB.4; STAB.2 still
+needs native Windows evidence from the owner's endpoint.
+
+## 2026-12-13 — A plugin's third-party credits are metadata, validated and shown
+
+STAB.6's first slice, on `development/saturday-workspace-followup` after the Craft reuse work. A
+plugin can now declare what it is built on, and the plugins page shows it as a small hyperlink —
+`name — author`, pointing at the official page — under the plugin's capabilities. The credit is the
+plugin's own declaration: `[[plugin.credits]]` tables in `plugin.toml`, carried through
+`rc_core::plugin::Credit` and `PluginSummary` to the view. Nothing is fetched or resolved; a credit
+is a label and a link.
+
+Validation is the substance of the slice, because an attribution nobody can follow is worse than
+none. Name and author are required, printable and bounded (120 characters); the link must be
+`https://` or `http://` with a host (400 characters), so `file:` and `javascript:` are refused — as
+a manifest error that names the credit and quotes the value, so the plugin author can fix it. At
+most eight credits fit on a page. A manifest written before this feature parses unchanged and
+claims no credits, and the shipped example carries a commented template rather than a credit it has
+not earned.
+
+Tests: three in `rc-core::plugin` (parsing two credits and the empty default; the eight refusals;
+the size and count bounds) and one in `rcommander::model::plugins` (the summary the page reads, the
+no-credit default, and a refused `file:` link reported on the page). The refusal test was verified
+red by removing the URL rule — `file:///etc/passwd` then parsed — and green again when restored.
+
+Gates: fmt and clippy clean, workspace 3,722 passed / 0 failed / 31 ignored, all-targets 3,699 / 0 /
+31, release build and the Windows GNU check exit 0. The page is verified through the model state it
+reads; no rendered frame was captured in this environment.
+
+**Next.** STAB.6 remains open in two directions: the license/provenance half (the `Docs/ThirdParty/`
+records exist for quick-xml, and a check that a bundled dependency has one would make that a test
+rather than a habit), and the broader question of which other integrated third-party tools deserve a
+row. STAB.1 (the shared model capacity contract) and STAB.3/STAB.4 are the queue items ahead of any
+optional plugin work; STAB.2 still needs native Windows evidence from the owner's endpoint.
+
+**Recorded finding from the previous slice, not fixed here — a scope approval does not name the
+gateway.** `Policy.approved_scopes` is a set of strings and the broker answers with
+`is_scope_approved(scope)`, while the question that produced the approval names the server
+(`craft/craft_call_tool` on “craft”) and `reviewed_nested` states that “two configured gateways are
+two peers”. With two Craft gateways configured, approving `pdfcraft/recognize@fp` through one
+therefore stops the question for the other. What runs there is still re-described and verified on
+its own connection, so the *definition* is the one a person approved — but the *peer* is not, and a
+second peer publishing the same scope would also collide in `reviewed_targets`, which is keyed by
+scope alone. The fix is to key the approval and the held definition by `(server, scope)` and to carry
+the server in `ChatEvent::ScopeApproved`; it touches `Policy`, `broker::check_policy`, the security
+page's list and revoke, and their tests. It is recorded rather than rushed because it changes an
+owner-visible contract (the target strings the security page lists) and deserves its own verified
+slice with a two-gateway fixture — which is cheap to write: the stdio peer fixture already takes any
+server name.
+
+## 2026-12-13 — The approved definition is reusable, and only while it is the app's own
+
+The functional gap the previous entry named is closed: a nested definition no longer has to be
+described inside the answer that binds it. An owner who answers *Allow this target for the session…*
+on `app/tool@fingerprint` now gets exactly that — the same target runs in later messages of the task
+without a fresh `craft_describe_tool` and without a second question.
+
+**How, in one paragraph.** `craft::ReviewedTarget` (gateway server, reviewed `NestedTarget`, and the
+app's command list when one was read) moved out of the tool loop into `rc-core`. `Policy` gained
+`reviewed_targets: BTreeMap<String, ReviewedTarget>`, keyed by the *same exact scope* that
+`approved_scopes` uses, so a definition cannot outlive its approval: `approve_target_for_session`
+stores both, `revoke_scope` drops both, `clear_session_approvals` (the stop button) clears and counts
+both, and the field is `serde(skip)`, so neither direction of a settings round-trip carries it. The
+policy travels into a round as a copy, so `run_tool_loop` seeds an `approved_reviews` list from it and
+`reviewed_nested` searches this answer's own descriptions first, then the approved ones. Nothing is
+stored on "once" or on a refusal: `ChatEvent::ScopeApproved` carries the reviewed definition, and
+`poll_chat` applies it exactly where it applied the scope.
+
+**Why it is safe to reuse.** The definition is never trusted, only remembered. `verify_nested`
+re-describes the tool on the dispatch connection immediately before the call and refuses a different
+one (`live != *reviewed`), and `verify_nested_commands` re-reads the app's command list on that same
+connection, refusing a command the app stopped publishing and comparing the published parameter
+schema. The stored catalogue can therefore only *narrow* what may be named. Two bounded consequences
+are documented in the code rather than hidden: a definition the app has since changed yields one
+refusal ("describe it again and review the new one") and never a call, and a command list the app has
+since extended yields a refusal until that answer reads the list again. A newer approval of the same
+`(server, app, tool)` supersedes the older definition, so a stale one cannot sit beside it.
+
+**Tests — the three reuse tests were verified red both ways.**
+
+* `rc-core::policy::tests::an_approved_definition_is_held_with_its_scope_and_revoked_with_it`,
+  `::a_held_definition_travels_with_a_copy_but_not_a_rebuild_or_the_stop_button`,
+  `::a_newer_definition_of_the_same_app_tool_supersedes_the_older_definition`.
+* `rcommander::model::toolchat::stdio_tests::a_target_approved_for_the_task_is_bound_in_the_next_answer_without_a_description`
+  — peer sequence `describe, describe, call, describe, call`: the second answer re-checks and runs with
+  no new description and no question, and its audit note is "permitted by the definition the owner
+  approved for this task".
+* `::a_dispatcher_approved_for_the_task_runs_its_command_in_a_later_answer` — the held definition keeps
+  the app's list, so the later answer runs `file.save`; the peer still sees both definitions re-checked
+  and the list re-read on the dispatch connection.
+* `::a_held_definition_that_changed_in_the_app_never_runs_in_a_later_answer` — nothing dispatched.
+* `::a_nested_call_answered_once_leaves_nothing_for_the_next_answer` — three peer calls, not four.
+* `rcommander::model::policy::tests::revoking_one_approved_target_leaves_the_others_and_is_reported`
+  now also pins that a held definition survives its neighbour's revocation and goes with the stop
+  button.
+* Red evidence: emptying the seeded list fails the three reuse tests (23 passed / 3 failed); emitting
+  the approval without the definition fails the same three the same way.
+
+The stdio harness gained `run_scripted_answering`, which answers each question with its own decision
+and applies the scope reports where `poll_chat` does, so an answer can continue the previous one. The
+dialog wording is unchanged and still true ("only this exact target… another app, tool or definition
+asks again"), so no locale key moved.
+
+Gates after the change: `cargo fmt --all --check` clean, `clippy --locked --workspace --all-targets --
+-D warnings` clean, workspace tests 3,718 passed / 0 failed / 31 ignored, all-targets 3,695 / 0 / 31,
+release build and the Windows GNU all-targets check exit 0.
+
+**Live acceptance run, not just the fixture.** The Craft suite is installed on this machine, so the
+opt-in module ran for real: `RCOMMANDER_LIVE_CRAFT=1 cargo test -p rcommander --lib live_craft --
+--ignored --nocapture` → **9 passed, 0 failed** (gateway `craft-ai-mcp`, PdfCraft, WordCraft,
+GridCraft). One of them is new and is this slice's own proof: two descriptions and two nested calls
+answered *for the session*, then a second message that calls `text_extract` and receives the
+document's text with **no** question and **no** fresh description — four questions in the first
+answer, none in the second, 31 characters extracted, and the audit note on the second answer reads
+"permitted by the definition the owner approved for this task".
+
+**Next step in this thread.** The Craft grant now covers approvals, reuse and revocation. What is left
+of TR.3 is breadth rather than mechanism: task-scoped grants that bind verified identity,
+configuration, file effects and task resources through the same broker (STAB.5), and the visible
+attribution rows STAB.6 asks for.
+
 ## 2026-12-13 — One reviewed Craft target, approved once for the session
 
 The Craft grant thread's first slice is done. What changed, in one paragraph: a gateway question can

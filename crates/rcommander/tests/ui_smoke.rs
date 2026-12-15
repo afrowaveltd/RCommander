@@ -164,6 +164,55 @@ fn the_main_window_renders_both_panels() {
     );
 }
 
+/// The build label is the only thing in the window that says which artifact is running. It must be
+/// present on the ordinary status bar, not only in the About dialog.
+#[test]
+fn the_status_bar_names_the_running_build() {
+    let (left, right) = fixture();
+    let harness = harness(app(left.path(), right.path()));
+    let label = rcommander::build_info::BUILD.short_label();
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains(label.as_str())
+            .count()
+            > 0,
+        "the status bar must show the build label {label}"
+    );
+    // At the harness's 1100 px width the whole chronological label fits; the narrow form is only
+    // for windows that cannot hold it.
+    let full = rcommander::build_info::BUILD.label();
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains(full.as_str())
+            .count()
+            > 0,
+        "the full build label {full} must fit at 1100 px"
+    );
+}
+
+/// The label is also the shortest path to a complete support report: one click copies the exact
+/// identity, including the full commit and build time that the visible label omits.
+#[test]
+fn clicking_the_build_label_copies_its_exact_identity() {
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    let full = rcommander::build_info::BUILD.label();
+    harness.root().get_by_label(&full).click();
+    harness.step();
+    let details = rcommander::build_info::BUILD.details();
+    assert!(
+        harness
+            .state()
+            .model
+            .clipboard
+            .iter()
+            .any(|part| part == &details),
+        "the clipboard must hold the exact build identity: {details}"
+    );
+}
+
 #[test]
 fn drive_selector_is_shown_in_each_panel_and_respects_layout_setting() {
     let (left, right) = fixture();
@@ -5918,4 +5967,101 @@ fn the_removal_review_draws_its_evidence_and_removes_nothing_until_confirmed() {
         harness.state_mut().model.settings.agent.model_catalog,
         before
     );
+}
+
+/// STAB.6 in the running application: a plugin's own metadata becomes a credit link on the page a
+/// person opens to manage plugins, and the page still switches the plugin on and off.
+#[test]
+fn the_plugins_page_shows_a_credit_the_plugin_declares() {
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let notes = profile.path().join("plugins").join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    write(
+        &notes.join("plugin.toml"),
+        r#"
+[plugin]
+id = "notes"
+name = "Notes"
+version = "1.0"
+description = "Every note as a folder of plain files"
+
+[[plugin.credits]]
+name = "quick-xml"
+author = "Johann Tuffe"
+url = "https://github.com/tafia/quick-xml"
+
+[source]
+name = "Notes"
+list = ["notes-index", "--json"]
+key = "id"
+
+[[source.columns]]
+id = "title"
+label = "Title"
+field = "title"
+
+[source.capabilities]
+allow = ["view"]
+"#,
+    );
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    app.model.load_plugins();
+    assert_eq!(
+        app.model.plugin_entries().len(),
+        1,
+        "the fixture plugin loads"
+    );
+    app.model.execute("cm_Config");
+    let mut harness = harness(app);
+    if let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    {
+        state.tab = rcommander::model::dialogs::OptionsTab::Plugins;
+    }
+    harness.run();
+    // The credit is the name and author the plugin declared, and the link goes to the project.
+    harness
+        .root()
+        .get_by_label("quick-xml — Johann Tuffe")
+        .click_accesskit();
+    harness.run();
+    // Nothing was fetched or executed by drawing it, and the plugin is still the one listed.
+    assert_eq!(harness.state().model.plugin_entries().len(), 1);
+    assert_eq!(
+        harness.state().model.plugin_entries()[0].credits[0].url,
+        "https://github.com/tafia/quick-xml"
+    );
+}
+
+/// The security page lists an approved target together with the gateway it was approved through.
+#[test]
+fn the_security_page_shows_which_gateway_an_approval_belongs_to() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model
+        .policy
+        .approve_scope_for_session("craft", "pdfcraft/recognize@6f1c");
+    app.model
+        .policy
+        .approve_scope_for_session("craft-scratch", "pdfcraft/recognize@6f1c");
+    app.model.execute("cm_Config");
+    let mut harness = harness(app);
+    if let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    {
+        state.tab = rcommander::model::dialogs::OptionsTab::Security;
+    }
+    harness.run();
+    // The same target twice, because it was approved through two peers; both names are drawn.
+    assert_eq!(
+        harness
+            .root()
+            .query_all_by_label("pdfcraft/recognize@6f1c")
+            .count(),
+        2,
+        "one row per gateway"
+    );
+    harness.root().get_by_label("craft-scratch");
 }

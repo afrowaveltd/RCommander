@@ -129,6 +129,8 @@ jobs:
           New-Item -ItemType Directory -Path $env:RCOMMANDER_CONFIG_DIR | Out-Null
           cargo test --locked -p rcommander --lib model::chat::tests
           if ($LASTEXITCODE -ne 0) { throw 'Windows chat model tests failed' }
+          cargo test --locked -p rcommander --lib model::toolchat
+          if ($LASTEXITCODE -ne 0) { throw 'Windows chat tool tests failed' }
           cargo test --locked -p rcommander --test provider_recovery
           if ($LASTEXITCODE -ne 0) { throw 'Windows provider recovery tests failed' }
           cargo test --locked -p rcommander --lib ui::viewer_window::document_tests::office_f3

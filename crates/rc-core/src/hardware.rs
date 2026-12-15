@@ -333,6 +333,26 @@ mod platform {
         MemoryFacts::unavailable("this build does not read memory on this platform")
     }
 
+    /// This machine's device memory, when the driver exposes it.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn device_memory() -> super::DeviceMemoryFacts {
+        match super::read_amdgpu_vram() {
+            Some((total, available)) => {
+                super::DeviceMemoryFacts::known(Some(total), Some(available))
+            }
+            None => super::DeviceMemoryFacts::unavailable(
+                "this machine exposes no device memory counters",
+            ),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    pub fn device_memory() -> super::DeviceMemoryFacts {
+        super::DeviceMemoryFacts::unavailable(
+            "device memory is only read on Linux, through the kernel's own counters",
+        )
+    }
+
     /// Free space on the volume holding `path`.
     #[cfg(unix)]
     pub fn disk_for(path: &std::path::Path) -> super::DiskFacts {
@@ -571,5 +591,103 @@ mod tests {
         }
         // A path that does not exist still belongs to a volume; asking must not panic.
         let _ = DiskFacts::for_path(std::path::Path::new("/nonexistent/rc-probe/model"));
+    }
+}
+
+/// Memory a graphics device can offer, and how much of it is free right now.
+///
+/// A dedicated card is the fast tier of a runner's memory, not its ceiling: an engine that finds a
+/// window too large for the device spills the rest onto the CPU, and that is a legitimate way to use
+/// this machine. The two figures exist so a recommendation can spend both tiers instead of treating
+/// the device as the limit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceMemoryFacts {
+    pub total_bytes: Option<u64>,
+    pub available_bytes: Option<u64>,
+    pub source: MemorySource,
+}
+
+impl DeviceMemoryFacts {
+    /// Facts for a machine this build cannot ask about, with the reason.
+    pub fn unavailable(reason: &'static str) -> Self {
+        Self {
+            total_bytes: None,
+            available_bytes: None,
+            source: MemorySource::Unavailable(reason),
+        }
+    }
+
+    /// Facts a caller already holds (a fixture, a test, a different platform adapter).
+    pub fn known(total_bytes: Option<u64>, available_bytes: Option<u64>) -> Self {
+        Self {
+            total_bytes,
+            available_bytes,
+            source: MemorySource::OperatingSystem,
+        }
+    }
+
+    /// Read this machine's device memory once, when the placement is known.
+    ///
+    /// Only the AMD `amdgpu` counters are read: they are per-device files the kernel maintains, they
+    /// need no driver interaction and no sampling, and NVIDIA's equivalent requires running a tool
+    /// that may not exist. A device that cannot be asked is reported as unknown rather than assumed.
+    pub fn now() -> Self {
+        platform::device_memory()
+    }
+}
+
+/// The two figures `amdgpu` maintains for one device, read from its own sysfs files.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn read_amdgpu_vram() -> Option<(u64, u64)> {
+    let entries = std::fs::read_dir("/sys/class/drm").ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path().join("device");
+        let Ok(total) = std::fs::read_to_string(path.join("mem_info_vram_total")) else {
+            continue;
+        };
+        let Ok(used) = std::fs::read_to_string(path.join("mem_info_vram_used")) else {
+            continue;
+        };
+        let (Ok(total), Ok(used)) = (total.trim().parse::<u64>(), used.trim().parse::<u64>())
+        else {
+            continue;
+        };
+        // A device reporting no memory is not a device to plan against.
+        if total == 0 {
+            continue;
+        }
+        return Some((total, total.saturating_sub(used.min(total))));
+    }
+    None
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    #[test]
+    fn a_known_device_reports_what_is_free_and_an_unknown_one_claims_nothing() {
+        let known =
+            DeviceMemoryFacts::known(Some(8 * 1024 * 1024 * 1024), Some(1024 * 1024 * 1024));
+        assert_eq!(known.available_bytes, Some(1024 * 1024 * 1024));
+        let unknown = DeviceMemoryFacts::unavailable("no device counters on this platform");
+        assert_eq!(unknown.available_bytes, None);
+        assert_eq!(unknown.total_bytes, None);
+        assert!(matches!(unknown.source, MemorySource::Unavailable(_)));
+    }
+
+    #[test]
+    fn a_real_device_reading_is_bounded_and_honest() {
+        // Whichever this machine is, the answer is either measured or explained — never invented and
+        // never assumed to be a limit.
+        let facts = DeviceMemoryFacts::now();
+        match facts.source {
+            MemorySource::OperatingSystem => {
+                let (total, available) = (facts.total_bytes, facts.available_bytes);
+                assert!(total.is_some() && available.is_some());
+                assert!(available.unwrap() <= total.unwrap());
+            }
+            MemorySource::Unavailable(reason) => assert!(!reason.is_empty()),
+        }
     }
 }

@@ -85,6 +85,28 @@ fn replacements(report: &str) -> Result<Option<Vec<Replacement>>, EditReportErro
         .transpose()
 }
 
+/// An anchor as a person can match it against the text, bounded so a long anchor stays readable.
+fn quoted(anchor: &str) -> String {
+    const LIMIT: usize = 60;
+    let flattened: String = anchor
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(LIMIT)
+        .collect();
+    let ellipsis = if anchor.chars().count() > LIMIT {
+        "…"
+    } else {
+        ""
+    };
+    format!("“{flattened}{ellipsis}”")
+}
+
 /// Check the edit protocol before the analysis commits a report. A range that
 /// proposes no edits can still contain a finding. Review verifies the anchors
 /// against the actual candidate source version.
@@ -117,14 +139,26 @@ pub fn candidate<'a>(
             if edit.before.is_empty() || edit.after == edit.before {
                 return Err("An edit needs a nonempty anchor and a distinct replacement.".into());
             }
-            let offset = text
-                .find(&edit.before)
-                .ok_or("The proposed anchor was not found inside the confirmed range.")?;
+            let offset = text.find(&edit.before).ok_or_else(|| {
+                // Diagnosable, because the person reading it has to act: a refusal that says only
+                // "not found" cannot be told apart from a truncated range, a wrong file or a model
+                // that answered about text it was never sent.
+                format!(
+                    "The proposed anchor {} was not found inside the confirmed range {}..{}.",
+                    quoted(&edit.before),
+                    span.start,
+                    span.end
+                )
+            })?;
             let next_char = offset + edit.before.chars().next().unwrap().len_utf8();
             if text[next_char..].contains(&edit.before) {
-                return Err(
-                    "The proposed anchor occurs more than once in the confirmed range.".into(),
-                );
+                return Err(format!(
+                    "The proposed anchor {} occurs more than once in the confirmed range {}..{}; \
+                     name a longer, unique anchor.",
+                    quoted(&edit.before),
+                    span.start,
+                    span.end
+                ));
             }
             let absolute = start + offset;
             changes.push((absolute..absolute + edit.before.len(), edit.after));
@@ -207,6 +241,48 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_refused_anchor_names_the_range_and_the_text_that_was_not_found() {
+        // The person who reads the refusal has to act on it: "not found" alone cannot be told apart
+        // from a truncated range, the wrong file, or a model answering about text it never saw.
+        let text = "alpha beta\ngamma delta\n";
+        let second = RangeSpan {
+            start: 11,
+            end: text.len() as u64,
+        };
+        let error = candidate(
+            text,
+            [(second, report("alpha beta", "ALPHA BETA").as_str())],
+        )
+        .expect_err("an anchor from the other range must be refused");
+        assert!(error.contains("“alpha beta”"), "{error}");
+        assert!(
+            error.contains(&format!("{}..{}", second.start, second.end)),
+            "the refused range is named: {error}"
+        );
+        assert!(
+            error.contains("confirmed range"),
+            "the sentence still says what the anchor was checked against: {error}"
+        );
+
+        // A long anchor is bounded and control characters cannot break the sentence.
+        let long = "x".repeat(200);
+        let error = candidate(text, [(second, report(&long, "y").as_str())])
+            .expect_err("a missing long anchor is refused");
+        assert!(error.contains('…'), "a long anchor is shortened: {error}");
+        assert!(error.chars().count() < 200, "{error}");
+
+        // A repeated anchor says so and names the range too.
+        let text = "aa aa";
+        let span = RangeSpan {
+            start: 0,
+            end: text.len() as u64,
+        };
+        let error = candidate(text, [(span, report("aa", "bb").as_str())]).unwrap_err();
+        assert!(error.contains("more than once"), "{error}");
+        assert!(error.contains("0..5"), "{error}");
     }
 
     #[test]

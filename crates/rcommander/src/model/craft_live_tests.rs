@@ -60,12 +60,27 @@ impl LiveCraft {
         self.roots().join("in")
     }
 
+    /// The app list one configured gateway reads — its own, because each gateway is its own peer.
+    fn registration(&self, gateway: &str) -> PathBuf {
+        self.dir
+            .path()
+            .join(format!("mcp-{gateway}"))
+            .join("apps.json")
+    }
+
     fn output(&self) -> PathBuf {
         self.roots().join("out")
     }
 
     /// Start with a gateway offering every installed app named in `apps`.
     fn start(apps: &[&str]) -> Option<LiveCraft> {
+        Self::start_with_gateways(apps, &["craft"])
+    }
+
+    /// Start with one gateway per name, each its own real `craft-ai-mcp` process and its own app
+    /// list. Two names are two peers: a test that offers the *same* app through both is how a
+    /// per-gateway decision is measured against the real gateway rather than a fixture.
+    fn start_with_gateways(apps: &[&str], gateways: &[&str]) -> Option<LiveCraft> {
         let gateway = gateway_path()?;
         let dir = tempfile::tempdir().expect("a temporary directory");
         let roots = dir.path().join("roots");
@@ -92,40 +107,45 @@ impl LiveCraft {
                 "args": args,
             }));
         }
-        let mcp_dir = dir.path().join("mcp");
-        std::fs::create_dir_all(&mcp_dir).expect("mcp directory");
-        std::fs::write(
-            mcp_dir.join("apps.json"),
-            serde_json::json!({ "version": 1, "apps": entries }).to_string(),
-        )
-        .expect("the app list");
-
         let mut settings = Settings::default();
-        settings
-            .agent
-            .clients
-            .push(rc_core::config::McpServerConfig {
-                name: "craft".into(),
-                transport: "stdio".into(),
-                command: gateway.to_string_lossy().into_owned(),
-                args: vec!["--stdio".into()],
-                env: std::collections::BTreeMap::from([(
-                    "CRAFT_MCP_DIR".to_string(),
-                    mcp_dir.to_string_lossy().into_owned(),
-                )]),
-                ..Default::default()
-            });
+        for name in gateways {
+            // Each gateway reads its own app list, so the same installed app is offered twice by
+            // two independent processes — the situation the approval key has to tell apart.
+            let mcp_dir = dir.path().join(format!("mcp-{name}"));
+            std::fs::create_dir_all(&mcp_dir).expect("mcp directory");
+            std::fs::write(
+                mcp_dir.join("apps.json"),
+                serde_json::json!({ "version": 1, "apps": entries }).to_string(),
+            )
+            .expect("the app list");
+            settings
+                .agent
+                .clients
+                .push(rc_core::config::McpServerConfig {
+                    name: (*name).to_string(),
+                    transport: "stdio".into(),
+                    command: gateway.to_string_lossy().into_owned(),
+                    args: vec!["--stdio".into()],
+                    env: std::collections::BTreeMap::from([(
+                        "CRAFT_MCP_DIR".to_string(),
+                        mcp_dir.to_string_lossy().into_owned(),
+                    )]),
+                    ..Default::default()
+                });
+        }
         let mut model = Model::for_test(settings, Location::local(&roots), Location::local(&roots));
         model.set_audit(rc_core::audit::AuditLog::new(
             dir.path().join("audit.log"),
             true,
         ));
         model.policy = rc_core::policy::Policy::for_user_profile(None);
-        match model.discover_mcp_server("craft") {
-            CommandOutcome::Ok => {}
-            other => {
-                eprintln!("skipped: the real gateway did not answer discovery: {other:?}");
-                return None;
+        for name in gateways {
+            match model.discover_mcp_server(name) {
+                CommandOutcome::Ok => {}
+                other => {
+                    eprintln!("skipped: the real gateway did not answer discovery: {other:?}");
+                    return None;
+                }
             }
         }
         Some(LiveCraft { dir, model })
@@ -179,6 +199,19 @@ struct Scripted {
 }
 
 fn run_live(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) -> Scripted {
+    run_live_answering(model, rounds, &[ApprovalDecision::Once])
+}
+
+/// The same, with one decision per question in order, and the approval applied where the window
+/// applies it.
+///
+/// The policy is not reset, so a test can answer one answer *for the session* and run the next one on
+/// the real approvals the owner gave — which is what makes a later answer comparable to a real one.
+fn run_live_answering(
+    model: &mut Model,
+    rounds: Vec<Vec<rc_llm::ToolCall>>,
+    decisions: &[ApprovalDecision],
+) -> Scripted {
     let round = model.tool_round();
     let mut next = rounds.into_iter();
     let mut questions = Vec::new();
@@ -195,18 +228,49 @@ fn run_live(model: &mut Model, rounds: Vec<Vec<rc_llm::ToolCall>>) -> Scripted {
                 origin,
                 reply,
             } => {
+                let asked = questions.len();
                 questions.push(question.clone());
                 assert!(model.ask_tool_question(offered, arguments, question, origin, reply));
                 let Some(crate::model::Dialog::AgentApproval(dialog)) = model.top_dialog() else {
                     panic!("expected the approval dialog");
                 };
                 let id = dialog.chat_tool.expect("a question the owner answers");
+                let decision = decisions
+                    .get(asked)
+                    .or(decisions.last())
+                    .copied()
+                    .unwrap_or(ApprovalDecision::Once);
                 assert!(model.answer_tool_question(
                     id,
-                    ApprovalDecision::Once,
+                    decision,
                     crate::model::policy::CONFIRM_WORD
                 ));
                 model.prune_tool_dialogs();
+            }
+            ChatEvent::ScopeApproved {
+                server,
+                scope,
+                reviewed,
+            } => {
+                // `poll_chat`'s job: the approval outlives the answer, with the definition the
+                // owner read when the answer covered one.
+                match &reviewed {
+                    Some(reviewed) => {
+                        model
+                            .policy
+                            .approve_target_for_session((**reviewed).clone());
+                    }
+                    None => {
+                        model
+                            .policy
+                            .approve_scope_for_session(server.as_str(), scope.as_str());
+                    }
+                }
+                events.push(ChatEvent::ScopeApproved {
+                    server,
+                    scope,
+                    reviewed,
+                });
             }
             event => events.push(event),
         },
@@ -374,6 +438,205 @@ fn live_craft_opens_and_reads_a_real_pdf_through_the_reviewed_route() {
         "live evidence: {} questions, extracted {} characters from the real PdfCraft",
         run.questions.len(),
         page_text.len()
+    );
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_an_approved_definition_runs_in_the_next_answer_without_a_description() {
+    // The fixture proves this against a scripted peer; this is the same claim against the real
+    // gateway and the real PdfCraft, which is the only place the re-description before a dispatch
+    // (the check that makes reuse safe) is exercised on the app's own wire answers.
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start(&["pdfcraft"]) else {
+        return;
+    };
+    let sentinel = "RCommander live reuse sentence";
+    live.write_text("reuse.txt", &format!("{sentinel}.\n"));
+    let Some(pdf) = live.text_pdf("reuse.txt", "reuse.pdf") else {
+        eprintln!("skipped: WordCraft is not installed, so no text PDF could be made");
+        return;
+    };
+    let first = run_live_answering(
+        &mut live.model,
+        vec![
+            vec![
+                describe("pdfcraft", "doc_open"),
+                describe("pdfcraft", "text_extract"),
+            ],
+            vec![
+                call(
+                    "pdfcraft",
+                    "doc_open",
+                    serde_json::json!({"path": pdf.to_string_lossy()}),
+                ),
+                call("pdfcraft", "text_extract", serde_json::json!({"doc": 1})),
+            ],
+        ],
+        // The two descriptions reach the app and start it, so they are answered once. Both calls are
+        // approved for the session: that is the answer this test is about.
+        &[
+            ApprovalDecision::Once,
+            ApprovalDecision::Once,
+            ApprovalDecision::Always,
+            ApprovalDecision::Always,
+        ],
+    );
+    assert_eq!(first.questions.len(), 4, "{:?}", first.questions);
+    let held: Vec<String> = live
+        .model
+        .policy
+        .scope_approvals()
+        .map(|key| key.to_string())
+        .collect();
+    assert_eq!(held.len(), 2, "{held:?}");
+    assert_eq!(
+        live.model.policy.reviewed_targets().count(),
+        2,
+        "both definitions are kept beside their approvals"
+    );
+
+    // The next message asks for the same read again and describes nothing.
+    let second = run_live_answering(
+        &mut live.model,
+        vec![vec![call(
+            "pdfcraft",
+            "text_extract",
+            serde_json::json!({"doc": 1}),
+        )]],
+        &[],
+    );
+    assert!(
+        second.questions.is_empty(),
+        "the approved definition is not a question again: {:?}",
+        second.questions
+    );
+    assert!(
+        refused_reasons(&second).is_empty(),
+        "the real app accepted the held definition: {:?}",
+        refused_reasons(&second)
+    );
+    let page_text = extracted_text(&ran_with(&second, "pages"));
+    assert!(
+        page_text.contains(sentinel),
+        "the real app returned the document's text without a fresh description: {page_text:?}"
+    );
+    // The audit says which answer this ran on, so reuse is visible rather than inferred.
+    let audit = live.model.audit().read();
+    let notes: Vec<&str> = audit
+        .iter()
+        .filter(|event| event.operation == "tool:craft_call_tool")
+        .map(|event| event.note.as_str())
+        .collect();
+    assert!(
+        notes
+            .last()
+            .is_some_and(|note| note.contains("approved for this task")),
+        "the second answer runs on the task approval: {notes:?}"
+    );
+    eprintln!(
+        "live reuse evidence: {} questions in the first answer, none in the second, {} characters extracted",
+        first.questions.len(),
+        page_text.len()
+    );
+}
+
+#[test]
+#[ignore = "opt-in: runs the real Craft gateway and the installed Craft apps"]
+fn live_craft_two_real_gateways_are_two_decisions() {
+    // The fixture at the stdio level proves the rule; this measures it against two real
+    // `craft-ai-mcp` processes that each offer the same installed PdfCraft. Approving one of them
+    // for the session must leave the other a question — the definition is identical, the peer is
+    // not, and only the peer decides whose data and effects a call reaches.
+    if !enabled() {
+        eprintln!("skipped: set RCOMMANDER_LIVE_CRAFT=1 to run the live Craft acceptance");
+        return;
+    }
+    let Some(mut live) = LiveCraft::start_with_gateways(&["pdfcraft"], &["craft", "craft-scratch"])
+    else {
+        return;
+    };
+    let sentinel = "RCommander live two-gateway sentence";
+    live.write_text("twins.txt", &format!("{sentinel}.\n"));
+    let Some(pdf) = live.text_pdf("twins.txt", "twins.pdf") else {
+        eprintln!("skipped: WordCraft is not installed, so no text PDF could be made");
+        return;
+    };
+    let call = |server: &str| {
+        rc_llm::ToolCall::new(
+            format!("{server}__craft_call_tool"),
+            serde_json::json!({
+                "app": "pdfcraft",
+                "tool": "doc_open",
+                "arguments": {"path": pdf.to_string_lossy()},
+            }),
+        )
+    };
+    let describe = |server: &str| {
+        rc_llm::ToolCall::new(
+            format!("{server}__craft_describe_tool"),
+            serde_json::json!({"app": "pdfcraft", "tool": "doc_open"}),
+        )
+    };
+
+    let first = run_live_answering(
+        &mut live.model,
+        vec![vec![describe("craft")], vec![call("craft")]],
+        &[ApprovalDecision::Once, ApprovalDecision::Always],
+    );
+    assert_eq!(first.questions.len(), 2, "{:?}", first.questions);
+    let held: Vec<String> = live
+        .model
+        .policy
+        .scope_approvals()
+        .map(|key| key.to_string())
+        .collect();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert!(
+        held[0].starts_with("craft · pdfcraft/doc_open@"),
+        "{held:?}"
+    );
+
+    // The same target through the other real gateway: the definition matches, the peer does not.
+    let second = run_live_answering(
+        &mut live.model,
+        vec![vec![describe("craft-scratch")], vec![call("craft-scratch")]],
+        &[ApprovalDecision::Once],
+    );
+    assert_eq!(
+        second.questions.len(),
+        2,
+        "the second gateway is asked even though the definition is identical: {:?}",
+        second.questions
+    );
+    assert!(
+        refused_reasons(&second).is_empty(),
+        "the second gateway really ran it: {:?}",
+        refused_reasons(&second)
+    );
+    let opened = ran_with(&second, "doc");
+    assert!(
+        opened.get("doc").is_some(),
+        "the real app answered through the second gateway: {opened}"
+    );
+    let held: Vec<String> = live
+        .model
+        .policy
+        .scope_approvals()
+        .map(|key| key.to_string())
+        .collect();
+    assert_eq!(
+        held.len(),
+        1,
+        "the second answer was “once”, so it added no approval: {held:?}"
+    );
+    eprintln!(
+        "live two-gateway evidence: first answer {} questions, second answer {} questions (both asked)",
+        first.questions.len(),
+        second.questions.len()
     );
 }
 
@@ -548,7 +811,7 @@ fn live_craft_offers_a_missing_app_and_checks_access_after_registration() {
     assert_eq!(offer.app.id, "pdfcraft");
     live.model.offer_craft_app(offer.clone());
     assert_eq!(live.model.craft_offer(), Some(&offer));
-    let registration = live.dir.path().join("mcp/apps.json");
+    let registration = live.registration("craft");
     let before = std::fs::read(&registration).unwrap();
     let config_dirty = live.model.settings_dirty;
     live.model.decline_craft_offer(&offer);

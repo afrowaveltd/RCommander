@@ -36,6 +36,47 @@ use crate::analysis_sources::SourceUnit;
 use crate::original_analysis::{AnalysisError, AnalysisRangeBudget, RangeRefusal, SourceRef};
 use rc_llm::Message;
 
+/// A half-open UTF-8 byte span within the extracted text of a single logical unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnitTextSpan {
+    pub start: usize,
+    pub end: usize,
+    pub total: usize,
+}
+
+impl UnitTextSpan {
+    /// Find a nonempty fragment within the byte budget, preferring a nearby line or word break.
+    pub fn bounded(text: &str, start: usize, maximum_bytes: usize) -> Option<Self> {
+        let remaining = text.get(start..)?;
+        let mut length = remaining.len().min(maximum_bytes);
+        while !remaining.is_char_boundary(length) {
+            length -= 1;
+        }
+        if length == 0 {
+            return None;
+        }
+        if length < remaining.len() {
+            let prefix = &remaining[..length];
+            let minimum = length - length / 4;
+            let line_end = prefix.rfind('\n').map(|offset| offset + 1);
+            let word_end = prefix
+                .char_indices()
+                .rev()
+                .find(|(_, ch)| ch.is_whitespace())
+                .map(|(offset, ch)| offset + ch.len_utf8());
+            length = line_end
+                .filter(|&end| end >= minimum)
+                .or_else(|| word_end.filter(|&end| end >= minimum))
+                .unwrap_or(length);
+        }
+        Some(Self {
+            start,
+            end: start + length,
+            total: text.len(),
+        })
+    }
+}
+
 /// One unit of a document as it was extracted: its position, its own name and its text.
 ///
 /// The number is the unit's position in the document, counting from 1, because that is where a reader
@@ -99,6 +140,12 @@ impl UnitText {
 pub struct UnitRange {
     pub first_unit: u32,
     pub last_unit: u32,
+    /// How much of the first unit the request carried, when it carried only part of it.
+    ///
+    /// `None` means the request carried the whole unit. A partial first unit is never counted as
+    /// covered: [`UnitCheckpoint::covered_units`] only advances when the last byte of a unit has
+    /// been read.
+    pub first_span: Option<UnitTextSpan>,
     /// Pages of this range that carried no text layer.
     pub without_text: u32,
 }
@@ -121,6 +168,12 @@ pub struct UnitCheckpoint {
     unit: SourceUnit,
     /// The next unit to read, counting from 1. Coverage is this unit less one.
     next: u32,
+    /// The part of the next unit already committed, when a fragment left it unfinished.
+    ///
+    /// `start` is the first byte read, `end` the cursor the next request continues from, and
+    /// `total` the size of the unit's extracted text. The unit is covered only once `end` reaches
+    /// `total`.
+    fragment: Option<UnitTextSpan>,
     /// Tail of the last unit read, so a sentence continued onto the next one is recognisable.
     overlap: String,
     /// The unit that tail came from.
@@ -135,6 +188,7 @@ impl UnitCheckpoint {
         Self {
             unit,
             next: 1,
+            fragment: None,
             overlap: String::new(),
             overlap_unit: None,
             summary: String::new(),
@@ -143,18 +197,26 @@ impl UnitCheckpoint {
 
     /// Rebuild the next unit and continuity from a verified document checkpoint.
     /// The caller validates the file revision and layout. The journal stores the last confirmed
-    /// report as continuity and does not store raw document overlap.
+    /// report as continuity and the exact cursor inside a partially read unit; it does not store
+    /// raw document overlap.
     pub fn restored(
         unit: SourceUnit,
         covered: u32,
+        fragment: Option<UnitTextSpan>,
         last_report: &str,
     ) -> Result<Self, AnalysisError> {
         if unit == SourceUnit::Bytes {
             return Err(AnalysisError::InvalidRange);
         }
         let next = covered.checked_add(1).ok_or(AnalysisError::InvalidRange)?;
+        if let Some(fragment) = fragment
+            && (fragment.end <= fragment.start || fragment.end > fragment.total)
+        {
+            return Err(AnalysisError::InvalidRange);
+        }
         Ok(Self {
             next,
+            fragment,
             summary: tail(last_report.trim(), DEFAULT_CONTINUITY_BYTES).to_owned(),
             ..Self::new(unit)
         })
@@ -170,6 +232,14 @@ impl UnitCheckpoint {
         self.next
     }
 
+    /// The part of the next unit already committed, when it is being read in fragments.
+    ///
+    /// `end` is the byte the next request continues from; the unit stays uncovered until it
+    /// reaches `total`.
+    pub fn fragment(&self) -> Option<UnitTextSpan> {
+        self.fragment
+    }
+
     /// How many units have a committed report.
     pub fn covered_units(&self) -> u32 {
         self.next - 1
@@ -182,7 +252,7 @@ impl UnitCheckpoint {
 
     /// True when nothing has been covered yet.
     pub fn is_fresh(&self) -> bool {
-        self.next == 1
+        self.next == 1 && self.fragment.is_none()
     }
 
     /// Forget the coverage and everything that described it.
@@ -233,7 +303,7 @@ impl UnitCheckpoint {
         let several = source.count > 1;
         let one = self.unit.one();
         let noun = self.unit.noun();
-        let messages = vec![
+        let mut messages = vec![
             Message::system(format!(
                 "{instructions}\n{}",
                 unit_instruction_block(self.unit, several, budget.report_characters)
@@ -253,6 +323,15 @@ impl UnitCheckpoint {
                 self.covered_units(),
             )),
         ];
+        if let Some(fragment) = self.fragment {
+            // The cursor is a byte offset into the unit's extracted text, not into the container:
+            // it is the only offset the reader and the request can both verify.
+            messages[3].content.push_str(&format!(
+                "\nThis request continues {one} {} after byte {} of {}. The earlier part of that \
+                 {one} was already read; do not repeat it and do not treat the rest as covered.",
+                self.next, fragment.end, fragment.total
+            ));
+        }
         let overhead = messages
             .iter()
             .map(|message| message.content.len() as u64)
@@ -291,6 +370,7 @@ impl UnitCheckpoint {
             first_unit: self.next,
             total,
             room,
+            fragment: self.fragment,
             overlap: self.overlap.clone(),
             overlap_unit: self.overlap_unit,
             summary: self.summary.clone(),
@@ -305,6 +385,10 @@ impl UnitCheckpoint {
     /// checkpoint expected unit 5 has skipped units, and the report it produced describes a document
     /// whose middle part nothing read. That is refused rather than committed, exactly as a byte range
     /// with a gap is.
+    ///
+    /// A fragment commits its cursor, not its unit: coverage advances only when the span reaches the
+    /// end of the unit's text. A whole unit offered while a fragment of that unit is still unread is
+    /// refused, because it is not the unit the checkpoint is waiting for.
     pub fn accept(
         &mut self,
         range: &UnitRange,
@@ -324,6 +408,23 @@ impl UnitCheckpoint {
         {
             return Err(AnalysisError::InvalidRange);
         }
+        match range.first_span {
+            Some(span) => {
+                if span.start != self.fragment.map_or(0, |pending| pending.end)
+                    || span.end <= span.start
+                    || span.end > span.total
+                    || units[0].text.len() != span.end - span.start
+                    || (span.end < span.total && range.last_unit != range.first_unit)
+                {
+                    return Err(AnalysisError::InvalidRange);
+                }
+            }
+            None if self.fragment.is_some() => {
+                // The unit is unfinished; only the rest of it may be read next.
+                return Err(AnalysisError::InvalidRange);
+            }
+            None => {}
+        }
         let report = report.trim();
         if report.is_empty() || report.len() > budget.report_bytes {
             return Err(AnalysisError::InvalidReport);
@@ -333,7 +434,16 @@ impl UnitCheckpoint {
             self.overlap_unit = Some(last.number);
         }
         self.summary = tail(report, budget.continuity_bytes).to_owned();
-        self.next = range.last_unit + 1;
+        match range.first_span {
+            Some(span) if span.end < span.total => {
+                // The fragment ended inside the unit: the cursor moves, coverage does not.
+                self.fragment = Some(span);
+            }
+            _ => {
+                self.fragment = None;
+                self.next = range.last_unit + 1;
+            }
+        }
         Ok(())
     }
 }
@@ -348,6 +458,8 @@ pub struct UnitInput {
     total: u32,
     /// Bytes left for unit text, after the fixed messages and the output allowance.
     room: usize,
+    /// The part of the first unit already committed, when it is being read in fragments.
+    fragment: Option<UnitTextSpan>,
     overlap: String,
     overlap_unit: Option<u32>,
     summary: String,
@@ -395,10 +507,34 @@ impl UnitInput {
     ///
     /// The units must be contiguous, start at [`Self::first_unit`], and their text must fit the room
     /// this request was given. A unit that does not fit is refused with the measurements that decided
-    /// it: cutting a section in half would let a report describe a section that was never read whole.
+    /// it: this method is for whole units, and a caller with a unit too large for the room uses
+    /// [`Self::with_fragment`] instead of cutting the unit here.
     pub fn with_units(
         self,
         units: &[UnitText],
+    ) -> Result<UnitRequest, (AnalysisError, RangeRefusal)> {
+        self.assemble(units, None)
+    }
+
+    /// Finish the request with the rest of one unit, read as a bounded fragment.
+    ///
+    /// `span` is measured in the unit's extracted text, not in the container's bytes, and
+    /// `units[0]` carries exactly `span.end - span.start` bytes of that text. The unit is not
+    /// reported as covered by this request; the checkpoint keeps the cursor and the next request
+    /// continues from `span.end`. When the fragment reaches the end of the unit, later whole units
+    /// may follow it in the same request.
+    pub fn with_fragment(
+        self,
+        units: &[UnitText],
+        span: UnitTextSpan,
+    ) -> Result<UnitRequest, (AnalysisError, RangeRefusal)> {
+        self.assemble(units, Some(span))
+    }
+
+    fn assemble(
+        self,
+        units: &[UnitText],
+        first_span: Option<UnitTextSpan>,
     ) -> Result<UnitRequest, (AnalysisError, RangeRefusal)> {
         let overhead = self
             .messages
@@ -454,6 +590,31 @@ impl UnitInput {
                 MIN_RANGE_BYTES,
             ));
         }
+        if first_span.is_none() && self.fragment.is_some() {
+            // The unit is unfinished; only the rest of it may be read next.
+            return Err(refused(
+                AnalysisError::InvalidRange,
+                0,
+                self.room,
+                MIN_RANGE_BYTES,
+            ));
+        }
+        if let Some(span) = first_span
+            && (span.end <= span.start
+                || span.end > span.total
+                || span.start != self.fragment.map_or(0, |pending| pending.end)
+                || units[0].text.len() != span.end - span.start
+                // A fragment that leaves its unit unfinished cannot be followed by later units:
+                // the next request has to continue inside the same one.
+                || (span.end < span.total && units.len() > 1))
+        {
+            return Err(refused(
+                AnalysisError::InvalidRange,
+                0,
+                self.room,
+                MIN_RANGE_BYTES,
+            ));
+        }
         let text_bytes: usize = units.iter().map(UnitText::bytes).sum();
         let carried = self.overlap.len() + self.summary.len();
         let planned = text_bytes + carried;
@@ -485,13 +646,24 @@ impl UnitInput {
                 self.overlap
             ));
         }
-        for unit in units {
+        for (index, unit) in units.iter().enumerate() {
             // The label a reader recognises first: the document's own name for the place when it has
-            // one, and the position otherwise.
-            match unit.label() {
-                Some(name) => body.push_str(&format!("--- {one} {}: {name} ---\n", unit.number)),
-                None => body.push_str(&format!("--- {one} {} ---\n", unit.number)),
-            }
+            // one, and the position otherwise. A partial unit says how much of it was shown, so the
+            // model cannot mistake the fragment for the whole place.
+            let part = (index == 0).then_some(first_span).flatten();
+            let position = match (unit.label(), part) {
+                (Some(name), Some(span)) => format!(
+                    "{one} {}: {name} (bytes {}–{} of {})",
+                    unit.number, span.start, span.end, span.total
+                ),
+                (None, Some(span)) => format!(
+                    "{one} {} (bytes {}–{} of {})",
+                    unit.number, span.start, span.end, span.total
+                ),
+                (Some(name), None) => format!("{one} {}: {name}", unit.number),
+                (None, None) => format!("{one} {}", unit.number),
+            };
+            body.push_str(&format!("--- {position} ---\n"));
             if unit.has_text() {
                 body.push_str(&unit.text);
                 if !unit.text.ends_with('\n') {
@@ -513,11 +685,27 @@ impl UnitInput {
         } else {
             format!("{} {first_unit}–{last_unit}", self.unit.noun())
         };
-        messages[3].content.push_str(&format!(
-            "\nThis request covers {covered} of {}.",
-            self.total
-        ));
-        if last_unit >= self.total {
+        let partial = first_span.filter(|span| span.end < span.total);
+        if partial.is_some() {
+            // Said here, not in `prepare`: only the finished request knows that this unit had to be
+            // read as a fragment, and a model told otherwise would report a section it did not see.
+            messages[0].content.push_str(&format!(
+                "\nThis request carries only part of one {one}; the rest is read in a later request. \
+                 Report only the bytes you were shown and never describe the whole {one} as read."
+            ));
+        }
+        if let Some(span) = partial {
+            messages[3].content.push_str(&format!(
+                "\nThis request covers part of {one} {first_unit}: bytes {}–{} of {}.",
+                span.start, span.end, span.total
+            ));
+        } else {
+            messages[3].content.push_str(&format!(
+                "\nThis request covers {covered} of {}.",
+                self.total
+            ));
+        }
+        if partial.is_none() && last_unit >= self.total {
             messages[3]
                 .content
                 .push_str(&format!(" This is the last {one} of the document."));
@@ -541,6 +729,7 @@ impl UnitInput {
             range: UnitRange {
                 first_unit,
                 last_unit,
+                first_span,
                 without_text,
             },
             range_budget: AnalysisRangeBudget {
@@ -631,6 +820,25 @@ mod tests {
     use super::*;
     use crate::analysis_budget::AnalysisBudgetRequest;
 
+    #[test]
+    fn extracted_fragments_prefer_line_and_word_breaks_and_preserve_every_byte() {
+        let text = "abc def\ngh ijklm";
+        let first = UnitTextSpan::bounded(text, 0, 10).unwrap();
+        assert_eq!(&text[first.start..first.end], "abc def\n");
+        let second = UnitTextSpan::bounded(text, first.end, 4).unwrap();
+        assert_eq!(&text[second.start..second.end], "gh ");
+        let last = UnitTextSpan::bounded(text, second.end, 8).unwrap();
+        assert_eq!(&text[last.start..last.end], "ijklm");
+        assert_eq!(last.end, last.total);
+
+        let unicode = "🙂عŽ";
+        let first = UnitTextSpan::bounded(unicode, 0, 5).unwrap();
+        assert_eq!(first.end, 4);
+        assert_eq!(UnitTextSpan::bounded(unicode, 0, 3), None);
+        assert_eq!(UnitTextSpan::bounded(unicode, 2, 8), None);
+        assert_eq!(UnitTextSpan::bounded(unicode, unicode.len(), 8), None);
+    }
+
     fn budget(context: u64) -> AnalysisBudget {
         AnalysisBudget::new(AnalysisBudgetRequest {
             context: Some(context),
@@ -705,6 +913,7 @@ mod tests {
             UnitRange {
                 first_unit: 1,
                 last_unit: 3,
+                first_span: None,
                 without_text: 0
             }
         );
@@ -799,6 +1008,7 @@ mod tests {
         let skipping = UnitRange {
             first_unit: 3,
             last_unit: 3,
+            first_span: None,
             without_text: 0,
         };
         assert_eq!(
@@ -916,6 +1126,7 @@ mod tests {
         let range = UnitRange {
             first_unit: 1,
             last_unit: 2,
+            first_span: None,
             without_text: 0,
         };
         assert_eq!(
@@ -964,6 +1175,7 @@ mod tests {
             UnitRange {
                 first_unit: 3,
                 last_unit: 3,
+                first_span: None,
                 without_text: 1
             }
         );
@@ -1229,5 +1441,263 @@ mod tests {
             joined.contains("This request covers page 3 of 3"),
             "{joined}"
         );
+    }
+
+    /// Prepare one request for a checkpoint, with the source and objective the other tests use.
+    fn prepare(
+        checkpoint: &UnitCheckpoint,
+        total: u32,
+        budget: &AnalysisBudget,
+    ) -> Result<UnitInput, (AnalysisError, RangeRefusal)> {
+        checkpoint.prepare(
+            SourceRef::single("report.docx"),
+            "Read the report.",
+            "Summarize it.",
+            total,
+            budget,
+            budget.range_output,
+        )
+    }
+
+    /// One section wider than the room is read in fragments, and every byte arrives once.
+    ///
+    /// The failure this pins down is the one an owner met: a section of 92 KB against a 4K window was
+    /// refused as "more than one read may return", although a section is what the document's own
+    /// format declares and a window is a request's business. The unit must be traversable inside a
+    /// small valid window, and the report must never call a fragment the whole section.
+    #[test]
+    fn a_unit_larger_than_the_request_is_continued_in_verified_fragments() {
+        let budget = budget(4_096);
+        let text = "The quarterly figures are preliminary. ".repeat(200);
+        let named = |text: &str| UnitText::named(1, "Introduction", text);
+        let mut checkpoint = UnitCheckpoint::new(SourceUnit::Sections);
+        let input = prepare(&checkpoint, 3, &budget).expect("a rangeable window");
+        let room = input.available_for_units();
+        assert!(room < text.len(), "the section must not fit the window");
+        assert!(room >= MIN_RANGE_BYTES);
+
+        let first = UnitTextSpan::bounded(&text, 0, room).expect("a fragment fits the room");
+        assert!(first.end < first.total, "{first:?}");
+        let mut part = named(&text[first.start..first.end]);
+        let request = input
+            .with_fragment(std::slice::from_ref(&part), first)
+            .expect("a fragment fits the room it was sliced for");
+        assert_eq!(request.range().first_span, Some(first));
+        let joined: String = request
+            .messages()
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect();
+        assert!(
+            joined.contains("This request covers part of section 1"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains(&format!("bytes 0–{} of {}", first.end, first.total)),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("only part of one section"),
+            "the instruction must say a fragment is not the whole unit: {joined}"
+        );
+        checkpoint
+            .accept(
+                &request.range(),
+                std::slice::from_ref(&part),
+                3,
+                "findings from the first fragment",
+                &budget,
+            )
+            .expect("the fragment commits");
+        assert_eq!(checkpoint.covered_units(), 0, "a fragment covers no unit");
+        assert_eq!(checkpoint.fragment().map(|span| span.end), Some(first.end));
+        assert!(!checkpoint.complete(3));
+
+        let mut assembled = String::from(&text[..first.end]);
+        let mut cursor = first.end;
+        let mut requests = 1;
+        while cursor < text.len() {
+            let input = prepare(&checkpoint, 3, &budget).expect("a rangeable window");
+            let continued: String = input
+                .messages
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect();
+            assert!(
+                continued.contains(&format!(
+                    "continues section 1 after byte {cursor} of {}",
+                    text.len()
+                )),
+                "{continued}"
+            );
+            let span = UnitTextSpan::bounded(&text, cursor, input.available_for_units())
+                .expect("the rest of the section can be continued");
+            assert_eq!(span.start, cursor, "a cursor may not skip text");
+            part = named(&text[span.start..span.end]);
+            let request = input
+                .with_fragment(std::slice::from_ref(&part), span)
+                .expect("the continuation fits the room");
+            checkpoint
+                .accept(
+                    &request.range(),
+                    std::slice::from_ref(&part),
+                    3,
+                    &format!("findings from fragment {}", requests + 1),
+                    &budget,
+                )
+                .expect("each fragment commits");
+            assembled.push_str(&text[span.start..span.end]);
+            cursor = span.end;
+            requests += 1;
+            if span.end == span.total {
+                assert_eq!(checkpoint.covered_units(), 1);
+                assert_eq!(checkpoint.fragment(), None);
+            } else {
+                assert_eq!(checkpoint.covered_units(), 0);
+            }
+        }
+        assert!(
+            requests >= 2,
+            "a {room}-byte room cannot carry {} bytes in one request",
+            text.len()
+        );
+        assert_eq!(assembled, text, "every byte arrived exactly once");
+        assert_eq!(checkpoint.covered_units(), 1);
+        assert!(!checkpoint.complete(3), "two sections are still unread");
+    }
+
+    /// A cursor is the only place a continuation may start, and a whole unit is not a fragment.
+    #[test]
+    fn a_fragment_cursor_cannot_skip_ahead_or_stand_for_a_whole_unit() {
+        let budget = budget(4_096);
+        let text = "Evidence line for the appendix. ".repeat(120);
+        let named = |text: &str| UnitText::named(1, "Appendix", text);
+        let mut checkpoint = UnitCheckpoint::new(SourceUnit::Sections);
+        let input = prepare(&checkpoint, 2, &budget).unwrap();
+        let first = UnitTextSpan::bounded(&text, 0, input.available_for_units()).unwrap();
+        let part = named(&text[first.start..first.end]);
+        let request = input
+            .with_fragment(std::slice::from_ref(&part), first)
+            .unwrap();
+        checkpoint
+            .accept(
+                &request.range(),
+                std::slice::from_ref(&part),
+                2,
+                "first fragment",
+                &budget,
+            )
+            .unwrap();
+
+        // Starting again at zero would read the same bytes twice and look like progress.
+        let input = prepare(&checkpoint, 2, &budget).unwrap();
+        let mut repeated = first;
+        repeated.start = 0;
+        assert_eq!(
+            input
+                .with_fragment(&[named(&text[..repeated.end])], repeated)
+                .err()
+                .map(|(error, _)| error),
+            Some(AnalysisError::InvalidRange)
+        );
+
+        // A whole unit offered while its fragment is unfinished is not the unit being waited for.
+        let input = prepare(&checkpoint, 2, &budget).unwrap();
+        assert_eq!(
+            input
+                .with_units(&[named(&text)])
+                .err()
+                .map(|(error, _)| error),
+            Some(AnalysisError::InvalidRange)
+        );
+
+        // Text whose length does not match the span is not the span it claims.
+        let input = prepare(&checkpoint, 2, &budget).unwrap();
+        let lying = UnitTextSpan {
+            start: first.end,
+            end: first.end + 4,
+            total: first.total,
+        };
+        assert_eq!(
+            input
+                .with_fragment(&[named(&text[first.end..first.end + 2])], lying)
+                .err()
+                .map(|(error, _)| error),
+            Some(AnalysisError::InvalidRange)
+        );
+
+        // And a span that does not begin at the checkpoint's cursor is refused before assembly.
+        let input = prepare(&checkpoint, 2, &budget).unwrap();
+        let span = UnitTextSpan::bounded(&text, first.end, input.available_for_units()).unwrap();
+        let ahead = UnitTextSpan {
+            start: span.start + 1,
+            ..span
+        };
+        let part = named(&text[ahead.start..span.end]);
+        assert_eq!(
+            input
+                .with_fragment(std::slice::from_ref(&part), ahead)
+                .err()
+                .map(|(error, _)| error),
+            Some(AnalysisError::InvalidRange),
+            "a report may not describe text the cursor skipped"
+        );
+    }
+
+    /// A fragment that reaches the end of its unit may hand the rest of the request to whole units.
+    #[test]
+    fn the_fragment_that_finishes_a_unit_may_be_followed_by_whole_units() {
+        let budget = budget(16_384);
+        let long = "Long section body. ".repeat(40);
+        let text = format!("{long}tail");
+        let named = |number: u32, name: &str, text: &str| UnitText::named(number, name, text);
+        let mut checkpoint = UnitCheckpoint::new(SourceUnit::Sections);
+        let input = prepare(&checkpoint, 3, &budget).unwrap();
+        let cut = text.len() - 4;
+        let first = UnitTextSpan {
+            start: 0,
+            end: cut,
+            total: text.len(),
+        };
+        let part = named(1, "One", &text[..cut]);
+        let request = input
+            .with_fragment(std::slice::from_ref(&part), first)
+            .unwrap();
+        checkpoint
+            .accept(
+                &request.range(),
+                std::slice::from_ref(&part),
+                3,
+                "part",
+                &budget,
+            )
+            .unwrap();
+        assert_eq!(checkpoint.covered_units(), 0);
+
+        let input = prepare(&checkpoint, 3, &budget).unwrap();
+        let rest_span = UnitTextSpan {
+            start: cut,
+            end: text.len(),
+            total: text.len(),
+        };
+        let rest = named(1, "One", &text[cut..]);
+        let second = named(2, "Two", "The second section.\n");
+        let third = named(3, "Three", "The third section.\n");
+        let request = input
+            .with_fragment(&[rest.clone(), second.clone(), third.clone()], rest_span)
+            .expect("the completed section and two small ones fit");
+        assert_eq!(request.range().last_unit, 3);
+        assert_eq!(request.range().first_span, Some(rest_span));
+        checkpoint
+            .accept(
+                &request.range(),
+                &[rest, second, third],
+                3,
+                "the rest and two more",
+                &budget,
+            )
+            .unwrap();
+        assert_eq!(checkpoint.covered_units(), 3);
+        assert!(checkpoint.complete(3));
     }
 }

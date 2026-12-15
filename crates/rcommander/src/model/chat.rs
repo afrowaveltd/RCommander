@@ -143,11 +143,27 @@ const MAX_PROVISIONAL_BYTES: usize = 8 * 1024;
 /// grow the session without limit, and the transcript is not the place for it.
 const MAX_REASONING_BYTES: usize = 32 * 1024;
 
+/// A missing component that stopped an analysis, and whether its offer is still shown.
+///
+/// The task stays recoverable whether the owner accepts the offer or not; this only decides
+/// whether the panel keeps asking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingTool {
+    /// Localisation key naming the component, e.g. `viewer.gap.poppler`.
+    pub component: &'static str,
+    /// Localisation key saying how to obtain it, when there is a way to say it.
+    pub obtain: Option<&'static str>,
+    /// False once the owner chose Not now; a later retry offers it again.
+    pub offered: bool,
+}
+
 /// The chat panel's state.
 #[derive(Default)]
 pub struct ChatSession {
     /// The reviewed provider allowed to receive this project's conversation.
     pub(super) project_pin: Option<Pin>,
+    /// The destination approval that belongs to a remote project pin, when one was reviewed.
+    pub(super) project_remote: Option<std::sync::Arc<remote::RemoteRun>>,
     pub lines: Vec<ChatLine>,
     /// Text being typed.
     pub input: String,
@@ -157,6 +173,10 @@ pub struct ChatSession {
     clipboard_draft: bool,
     /// The import this draft carries, when it carries one.
     clipboard_import: Option<ClipboardImport>,
+    /// A prompt the failed or stopped turn wanted to give back while a newer draft occupied the box.
+    parked_draft: Option<String>,
+    /// True when [`Self::parked_draft`] is the failed prompt, false when it is the newer draft.
+    parked_is_failed: bool,
     /// Which local evidence entered this conversation. Application-owned.
     pub privacy: super::privacy::ConversationPrivacy,
     /// Explicit local-only analysis of sources chosen by the user.
@@ -183,6 +203,8 @@ pub struct ChatSession {
     /// until the owner answers Add / Replace / Keep / Cancel.
     pending_consent: Option<PendingConsent>,
     pending_remote: Option<remote::Review>,
+    /// The component that stopped the last analysis, while its offer is relevant.
+    pub missing_tool: Option<MissingTool>,
     /// Explicit opt-out of local panel context for ordinary external-tool chat.
     pub context_free: bool,
     /// The system prompt sent before the conversation.
@@ -390,13 +412,19 @@ impl ChatSession {
         (!self.analysis_provisional.trim().is_empty()).then_some(self.analysis_provisional.as_str())
     }
 
+    /// Take the provisional text out of the session.
+    ///
+    /// A committed range clears it because the accepted report replaces it; a failed or stopped
+    /// turn keeps the text the owner already saw, so the caller materializes it into the answer
+    /// line before adding the reason.
+    pub(crate) fn take_analysis_provisional(&mut self) -> Option<String> {
+        let text = std::mem::take(&mut self.analysis_provisional);
+        (!text.trim().is_empty()).then_some(text)
+    }
+
     /// Forget the provisional text; this is what a committed range does.
     pub(crate) fn clear_analysis_provisional(&mut self) -> bool {
-        if self.analysis_provisional.is_empty() {
-            return false;
-        }
-        self.analysis_provisional.clear();
-        true
+        self.take_analysis_provisional().is_some()
     }
 
     /// Append reasoning the provider supplied as its own field.
@@ -470,6 +498,51 @@ impl ChatSession {
     pub(crate) fn replace_draft(&mut self, text: String) {
         self.input = text;
         self.clipboard_draft = false;
+    }
+
+    /// The prompt or draft waiting beside the composer, and whether it is the failed prompt.
+    pub(crate) fn parked_draft(&self) -> Option<(&str, bool)> {
+        self.parked_draft
+            .as_deref()
+            .map(|text| (text, self.parked_is_failed))
+    }
+
+    /// Put the parked text into the composer and keep the displaced draft parked.
+    ///
+    /// This is a swap, not a replacement: clicking again returns the other text. A clipboard draft
+    /// is never displaced here, because its provenance is carried by the draft, not by its words.
+    pub(crate) fn swap_parked_draft(&mut self) -> bool {
+        if self.clipboard_draft {
+            return false;
+        }
+        let Some(parked) = self.parked_draft.take() else {
+            return false;
+        };
+        let current = std::mem::take(&mut self.input);
+        self.input = parked;
+        self.clipboard_draft = false;
+        if !current.trim().is_empty() {
+            self.parked_draft = Some(current);
+            self.parked_is_failed = !self.parked_is_failed;
+        }
+        true
+    }
+
+    /// Forget a parked prompt when a new turn begins; it belongs to the turn that failed.
+    pub(crate) fn clear_parked_draft(&mut self) {
+        self.parked_draft = None;
+        self.parked_is_failed = false;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn park_draft_for_test(&mut self, text: &str, failed: bool) {
+        self.parked_draft = Some(text.to_string());
+        self.parked_is_failed = failed;
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_turn_input_for_test(&mut self, text: &str) {
+        self.turn_input = text.to_string();
     }
 
     pub(crate) fn reset_empty_draft_privacy(&mut self) -> bool {
@@ -588,7 +661,7 @@ impl ChatSession {
         }
     }
 
-    fn push_streaming(&mut self, local_context: bool) -> usize {
+    pub(crate) fn push_streaming(&mut self, local_context: bool) -> usize {
         let seq = self.next_seq;
         self.next_seq += 1;
         self.lines.push(ChatLine {
@@ -1249,7 +1322,17 @@ pub(crate) enum ChatEvent {
         name: String,
         reason: progressive::Unreadable,
     },
+    /// No source could be read at all, so this turn stops without an answer.
+    ///
+    /// Unlike a failure, the turn is not lost: the prompt, the sources and the evidence remain,
+    /// and a missing component can be supplied before the owner continues the same analysis.
+    AnalysisUnavailable(progressive::Unreadable),
     AnalysisError(AnalysisError),
+    /// The worker stopped after reporting its own reason and has no further event to send.
+    ///
+    /// A channel that closes after this marker is an orderly stop. Only a close without it may be
+    /// described as a disconnected worker.
+    Reported,
     /// The checkpoint's content fingerprint was checked against the file.
     AnalysisVerified {
         source: rc_runtime::analysis_sources::SourceId,
@@ -1293,7 +1376,18 @@ pub(crate) enum ChatEvent {
     /// one reviewed definition (`app/tool@fingerprint`). The model records it in its policy, so
     /// every later round in this task sees the same answer.
     ScopeApproved {
+        /// The gateway that would have been used. An approval names it, because two configured
+        /// gateways are two peers and one answer must not cover the other.
+        server: String,
         scope: String,
+        /// The reviewed definition the approval covers, when the target was one. It is kept beside
+        /// the approval so a later answer can bind a nested call to the definition a person read
+        /// instead of asking for a fresh description; it is never authorization, and the transport
+        /// re-describes the tool on the dispatch connection before anything runs.
+        ///
+        /// Boxed because a definition is the largest thing this enum can carry (a schema, a
+        /// fingerprint and the app's command list) and every other event would pay for it.
+        reviewed: Option<Box<rc_core::mcptools::craft::ReviewedTarget>>,
     },
     ToolApprovalVerified {
         offered: super::toolchat::OfferedTool,
@@ -1706,6 +1800,68 @@ impl Model {
             None,
             TurnSelection::default(),
         )
+    }
+
+    /// True when this run still names the reviewed project root and destination.
+    ///
+    /// A run that no longer matches is not reused. The project keeps its folder grant, but it
+    /// cannot send to a provider the owner did not see in the review.
+    fn project_remote_current(&self, pin: &Pin, run: &remote::RemoteRun) -> bool {
+        let Some(scope) = self.developer_scope.as_ref() else {
+            return false;
+        };
+        let Some(project) = run.project.as_ref() else {
+            return false;
+        };
+        if scope.scope.roots().first() != Some(&project.root) || pin.binding() != &scope.binding {
+            return false;
+        }
+        let Some(resolved) = &run.target.resolved else {
+            return false;
+        };
+        GenerationBinding::routed(resolved) == scope.binding
+            && self.remote_target_current(&run.target)
+    }
+
+    /// Record that no source could be read, keeping the turn retryable when a component is missing.
+    ///
+    /// The source note has already named the component and how to obtain it. This stops the turn
+    /// cleanly instead of looking like a disconnected worker; the pass stays, so the same request
+    /// can be tried again once the component is available.
+    fn record_analysis_unavailable(&mut self, reason: progressive::Unreadable) {
+        self.chat_session.missing_tool = reason.component.map(|component| MissingTool {
+            component,
+            obtain: reason.obtain,
+            offered: true,
+        });
+        if reason.is_retryable() {
+            self.chat_session
+                .note_beside_answer(self.t("workspace.read_paused_missing"));
+        }
+    }
+
+    /// The missing component whose offer the panel should show, while it is still relevant.
+    pub fn chat_missing_tool(&self) -> Option<&MissingTool> {
+        self.chat_session
+            .missing_tool
+            .as_ref()
+            .filter(|tool| tool.offered)
+    }
+
+    /// Try the paused analysis again after the owner supplied the missing component.
+    ///
+    /// The request, its sources and its evidence are the ones already held; this only opens the
+    /// documents again. Nothing is retried automatically, and a component that is still missing
+    /// produces the same clear pause instead of a failure or a disconnected worker.
+    pub fn chat_retry_missing_tool(&mut self) -> CommandOutcome {
+        self.chat_continue_original()
+    }
+
+    /// Keep the paused analysis but stop offering the component panel.
+    pub fn chat_decline_missing_tool(&mut self) {
+        if let Some(tool) = &mut self.chat_session.missing_tool {
+            tool.offered = false;
+        }
     }
 
     pub(crate) fn chat_can_continue_analysis(&self) -> bool {
@@ -2409,6 +2565,7 @@ impl Model {
         self.chat_session.progressive = None;
         self.chat_session.workspace_checkpoint = None;
         self.chat_session.pending_consent = None;
+        self.chat_session.missing_tool = None;
         self.chat_document_cancel();
     }
 
@@ -2430,6 +2587,7 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
+        self.chat_session.missing_tool = None;
         let continuing = continuation.is_some();
         let (mut progressive, analysis_operation) = continuation
             .map_or((None, AnalysisOperation::Read), |(pass, operation)| {
@@ -2443,8 +2601,48 @@ impl Model {
         let local_only_task = progressive
             .as_ref()
             .map_or(turn.local_only, |pass| pass.local_only);
-        let remote = approved_remote.or_else(|| progressive.as_ref()?.remote.clone());
-        let mut pin = if remote.is_some() {
+        let project_pin = self.chat_session.project_pin.clone();
+        let project_remote = project_pin.as_ref().and_then(|pin| {
+            self.chat_session
+                .project_remote
+                .clone()
+                .filter(|run| self.project_remote_current(pin, run))
+        });
+        let project_pin_remote = project_pin
+            .as_ref()
+            .is_some_and(|pin| self.project_pin_is_remote(pin));
+        if project_pin_remote && !self.settings.agent.allow_remote_models {
+            let message = self.t("dev.scope.remote_disabled");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        if project_pin_remote && project_remote.is_none() {
+            // The folder grant is still valid, but its reviewed destination is gone or changed.
+            // Nothing is sent to a destination the owner did not review.
+            if let Some(run) = self.chat_session.project_remote.take() {
+                run.access.revoke();
+            }
+            let message = self.t("dev.scope.remote_review_required");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let remote = approved_remote
+            .or_else(|| progressive.as_ref()?.remote.clone())
+            .or_else(|| project_remote.clone());
+        let project_remote_send = project_remote.is_some();
+        if project_remote_send
+            && (self.chat_session.read_original
+                || self.chat_session.has_clipboard_draft()
+                || self.has_workspace())
+        {
+            // The project review covers the folder and its tools. A document analysis, a clipboard
+            // import or the application's own workspace copies are different evidence, and must not
+            // ride on that consent.
+            let message = self.t("dev.scope.remote_project_only");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let mut pin = if remote.is_some() && !project_remote_send {
             None
         } else {
             progressive
@@ -2452,9 +2650,9 @@ impl Model {
                 .and_then(|pass| pass.pin.clone())
                 .or_else(|| turn.pin.clone())
         };
-        if let Some(project_pin) = self.chat_session.project_pin.clone() {
-            if remote.is_some()
-                || self.chat_session.remote_model_selected
+        if let Some(project_pin) = project_pin.clone() {
+            if (!project_remote_send
+                && (remote.is_some() || self.chat_session.remote_model_selected))
                 || pin.as_ref().map_or_else(
                     || {
                         self.developer_provider_pin()
@@ -2900,6 +3098,7 @@ impl Model {
             // refusal leaves the data available for the user to act on.
             if !clipboard_turn {
                 self.chat_session.replace_draft(String::new());
+                self.chat_session.clear_parked_draft();
             }
         }
         messages.push(Message::user(outgoing_input));
@@ -3027,6 +3226,9 @@ impl Model {
                 self.abort_chat_request(&message);
                 return CommandOutcome::Failed(message);
             }
+            let source_bytes = progressive
+                .as_ref()
+                .and_then(ProgressiveSession::source_bytes);
             let generation_plan = binding.map(|binding| {
                 GenerationPlan::new(
                     self,
@@ -3035,6 +3237,7 @@ impl Model {
                     None,
                     progressive.is_some().then_some(MAX_RETRY_OUTPUT),
                 )
+                .reading(source_bytes)
             });
             let reviewed_plan = generation_plan.as_ref().filter(|_| remote.is_some());
             let reviewed_context = reviewed_plan.and_then(GenerationPlan::working_context_limit);
@@ -3065,6 +3268,7 @@ impl Model {
             let local_required = self.t("workspace.read_local_only");
             let pass = progressive.clone().map(|session| ProgressivePass {
                 operation: analysis_operation,
+                recommendation: None,
                 session,
                 context_limit: reviewed_context,
                 retry_output_tokens: MAX_RETRY_OUTPUT,
@@ -3077,6 +3281,7 @@ impl Model {
             let clipboard_local = self.t("ai.chat.clipboard.local_only");
             let private_local = self.t("ai.privacy.local_only");
             std::thread::spawn(move || {
+                let mut pass = pass;
                 if remote.is_some() {
                     round.tools.clear();
                 } else if private_turn || local_only_task {
@@ -3116,6 +3321,42 @@ impl Model {
                 let _ = sender.send(ChatEvent::Probe(initial));
                 if worker_control.is_cancelled() {
                     return;
+                }
+                // A document's extracted text volume is known only after its own reader opened
+                // it. Opening it here, on the worker and before the generation plan resolves,
+                // lets that known volume inform the recommendation the plan asks the engine for;
+                // the pass later skips an already-opened document.
+                let mut generation_plan = generation_plan;
+                // Only a turn with nothing read yet has no revision to verify first: opening a
+                // document on a continuation would otherwise overwrite the digest that proves it
+                // changed since its findings were accepted.
+                let fresh = pass.as_ref().is_none_or(|pass| {
+                    pass.session
+                        .sources
+                        .iter()
+                        .all(|source| source.findings.is_empty() && source.covered_units() == 0)
+                });
+                if generation_plan.is_some()
+                    && fresh
+                    && let Some(pass) = &mut pass
+                {
+                    let mut emit = |event| {
+                        let _ = sender.send(event);
+                    };
+                    match pass.open_documents(&round, &worker_control, &mut emit) {
+                        Ok(()) => {
+                            generation_plan = generation_plan
+                                .map(|plan| plan.reading(pass.session.source_bytes()));
+                        }
+                        Err(super::toolchat::RoundError::Message(message)) => {
+                            let _ = sender.send(ChatEvent::Failed(message));
+                            return;
+                        }
+                        Err(super::toolchat::RoundError::Reported) => {
+                            let _ = sender.send(ChatEvent::Reported);
+                            return;
+                        }
+                    }
                 }
                 // Only a provider that can actually answer the question is polled: a provider that
                 // returns `None` would otherwise have a thread asking it every five seconds for an
@@ -3228,7 +3469,6 @@ impl Model {
                 if worker_control.is_cancelled() {
                     return;
                 }
-                let mut pass = pass;
                 if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                     generation.constrain_pass(pass);
                 }
@@ -3360,7 +3600,7 @@ impl Model {
                 }
                 let _ = match result {
                     Ok(reply) => sender.send(ChatEvent::Done(Box::new(reply))),
-                    Err(super::toolchat::RoundError::Reported) => Ok(()),
+                    Err(super::toolchat::RoundError::Reported) => sender.send(ChatEvent::Reported),
                     Err(super::toolchat::RoundError::Message(message)) => {
                         sender.send(ChatEvent::Failed(message))
                     }
@@ -3584,6 +3824,7 @@ impl Model {
             .is_some_and(|line| line.text == self.chat_session.input.trim());
         if sent {
             self.chat_session.replace_draft(String::new());
+            self.chat_session.clear_parked_draft();
         }
     }
 
@@ -3607,7 +3848,31 @@ impl Model {
     }
 
     fn finish_chat_fragment(&mut self) {
-        self.chat_session.clear_analysis_provisional();
+        // Text the owner has already seen is not thrown away because the turn failed or was
+        // stopped: it is moved into the answer line, where the view had been showing it live, and
+        // the system note that follows names the reason. A reasoning-only failure has no answer
+        // text, so nothing is promoted from reasoning.
+        if let Some(text) = self.chat_session.take_analysis_provisional() {
+            let streaming = self
+                .chat_session
+                .lines
+                .last()
+                .is_some_and(|line| line.streaming);
+            if streaming {
+                let line = self
+                    .chat_session
+                    .lines
+                    .last_mut()
+                    .expect("the last line was just observed");
+                if !line.text.is_empty() {
+                    line.text.push_str("\n\n");
+                }
+                line.text.push_str(text.trim_end());
+            } else {
+                let index = self.chat_session.push(Speaker::Model, text.trim_end());
+                self.chat_session.lines[index].streaming = false;
+            }
+        }
         if let Some(line) = self.chat_session.lines.last_mut()
             && line.streaming
         {
@@ -3850,6 +4115,11 @@ impl Model {
             generation_task,
             generation::catalogue_context(&entry),
             hard_output,
+        )
+        .reading(
+            progressive
+                .as_ref()
+                .and_then(ProgressiveSession::source_bytes),
         );
         let max_output = generation_plan
             .requested_output()
@@ -3984,6 +4254,7 @@ impl Model {
         let refusals = generation::ContextRefusalWords::new(self);
         let pass = progressive.map(|session| ProgressivePass {
             operation: analysis_operation,
+            recommendation: None,
             session,
             context_limit: generation_plan.working_context_limit(),
             retry_output_tokens: generation::analysis_ceiling(entry.max_output_tokens),
@@ -4003,6 +4274,8 @@ impl Model {
                     .contains(&rc_core::model_catalog::Capability::ToolCalling)
         });
         let worker = std::thread::spawn(move || {
+            let mut pass = pass;
+            let mut generation_plan = generation_plan;
             if reviewed.is_some() {
                 round.tools.clear();
             } else if private_turn || history.local_only_task {
@@ -4091,6 +4364,35 @@ impl Model {
             if worker_control.is_cancelled() {
                 return;
             }
+            // Open the turn's documents before the generation plan resolves, so their extracted
+            // volume can inform the window the plan recommends; the pass later skips them.
+            let fresh = pass.as_ref().is_none_or(|pass| {
+                pass.session
+                    .sources
+                    .iter()
+                    .all(|source| source.findings.is_empty() && source.covered_units() == 0)
+            });
+            if reviewed.is_none()
+                && fresh
+                && let Some(pass) = &mut pass
+            {
+                let mut emit = |event| {
+                    let _ = worker_sender.send(event);
+                };
+                match pass.open_documents(&round, &worker_control, &mut emit) {
+                    Ok(()) => {
+                        generation_plan = generation_plan.reading(pass.session.source_bytes());
+                    }
+                    Err(super::toolchat::RoundError::Message(message)) => {
+                        let _ = worker_sender.send(ChatEvent::Failed(message));
+                        return;
+                    }
+                    Err(super::toolchat::RoundError::Reported) => {
+                        let _ = worker_sender.send(ChatEvent::Reported);
+                        return;
+                    }
+                }
+            }
             let can_probe =
                 reviewed.is_none() && (generation::is_loopback(&resolved) || allow_remote);
             // The owner's own generation ceiling, when they configured one, before the plan is
@@ -4129,7 +4431,6 @@ impl Model {
             if worker_control.is_cancelled() {
                 return;
             }
-            let mut pass = pass;
             if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                 generation.constrain_pass(pass);
             }
@@ -4317,7 +4618,9 @@ impl Model {
                     }
                     let _ = worker_sender.send(ChatEvent::Done(Box::new(reply)));
                 }
-                Err(super::toolchat::RoundError::Reported) => {}
+                Err(super::toolchat::RoundError::Reported) => {
+                    let _ = worker_sender.send(ChatEvent::Reported);
+                }
                 Err(super::toolchat::RoundError::Message(message)) => {
                     let _ = worker_sender.send(ChatEvent::Failed(message));
                 }
@@ -4521,11 +4824,27 @@ impl Model {
                         line.local_context = true;
                     }
                 }
-                Ok(ChatEvent::ScopeApproved { scope }) => {
+                Ok(ChatEvent::ScopeApproved {
+                    server,
+                    scope,
+                    reviewed,
+                }) => {
                     // The owner approved this exact target for the task. Remembering it in the
                     // policy is what makes every later round in this task stop asking; the broker
                     // already records the decision and its scope, so nothing is re-audited here.
-                    self.policy.approve_scope_for_session(&scope);
+                    // When the target was a reviewed definition, the definition is kept with the
+                    // approval so the next answer can bind a nested call without a fresh
+                    // description — re-checked against the app before it runs, never trusted.
+                    match reviewed {
+                        Some(reviewed) => {
+                            // The reviewed target carries its own gateway; the scope and the server
+                            // come from it together, so the two can never name different peers.
+                            self.policy.approve_target_for_session(*reviewed);
+                        }
+                        None => {
+                            self.policy.approve_scope_for_session(&server, &scope);
+                        }
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::Probe(loaded)) => {
@@ -4707,7 +5026,25 @@ impl Model {
                             first,
                             last,
                             ..
-                        } => Some(self.range_unit_label(checkpoint.unit(), *first, *last)),
+                        } => {
+                            let range = self.range_unit_label(checkpoint.unit(), *first, *last);
+                            // A fragment is not the unit it belongs to, and the transcript must not
+                            // attribute a report to a section that was only partly read.
+                            Some(
+                                match checkpoint.fragment().filter(|span| span.end < span.total) {
+                                    Some(span) => self.tf(
+                                        "workspace.read_range_part",
+                                        &[
+                                            ("range", &range),
+                                            ("start", &span.start.to_string()),
+                                            ("end", &span.end.to_string()),
+                                            ("total", &span.total.to_string()),
+                                        ],
+                                    ),
+                                    None => range,
+                                },
+                            )
+                        }
                         RangeCoverage::Document {
                             checkpoint: None, ..
                         } => None,
@@ -4745,14 +5082,15 @@ impl Model {
                             }
                             RangeCoverage::Document {
                                 checkpoint: Some(checkpoint),
-                                last,
                                 total,
                                 ..
                             } => {
+                                // The panel counts the units the checkpoint actually covered. A
+                                // fragment request names the unit it is reading, not a covered one.
                                 self.chat_session.sources.record_document_progress(
                                     source,
                                     checkpoint.unit(),
-                                    last,
+                                    checkpoint.covered_units(),
                                     total,
                                 );
                             }
@@ -5056,6 +5394,12 @@ impl Model {
                     self.chat_session.note_beside_answer(note);
                     changed = true;
                 }
+                Ok(ChatEvent::AnalysisUnavailable(reason)) => {
+                    self.record_analysis_unavailable(reason);
+                    failure = None;
+                    finished = true;
+                    changed = true;
+                }
                 Ok(ChatEvent::AnalysisVerified {
                     source,
                     path,
@@ -5090,6 +5434,14 @@ impl Model {
                             .push(Speaker::System, format!("{note}\n\n{owner}"));
                         self.chat_session.lines.swap(index - 1, index);
                     }
+                    changed = true;
+                }
+                Ok(ChatEvent::Reported) => {
+                    // The worker already reported the specific reason, or ended a turn that had no
+                    // answer to write. This is an orderly stop: it is not a failure, and the channel
+                    // closing after it must not be described as a disconnected worker. A close
+                    // without this marker still is one.
+                    finished = true;
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisError(error)) => {
@@ -5369,6 +5721,8 @@ impl Model {
                     }),
                 };
             }
+            let turn_failed = failure.is_some();
+            let mut recovering = false;
             if let Some(mut message) = failure {
                 if self.chat_session.settle_failed_synthesis() {
                     // The original reading already produced evidence. Service recovery
@@ -5405,6 +5759,7 @@ impl Model {
                         // The turn did not happen, so its lines are withdrawn: the retry adds exactly
                         // one question and one answer, and the owner's transcript never shows two.
                         self.chat_session.lines.truncate(job.turn_lines);
+                        recovering = true;
                         let _ = self.begin_provider_recovery(attempt, frozen);
                     } else {
                         // No catalogue entry to start: this is not a startable provider at all.
@@ -5448,6 +5803,12 @@ impl Model {
                     None => self.tf("ai.chat.finished", &[("model", &model)]),
                 };
                 self.report_done(text, Some(crate::model::desktop_sound::Sound::Done));
+            }
+            // A terminal failure leaves the task with the owner. Recovery is still working on the
+            // frozen turn, so nothing is put back until it has finished; an analysis pause is not a
+            // failure and has no reason to touch the composer.
+            if turn_failed && !done && !recovering {
+                self.restore_turn_draft();
             }
         } else {
             self.chat_session.job = Some(job);
@@ -5524,7 +5885,30 @@ impl Model {
         let index = self.chat_session.push(Speaker::System, &note);
         self.chat_session.lines[index].local_context |= local_context;
         self.report(note);
+        self.restore_turn_draft();
         CommandOutcome::Ok
+    }
+
+    /// Put the failed or stopped turn's prompt back when the composer is empty.
+    ///
+    /// A newer draft is never overwritten: the owner's current words win. A clipboard turn already
+    /// kept its draft, so its composer is not empty and this does nothing. The transcript still
+    /// holds the question as the user line, so the prompt was never the only copy.
+    pub(super) fn restore_turn_draft(&mut self) {
+        let prompt = self.chat_session.turn_input.clone();
+        if prompt.is_empty() {
+            return;
+        }
+        if self.chat_session.input.trim().is_empty() {
+            self.chat_session.replace_draft(prompt);
+            self.chat_session.clear_parked_draft();
+            return;
+        }
+        if self.chat_session.clipboard_draft || self.chat_session.input == prompt {
+            return;
+        }
+        self.chat_session.parked_draft = Some(prompt);
+        self.chat_session.parked_is_failed = true;
     }
 
     /// Clear the transcript.
@@ -5772,9 +6156,14 @@ impl Model {
 mod tests {
     mod analysis_budget;
     mod document_pages;
+    mod live_editing;
     mod remote_workspace;
     mod selection;
     mod workspace_editing;
+
+    use std::time::Duration;
+
+    use crate::model::chat::Speaker;
 
     /// The offer after a failed request is made only for the one failure this application can repair.
     ///
@@ -5975,6 +6364,209 @@ mod tests {
                 reasoning: None,
             })
         }
+    }
+
+    /// A provider that pauses inside the request until the test releases it, so a turn can be
+    /// stopped while it is genuinely still running.
+    struct GatedProvider {
+        entered: std::sync::mpsc::Sender<()>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl std::fmt::Debug for GatedProvider {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("GatedProvider")
+        }
+    }
+
+    impl Provider for GatedProvider {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(vec![LlmModel {
+                id: "stub:1b".into(),
+                size: None,
+                digest: None,
+                parameters: None,
+                capabilities: vec!["completion".into()],
+                context_tokens: None,
+            }])
+        }
+        fn model_details(&self, _model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+            Ok(Some(rc_llm::ModelDetails {
+                capabilities: vec!["completion".into()],
+                local_weights: true,
+            }))
+        }
+        fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            Ok(ChatReply {
+                content: "stopped answer".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: None,
+                answer_tokens: None,
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+        fn chat_stream(
+            &self,
+            request: &ChatRequest,
+            on_chunk: &mut dyn FnMut(&str),
+        ) -> Result<ChatReply, LlmError> {
+            let _ = self.entered.send(());
+            let (lock, cvar) = &*self.gate;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = cvar.wait(released).unwrap();
+            }
+            on_chunk("stopped answer");
+            Ok(ChatReply {
+                content: "stopped answer".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(4),
+                answer_tokens: Some(2),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    type Gate = Arc<(Mutex<bool>, std::sync::Condvar)>;
+    type GatedFixture = (
+        tempfile::TempDir,
+        Model,
+        std::sync::mpsc::Receiver<()>,
+        Gate,
+    );
+
+    fn gated_model() -> GatedFixture {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        let (entered, seen) = std::sync::mpsc::channel();
+        let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+        model.set_ai_provider(Some(Arc::new(GatedProvider {
+            entered,
+            gate: gate.clone(),
+        })));
+        model.settings.agent.model = "stub:1b".into();
+        (dir, model, seen, gate)
+    }
+
+    fn release(gate: &Gate) {
+        let (lock, cvar) = &**gate;
+        *lock.lock().unwrap() = true;
+        cvar.notify_all();
+    }
+
+    #[test]
+    fn stopping_a_turn_restores_its_prompt_when_the_composer_is_empty() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, entered, gate) = gated_model();
+        model.chat().input = "the question I want back".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the provider was reached");
+        assert!(model.chat().input.is_empty(), "send clears the composer");
+
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        assert_eq!(model.chat().input, "the question I want back");
+        release(&gate);
+    }
+
+    #[test]
+    fn stopping_a_turn_does_not_overwrite_a_newer_draft() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, entered, gate) = gated_model();
+        model.chat().input = "the original question".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        entered
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the provider was reached");
+        model.chat().input = "a newer draft".into();
+
+        assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+        assert_eq!(model.chat().input, "a newer draft");
+        release(&gate);
+    }
+
+    #[test]
+    fn a_failed_turn_restores_its_prompt_before_the_first_token() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, _seen) = chat_model(Vec::new(), Some("connection lost"));
+        model.chat().input = "the task that failed".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+
+        settle(&mut model);
+        assert_eq!(model.chat().input, "the task that failed");
+    }
+
+    #[test]
+    fn a_failed_turn_keeps_a_newer_draft_and_the_partial_answer() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, _seen) =
+            chat_model(vec!["The first half."], Some("connection lost"));
+        model.chat().input = "the task".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat().input = "a newer draft".into();
+
+        settle(&mut model);
+        assert_eq!(model.chat().input, "a newer draft");
+        let answer = model
+            .chat()
+            .lines
+            .iter()
+            .rev()
+            .find(|line| line.speaker == Speaker::Model)
+            .expect("the answer line");
+        assert_eq!(answer.text, "The first half.");
+        assert!(!answer.streaming);
+        let note = model
+            .chat()
+            .lines
+            .iter()
+            .rev()
+            .find(|line| line.speaker == Speaker::System)
+            .expect("the failure note");
+        assert!(note.text.contains("connection lost"));
+    }
+
+    #[test]
+    fn a_newer_draft_parks_the_failed_prompt_for_one_click_restore() {
+        use crate::model::CommandOutcome;
+        let (_profile, mut model, _seen) = chat_model(Vec::new(), Some("connection lost"));
+        model.chat().input = "the failed prompt".into();
+        assert_eq!(model.chat_send(), CommandOutcome::Ok);
+        model.chat().input = "a newer draft".into();
+        settle(&mut model);
+
+        assert_eq!(model.chat().input, "a newer draft");
+        assert_eq!(
+            model.chat().parked_draft(),
+            Some(("the failed prompt", true))
+        );
+
+        assert!(model.chat().swap_parked_draft());
+        assert_eq!(model.chat().input, "the failed prompt");
+        assert_eq!(model.chat().parked_draft(), Some(("a newer draft", false)));
+
+        assert!(model.chat().swap_parked_draft());
+        assert_eq!(model.chat().input, "a newer draft");
+        assert_eq!(
+            model.chat().parked_draft(),
+            Some(("the failed prompt", true))
+        );
     }
 
     #[derive(Debug)]
@@ -8758,6 +9350,35 @@ mod tests {
         assert!(kept > 0);
     }
 
+    /// A failed or stopped analysis keeps the text the owner was already reading. The text moves
+    /// into the answer line, so it stays in the transcript, and the reason is a separate system
+    /// note rather than a replacement for the answer.
+    #[test]
+    fn a_failed_analysis_keeps_the_answer_text_it_had_already_shown() {
+        let (_profile, mut model, _) = local_tool_model(vec!["report"]);
+        model.chat_session.push_streaming(true);
+        model
+            .chat_session
+            .push_analysis_provisional("The first half of the answer.");
+        model.record_chat_failure("connection lost", true);
+
+        assert!(model.chat_session.analysis_provisional().is_none());
+        let answer = model
+            .chat_session
+            .lines
+            .iter()
+            .find(|line| line.speaker == super::Speaker::Model)
+            .expect("the answer line stays");
+        assert!(!answer.streaming);
+        assert_eq!(answer.text, "The first half of the answer.");
+        assert!(
+            model.chat_session.lines.iter().any(|line| {
+                line.speaker == super::Speaker::System && line.text.contains("connection lost")
+            }),
+            "the reason is a system note"
+        );
+    }
+
     #[test]
     fn a_remote_review_cannot_be_confirmed_after_the_destination_changes() {
         let (profile, mut model, _) = local_tool_model(vec!["fixture"]);
@@ -10913,6 +11534,54 @@ mod tests {
     }
 
     #[test]
+    fn a_reported_stop_is_not_a_disconnected_worker() {
+        use super::*;
+        let (_profile, mut model, _) = chat_model(vec![], None);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let now = Instant::now();
+        model.chat_session.push(Speaker::User, "go");
+        model.chat_session.push_streaming(false);
+        model.chat_session.job = Some(ChatJob {
+            receiver,
+            control: StreamControl::default(),
+            started: now,
+            last_activity: now,
+            interval: Duration::from_secs(120),
+            loaded: None,
+            cold: false,
+            initial_probe: false,
+            phase: ChatPhase::Waiting,
+            load_duration: None,
+            estimate_key: "test".into(),
+            estimate: None,
+            local_context: false,
+            clipboard_turn: false,
+            turn_lines: 0,
+            attempt: None,
+            selection: Default::default(),
+            local_only: false,
+            prompt_tokens: 0,
+            max_output: 0,
+            produced_output: false,
+            usage: ChatUsage::default(),
+            workspace: None,
+            routed_worker: None,
+        });
+        sender.send(ChatEvent::Reported).unwrap();
+        drop(sender);
+        assert!(model.poll_chat());
+        assert!(!model.chat_is_running());
+        assert!(
+            !model
+                .chat_session
+                .lines
+                .iter()
+                .any(|line| line.text.contains("ai.chat.worker_disconnected")),
+            "a worker that said it had nothing more to report did not disconnect"
+        );
+    }
+
+    #[test]
     fn terminal_events_distinguish_output_limit_and_worker_disconnect() {
         use super::*;
         for limited in [true, false] {
@@ -11472,6 +12141,158 @@ mod tests {
             model.set_ai_provider(Some(provider.clone()));
         }
         (dir, model, provider)
+    }
+
+    /// A local model that offers a per-request window, in whichever path the test drives.
+    fn windowed_fixture(routed: bool) -> (tempfile::TempDir, Model, Arc<GenerationProvider>) {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+        let (dir, mut model) = if routed {
+            let (model, _, dir) = routed_model_with(true, 10_000_000, None, None);
+            (dir, model)
+        } else {
+            let (dir, model, _) = chat_model(vec![], None);
+            (dir, model)
+        };
+        let provider = Arc::new(GenerationProvider {
+            calls: Arc::new(Mutex::new(Vec::new())),
+            capabilities: GenerationCapabilities {
+                architecture_context: NonZeroU64::new(131_072),
+                // What a runner reports before this request asks for anything: the leftover window.
+                effective_context: Some(ContextCapacity {
+                    tokens: NonZeroU64::new(4_096).unwrap(),
+                    source: ContextSource::ProviderReported,
+                }),
+                runtime_context: Support::Available(
+                    NonZeroU64::new(1).unwrap()..=NonZeroU64::new(131_072).unwrap(),
+                ),
+                ..GenerationCapabilities::default()
+            },
+        });
+        if routed {
+            model.ai_backend = Some(provider.clone());
+        } else {
+            model.set_ai_provider(Some(provider.clone()));
+        }
+        (dir, model, provider)
+    }
+
+    /// A project whose one file needs a change, selected the way a person would select it.
+    fn editable_project(model: &mut Model, root: &std::path::Path) -> std::path::PathBuf {
+        let project = root.join("project");
+        std::fs::create_dir(&project).unwrap();
+        let mut body = String::from("set mode=old\n");
+        for index in 0..400 {
+            body.push_str(&format!("row {index}: value {index}\n"));
+        }
+        std::fs::write(project.join("settings.txt"), &body).unwrap();
+        model.left = crate::model::Panel::new(Location::local(root), &model.settings);
+        model.left.selection.toggle("project");
+        model.focus = Side::Left;
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        body_path(root)
+    }
+
+    fn body_path(root: &std::path::Path) -> std::path::PathBuf {
+        root.join("project").join("settings.txt")
+    }
+
+    #[test]
+    fn an_edit_turn_asks_the_engine_for_a_window_and_budgets_in_it() {
+        // The rule has to hold in both paths, because the owner's GUI and a direct provider reach the
+        // same resolver: whatever supplies the capabilities, the window the operation asks for is the
+        // window the ranges are cut from. Before this, an edit pass inherited a 4,096-token leftover
+        // and read a 100 KB file in hundreds of calls.
+        use rc_core::generation::{RECOMMENDED_WORKING_CONTEXT, WorkingContextSource};
+        use std::num::NonZeroU64;
+        for routed in [false, true] {
+            let (dir, mut model, provider) = windowed_fixture(routed);
+            let _ = editable_project(&mut model, dir.path());
+            model.chat().input = "Change `set mode=old` to `set mode=new`.".into();
+            let outcome = model.chat_send_workspace_edits(Some(Side::Right));
+            assert_eq!(outcome, CommandOutcome::Ok, "routed={routed}");
+            settle(&mut model);
+
+            let calls = provider.calls.lock().unwrap().clone();
+            assert!(!calls.is_empty(), "the engine was asked (routed={routed})");
+            for call in &calls {
+                assert_eq!(
+                    call.requested_runtime_context,
+                    Some(NonZeroU64::new(RECOMMENDED_WORKING_CONTEXT).unwrap()),
+                    "every reading request must carry the allocation it wants (routed={routed})"
+                );
+            }
+            let budget = model.chat_analysis_budget().expect("an analysis budget");
+            assert_eq!(
+                budget.context, RECOMMENDED_WORKING_CONTEXT,
+                "the budget is the window that was asked for (routed={routed})"
+            );
+            assert_eq!(
+                budget.range_bytes,
+                16 * 1024,
+                "a 32,768-token window reads 16 KiB ranges, not the 2 KiB fallback (routed={routed})"
+            );
+            let diagnostic = model.chat_analysis_context().expect("a diagnostic");
+            assert_eq!(
+                diagnostic.source,
+                WorkingContextSource::RuntimeAllocation,
+                "the window is named for what it is (routed={routed})"
+            );
+        }
+    }
+
+    #[test]
+    fn a_fresh_large_edit_turn_recommends_a_window_from_its_selected_copies() {
+        use rc_core::generation::WorkingContextSource;
+
+        let body = format!("set mode=old\n{}", "untouched value\n".repeat(3_200));
+        let mut supplied_volumes = Vec::new();
+        for routed in [false, true] {
+            let (dir, mut model, provider) = windowed_fixture(routed);
+            let project = dir.path().join("project");
+            std::fs::create_dir(&project).unwrap();
+            // Neither copy warrants a 64K window alone. Together they do, so the
+            // test also catches a plan that only considers the first or largest file.
+            for name in ["settings.txt", "defaults.txt"] {
+                std::fs::write(project.join(name), &body).unwrap();
+            }
+            model.left = crate::model::Panel::new(Location::local(dir.path()), &model.settings);
+            model.left.selection.toggle("project");
+            model.focus = Side::Left;
+            model.settings.agent.profile = "user".into();
+            model.refresh_policy();
+            assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+            assert!(model.chat_session.progressive.is_none());
+
+            model.chat().input = "Change `set mode=old` to `set mode=new`.".into();
+            assert_eq!(
+                model.chat_send_workspace_edits(Some(Side::Right)),
+                CommandOutcome::Ok,
+                "routed={routed}"
+            );
+            settle(&mut model);
+
+            let calls = provider.calls.lock().unwrap();
+            assert!(!calls.is_empty(), "the engine was asked (routed={routed})");
+            let diagnostic = model.chat_analysis_context().expect("an analysis budget");
+            let recommendation = diagnostic
+                .recommendation
+                .as_ref()
+                .expect("a recommendation");
+            supplied_volumes.push(recommendation.source_bytes);
+            for call in &*calls {
+                assert_eq!(
+                    call.requested_runtime_context,
+                    Some(recommendation.tokens),
+                    "routed={routed}"
+                );
+            }
+            assert_eq!(diagnostic.source, WorkingContextSource::RuntimeAllocation);
+            assert_eq!(diagnostic.budget.context, recommendation.tokens.get());
+        }
+        assert_eq!(supplied_volumes, [Some(2 * body.len() as u64); 2]);
     }
 
     #[test]

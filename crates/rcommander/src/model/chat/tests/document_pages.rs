@@ -593,6 +593,105 @@ fn a_document_that_cannot_be_read_says_which_capability_is_missing() {
             .is_none_or(|coverage| !coverage.complete),
         "nothing was read, so nothing is covered"
     );
+    // The turn stops because there is nothing to read, not because a worker vanished. The old
+    // silence looked exactly like a broken worker in the transcript.
+    assert!(
+        !transcript.contains("worker disconnected"),
+        "a source that cannot be read is not a disconnected worker: {transcript}"
+    );
+}
+
+#[test]
+fn a_missing_tool_pauses_the_analysis_and_keeps_it_retryable() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = page_model();
+    std::fs::write(dir.path().join("broken.pdf"), b"%PDF-1.4\nnot a document\n").unwrap();
+    mark(&mut model, dir.path(), "broken.pdf");
+    analyse(&mut model, "Summarize the report");
+
+    let missing = crate::model::chat::progressive::Unreadable {
+        key: "viewer.gap.poppler",
+        component: Some("viewer.gap.poppler"),
+        obtain: Some("viewer.gap.poppler.obtain.unix"),
+    };
+    {
+        let pass = model
+            .chat_session
+            .progressive
+            .as_mut()
+            .expect("the analysis is kept after its source failed");
+        let crate::model::chat::progressive::SourceReader::Document(pages) =
+            &mut pass.sources[0].reader
+        else {
+            panic!("the fixture is a document analysis");
+        };
+        // A damaged file is final: reinstalling anything cannot make it readable.
+        assert!(!crate::model::chat::progressive::clear_retryable_unreadable(pages));
+        pages.unreadable = Some(missing);
+    }
+    assert!(
+        model.chat_can_continue_analysis(),
+        "a missing component is something the owner can supply"
+    );
+    // The state a missing extractor leaves is retryable and is cleared by the retry, while a
+    // damaged file above is not.
+    {
+        let pass = model.chat_session.progressive.as_mut().unwrap();
+        let crate::model::chat::progressive::SourceReader::Document(pages) =
+            &mut pass.sources[0].reader
+        else {
+            panic!("the fixture is a document analysis");
+        };
+        assert!(crate::model::chat::progressive::clear_retryable_unreadable(
+            pages
+        ));
+        assert!(pages.unreadable.is_none());
+    }
+
+    model.record_analysis_unavailable(missing);
+    assert!(
+        model.chat_missing_tool().is_some(),
+        "the offer names the component that stopped the turn"
+    );
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("Reading is paused"),
+        "the pause is stated, not implied: {transcript}"
+    );
+    assert!(
+        !transcript.contains("worker disconnected"),
+        "the turn is paused, not disconnected: {transcript}"
+    );
+    let questions = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == crate::model::chat::Speaker::User)
+        .count();
+    assert_eq!(questions, 1, "the retry keeps the question that was asked");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "a source that cannot be read is never sent as bytes"
+    );
+
+    model.chat_decline_missing_tool();
+    assert!(
+        model.chat_missing_tool().is_none(),
+        "Not now stops the offer"
+    );
+    assert!(
+        model.chat_can_continue_analysis(),
+        "Not now keeps the paused analysis and its evidence"
+    );
 }
 
 /// The destination a document may be created in: only this user can write there.
@@ -873,6 +972,551 @@ fn a_selected_word_document_is_read_in_sections() {
     assert!(
         !transcript.contains("page 1") && !transcript.contains("pages 1"),
         "no page may be named for a document that has none: {transcript}"
+    );
+}
+
+/// One Word section of exactly 92,472 bytes, as the owner's document reported.
+///
+/// It is a single paragraph: no blank line and no heading inside it, so the reader cannot split it
+/// into more units than the document declares. The first sentence is multilingual, because a
+/// fragment boundary must land on a UTF-8 character boundary wherever the window happens to end.
+fn oversized_section() -> String {
+    const MARKER: &str = "THE-END-OF-THE-SECTION";
+    let target = 92_472 - MARKER.len();
+    let mut text = String::from("Úvodní odstavec: čtvrtletní čísla jsou předběžná. 🙂 ");
+    while text.len() < target {
+        text.push_str("The quarterly figures are preliminary. ");
+    }
+    text.truncate(target);
+    text.push_str(MARKER);
+    assert_eq!(text.len(), 92_472);
+    text
+}
+
+/// A recording model with a window small enough that a long section cannot fit one request.
+fn small_window_model(context: u64) -> (Model, Arc<Mutex<Vec<String>>>, tempfile::TempDir) {
+    let (mut model, calls, dir) = routed_model_with(true, 400_000, Some(context), Some(512));
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "SECTION FINDING: a fact read from this fragment.".into(),
+        calls: calls.clone(),
+        second_call: None,
+    }));
+    (model, calls, dir)
+}
+
+/// The owner's failing shape: one 92,472-byte section against a 4K window.
+///
+/// A section is the unit the document declares; the window is a property of one request. The
+/// section must be read through in bounded fragments, each labelled as *part* of section 1, and the
+/// source must be reported complete only when its last byte was actually carried. The defect this
+/// pins down refused the section as "more than one read may return", which made a document that the
+/// format can read look unreadable at the window size the owner's model had.
+#[test]
+fn a_section_far_larger_than_the_window_is_read_in_fragments() {
+    let (mut model, calls, dir) = small_window_model(4_096);
+    std::fs::write(
+        dir.path().join("large.docx"),
+        crate::model::toolchat::synthetic_docx_sections(&[(
+            "Quarterly report",
+            &oversized_section(),
+        )]),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "large.docx");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the section".into();
+    assert_eq!(
+        model.chat_send_from(Some(Side::Right)),
+        CommandOutcome::Ok,
+        "{:?}",
+        model.last_error
+    );
+    settle(&mut model);
+    let mut passes = 0;
+    while model.chat_can_continue_analysis() && passes < 40 {
+        assert_eq!(
+            model.chat_continue_original(),
+            CommandOutcome::Ok,
+            "{:?}",
+            model.last_error
+        );
+        settle(&mut model);
+        passes += 1;
+    }
+    assert!(
+        !model.chat_can_continue_analysis(),
+        "the section was never read to its end"
+    );
+
+    let requests = calls.lock().unwrap();
+    assert!(
+        requests.len() >= 10,
+        "a 92 KB section cannot fit ten 4K-window requests: {}",
+        requests.len()
+    );
+    for request in requests.iter() {
+        assert!(
+            request.len() < 16_384,
+            "one request carried {} bytes, more than its window allows",
+            request.len()
+        );
+        assert!(
+            !request.contains("word/document.xml") && !request.contains("<w:p"),
+            "the container must never be handed to the model"
+        );
+        assert!(
+            !request.contains("more than one read may return"),
+            "the section must be continued, not refused: {request}"
+        );
+    }
+    let all = requests.join("\n");
+    assert!(
+        all.contains("Úvodní odstavec"),
+        "the opening was never read"
+    );
+    assert!(
+        all.contains("THE-END-OF-THE-SECTION"),
+        "the end was never read"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|request| !(request.contains("Úvodní odstavec")
+                && request.contains("THE-END-OF-THE-SECTION"))),
+        "no single request may carry the whole section"
+    );
+    assert!(
+        all.matches("(bytes ").count() >= 10,
+        "each fragment must state the byte span it carries: {all}"
+    );
+    assert!(
+        all.contains("This request covers part of section 1"),
+        "a fragment must not be reported as a whole section: {all}"
+    );
+
+    // Complete only because every byte of the one section was carried.
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!((coverage.covered_units, coverage.total_units), (1, 1));
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Sections)
+    );
+    let listed = model.chat_analysis_sources();
+    assert_eq!((listed[0].covered, listed[0].total), (1, 1));
+
+    // The transcript attributes the findings to parts of section 1, and never invents a page.
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("part: bytes"),
+        "a fragment's finding is attributed to the span that was read: {transcript}"
+    );
+    assert!(
+        !transcript.contains("page 1") && !transcript.contains("pages 1"),
+        "a Word document has no pages: {transcript}"
+    );
+}
+
+/// A document's window advice is sized from its extracted text, not from its container.
+///
+/// The volume is unknown until the document has been opened, so the worker opens it before the
+/// generation plan resolves. The recording fixture still reports the recommendation it received,
+/// which lets this test compare it with the text the reader actually delivers.
+#[test]
+fn a_document_analysis_recommends_its_window_from_the_extracted_text() {
+    use std::sync::atomic::AtomicBool;
+
+    let body = format!("{}THE-END-OF-THE-SECTION", "detail ".repeat(400));
+    let bytes = crate::model::toolchat::synthetic_docx_sections(&[("Quarterly report", &body)]);
+    let mut expected = None;
+    for routed in [false, true] {
+        let (dir, mut model, provider) = super::windowed_fixture(routed);
+        let path = dir.path().join("report.docx");
+        std::fs::write(&path, &bytes).unwrap();
+        let cancel = AtomicBool::new(false);
+        let document = rc_viewer::Document::open(&path, rc_viewer::DocumentFormat::Docx, &cancel)
+            .expect("the fixture is a readable document");
+        let text = document
+            .unit_at(1, &cancel)
+            .expect("its one section")
+            .text
+            .len() as u64;
+        assert_ne!(
+            text,
+            bytes.len() as u64,
+            "the test must distinguish extracted text from the container's size"
+        );
+        assert_eq!(*expected.get_or_insert(text), text);
+        mark(&mut model, dir.path(), "report.docx");
+        analyse(&mut model, "Summarize the section");
+
+        let diagnostic = model
+            .chat_analysis_context()
+            .expect("the turn reported its diagnostics");
+        let recommendation = diagnostic
+            .recommendation
+            .as_ref()
+            .expect("an analysis recommends a window");
+        assert_eq!(
+            recommendation.source_bytes,
+            Some(text),
+            "the recommendation is sized from the extracted text (routed={routed})"
+        );
+        // The window the plan asked the engine for is the recommended one, so the volume did not
+        // merely appear in a diagnostic after the fact.
+        let calls = provider.calls.lock().unwrap();
+        assert!(!calls.is_empty(), "routed={routed}");
+        for call in calls.iter() {
+            assert_eq!(
+                call.requested_runtime_context,
+                Some(recommendation.tokens),
+                "the extracted volume must reach the allocation (routed={routed})"
+            );
+        }
+    }
+}
+
+/// A PDF's pages are extracted on demand, so its text volume is honestly unknown before reading.
+#[test]
+fn a_pdf_recommendation_does_not_invent_an_extracted_volume() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, _calls, dir) = small_window_model(32_768);
+    std::fs::write(dir.path().join("report.pdf"), report()).unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+    let diagnostic = model
+        .chat_analysis_context()
+        .expect("the turn reported its diagnostics");
+    let recommendation = diagnostic
+        .recommendation
+        .as_ref()
+        .expect("an analysis recommends a window");
+    assert_eq!(
+        recommendation.source_bytes, None,
+        "a PDF states no volume until its pages are read"
+    );
+}
+
+/// A PDF page is a logical unit too: one wider than the window is continued, not refused.
+///
+/// This is the same schedule through the other extractor: pages come from Poppler, the page text is
+/// re-read for each fragment, and the revision is checked before any of it reaches inference. A page
+/// that is partly read is named as part of that page, never as a whole one.
+#[test]
+fn an_oversized_pdf_page_is_continued_without_reading_the_container() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let pages: Vec<String> = (1..=2)
+        .map(|number| format!("PAGE {number}: {}", "detail ".repeat(500)))
+        .collect();
+    let borrowed: Vec<&str> = pages.iter().map(String::as_str).collect();
+    let (mut model, calls, dir) = small_window_model(4_096);
+    std::fs::write(
+        dir.path().join("report.pdf"),
+        crate::model::toolchat::synthetic_pdf_pages(&borrowed),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "report.pdf");
+    analyse(&mut model, "Summarize the report");
+
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty(), "the analysis made no request at all");
+    let all = requests.join("\n");
+    assert!(all.contains("PAGE 1:"), "the first page was never read");
+    assert!(all.contains("PAGE 2:"), "the second page was never read");
+    assert!(
+        all.contains("This request covers part of page 1"),
+        "an oversized page must be continued, not refused: {all}"
+    );
+    assert!(
+        all.matches("(bytes ").count() >= 4,
+        "every page fragment must state its span: {all}"
+    );
+    assert!(
+        requests.iter().all(|request| !request.contains("%PDF-")),
+        "the container must never be handed to the model"
+    );
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!((coverage.covered_units, coverage.total_units), (2, 2));
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages)
+    );
+    let transcript: String = model
+        .chat_session
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        transcript.contains("part: bytes") && transcript.contains("page"),
+        "a fragment's finding is attributed to part of a page: {transcript}"
+    );
+}
+
+/// The same continuation serves the other containers: a workbook, a deck and an ODF text.
+///
+/// The scheduler slices extracted unit text, so the format decides only what a unit is called. These
+/// three keep the assertion honest: a wide sheet range, slide or ODF section is labelled as part of
+/// its own unit, and the container's XML never reaches the model.
+#[test]
+fn oversized_workbook_deck_and_odf_units_are_read_in_fragments() {
+    use std::io::{Cursor, Write};
+
+    fn odt_paragraph(text: &str) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("content.xml", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        write!(
+            zip,
+            r#"<o:document-content xmlns:o="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+               xmlns:t="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><o:body><o:text><t:p>{text}</t:p></o:text></o:body></o:document-content>"#
+        )
+        .unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    let body = format!("{}THE-END-OF-THE-UNIT", "detail ".repeat(400));
+    let cases: Vec<(
+        &str,
+        Vec<u8>,
+        rc_viewer::DocumentFormat,
+        rc_runtime::analysis_sources::SourceUnit,
+        &str,
+    )> = vec![
+        (
+            "figures.xlsx",
+            crate::model::toolchat::synthetic_xlsx_sheets(&[("Data", &body)]),
+            rc_viewer::DocumentFormat::Xlsx,
+            rc_runtime::analysis_sources::SourceUnit::SheetRanges,
+            "xl/worksheets",
+        ),
+        (
+            "deck.pptx",
+            crate::model::toolchat::synthetic_pptx_slides(&[(None, &body)]),
+            rc_viewer::DocumentFormat::Pptx,
+            rc_runtime::analysis_sources::SourceUnit::Slides,
+            "ppt/slides",
+        ),
+        (
+            "report.odt",
+            odt_paragraph(&body),
+            rc_viewer::DocumentFormat::Odt,
+            rc_runtime::analysis_sources::SourceUnit::Sections,
+            "content.xml",
+        ),
+    ];
+    for (name, bytes, format, unit, container) in cases {
+        let (mut model, calls, dir) = small_window_model(4_096);
+        std::fs::write(dir.path().join(name), bytes).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let document = rc_viewer::Document::open(&dir.path().join(name), format, &cancel)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let expected: u64 = (1..=document.units())
+            .map(|number| {
+                document
+                    .unit_at(number, &cancel)
+                    .unwrap_or_else(|error| panic!("{name}: {error:?}"))
+                    .text
+                    .len() as u64
+            })
+            .sum();
+        mark(&mut model, dir.path(), name);
+        analyse(&mut model, "Summarize the unit");
+        let requests = calls.lock().unwrap();
+        let all = requests.join("\n");
+        assert!(all.contains("This request covers part of"), "{name}: {all}");
+        assert!(
+            all.matches("(bytes ").count() >= 2,
+            "{name}: every fragment must state its span: {all}"
+        );
+        assert!(all.contains("THE-END-OF-THE-UNIT"), "{name}: {all}");
+        assert!(
+            requests.iter().all(|request| !request.contains(container)),
+            "{name}: the container must never be handed to the model"
+        );
+        let coverage = model.chat_analysis_coverage().unwrap();
+        assert!(coverage.complete, "{name}: {coverage:?}");
+        assert_eq!(
+            (coverage.covered_units, coverage.total_units),
+            (1, 1),
+            "{name}"
+        );
+        assert_eq!(coverage.document_unit, Some(unit), "{name}");
+        // The window advice is sized from the extracted text of this container, not its bytes.
+        let diagnostic = model
+            .chat_analysis_context()
+            .unwrap_or_else(|| panic!("{name}: no diagnostics"));
+        let recommendation = diagnostic
+            .recommendation
+            .as_ref()
+            .unwrap_or_else(|| panic!("{name}: no recommendation"));
+        assert_eq!(
+            recommendation.source_bytes,
+            Some(expected),
+            "{name}: the extracted volume must reach the recommendation"
+        );
+    }
+}
+
+/// The journal's cursor is the fragment: an interrupted long section resumes inside it.
+///
+/// A workspace analysis commits each accepted range to its journal. A fragment covers no whole
+/// unit, so the journal stores the exact byte cursor beside the completed-unit count; without it a
+/// resume would either skip the rest of the section or read it again. This is the end-to-end proof:
+/// pause inside the section, reopen the application, and the next request continues at the saved
+/// byte, with every fragment's stated span joining the previous one without a gap.
+#[test]
+fn a_workspace_section_resumes_at_its_saved_byte_cursor_after_reopening() {
+    let (mut model, calls, dir) = small_window_model(4_096);
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    std::fs::write(
+        dir.path().join("large.docx"),
+        crate::model::toolchat::synthetic_docx_sections(&[(
+            "Quarterly report",
+            &oversized_section(),
+        )]),
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "large.docx");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the whole section".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    model.chat_pause_workspace();
+    settle(&mut model);
+
+    // One fragment is committed, no whole unit: the section is being read, not covered.
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert_eq!(coverage.covered_units, 0);
+    assert!(!coverage.complete);
+    let entry = model.workspace_recoveries().unwrap().remove(0);
+    assert_eq!(
+        (entry.unit, entry.confirmed, entry.total),
+        (AnalysisUnit::Sections, 0, 1)
+    );
+    assert!(entry.pending_notice.is_none());
+    let path = dir
+        .path()
+        .join("workspace-analysis")
+        .join(format!("{}.json", entry.id));
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(saved["version"], 3, "a record with a cursor is version 3");
+    assert_eq!(saved["sources"][0]["findings"][0]["start"], 0);
+    assert_eq!(saved["sources"][0]["findings"][0]["end"], 0);
+    let cursor = &saved["sources"][0]["cursor"];
+    let cursor_end = cursor["end"].as_u64().unwrap();
+    let cursor_total = cursor["total"].as_u64().unwrap();
+    assert_eq!(cursor["start"], 0);
+    assert!(cursor_end > 0 && cursor_end < cursor_total, "{cursor}");
+    drop(model);
+
+    let (mut reopened, requests, _profile) = small_window_model(4_096);
+    reopened.config_dir_override = Some(dir.path().to_path_buf());
+    reopened.settings.agent.profile = "user".into();
+    reopened.refresh_policy();
+    let inspect = reopened.inspect_workspace_checkpoint(&entry.id).unwrap();
+    assert!(inspect.contains("of 1 section"), "{inspect}");
+    assert_eq!(
+        reopened.recover_workspace_analysis(&entry.id, false),
+        CommandOutcome::Ok
+    );
+    settle(&mut reopened);
+    let mut passes = 0;
+    while reopened.chat_can_continue_analysis() && passes < 40 {
+        assert_eq!(
+            reopened.chat_continue_original(),
+            CommandOutcome::Ok,
+            "{:?}",
+            reopened.last_error
+        );
+        settle(&mut reopened);
+        passes += 1;
+    }
+    assert!(
+        !reopened.chat_can_continue_analysis(),
+        "the section never finished"
+    );
+    let coverage = reopened.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!((coverage.covered_units, coverage.total_units), (1, 1));
+    assert_eq!(reopened.workspace_recoveries().unwrap()[0].confirmed, 1);
+    // A completed record keeps the version that explains its partial findings.
+    let finished: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(finished["version"], 3);
+    assert!(finished["sources"][0]["cursor"].is_null());
+
+    // The resumed request starts exactly at the saved byte, not at the start of the section.
+    let resumed = requests.lock().unwrap();
+    assert!(
+        resumed
+            .first()
+            .is_some_and(|request| request.contains(&format!(
+                "continues section 1 after byte {cursor_end} of {cursor_total}"
+            ))),
+        "{:?}",
+        resumed.first()
+    );
+    assert!(
+        resumed
+            .iter()
+            .all(|request| !request.contains("content.xml"))
+    );
+
+    // Every fragment states its span, and the stated spans join without a gap or a repeat.
+    let all = calls
+        .lock()
+        .unwrap()
+        .iter()
+        .chain(resumed.iter())
+        .cloned()
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    let mut rest = all.as_str();
+    while let Some(open) = rest.find("(bytes ") {
+        rest = &rest[open + "(bytes ".len()..];
+        let Some(close) = rest.find(" of ") else {
+            break;
+        };
+        let Some((start, end)) = rest[..close].split_once('–') else {
+            break;
+        };
+        spans.push((start.parse().unwrap(), end.parse().unwrap()));
+        rest = &rest[close..];
+    }
+    assert!(
+        spans.len() >= 10,
+        "not every fragment stated its span: {spans:?}"
+    );
+    let mut expected = 0;
+    for (start, end) in &spans {
+        assert_eq!(
+            *start, expected,
+            "a fragment skipped or repeated bytes: {spans:?}"
+        );
+        assert!(end > start);
+        expected = *end;
+    }
+    assert_eq!(
+        expected, cursor_total,
+        "the fragments must reach the end of the section"
     );
 }
 

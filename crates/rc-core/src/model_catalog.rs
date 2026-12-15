@@ -67,6 +67,29 @@ pub struct ObservedMetadata {
     pub digest: Option<String>,
 }
 
+/// What an explicit capability check measured for one binding, and when.
+///
+/// This is evidence, not permission. It is written only when the owner presses **Check** in the
+/// generation settings, and it never widens a limit: the architecture maximum alone cannot establish
+/// the effective window, the measured window is what the runtime reported at that moment, and the
+/// output cap is the provider's own ceiling when it states one. A check that found nothing still
+/// records `probed_at`, because "checked, nothing known" is a different fact from "never checked".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProbedCapacity {
+    /// The model's own architectural maximum, when the runtime can detect it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub architecture_context: Option<u64>,
+    /// The effective window the runtime reported during the check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_context: Option<u64>,
+    /// The provider's output ceiling during the check.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_generated: Option<u64>,
+    /// Unix seconds when the check ran.
+    pub probed_at: i64,
+}
+
 /// Rates in millionths of a US dollar per million tokens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -195,6 +218,13 @@ pub struct ModelProfile {
     /// model cannot be selected for immediate inference while its history survives.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<i64>,
+    /// What the last explicit capability check measured for this binding.
+    ///
+    /// `None` means no check has run or the evidence was invalidated; it is not a claim that the model
+    /// has no limits. A new artifact digest or a rebound connection clears it, because the previous
+    /// measurement described a different thing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub probed: Option<ProbedCapacity>,
 }
 
 impl ModelProfile {
@@ -382,12 +412,17 @@ pub enum CatalogError {
 
 impl ModelCatalog {
     /// Retire the capacity from the old provider listing when a connection is rebound.
+    ///
+    /// A rebound connection names a different endpoint or account, so a listing and a capability
+    /// check gathered against the previous one describe a different peer. Both are dropped; the
+    /// owner's own settings are not touched.
     pub fn retire_listed_context(&mut self, connection_id: &str) {
         for model in &mut self.models {
-            if model.connection_id == connection_id
-                && let Some(observed) = &mut model.observed
-            {
-                observed.context_tokens = None;
+            if model.connection_id == connection_id {
+                if let Some(observed) = &mut model.observed {
+                    observed.context_tokens = None;
+                }
+                model.probed = None;
             }
         }
     }
@@ -564,6 +599,12 @@ impl ModelCatalog {
             if model.context_tokens == Some(0)
                 || model.provider_context_tokens == Some(0)
                 || model.max_output_tokens == Some(0)
+                || model.probed.as_ref().is_some_and(|probed| {
+                    probed.probed_at <= 0
+                        || probed.architecture_context == Some(0)
+                        || probed.effective_context == Some(0)
+                        || probed.max_generated == Some(0)
+                })
                 // A new listing may lower the provider limit. Keep the saved maxima so
                 // admission can apply the new facts without making rediscovery unsaveable.
                 || model.context_tokens
@@ -855,6 +896,12 @@ mod tests {
                     digest: None,
                     context_tokens: None,
                 }),
+                probed: Some(ProbedCapacity {
+                    architecture_context: Some(32_768),
+                    effective_context: Some(8_192),
+                    max_generated: Some(2_048),
+                    probed_at: 1_795_780_900,
+                }),
                 ..ModelProfile::default()
             }],
             ..ModelCatalog::default()
@@ -866,6 +913,81 @@ mod tests {
         // An installation with nothing configured writes no catalogue block at all.
         let plain = crate::config::Settings::default();
         assert!(!plain.to_toml().unwrap().contains("model_catalog"));
+    }
+
+    #[test]
+    fn a_capability_check_record_needs_a_date_and_nonzero_facts() {
+        // A probe is evidence with a date. An all-unknown answer is still evidence that the check
+        // ran; a zero fact or a record with no date is not.
+        let mut catalog = fixture();
+        catalog.connections = vec![
+            crate::providers::ProviderConnection::new("ollama", "http://127.0.0.1:11434"),
+            crate::providers::ProviderConnection::new("account", "http://models.example.com:11434"),
+        ];
+        assert_eq!(catalog.validate(), Ok(()));
+        catalog.models[0].probed = Some(ProbedCapacity {
+            probed_at: 1,
+            ..ProbedCapacity::default()
+        });
+        assert_eq!(catalog.validate(), Ok(()));
+        for broken in [
+            ProbedCapacity {
+                probed_at: 0,
+                ..ProbedCapacity::default()
+            },
+            ProbedCapacity {
+                probed_at: 1,
+                architecture_context: Some(0),
+                ..ProbedCapacity::default()
+            },
+            ProbedCapacity {
+                probed_at: 1,
+                effective_context: Some(0),
+                ..ProbedCapacity::default()
+            },
+            ProbedCapacity {
+                probed_at: 1,
+                max_generated: Some(0),
+                ..ProbedCapacity::default()
+            },
+        ] {
+            catalog.models[0].probed = Some(broken);
+            assert_eq!(catalog.validate(), Err(CatalogError::InvalidContext));
+        }
+    }
+
+    #[test]
+    fn a_rebound_connection_retires_its_listing_and_probe() {
+        // The record describes the peer and artifact it was measured against. A rebound connection
+        // is a different peer, so the listing and the check go; the owner's own settings stay.
+        let mut catalog = fixture();
+        catalog.models[0].observed = Some(ObservedMetadata {
+            context_tokens: NonZeroU64::new(8_192),
+            ..ObservedMetadata::default()
+        });
+        catalog.models[0].probed = Some(ProbedCapacity {
+            architecture_context: Some(32_768),
+            probed_at: 1,
+            ..ProbedCapacity::default()
+        });
+        catalog.models[1].probed = Some(ProbedCapacity {
+            architecture_context: Some(16_384),
+            probed_at: 1,
+            ..ProbedCapacity::default()
+        });
+        catalog.retire_listed_context("ollama");
+        assert_eq!(
+            catalog.models[0]
+                .observed
+                .as_ref()
+                .and_then(|observed| observed.context_tokens),
+            None
+        );
+        assert!(catalog.models[0].probed.is_none());
+        assert!(
+            catalog.models[1].probed.is_some(),
+            "another connection's measurement is not this connection's to drop"
+        );
     }
 
     #[test]

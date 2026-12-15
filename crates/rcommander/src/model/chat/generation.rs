@@ -5,10 +5,11 @@ use crate::model::Model;
 use rc_core::generation::{
     ContextCapacity, ContextSource, GenerationBinding, GenerationCapabilities, GenerationError,
     GenerationLimits, GenerationPreferences, GenerationTask, PREFERRED_WORKING_CONTEXT,
-    Preferences, ReasoningControl, ReasoningSource, ResolvedGeneration, Support,
-    WorkingContextSource, resolve_generation,
+    Preferences, ReasoningControl, ReasoningSource, ResolvedGeneration, RuntimeContextRequest,
+    Support, WorkingContextSource, resolve_generation,
 };
-use rc_core::providers::{ProviderConnection, ResolvedModel};
+use rc_core::model_catalog::ProbedCapacity;
+use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url};
 use rc_llm::{ChatRequest, LlmError, Message, Provider, ToolSpec};
 use rc_runtime::analysis_budget::AnalysisBudget;
 use rc_runtime::chat_context::{ProjectionError, WindowShare, WindowShortfall};
@@ -38,6 +39,8 @@ pub(crate) struct GenerationDiagnostics {
     /// "the limit" cannot say which limit stopped the request.
     pub requested_output_cap: Option<u64>,
     pub legacy_direct: bool,
+    /// What the application recommended for this turn, and why, when it made a recommendation.
+    pub recommendation: Option<rc_core::generation::ContextRecommendation>,
 }
 
 pub(super) struct GenerationPlan {
@@ -49,6 +52,11 @@ pub(super) struct GenerationPlan {
     configured_context: Option<NonZeroU64>,
     configured_context_source: Option<WorkingContextSource>,
     hard_output: Option<NonZeroU64>,
+    /// The model's own file size, when the catalogue was told it: what a recommendation spends on
+    /// weights before it spends anything on cache.
+    weights_bytes: Option<u64>,
+    /// Source bytes this turn expects to read, when the workspace knows them.
+    data_bytes: Option<u64>,
 }
 
 impl GenerationPlan {
@@ -59,6 +67,10 @@ impl GenerationPlan {
         context: Option<(u64, WorkingContextSource)>,
         hard_output: Option<u64>,
     ) -> Self {
+        // The catalogue is the one place that knows what a model's files occupy; a direct provider
+        // may have no catalogue entry, and then the adapter's own evidence (or nothing) decides.
+        let weights_bytes =
+            catalogue_model(app, &binding).and_then(|model| model.observed.as_ref()?.size_bytes);
         let profiles = &app.settings.agent.generation_profiles;
         let model = profiles.get(&binding, None).cloned();
         let model_task = profiles.get(&binding, Some(task)).cloned();
@@ -75,7 +87,19 @@ impl GenerationPlan {
             configured_context: context.and_then(|(tokens, _)| NonZeroU64::new(tokens)),
             configured_context_source: context.map(|(_, source)| source),
             hard_output: hard_output.and_then(NonZeroU64::new),
+            weights_bytes,
+            data_bytes: None,
         }
+    }
+
+    /// Tell the plan how much source this turn expects to read.
+    ///
+    /// A progressive analysis reads ranges, so it does not need a window for the whole file; it needs
+    /// one for a range plus its notes and the answer. This is the figure the recommendation turns
+    /// into that, and `None` means the volume is unknown and only memory and the ceiling decide.
+    pub fn reading(mut self, bytes: Option<u64>) -> Self {
+        self.data_bytes = bytes;
+        self
     }
 
     pub fn requested_output(&self) -> Option<u64> {
@@ -124,6 +148,22 @@ impl GenerationPlan {
         }
         let requested_output_cap = self.requested_output();
         let mut capabilities = discover().unwrap_or_default();
+        // One recommendation per turn, from the model's own cost, this machine's memory in both
+        // tiers and the source the turn expects to read. It is only ever used when the owner stated
+        // no window, and it is bounded by the architecture inside the resolver.
+        let recommendation = original.then(|| {
+            rc_core::generation::recommend_window(rc_core::generation::RecommendationInput {
+                architecture: capabilities.architecture_context,
+                memory: rc_core::generation::ModelMemory {
+                    weights_bytes: self.weights_bytes.or(capabilities.memory.weights_bytes),
+                    kv_bytes_per_token: capabilities.memory.kv_bytes_per_token,
+                },
+                system: &rc_core::hardware::MemoryFacts::now(),
+                device: &rc_core::hardware::DeviceMemoryFacts::now(),
+                data_bytes: self.data_bytes,
+                can_request: matches!(capabilities.runtime_context, Support::Available(_)),
+            })
+        });
         if capabilities.effective_context.is_none() {
             capabilities.effective_context = measured()
                 .and_then(NonZeroU64::new)
@@ -164,6 +204,16 @@ impl GenerationPlan {
             default_max_generated: (!original && self.binding.connection().is_some())
                 .then(|| NonZeroU64::new(rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS).unwrap()),
             direct_answers: original,
+            // A document operation decides how much window it needs and asks the engine for it. The
+            // capability is what authorises the question: a hosted alias reports no per-request
+            // control, so nothing is requested there. See `requested_allocation` in rc-core for the
+            // three rules (only when asked, only where supported, never above the architecture).
+            request_runtime_context: if original {
+                RuntimeContextRequest::Recommended
+            } else {
+                RuntimeContextRequest::Never
+            },
+            recommended_runtime_context: recommendation.as_ref().map(|advice| advice.tokens),
             ..GenerationLimits::default()
         };
         let resolved = resolve_generation(
@@ -186,6 +236,7 @@ impl GenerationPlan {
             requested_output: None,
             requested_output_cap,
             legacy_direct,
+            recommendation,
         }))
     }
 }
@@ -230,6 +281,7 @@ impl GenerationDiagnostics {
                 .map(NonZeroU64::get)
                 .zip(self.resolved.working_context_source),
         );
+        pass.recommendation = self.recommendation.clone();
         if let Some(output) = self.resolved.max_generated {
             pass.retry_output_tokens = pass.retry_output_tokens.min(output.get());
         }
@@ -276,6 +328,9 @@ pub(crate) struct AnalysisContextDiagnostics {
     pub model: String,
     pub source: WorkingContextSource,
     pub budget: AnalysisBudget,
+    /// What the application recommended for this turn, and why — beside the window that was resolved,
+    /// because the two are different facts and a reader needs both to judge the result.
+    pub recommendation: Option<rc_core::generation::ContextRecommendation>,
     pub range: Option<AnalysisRangeBudget>,
     /// The last range this turn could not assemble, with the numbers that refused it.
     pub refusal: Option<RangeRefusal>,
@@ -359,6 +414,29 @@ pub(super) fn task(progressive: bool) -> GenerationTask {
 
 pub(super) fn analysis_ceiling(configured: Option<u64>) -> u64 {
     configured.unwrap_or(MAX_RETRY_OUTPUT).min(MAX_RETRY_OUTPUT)
+}
+
+/// The catalogue entry this binding names, when the owner configured one.
+///
+/// A direct provider bound by endpoint has no connection id; it is matched by the model it names, which
+/// is the only identity such a binding has.
+fn catalogue_model(
+    app: &Model,
+    binding: &GenerationBinding,
+) -> Option<rc_core::model_catalog::ModelProfile> {
+    let agent = &app.settings.agent;
+    let catalogue =
+        rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+    catalogue
+        .models
+        .iter()
+        .find(|model| {
+            model.model_id == binding.name()
+                && binding
+                    .connection()
+                    .is_none_or(|connection| model.connection_id == connection)
+        })
+        .cloned()
 }
 
 pub(super) fn direct_binding(provider: &dyn Provider, model: &str) -> Option<GenerationBinding> {
@@ -598,6 +676,60 @@ impl Model {
             .generation_profiles
             .set(binding, task, preferences);
         self.mark_settings_dirty();
+    }
+
+    /// Remember what an explicit capability check measured for the binding it checked.
+    ///
+    /// The record is evidence for the catalogue, not a permission: it is attached only to the
+    /// catalogue entry whose connection and provider model the binding names, and a rebound
+    /// connection or a changed artifact clears it elsewhere. A direct provider with no catalogue
+    /// entry stores nothing; the check still answers in the dialog.
+    pub(crate) fn record_generation_probe(
+        &mut self,
+        binding: &GenerationBinding,
+        capabilities: &GenerationCapabilities,
+        now: i64,
+    ) -> bool {
+        let connection_id = match binding.connection() {
+            Some(id) => id.to_string(),
+            None => {
+                let endpoint = binding.endpoint();
+                let Some(connection) =
+                    self.settings
+                        .agent
+                        .model_catalog
+                        .connections
+                        .iter()
+                        .find(|connection| {
+                            normalize_base_url(&connection.base_url)
+                                .is_ok_and(|url| url == endpoint)
+                        })
+                else {
+                    return false;
+                };
+                connection.id.clone()
+            }
+        };
+        let Some(entry) = self
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter_mut()
+            .find(|entry| entry.connection_id == connection_id && entry.model_id == binding.name())
+        else {
+            return false;
+        };
+        entry.probed = Some(ProbedCapacity {
+            architecture_context: capabilities.architecture_context.map(NonZeroU64::get),
+            effective_context: capabilities
+                .effective_context
+                .map(|capacity| capacity.tokens.get()),
+            max_generated: capabilities.max_generated.map(NonZeroU64::get),
+            probed_at: now,
+        });
+        self.mark_settings_dirty();
+        true
     }
 
     pub(crate) fn chat_probe_generation(

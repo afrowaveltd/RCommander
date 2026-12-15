@@ -90,6 +90,380 @@ to serialize independent fixes. Reconcile open PRs #73, #75, #77, #78 against
 the current branch; do not blindly merge older work or duplicate delivered
 changes. Review any owner-reported failures even if mock tests are green.
 
+### STAB.8–STAB.11 — Windows owner acceptance follow-ups (owner direction, 2026-12-14)
+
+These are approved stabilization slices, ahead of optional new capabilities.
+They extend the existing CM, PA, STAB.1/STAB.4 and 25.11 contracts, not parallel
+engines. Preserve previously verified evidence, but do not treat it as proof
+of the newly reported paths. The owner tested the Windows portable build
+requested from b19b8bc (Actions run 49174314911); verify the actual installed
+artifact/revision before reproducing. The owner reports immediate remote file
+analysis failure without a useful reason, local failure on a large DOCX
+section, difficult model selection, and streamed answer text disappearing on
+failure. These are owner reports, not a claim that the remote cause is known.
+
+**STAB.8 — Remote analysis and oversized document units (P1; extends STAB.4,
+PA.1–PA.3 and CM.2a).** Reproduce remote file analysis through actual Send,
+the selected remote binding, consent, extraction, admission, provider request,
+stream and synthesis. Diagnose the first failing stage rather than assuming
+privacy, context, proxy, quota or provider error. Missing reviewable consent
+must offer the existing simple Yes/No review and resume the same task on Yes;
+a genuine denial or failure must explain why. Display a localized actionable
+reason and optional copyable sanitized technical details (stage, provider/model,
+typed error/finish reason, relevant limits, correlation where available).
+Never expose credentials, private source text or unapproved data in diagnostics.
+Do not report a provider error if no request reached the provider.
+
+- The local screenshot reports “That section carries 92472 bytes of text,
+  more than one read may return (18171)” (another attempt 18322). At b19b8bc,
+  `crates/rcommander/src/model/toolchat/document.rs::read` rejects a whole
+  logical unit larger than its per-call byte bound (lines 334–342). A larger
+  context is not the fix: a logical page/section/slide/sheet range must be
+  traversable even with a small valid window. Extend the existing shared
+  document reader and progressive scheduler with explicitly identified,
+  bounded subranges within a logical unit, including a continuation cursor.
+  Use extracted text offsets, not ZIP/PDF container offsets, preserve logical
+  names and source revision, split on valid Unicode boundaries (prefer useful
+  semantic boundaries), account for framing/output/overlap, and keep source,
+  extraction and memory bounds. Investigate extraction-level unit bounds too;
+  do not merely move the refusal to the next layer or globally enlarge tool
+  payloads. A fragment is never represented as a complete unit. Commit exact
+  confirmed subranges only on accepted reads/reports; report partial coverage
+  honestly and mark the unit complete only when its required text is covered.
+  Preserve revision checks before send/accept/synthesis, cancellation,
+  checkpoints, stale-source invalidation and egress grants. Reuse accepted
+  evidence on a smaller replacement window without holes or double counting.
+- Acceptance: synthetic DOCX with a 92,472-byte section, a single long
+  paragraph, multilingual/Unicode boundaries and multiple units; small 4K
+  and larger contexts, continuation through every subrange, changed source,
+  Stop, failure/resume and truthful coverage. Exercise equivalent oversized
+  logical units in PDF/ODF/XLSX/PPTX where the format supports them. Test both
+  tool-facing and application-driven paths, local and reviewed remote, including
+  successful remote analysis, rejected transfer (zero outbound data), provider
+  failure and visible reason. Use synthetic data, not the owner's workplace files.
+  Feed known/validated extracted source volume into the adaptive STAB.1 budget,
+  including the existing Edit-with-AI call-site gap, without making success
+  depend on fitting an entire document into one request.
+
+**STAB.8a — Offer, install, verify and resume missing local document tools
+(P1, owner correction, 2026-12-14).** The Windows owner reports a PDF analysis
+failure: the application identifies the missing optional Poppler text tools
+(pdftotext and pdfinfo), tells the user to install Poppler and change PATH,
+then reports that the chat worker disconnected without completion. A useful
+dependency diagnosis is only half of the feature. When a supported tool is
+missing, offer to acquire/configure it and perform the installation after
+explicit user approval, rather than requiring the user to find and install
+it manually. First reference capability: PDF text extraction on Windows and
+Linux. Generalize the existing capability catalogue, reviewed install flow,
+download/staging/verification, and application registration (18.7, Phase 27,
+37.1/37.5 and UX.3d); no parallel installer or model-generated shell recipe.
+
+- Pause the original F3 or AI operation at a recoverable missing-dependency
+  state, not a generic failed chat. Preserve the prompt, selected sources,
+  requested model, disclosure scope and accepted evidence. Detect a usable
+  existing installation first, including explicit configured absolute paths;
+  offer locating an existing copy as an alternative to downloading.
+  Explain which capability is missing and why it is needed. Offer a simple
+  localized Install / Not now decision, with expandable details of the
+  reviewed publisher/distribution source, pinned compatible version,
+  platform/architecture, license, expected download/disk size where known,
+  destination, and any package-manager changes or required elevation.
+  Consent is specific to the displayed install, not permission to install
+  arbitrary future tools or transfer document contents.
+- On Windows prefer a verified portable application-managed/per-user
+  installation of the necessary Poppler utilities and runtime dependencies,
+  when licensing, platform compatibility and trusted distribution permit.
+  Use an explicit verified executable path or a scoped child-process PATH;
+  do not require global PATH edits or administrator access by default.
+  On Linux use an available reviewed distro package route (e.g. poppler-utils
+  on Debian) or an approved compatible local package where supported.
+  Verify actual source and package names, integrity/publisher evidence,
+  archive contents, licenses and platform requirements; do not assume that
+  every upstream build is official or trusted. Respect workplace/package
+  policy, download and proxy controls, and user permissions. If a necessary
+  package-manager elevation is authorized, use the normal OS-mediated
+  approval mechanism; do not bypass restrictions or collect admin secrets.
+  If a verified permitted route is unavailable, state the concrete blocker
+  and offer a documented manual alternative. No blind downloading/executing
+  model-suggested commands. No install or download on decline.
+- Run the approved work asynchronously with progress, cancellation, bounded
+  network/archive operations, safe staging, rollback or clean removal of
+  incomplete app-managed installations, and recorded provenance. Never
+  overwrite unrelated tools or change unrelated system settings. Validate
+  executable identity, compatibility and functional readiness (both required
+  utilities, bounded version/probe and a known synthetic PDF extraction)
+  before marking the capability ready. Refresh capability discovery and
+  resolve the existing reader without restarting RCommander when supported.
+  Record visible upstream attribution and license notices per STAB.6.
+- After verified success automatically resume the same paused operation
+  exactly once without a second Send, retyping, or unrelated model switch.
+  Revalidate source revision, cancellation, current authorization and
+  applicable egress/paid admission before further work. Installation approval
+  does not grant remote disclosure. If the source changed, user stopped the
+  task, or a required grant was revoked, do not automatically send it.
+  Decline, blocked download, policy refusal, failed verification or failed
+  install must leave the request recoverable and show the actual cause,
+  not a misleading generic worker-disconnected message. Investigate the
+  worker terminal-state handling separately under STAB.10/STAB.11; do not
+  hide genuine worker failures behind installation diagnostics.
+- Acceptance: actual F3 and AI Send paths on a clean Windows/Linux fixture
+  lacking Poppler, pre-existing verified tools, Install -> successful
+  verification -> original request resumes once, decline -> zero download
+  or inference disclosure, proxy/download failure, integrity failure,
+  missing companion executable, incompatible binary, cancellation, denied
+  elevation, stale source, revoked grant and successful local extraction.
+  Assert no unrelated PATH/system mutation, no repeated install prompt once
+  usable, no lost prompt or partial evidence, no unauthorized outbound source
+  data and a localized actionable failure. Reuse deterministic mock package
+  fixtures for automated regression tests and separately verify a real
+  authorized install with a synthetic PDF on native Windows and Linux.
+  This is an approved implementation requirement, not authorization for the
+  developer to install anything on the owner's workstation now.
+
+**STAB.8b — Prepare the actual development host; request OS elevation
+interactively when necessary (owner direction, 2026-12-14).** Extend STAB.8a's
+detect/offer/install/verify/resume lifecycle to development tools and the
+agent office (16.0h, Phase 20, Phase 27, Phase 43 and existing execution
+and workload contracts). The owner wants the interaction observed in
+Hermes Agent: a required sudo operation presents a human-readable description
+and the exact operation, the human authenticates locally, and the same
+paused task continues after successful authorization. This is a requested
+interaction pattern, not a claim about Hermes internals or permission to
+install software on the owner's machine now.
+
+- Agents should be able to prepare and use their actual authorized development
+  host instead of reporting a missing compiler, SDK, runtime, test runner,
+  library, build utility or package as the final result. Inspect the project's
+  pinned requirements, target, toolchain, versions and existing installations;
+  distinguish an SDK/build tool from a runtime-only installation. Prefer
+  existing compatible tools and reviewed project-local/user-local provisioning
+  (for example a suitable .NET SDK in a user-owned directory) when sufficient;
+  do not ask for sudo merely because an install is needed. Use documented
+  platform-specific installation methods and verify compatibility, provenance,
+  integrity, licenses, space and actual execution environment. Do not silently
+  change an unrelated project's toolchain, system defaults or global PATH.
+  Respect host/container/VM/SSH boundaries: prepare the intended execution
+  environment, not the wrong host. Reuse shared capability discovery,
+  installation, scoped execution and the workload's authorization profile.
+- If an operation genuinely requires elevation and is permissible under
+  current policy, pause at an explicit recoverable approval/authentication
+  state. Present the purpose, exact executable and arguments (not a vague
+  permission to run arbitrary commands), intended host, working directory,
+  affected scope and material side effects, and why elevation is needed.
+  Offer approve/authenticate or decline; use normal OS-managed sudo/askpass
+  or polkit on Linux and UAC on Windows as applicable. Authentication
+  belongs to the OS or a trusted dedicated local credential interaction,
+  not to the model, remote provider, chat prompt, tool result, transcript,
+  command-line password argument or log. Never capture/store the password
+  in AI context, audit, environment or a reusable agent secret. Do not fake
+  a system credential prompt or bypass a denied elevation. Existing valid
+  OS authorization may be used where policy permits; avoid redundant RC
+  confirmation for an operation already authorized by the selected profile
+  and scope, including the owner's RED/God Access posture. This does not
+  manufacture OS privileges, waive explicit local-only/egress/cost boundaries,
+  or turn an authenticated operation into permanent unrelated root access.
+  Reuse Phase 20's scoped system authority and helper; any broader exact
+  command execution capability needs an explicit reviewed extension to the
+  existing execution contract, not arbitrary command strings through the
+  narrow privileged helper or an alternate escalation channel.
+- After approval, execute only the reviewed operation with the normal
+  cancellation/progress/audit mechanisms and verify its exit state and
+  actual usable capability (version, path, representative compile/run/test).
+  Resume the same pending development step exactly once with the resulting
+  environment; retain source changes, prompt, task state and prior test
+  evidence. No retyping, second invocation or agent restart solely because
+  a dependency was absent. Distinguish missing tool, declined authentication,
+  wrong password/OS refusal, policy prohibition, unavailable trusted package,
+  installation error and actual project/test failure; never report tests
+  passed when they could not run. When the current OS or permissions do not
+  permit the operation, preserve the task and explain the real blocker or
+  offer an authorized alternative. A user must be able to decline without
+  losing progress.
+- Acceptance: synthetic project needs missing .NET SDK/runtime; detect a
+  pre-existing compatible install or provision an approved user-local
+  toolchain without elevation, then compile and run its actual tests in the
+  intended environment. A separately authorized privileged fixture exercises
+  displayed exact operation, system authentication, approve/resume, decline,
+  OS refusal, cancellation, stale task/target, install/verification failure,
+  existing valid authorization and no unnecessary prompts. Verify no
+  credentials enter model requests, logs or tool results, no extra privileged
+  operation, and no policy bypass. Exercise native Linux sudo/polkit and
+  Windows UAC paths where supported, distinguishing deterministic mock
+  evidence from real OS acceptance. Schedule this alongside current
+  dependency recovery work; broader environment provisioning follows the
+  shared project lifecycle, not a new independent installer.
+
+**STAB.9 — One fast model selector everywhere (P2; owner correction to CM.1–CM.2a).**
+Reuse the existing catalogue, stable binding identity, settings and selection
+actions. The primary everyday selector lists all known models across configured
+connections, not just the models of the currently chosen provider. Four
+ordered groups, always in this order: (1) local enabled/available, (2) remote
+enabled/available, (3) local disabled by owner, (4) remote disabled by owner.
+Within groups respect existing user priority and use stable readable ordering.
+Show provider/connection, locality, model name and useful cost/availability
+information; duplicate names on different connections remain distinct.
+A disabled-by-owner model remains visible, subdued but clickable: clicking
+explicitly activates and selects that exact binding in one action, persists
+the change through existing settings, moves it into the active group and
+makes it the next-request choice. Do not silently enable disabled models.
+Known but genuinely unavailable/uninstalled/incompatible models or unknown
+locality must be distinguishable from owner-disabled models, with reason and
+appropriate refresh/configuration action; never imply that clicking repairs
+an unavailable engine, installs weights or grants network/cost permission.
+Do not hide known disabled models during ordinary filtering/refresh.
+Keep Automatic and an explicit no-fallback/pinned choice. Make this same
+selector readily accessible from embedded/detached chat, document analysis,
+Edit with AI and all other AI model-choice surfaces, including agent/workload
+assignment where applicable; searchable by model/provider, keyboard accessible,
+usable in narrow windows and EN/CS/AR. Existing advanced provider configuration
+remains available, not a prerequisite for everyday switching. Persist explicit
+choice and show requested vs actually answering identity; a change affects the
+next request, never silently mutates in-flight work. Tests must exercise
+actual widget clicks, activation and reorder, duplicate identities, refresh,
+restart, local/remote selection and no implicit disclosure or paid call.
+
+**STAB.10 — Recover the task, not just the connection (P1; extends CM, PA,
+25.11 and existing chat recovery).** Ordinary automatic/local-first operation
+tries eligible enabled models in the same preference order (local before
+remote), respecting capability, quota, user priority, privacy and resource
+constraints. Preserve explicit pinned/no-fallback and local-only choices.
+An explicit remote selection stays the requested starting binding. A failed
+local model is not necessarily a failed engine: classify model-specific
+failures vs connection/endpoint outage, provider/account quota, task/source
+failure, policy, cancellation and unknown failures. For a confirmed endpoint
+outage skip its other bindings for this recovery episode (e.g. do not time out
+on every Ollama model); another connection of the same kind may still work.
+Use bounded attempts, health evidence/cooldown and explicit refresh; never
+permanently disable a configured model due to a transient error. Do not retry
+a corrupt document by cycling providers, retry denied policy or ignore Stop.
+
+- If an eligible remote route is needed, automatic recovery may offer it
+  without requiring the user to retype or manually configure the task.
+  Distinguish local-first Automatic (remote fallback possible after required
+  approval) from an explicitly local-only task (no remote inference or egress).
+  This refines the earlier CM.2a local/remote selector: never silently reinterpret
+  a saved or captured local-only restriction as permission for remote fallback;
+  show the distinction clearly and obtain an explicit change of mode when
+  necessary. Selecting a model is not consent. Free/covered remote routes
+  need no extra price question; a paid or unknown-cost route must ask the
+  user before incurring expense unless an existing explicit applicable
+  authorization covers it. Separately honor exact-source/destination egress
+  review, including history, attachments, derived results and tools; no
+  unapproved transfer even to a free provider. Decline preserves the task
+  and offers legitimate alternatives. Reuse the broker, admission/settlement
+  and recovery state, not another router or ledger.
+- Freeze the original prompt, attachments, task scope and progress before
+  admission. On unsuccessful termination (including before first token),
+  restore the exact prompt to the composer and keep selected sources/attachments;
+  if a newer draft exists, preserve it and offer a one-action restore of
+  the failed draft instead of overwriting it. Do not clear the only copy on
+  Send. Preserve partial answer and confirmed analysis progress; retry/resume
+  with recalculated capacity and correct provenance, not a blind restart.
+  Reconcile external effects before replay; never duplicate edits/tool effects
+  or silently repeat paid work. Show attempts, skipped connections, actual
+  answering binding and localized reasons in the existing diagnostics.
+- Acceptance: model error then another local model; Ollama connection failure
+  then Strata without probing every model; two separate Ollama connections;
+  local exhaustion then free authorized remote; paid/unknown cost Yes/No;
+  missing/revoked egress permission; pinned/local-only/Stop; all models fail,
+  prompt restored exactly with attachments; newer draft not overwritten;
+  failure before first token and after partial response; bounded retry,
+  no duplicate billing/effects, unchanged ordinary successful chat.
+
+**STAB.10a — Explicitly reviewed remote project-folder access (P1, owner
+correction, 2026-12-14; extends CM.2a, STAB.9/STAB.10 and existing project
+scope/broker contracts).** Windows owner acceptance: choosing to let an
+agent work in a selected folder with a remote model currently produces
+"Select an on-device model before granting access to this folder" instead
+of offering consent. Source review at the current development branch
+locates the early refusal in
+`crates/rcommander/src/model/developer.rs::request_developer_scope`:
+`developer_provider_pin()` returning None yields `dev.scope.select_local`
+before the existing DeveloperScopeReview opens. This is a known gate,
+not proof that all later remote project paths are implemented.
+
+- A local filesystem folder and an on-device inference model are distinct
+  concepts. For an eligible configured remote binding, selecting work in
+  a folder must open a simple localized Yes/No review, not reject solely
+  because inference is remote. Show the exact selected canonical root,
+  provider/model and destination, what file contents, names, tool results
+  and derived context may be sent over the internet, and the operations
+  covered by the requested project permission. In plain language warn
+  that the folder may contain private or confidential data; if uncertain,
+  decline. No pre-consent transfer, including folder names or history.
+  Yes activates only the reviewed project scope and applicable disclosure
+  authorization via the existing broker and resumes the pending action
+  without requiring a second invocation. No grants nothing, sends nothing,
+  and preserves the user's task and selected model/folder.
+- Reconcile the whole developer-scope lifecycle, including pin creation,
+  confirmation, admission, chat/tool rounds, recovery, cancellation and
+  revocation. Do not merely remove the first local-only check. Bind consent
+  to the reviewed canonical folder/root identity, configured destination
+  and task/session; retain existing broker checks on every operation,
+  deny lists, link/traversal protections, credential boundaries, resource
+  limits and applicable review of writes/execution. Folder approval is
+  not full filesystem access, arbitrary execution, or a blanket grant
+  to another provider. A changed destination or expanded scope requires
+  a new review; local-only mode and genuinely prohibited paths remain
+  respected. Separate applicable cost approval from data disclosure.
+  Do not force an unnecessary new chat or local model merely because a
+  reviewable remote grant is missing. Explain real policy/capability
+  blockers accurately. No weakened checks or second authority system.
+- Acceptance: actual Grant project access action in embedded and detached
+  chat with a selected remote provider; Yes opens the approved scope and
+  permits only reviewed in-scope tool results to the intended destination;
+  No yields no grant or outbound data; existing local flow is unchanged.
+  Cover duplicate model names/endpoint change, revoked grant, folder
+  replacement and traversal, denied/private out-of-scope paths, tool
+  output and earlier private history exclusion, Stop, fallback, paid
+  approval and reviewable vs prohibited access. Assert recording-provider
+  request identity and exact disclosure boundaries; localized EN/CS/AR
+  review and error states, existing native Windows/Linux gates. Use
+  synthetic folders; do not upload the owner's workplace material.
+
+**STAB.11 — Live answer in transcript, reasoning below (P1; extends PA.3a and
+existing chat stream/continuation contract).** The lower live-status area is
+for provider-exposed reasoning/thinking (if available) and progress only,
+not the user-facing answer. Do not invent reasoning or try to extract hidden
+provider reasoning. From the first actual answer delta, stream it directly
+into the assistant's live message in the main transcript above the composer,
+with normal incremental rendering and copyability. Do not buffer the visible
+answer below and then jump/move it to the transcript on completion. Reasoning
+and answer remain distinct even when interleaved or reasoning continues after
+the first answer. Completion settles that same message in place, exactly once;
+no duplicate message, flicker, disappearing text or forced scroll away from
+a user reading older messages. Preserve standard Markdown streaming behavior,
+including incomplete code fences/tables until subsequent text arrives.
+
+- On transport error, provider error, length stop, cancellation, disconnection
+  or worker exit after any answer text was received, retain that exact visible
+  text in the transcript as a clearly labelled partial/incomplete answer,
+  with the localized actual reason and copy/retry/continue affordances.
+  Do not clear the only buffer on error or replace useful text with a generic
+  warning. Ordinary chat must prefer a truthful partial answer to no answer.
+  A reasoning-only failure is not an answer; do not promote reasoning into
+  the transcript. Reuse existing conversation persistence and continuation,
+  preserve partial content on reopening/restart as applicable to chat history,
+  and prevent stale worker events from modifying another turn. If replacement
+  model resumes, label its provenance and avoid duplicated text; never erase
+  earlier content merely because the retry fails. Partial analysis reports
+  remain distinct from accepted evidence or completed edits/artifacts.
+- Acceptance: deterministic recording stream with reasoning then answer,
+  interleaved deltas, no reasoning, partial text then injected error/Stop/
+  length/disconnect, failure before answer, successful completion exactly once,
+  retry/fallback, new draft, detached and embedded chat, history persistence
+  and late events. Assert answer visible in transcript before terminal event,
+  lower area never contains answer text, and surviving partial text equals
+  received answer deltas; no fake completion. Test actual widget surfaces
+  plus model event lifecycle, not only provider parser.
+
+Deliver each slice test-first with meaningful RED where reproducible, focused
+and workspace gates, fmt/Clippy, release and Windows check; run hosted native
+Windows portable candidate and owner acceptance separately. Record exact
+revision, results and remaining blockers in ImplementationStatus and
+DevelopmentHandoff. No implementation or test success is claimed by this
+planning entry.
+
 **STAB.1 — One model capacity contract.** Extend the existing model catalogue
 and context/budget/admission owners (including `context_tokens` and
 `rc-runtime::analysis_budget`), not a new independent setting or counter.
@@ -130,6 +504,40 @@ small local models, range continuation, output length stops, cancellation,
 no unauthorized disclosure/writes and non-regression of working analysis.
 Do not treat a provider's length stop or a local hard cap as proof of exhausted
 model context. Use bounded owner-approved live acceptance only if authorized.
+
+**STAB.1 — the capacity contract as resolved (owner direction, 2026-12-13).** The
+layers are now distinct quantities with one precedence order, implemented in
+`rc_core::generation` and used by the direct provider path, the dispatcher,
+chat, document analysis and Edit with AI alike:
+
+| Layer | Where it lives | What it decides |
+| --- | --- | --- |
+| Architecture maximum | provider metadata (`/api/show` for Ollama) | the ceiling nothing may exceed |
+| Provider-declared capacity | listing/`/api/ps` as reported | evidence of a real window, never a wish |
+| Recorded binding capacity | catalogue `context_tokens`, `ProbedCapacity` | a statement about this binding that also acts as a ceiling |
+| Requested runtime allocation | `num_ctx`/equivalent on the request | **the window this request runs in** |
+| Recommendation | `RECOMMENDED_WORKING_CONTEXT` | what a document operation asks for when the owner stated none |
+| Owner setting | generation profile | wins over the recommendation, never silently rewritten |
+| Effective capacity | `AnalysisBudget` | the smaller of the above, minus framing, tools, history, reasoning and output reserves |
+
+Two rules follow, and they are the ones the owner's report needed: an owner's
+explicit value is also the allocation the request asks for (budgeting in a
+runner's leftover window while asking for more was the defect), and a
+recommendation is offered only where the engine documents a per-request
+control — a hosted alias reports none, so nothing is requested there and the
+conservative fallback is marked as an assumption rather than presented as
+verified. Asking for a window costs memory and prefill, so only a document
+operation does it; a conversation keeps the conservative default.
+
+**STAB.1 — the recommendation reads the machine (owner direction, 2026-12-13).** The recommendation
+is no longer one constant: `rc_core::generation::recommend_window` combines the model's own cache
+cost per token (derived from its architecture metadata), the size its weights occupy, the memory
+available in **both** tiers — system RAM and device memory, the latter never a ceiling — and the
+source volume the operation expects to read. It may plan to use a stated share of what is free; the
+owner's own number still wins, the architecture still caps, and every missing input yields the
+shared conservative constant with a named reason rather than an invented figure. A machine with no
+dedicated card is a supported case, not a degraded one, and the result is always advice: it is
+requested through `GenerationLimits.recommended_runtime_context`, never written into a preference.
 
 **STAB.1a — Priority regression: DeepSeek through Ollama reports too small
 a context (owner report, 2026-12-15).** Treat this as the next blocking
@@ -1241,6 +1649,7 @@ execution, external-resource loading, or unapproved disclosure. Keep
 scanned pages and unsupported/encrypted documents explicit; OCR is a
 separate capability. Do not equate F3 preview support with verified AI
 tool support.
+See 42.4a for the required F3 and AI parity across legacy and modern Office formats.
 
 Simple operations (read, search, metadata, basic table extraction) should
 work locally without a Craft installation. Discover actual installed Craft
@@ -2814,6 +3223,45 @@ ahead of Stage C public research and download exposure.
   explanation option. Beginner, Advanced and Experienced are optional
   communication preferences only. Canonical requirements, deliverables,
   permissions, budgets, engineering quality and verification are identical.
+
+### Open issue delivery map (owner triage, 2026-12-15)
+
+This is the **single** delivery map for open GitHub issues. An issue body is a
+requirement record, not a second roadmap; keep the issue open while any
+acceptance item below remains, and update this table when a slice lands or an
+issue closes. No row grants paid inference, live external access, installation,
+privilege or data disclosure.
+
+| Issue | State | Existing owner | Next bounded slice / exit gate |
+| --- | --- | --- | --- |
+| [#55](https://github.com/afrowaveltd/RCommander/issues/55) | **closed 2026-12-15** | PA/CM explicit analysis | Unmarked cursor target, empty/one-byte files and a routed text-only model are covered; three native Windows tests passed at `343ed35`. |
+| [#64](https://github.com/afrowaveltd/RCommander/issues/64) | partial | STAB.10a, PA, egress broker | Reviewed remote original analysis exists. Remaining: an explicit session-scoped source grant, local-model alternative, and fail-closed revalidation for every snapshot/source/destination change. |
+| [#63](https://github.com/afrowaveltd/RCommander/issues/63) | partial | STAB.11, CM.2a | Live analysis text is in its transcript message (`e529ccf`). Remaining: scroll policy, persisted-conversation reopen, interleaved reasoning ordering, deterministic stream replay. |
+| [#62](https://github.com/afrowaveltd/RCommander/issues/62) | code complete | 14.8/14.9, 16 chat UI | Collapsible details, bottom model status and complete-response copy are on main. Keep open only for native Windows chat/clipboard acceptance. |
+| [#59](https://github.com/afrowaveltd/RCommander/issues/59) | partial | 17/31.2, STAB.4 | Shared decoder covers the first DOS/OEM pages. Remaining: CP775/855/857/858/869, stateful/regional codecs, malformed-range diagnostics and actual model-request tests. |
+| [#58](https://github.com/afrowaveltd/RCommander/issues/58) | partial | 16.10c, 17, 31.2 | New-document synthesis and bounded directory inventory landed. Remaining: multi-directory/incremental documentation, reviewed overwrite/restore paths and native live acceptance. |
+| [#57](https://github.com/afrowaveltd/RCommander/issues/57) | partial | 16.10c, PA | Source set, per-turn snapshot and Add/Replace/Keep/Cancel consent are wired. Remaining: authenticated live Windows/Linux acceptance, hidden/detached edge cases, changed-source continuation. |
+| [#52](https://github.com/afrowaveltd/RCommander/issues/52) | implemented core | 16.2/39, provider catalogue | Strata discovery, Chat Completions streaming, cancellation, tools, reasoning controls, usage and live loopback acceptance passed. Remaining: authenticated non-loopback instances and any additional configured-instance acceptance. |
+| [#39](https://github.com/afrowaveltd/RCommander/issues/39) | partial | 16.20/25/38, status rows | Chat usage and the permanent build identity are delivered. Remaining: dedicated local model usage/performance status screen and durable performance aggregates. |
+| [#36](https://github.com/afrowaveltd/RCommander/issues/36) | planned | 16/17, accessibility | Speech/OCR adapters, consented single-frame capture and keyboard/screen-reader acceptance. No implementation claimed. |
+| [#35](https://github.com/afrowaveltd/RCommander/issues/35) | planned | 21/34, #2 wallet | Reviewed AD/Linux service-identity lifecycle. Depends on office-scoped wallets and provisioning contracts. |
+| [#34](https://github.com/afrowaveltd/RCommander/issues/34) | planned | 27, #33 inventory | Capability-gap recovery, plugin generation and human activation. Reuse the existing broker; no implementation claimed. |
+| [#33](https://github.com/afrowaveltd/RCommander/issues/33) | partial | 21.1/36.1 | Read-only inventory and `get_system_info` are reachable. Remaining: extended hardware/identity sections, authorized version probes, advisor/manual System Information UI. |
+| [#32](https://github.com/afrowaveltd/RCommander/issues/32) | planned | 21, native typed actions | Manual and agent-assisted SMB map/disconnect through the same policy/audit path. |
+| [#31](https://github.com/afrowaveltd/RCommander/issues/31) | partial | 19, 42, #30 | Manual clipboard workflow and copy/paste exist. Remaining: shared ToClipboardTool library/CLI, terminal-output return and reviewed terminal actions. |
+| [#30](https://github.com/afrowaveltd/RCommander/issues/30) | partial | PA, 16.10a/c | Read-only/progressive/reviewed remote analysis works. Remaining: explicit safe editing with verified versioned backups, restore, preflight and alternate backup roots. |
+| [#28](https://github.com/afrowaveltd/RCommander/issues/28) | partial | 16.2/16.12/39 | A reusable OpenAI-compatible adapter now serves Strata. Remaining: candidate-profile validation (llama.cpp, LM Studio, LocalAI, etc.) and live Windows/Linux smoke checks. |
+| [#27](https://github.com/afrowaveltd/RCommander/issues/27) | planned | 39.4/39.6 | Quick AI setup, Ollama install/start/model management and hardware-fit guidance. No implementation claimed. |
+| [#2](https://github.com/afrowaveltd/RCommander/issues/2) | partial foundation | 16.0f–h/16.0i, 13.4 | SecretStore and quota wallet exist; stable agent identity, task-scoped credential brokerage, trusted sinks and revocation remain. |
+| [#1](https://github.com/afrowaveltd/RCommander/issues/1) | partial | 5.5/5.6 | ZIP/TAR baseline and optional 7z detection exist. Remaining: capability registry, writers, RAR/ARJ/CAB, encryption/wallet binding and mountless image browsing. |
+
+**Recommended next issue work.** Continue the already-approved STAB queue
+first. When an issue-sized slice is free, take #64 (explicit remote consent
+completion), #63 (streaming/reasoning completion), #30 (safe edit/backup) and
+#58 (documentation completion) in that order; #62 is waiting on native Windows
+UI acceptance. #27, #32, #34, #35 and #36 stay backlog until their existing
+stage dependencies are funded. No open issue was found obsolete: #55 was the
+only one whose acceptance is fully met.
 
 ### Provider ecosystem and AI service management (owner direction, 2026-12-05)
 
@@ -12322,6 +12770,69 @@ cancellation, no active content or unauthorized egress, visible F3 and
 agent-readable content from the same authorized source; verify actual
 output formats with independent readers where practical.
 
+### 42.4a — Native Office preview and analysis, legacy and modern (owner direction, 2026-12-14)
+
+Approved additive follow-up to 42.4, UX.3d, Phase 17.4 and STAB.4/STAB.8.
+After the current document reliability corrections, extend the shared
+`rc-viewer` document contract so **both F3 preview and AI analysis** support
+Word DOC/DOCX, Excel XLS/XLSX and PowerPoint PPT/PPTX. Maintain existing
+ODF/PDF and other reader capabilities. Office 97–2003 binary formats are
+first-class read-only targets, not hex dumps, mandatory conversions or
+external Office launches. Neither Microsoft Office, LibreOffice, a model,
+nor a cloud connection should be required for ordinary local F3 preview.
+
+- Investigate [Office Oxide](https://github.com/yfedoseev/office_oxide) first
+  as a candidate native Rust adapter for all six formats. Compare against
+  [Calamine](https://github.com/tafia/calamine) for XLS/XLSX (and optional XLSB,
+  XLSM/ODS coverage) and [Unword](https://github.com/dridk/unword) for DOC,
+  or other maintained compatible libraries. These are candidates, not an
+  approved dependency selection or verified capability claim. Check actual
+  APIs, pinned revisions, authorship, licenses of the chosen versions and
+  transitive dependencies, maintenance, security, MSRV, Windows MSVC/Linux
+  build, extraction fidelity, bounded resource behavior and package impact.
+  Independently test upstream claims. Public MS-DOC/MS-XLS/MS-PPT and CFB
+  specifications may guide small missing native capabilities. Prefer a thin
+  adapter; retain existing working modern readers unless measured evidence
+  justifies a compatible improvement. Do not replace working paths wholesale.
+- One local document representation and source-versioned extraction for F3,
+  AI and registered native MCP reads. Map Word headings, paragraphs, tables,
+  lists and available formatting; Excel sheet names, navigable cells,
+  values, stored formula results versus formula text, and formatting where
+  supported; PowerPoint slide order, text and available layout/media.
+  F3 must present a useful human-readable preview appropriate to the format:
+  formatted document flow, spreadsheet grid with sheet navigation, or slide
+  navigation. Reuse existing preview, Markdown, document and renderer UI;
+  support scrolling, selection/copy, search where available, and cancellation
+  in embedded/detached views. Render actual supported structure and label
+  approximate/text-only previews or missing layout features honestly; exact
+  Office print-layout fidelity is not assumed. Raw/hex remains an explicit
+  alternative or explained fallback, not the normal preview.
+- AI uses extracted content with stable section/sheet-range/slide references
+  and STAB.8 continuation within oversized units, never binary container bytes
+  presented as document text. Optional upstream MCP/CLI may be investigated
+  through existing plugin discovery and broker if it adds real capabilities;
+  no mandatory duplicate server, parser or authorization path. No execution
+  of VBA/macros, embedded programs, DDE, formula recalculation with side
+  effects, external links/resources or automatic network access. Detect
+  encrypted, malformed, unsupported variants and partial extraction, maintain
+  memory/time/size bounds, preserve original files and existing egress review.
+  F4 editing, saving legacy formats and conversion are separate capabilities,
+  not implied by preview or analysis. Credit chosen libraries/authors with
+  clickable verified links in relevant F3 and analysis views (STAB.6), retain
+  applicable licenses and notices.
+- Acceptance: per-format matrix for all six formats, test real synthetic
+  legacy and modern documents with known structure, Czech/Arabic/Unicode
+  text and legacy encodings, sheets/formulas, tables and slides, big units,
+  corrupt/encrypted files, extension mismatch and inert active content.
+  Exercise actual F3 keyboard dispatch and UI rendering, embedded/detached
+  views, search/copy where supported, cancellation, local AI and explicitly
+  authorized remote analysis using the same source identity and coverage;
+  verify no hidden Office launch, source mutation or network traffic from
+  passive preview, and zero unauthorized disclosure. Compare modern-reader
+  baseline, document gaps per format, and independently verify expected
+  extraction. Native Windows portable and Linux acceptance, existing workspace
+  gates and packaging/attribution review before claiming support.
+
 ### 42.5 — Images, audio, video and other specialist media
 
 Make existing and future native thumbnail/viewer/metadata capabilities
@@ -13355,6 +13866,109 @@ features. No guarantee that every device or binary can be recovered.
 - **Adaptive progressive evidence budgets:** promoted to the immediate
   stabilization queue as PA.1–PA.3 above (owner decision, 2026-12-07).
   Later binary/semantic-boundary extensions remain backlog only.
+
+### LEG.1 — Source-preserving application revival and modernization (owner direction, 2026-12-14)
+
+**Later backlog only**, in the existing reverse-engineering and legacy recovery
+workflow family. Do not start during current stabilization, and do not delay
+42.4a read-only preview/analysis for this larger scope. Reuse Phase 23 database
+providers, Phase 42.4/42.4a document extraction, the shared research/knowledge
+tools, agent office, project lifecycle (43), reviewed artifact/edit pipeline
+and durable evidence/checkpoints. The objective is to preserve useful work,
+data and behavior, not to rewrite old software simply because it is old.
+
+- **Existing source is a valuable starting point.** Accept an authorized
+  existing source tree or archive, including older .NET Framework projects,
+  even where the owner cannot explain its architecture. Preserve a verified
+  original snapshot, history, author credits, licenses and assets; conduct
+  the work in a separate branch/workspace or new target project. Build a
+  progressively navigable inventory of solution/project files, entry points,
+  dependencies, resources, data formats, UI, call relationships and features,
+  using deterministic tooling and source-versioned evidence. Record missing
+  dependencies, unsupported APIs, build/toolchain requirements, external
+  services and uncertainties. Do not need the entire codebase in one context
+  window or treat a model summary as the only evidence. Do not assume a
+  license or redistribution right merely from possession of source.
+- Establish behavior and a regression baseline from authorized source,
+  tests, documentation and known examples; when useful and permitted run
+  the old application in an isolated compatible environment with synthetic
+  data. Never automatically execute unknown binaries, build hooks or legacy
+  scripts. Reproduce relevant observed behavior, distinguish inferred
+  behavior from verified behavior, and offer preservation/compatibility,
+  incremental port, or replacement as explicit options. Choose the smallest
+  suitable path with the owner, not a mandatory language/UI rewrite.
+  Preserve familiar workflows where desired; separate optional improvements
+  from parity work. Record every unsupported or changed feature and offer
+  side-by-side validation before cutover.
+- **Reference source-revival scenario:** an extensive classic .NET Framework
+  rich-document notes application, with pagination, search and document
+  editing. Map the existing architecture and storage/serialization format,
+  rich-text document model, page layout/printing, search, editing and other
+  discovered capabilities. Preserve old notes and formatting as far as
+  verifiably supported; test opening representative original documents,
+  layout/pagination, search results, round trips, Unicode, and preservation
+  of originals. Evaluate a maintained .NET target and suitable desktop UI
+  (for example Avalonia if cross-platform is desired) against actual source
+  dependencies and behavior, without promising an automatic WPF/WinForms
+  port or inventing missing functionality. Respect the original author's
+  contribution in the recovered project.
+- **Access application recovery:** extend Phase 23 and F3 with a read-only
+  MDB/ACCDB adapter where verified. Investigate
+  [JetDB](https://github.com/dominion525/jetdb) as a native Rust candidate
+  and other maintained compatible readers where needed; verify the actual
+  pinned APIs, supported versions, license, author, dependency/packaging
+  impact, resource bounds and Windows/Linux behavior before adopting.
+  Independently test table data, types, indexes, relationships, saved query
+  definitions, forms, reports, VBA and macros, linked tables and attachments
+  where the specific format and reader support them. Preview browseable
+  schema/rows and inert definitions through existing F3/database surfaces;
+  expose the same authorized evidence to agents. Mark inaccessible or
+  partially extracted definitions and compiled-only logic explicitly.
+  Do not execute SQL, forms, VBA, macros or external connections on preview.
+  Where requested, generate a separate verified target database (e.g.
+  SQLite) and desktop application, translate dialect-specific queries and
+  business logic deliberately, reconstruct necessary forms/reports and
+  provide an auditable field/feature mapping. Preserve keys, nulls, encoding,
+  date/time, decimal/currency precision, constraints, attachments and
+  relationships; verify row counts, content and referential integrity,
+  representative workflows and report/calculation parity. Use exact decimal
+  or scaled integer representations as appropriate, not binary floating point
+  for money. Do not assume a migrated accounting application satisfies
+  applicable rules; require owner/domain review before production use.
+- **Office application and document recovery:** build on 42.4a. Extend
+  read-only inspection to formula text versus cached results, named ranges,
+  references and VBA source/modules where supported, and identify Excel 4.0
+  (XLM), external links, embedded objects, unavailable source and other
+  active content without executing it. Evaluate Calamine, ovba
+  (https://github.com/tim-weis/ovba), oletools
+  (https://github.com/decalage2/oletools) and suitable existing native
+  capabilities; verify licenses, provenance, coverage and safe extraction.
+  Offer formula and macro source views in F3 and agent inspection via the
+  same document identity. Later, with user approval, allow the agent to
+  propose edits or generate modern DOCX/XLSX/PPTX/ODF or an independent
+  application from the recovered logic. Evaluate format writers such as
+  rust_xlsxwriter (https://github.com/jmcnamara/rust_xlsxwriter) independently;
+  distinguish formula writing from VBA project creation/editing. Never
+  silently discard macros, links, layout or business logic; explicitly show
+  what is preserved, removed, replaced or unsupported, with macro-free vs
+  macro-enabled format choice and review. Cached values are not proof of
+  recalculation or correct formulas. Verify generated outputs with an
+  independent reader and representative calculation/behavior tests; retain
+  original document and reviewed copies, no in-place destructive conversion.
+
+**Acceptance and order:** first verify inert, local read-only extraction and
+preview capability matrices; then source inventory and migration planning;
+then small end-to-end migration fixtures (legacy source project, Access
+database with representative query/form/report/logic where extractable,
+spreadsheet with formulas and macros), followed by authorized real projects.
+Use synthetic or explicitly approved sources, protect credentials/personal
+and business data, no unauthorized remote disclosure, and no active-content
+execution on preview. Keep source/result provenance, visible third-party
+credit under STAB.6, user-approved output placement, original preservation,
+verification and a rollback/cutover plan. Do not mark recovery complete with
+unresolved behavior gaps hidden. Historical source, binary-only recovery,
+retro games and hardware recovery remain separate complementary workflows
+under this future family. No implementation or library selection is claimed.
 
 ### Printer recovery acceptance — diagnostic monoscope (planned)
 

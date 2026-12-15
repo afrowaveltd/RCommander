@@ -1,5 +1,6 @@
 //! Root egui application: layout, menus, keyboard and window glue.
 
+use crate::build_info;
 use crate::i18n::{Strings, TranslatorStrings};
 use crate::keys;
 use crate::model::{CommandOutcome, Dialog, Model, Side};
@@ -1551,6 +1552,7 @@ impl RCommanderApp {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("{side}: {text}")).color(palette.foreground));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.build_label(ui, &palette);
                 if let Some(space) = self.model.free_space {
                     ui.label(
                         egui::RichText::new(self.model.tf(
@@ -1570,6 +1572,45 @@ impl RCommanderApp {
                 }
             });
         });
+    }
+
+    /// The running build's label, permanently in the status bar.
+    ///
+    /// A person testing an artifact needs to know which artifact it is without opening a dialog.
+    /// The full label is shown when it fits; otherwise the narrow form keeps the version and
+    /// sequence visible. Either way the hover and a click provide the exact commit and build time.
+    fn build_label(&mut self, ui: &mut egui::Ui, palette: &Palette) {
+        // The full label is roughly 250 px at the small monospace size; 420 leaves room for the
+        // free-space figure and the status text that share this right-aligned row.
+        let full = ui.available_width() >= 420.0;
+        let label = if full {
+            build_info::BUILD.label()
+        } else {
+            build_info::BUILD.short_label()
+        };
+        let hint = self.model.tf(
+            "status.build_hint",
+            &[
+                ("label", &build_info::BUILD.label()),
+                ("commit", &build_info::BUILD.short_commit()),
+                ("built", &build_info::BUILD.built_at()),
+            ],
+        );
+        let response = ui
+            .add(
+                egui::Label::new(
+                    egui::RichText::new(label)
+                        .small()
+                        .monospace()
+                        .color(palette.hidden),
+                )
+                .sense(egui::Sense::click())
+                .truncate(),
+            )
+            .on_hover_text(hint);
+        if response.clicked() {
+            self.model.clipboard.push(build_info::BUILD.details());
+        }
     }
 }
 

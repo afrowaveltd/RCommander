@@ -915,8 +915,6 @@ mod tests {
             .chars()
             .take(12_000)
             .collect();
-        // Stop on a character boundary, which is what a reader always sees.
-        let source = &source[..source.floor_char_boundary(source.len())];
         for context in [1024u64, 1536, 4096, 16_384] {
             for output in [64u64, OUTPUT_RESERVE, 1024] {
                 if output >= context {
@@ -978,8 +976,10 @@ mod tests {
                         request_bytes + CHAT_FRAMING_RESERVE as usize <= context as usize,
                         "{request_bytes} + framing exceeded {context} at {next}"
                     );
-                    let end = (next + input.maximum_bytes).min(source.len());
-                    let end = source.ceil_char_boundary(end).min(source.len());
+                    let limit = (next + input.maximum_bytes).min(source.len());
+                    let end = (limit..=source.len())
+                        .find(|&offset| source.is_char_boundary(offset))
+                        .unwrap_or(source.len());
                     assert!(end > next, "a prepared request must advance coverage");
                     let range = TextRead {
                         text: source[next..end].to_string(),

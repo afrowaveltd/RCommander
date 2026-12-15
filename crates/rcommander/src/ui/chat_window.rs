@@ -24,6 +24,8 @@ mod clipboard_tests;
 mod generation;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod transcript_tests;
 use clipboard::ClipboardSnapshot;
 
 /// State the view keeps between frames (scroll position, focus, parsed answers).
@@ -59,7 +61,8 @@ impl ChatUi {
     /// The parsed blocks of a line, reusing the previous parse while the text is unchanged.
     ///
     /// The length is enough of a fingerprint here: a streaming answer only ever grows, and any
-    /// other change comes with a new line identity.
+    /// other change comes with a new line identity. The live analysis answer is not cached: it is
+    /// parsed in the same frame that draws it, because it is the growing tail of the message.
     fn blocks(&mut self, seq: u64, text: &str) -> &[rc_help::Block] {
         let stale = match self.parsed.get(&seq) {
             Some((len, _)) => *len != text.len(),
@@ -407,6 +410,20 @@ fn body(
             if model.prompt_picker.open {
                 prompt_picker(ui, model, palette);
             }
+            if let Some((_, failed)) = model.chat().parked_draft() {
+                let key = if failed {
+                    "ai.chat.restore_failed"
+                } else {
+                    "ai.chat.restore_newer"
+                };
+                if ui
+                    .button(model.t(key))
+                    .on_hover_text(model.t("ai.chat.restore_hint"))
+                    .clicked()
+                {
+                    model.chat_session.swap_parked_draft();
+                }
+            }
             let width = ui.available_width();
             let height = ui.text_style_height(&egui::TextStyle::Body) * rows + 8.0;
             let input = egui::ScrollArea::vertical()
@@ -510,8 +527,8 @@ fn body(
                     ui.label(RichText::new(model.t("ai.chat.clipboard.response_copied")).small());
                 }
             });
-            provisional_analysis(ui, model, palette, rtl);
             craft_offer_panel(ui, model, running);
+            missing_tool_panel(ui, model, running);
             reasoning(ui, model, ui_state, palette, rtl);
             chat_status(ui, model, ui_state, palette, rtl, wait_status.as_deref());
         });
@@ -534,20 +551,31 @@ fn body(
             ui_state.invalidate();
             ui.label(RichText::new(&label_empty).italics().color(palette.hidden));
         }
-        for line in lines {
+        // The answer being written for the current analysis range belongs to its assistant
+        // message in the transcript, not to the live-status area below. The buffer is the same
+        // text the model keeps until the range commits; rendering it here means the owner reads
+        // the answer where it will stay, and a commit replaces it in the same entry.
+        let provisional = model.chat_session.analysis_provisional();
+        let provisional_label = model.t("ai.chat.analysis_provisional");
+        let live_line = live_analysis_line(lines, provisional.is_some());
+        for (index, line) in lines.iter().enumerate() {
             let speaker = match line.speaker {
                 Speaker::User => &you,
                 Speaker::Model => &assistant,
                 Speaker::System => &system,
             };
+            let live = provisional.filter(|_| Some(index) == live_line);
             transcript_line(
                 ui,
                 line,
-                speaker,
                 palette,
                 ui_state,
-                &copy_reply,
-                &code_labels,
+                TranscriptLineView {
+                    speaker,
+                    copy_reply: &copy_reply,
+                    code_labels: &code_labels,
+                    live: live.map(|text| (text, provisional_label.as_str())),
+                },
             );
         }
         if let Some(error) = &ui_state.dispatch_error {
@@ -608,6 +636,47 @@ fn body(
         _ => {}
     }
     actions
+}
+
+/// Keep a paused analysis visible: what is missing, how to obtain it, and the same request.
+///
+/// The panel does not offer to install anything by itself. It exists so a missing extractor is a
+/// recoverable pause with one retry, not a lost question and a worker that looks disconnected.
+fn missing_tool_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) {
+    let Some(tool) = model.chat_missing_tool().cloned() else {
+        return;
+    };
+    ui.group(|ui| {
+        ui.label(egui::RichText::new(model.t("workspace.missing_tool.title")).strong());
+        ui.label(model.tf(
+            "workspace.missing_tool.message",
+            &[("component", &model.t(tool.component))],
+        ));
+        if let Some(obtain) = tool.obtain {
+            ui.label(model.t(obtain));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .add_enabled(
+                    !chat_running && model.chat_can_continue_analysis(),
+                    egui::Button::new(model.t("workspace.missing_tool.retry")),
+                )
+                .on_hover_text(model.t("workspace.missing_tool.retry_hint"))
+                .clicked()
+            {
+                let _ = model.chat_retry_missing_tool();
+            }
+            if ui
+                .add_enabled(
+                    !chat_running,
+                    egui::Button::new(model.t("workspace.missing_tool.not_now")),
+                )
+                .clicked()
+            {
+                model.chat_decline_missing_tool();
+            }
+        });
+    });
 }
 
 /// Wrap controls in reading order while retaining each widget's keyboard behavior.
@@ -681,38 +750,6 @@ fn row<R>(ui: &mut egui::Ui, rtl: bool, contents: impl FnOnce(&mut egui::Ui) -> 
         contents,
     )
     .inner
-}
-
-/// The text arriving for an analysis range that has not been committed yet.
-///
-/// It is shown as provisional on purpose: the same words appear in the transcript only once
-/// the range is accepted and its report recorded, so nothing is ever presented twice with one
-/// copy looking like evidence.
-fn provisional_analysis(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool) {
-    let Some(text) = model
-        .chat_session
-        .analysis_provisional()
-        .map(str::to_string)
-    else {
-        return;
-    };
-    row(ui, rtl, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(model.t("ai.chat.analysis_provisional"))
-                    .small()
-                    .color(palette.accent),
-            )
-            .wrap(),
-        );
-    });
-    egui::ScrollArea::vertical()
-        .max_height(120.0)
-        .stick_to_bottom(true)
-        .id_salt("analysis-provisional")
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).small().color(palette.readonly)).wrap());
-        });
 }
 
 /// The provider's own reasoning, collapsed by default and collapsible away entirely.
@@ -836,88 +873,67 @@ fn model_selector(
     model: &mut Model,
     empty_provider: &mut Option<Option<String>>,
 ) {
-    use crate::model::chat_recovery::{ModelSelection, connection_label, engine_label};
-    let remote = model.chat_session.remote_model_selected;
+    use crate::model::chat_recovery::ModelSelection;
     let selection = model.model_selection();
-    let listed: Vec<_> = model
-        .selectable_models()
-        .into_iter()
-        .filter(|item| item.local != remote)
-        .collect();
+    let all = model.selectable_models();
     let chosen = selection
         .named()
-        .and_then(|id| listed.iter().find(|item| item.model == id));
-    let legacy_default = model.chat_preference(remote).is_none()
-        && !model.routing_enabled()
-        && (listed.iter().any(|entry| entry.connection.is_none()) || model.ai_model().is_none());
-    let mut providers: Vec<_> = model
-        .settings
-        .agent
-        .model_catalog
-        .connections
-        .iter()
-        .map(|connection| (Some(connection.id.clone()), connection_label(connection)))
-        .collect();
-    if legacy_default || listed.iter().any(|entry| entry.connection.is_none()) {
-        let kind = crate::model::ai::configured_provider(&model.settings.agent);
-        providers.push((None, engine_label(kind).into()));
-    }
-    for (id, label) in &mut providers {
-        let localities: std::collections::BTreeSet<_> = listed
-            .iter()
-            .filter(|item| &item.connection == id)
-            .map(|item| item.locality)
-            .collect();
-        for locality in localities {
-            label.push_str(" · ");
-            label.push_str(&model.t(locality.label_key()));
-        }
-    }
+        .and_then(|id| all.iter().find(|item| item.model == id));
     let automatic = model.t("ai.model.automatic");
-    let mut active = empty_provider
-        .clone()
-        .or_else(|| chosen.map(|item| item.connection.clone()))
-        .or_else(|| legacy_default.then_some(None));
-    let provider_label = active
-        .as_ref()
-        .and_then(|id| {
-            providers
-                .iter()
-                .find(|(connection, _)| connection == id)
-                .map(|(_, label)| label.clone())
-        })
-        .unwrap_or_else(|| {
-            if selection.named().is_some() {
-                model.t("ai.chat.binding_unavailable")
-            } else {
-                automatic.clone()
-            }
-        });
-    let mut next = None;
-    egui::ComboBox::new("chat-provider-selection", model.t("ai.chat.provider"))
-        .selected_text(provider_label)
-        .width(125.0)
+    let caption = model.t("ai.chat.provider");
+    let selected_text = chosen.map(|item| item.name.clone()).unwrap_or_else(|| {
+        if selection.named().is_some() {
+            model.t("ai.chat.binding_unavailable")
+        } else {
+            automatic.clone()
+        }
+    });
+    let mut next: Option<String> = None;
+    let mut automatic_chosen = false;
+    egui::ComboBox::new("chat-provider-selection", caption)
+        .selected_text(selected_text)
+        .width(180.0)
         .show_ui(ui, |ui| {
-            if ui.selectable_label(active.is_none(), &automatic).clicked() {
-                *empty_provider = None;
-                active = None;
-                next = Some(ModelSelection::Automatic);
+            if ui
+                .selectable_label(selection.named().is_none(), &automatic)
+                .clicked()
+            {
+                automatic_chosen = true;
             }
-            for (id, label) in &providers {
-                if ui
-                    .selectable_label(active.as_ref() == Some(id), label)
-                    .clicked()
-                    && active.as_ref() != Some(id)
-                {
-                    active = Some(id.clone());
-                    let first = listed
-                        .iter()
-                        .find(|item| &item.connection == id && item.enabled);
-                    if let Some(entry) = first {
-                        *empty_provider = None;
-                        next = Some(ModelSelection::Only(entry.model.clone()));
+            for (heading, local, enabled) in [
+                ("ai.model.group.local", true, true),
+                ("ai.model.group.remote", false, true),
+                ("ai.model.group.local_disabled", true, false),
+                ("ai.model.group.remote_disabled", false, false),
+            ] {
+                let items: Vec<_> = all
+                    .iter()
+                    .filter(|item| item.local == local && item.enabled == enabled)
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
+                ui.add_space(2.0);
+                ui.label(RichText::new(model.t(heading)).small().strong());
+                for item in items {
+                    let selected = chosen.is_some_and(|chosen| chosen.model == item.model);
+                    let clickable = item.enabled || item.owner_disabled;
+                    let text = if clickable {
+                        RichText::new(&item.label)
                     } else {
-                        *empty_provider = active.clone();
+                        RichText::new(&item.label).weak()
+                    };
+                    let response =
+                        ui.add_enabled(clickable, egui::Button::selectable(selected, text));
+                    let response = if item.owner_disabled {
+                        response.on_hover_text(model.t("ai.model.click_to_enable"))
+                    } else if !item.enabled {
+                        response.on_disabled_hover_text(item.reason.clone().unwrap_or_default())
+                    } else {
+                        response.on_hover_text(&item.label)
+                    };
+                    if response.clicked() {
+                        next = Some(item.model.clone());
                     }
                 }
             }
@@ -926,69 +942,41 @@ fn model_selector(
                 let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
             }
         });
-    let displayed = chosen.filter(|item| active.as_ref() == Some(&item.connection));
-    let legacy_name = (legacy_default && active == Some(None))
-        .then(|| model.ai_model())
-        .flatten();
-    let model_label = displayed
-        .map(|item| item.name.as_str())
-        .or(legacy_name)
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if active.is_none() && selection.named().is_none() {
-                automatic
-            } else {
-                model.t("ai.model.none")
+    if automatic_chosen {
+        *empty_provider = None;
+        let _ = model.set_model_selection(ModelSelection::Automatic);
+    }
+    if let Some(id) = next {
+        *empty_provider = None;
+        if all
+            .iter()
+            .find(|item| item.model == id)
+            .is_some_and(|item| item.owner_disabled)
+        {
+            let _ = model.activate_and_select_model(&id);
+        } else {
+            if let Some(item) = all.iter().find(|item| item.model == id) {
+                model.chat_session.remote_model_selected = !item.local;
             }
-        });
-    egui::ComboBox::new("chat-model-selection", model.t("ai.model.caption"))
-        .selected_text(model_label)
-        .width(120.0)
-        .show_ui(ui, |ui| {
-            for item in listed
-                .iter()
-                .filter(|item| active.as_ref() == Some(&item.connection))
-            {
-                let reason = item.reason.clone().unwrap_or_default();
-                if ui
-                    .add_enabled(
-                        item.enabled,
-                        egui::Button::selectable(displayed == Some(item), &item.name),
-                    )
-                    .on_hover_text(&item.label)
-                    .on_disabled_hover_text(reason)
-                    .clicked()
-                {
-                    *empty_provider = None;
-                    next = Some(ModelSelection::Only(item.model.clone()));
-                }
-            }
-            if active == Some(None) && ui.button(model.t("ai.chat.refresh_models")).clicked() {
-                let _ = model.refresh_ai_models();
-            }
-            if ui.button(model.t("ai.model.settings")).clicked() {
-                ui.close();
-                let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
-            }
-        });
-    if !remote
-        && let Some(id) = selection.named()
-        && displayed.is_some_and(|item| item.connection.is_some() && item.enabled)
+            let _ = model.set_model_selection(ModelSelection::Only(id));
+        }
+    }
+    if let Some(id) = selection.named()
+        && let Some(item) = all.iter().find(|item| item.model == id)
+        && item.enabled
+        && item.connection.is_some()
     {
         let mut fallback = selection.allows_fallback();
         if ui
             .checkbox(&mut fallback, model.t("ai.chat.allow_fallback"))
             .changed()
         {
-            next = Some(if fallback {
+            let _ = model.set_model_selection(if fallback {
                 ModelSelection::Prefer(id.into())
             } else {
                 ModelSelection::Only(id.into())
             });
         }
-    }
-    if let Some(next) = next {
-        let _ = model.set_model_selection(next);
     }
 }
 
@@ -1182,15 +1170,42 @@ fn prompt_picker(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         });
 }
 
+/// The transcript line that owns the answer still being written for an analysis range.
+///
+/// It is the last streaming assistant line: earlier lines are finished, and a system note or a
+/// question never carries the answer. The live text is rendered in that line's body, so accepting
+/// the range settles the same entry rather than moving the words to a new message.
+fn live_analysis_line(
+    lines: &[crate::model::chat::ChatLine],
+    has_provisional: bool,
+) -> Option<usize> {
+    if !has_provisional {
+        return None;
+    }
+    lines
+        .iter()
+        .rposition(|line| line.streaming && line.speaker == Speaker::Model)
+}
+
+/// The per-line labels and the live tail a transcript entry is drawn with.
+struct TranscriptLineView<'a> {
+    speaker: &'a str,
+    copy_reply: &'a str,
+    code_labels: &'a CodeCopyLabels<'a>,
+    live: Option<(&'a str, &'a str)>,
+}
+
 /// One transcript entry: speaker name, then the text with an "in progress" marker.
+///
+/// `view.live` carries the answer text still being produced for this line and the label that marks
+/// it as not yet verified. It is rendered after the stored text, in the same entry, so a committed
+/// range settles the message the owner is already reading instead of moving it.
 fn transcript_line(
     ui: &mut egui::Ui,
     line: &crate::model::chat::ChatLine,
-    speaker: &str,
     palette: &Palette,
     ui_state: &mut ChatUi,
-    copy_reply: &str,
-    code_labels: &CodeCopyLabels<'_>,
+    view: TranscriptLineView<'_>,
 ) {
     ui.horizontal_wrapped(|ui| {
         let colour = match line.speaker {
@@ -1198,12 +1213,12 @@ fn transcript_line(
             Speaker::Model => palette.directory,
             Speaker::System => palette.hidden,
         };
-        ui.label(RichText::new(speaker).strong().color(colour));
+        ui.label(RichText::new(view.speaker).strong().color(colour));
         if line.streaming {
             ui.label(RichText::new("…").color(palette.hidden));
         } else if line.speaker == Speaker::Model
             && !line.text.is_empty()
-            && ui.small_button(copy_reply).clicked()
+            && ui.small_button(view.copy_reply).clicked()
         {
             ui.ctx().copy_text(line.text.clone());
         }
@@ -1216,14 +1231,26 @@ fn transcript_line(
             // writes, and showing the markup characters instead would be harder to read.
             Speaker::Model => {
                 let mut link_target = None;
-                let blocks = ui_state.blocks(line.seq, &line.text);
-                render_blocks_with_copy(
-                    ui,
-                    blocks,
-                    palette,
-                    &mut link_target,
-                    (!line.streaming).then_some(code_labels),
-                );
+                // Accepted ranges already in the message stay visible while the next one is
+                // being written; the live tail is appended below them.
+                if !line.text.is_empty() {
+                    let blocks = ui_state.blocks(line.seq, &line.text);
+                    render_blocks_with_copy(
+                        ui,
+                        blocks,
+                        palette,
+                        &mut link_target,
+                        (!line.streaming).then_some(view.code_labels),
+                    );
+                }
+                if let Some((text, label)) = view.live {
+                    if !line.text.is_empty() {
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new(label).small().color(palette.accent));
+                    let blocks = rc_help::parse_markdown(text);
+                    render_blocks_with_copy(ui, &blocks, palette, &mut link_target, None);
+                }
             }
             // A question and a system note are plain text, indented so they line up.
             _ => {
