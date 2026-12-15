@@ -21,6 +21,7 @@ authors = ["RCommander contributors"]
 # Application ---------------------------------------------------------------
 "app.title" = "RCommander"
 "app.version" = "Version {version}"
+"app.build" = "Build {label} · commit {commit}"
 
 # Main menu -----------------------------------------------------------------
 "menu.file" = "&File"
@@ -245,6 +246,7 @@ authors = ["RCommander contributors"]
 
 # Status bar ----------------------------------------------------------------
 "status.ready" = "Ready"
+"status.build_hint" = "Build {label}\nCommit {commit} · built {built}\nClick to copy the full build identity."
 "status.copying" = "Copying {count} of {total}"
 "status.opening" = "Opening {what}…"
 "status.running" = "Running {what}…"

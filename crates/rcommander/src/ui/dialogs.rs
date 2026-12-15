@@ -6531,6 +6531,13 @@ fn sync(ui: &mut egui::Ui, model: &mut Model, state: &mut SyncState) -> DialogAc
 fn about(ui: &mut egui::Ui, model: &mut Model) -> DialogAction {
     ui.heading("RCommander");
     ui.label(model.tf("app.version", &[("version", crate::VERSION)]));
+    ui.label(model.tf(
+        "app.build",
+        &[
+            ("label", &crate::build_info::BUILD.label()),
+            ("commit", &crate::build_info::BUILD.short_commit()),
+        ],
+    ));
     ui.label(model.t("about.description"));
     ui.label(model.t("about.independent"));
     ui.separator();

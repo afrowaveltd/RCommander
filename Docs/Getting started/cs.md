@@ -25,6 +25,15 @@ Všechna nastavení jsou v jediném člověkem čitelném souboru:
 Nastavte proměnnou prostředí `RCOMMANDER_CONFIG_DIR`, chcete-li mít konfiguraci
 vedle programu (přenosná instalace).
 
+## Které sestavení běží
+
+Stavový řádek vždy nese štítek sestavení, například
+`20261213-120000-0.1.0-alpha-7`: čas sestavení v UTC, verzi Cargo, fázi vydání
+a pořadové číslo distribuce. Sestavení mimo release job končí na `local`
+a `+dirty` označuje checkout s necommitnutými změnami. Najetím na štítek
+zobrazíte krátký commit a čas sestavení; kliknutím zkopírujete úplnou identitu
+(plný commit, čas a pořadí) pro hlášení chyby. Totéž ukazuje dialog O aplikaci.
+
 ## Tipy
 
 - Napsáním písmene se kurzor přesune na první soubor začínající tímto písmenem;

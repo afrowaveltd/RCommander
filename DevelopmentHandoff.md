@@ -1,3 +1,36 @@
+## 2026-12-15 — The running build names itself in the status bar (issue #39)
+
+**Goal.** Issue #39's follow-up: a person testing an artifact must be able to say which artifact is
+running without opening a dialog. Before this slice only the Cargo version was shown, and only in
+About; the status bar had no build identity.
+
+**Delivered.** `crates/rcommander/build.rs` embeds the UTC build epoch, full commit, dirtiness, channel
+and optional sequence, with overrides for release jobs (`RCOMMANDER_BUILD_SHA`,
+`RCOMMANDER_BUILD_DIRTY`, `RCOMMANDER_BUILD_SEQUENCE`, `RCOMMANDER_BUILD_CHANNEL`,
+`SOURCE_DATE_EPOCH`). `rcommander::build_info` formats the chronological label; a local build says
+`local`, and a modified or unknown tree is marked `+dirty` / `+unknown` rather than pretending. The
+status bar shows the full label when it fits and the narrow form otherwise; hover names the short
+commit and build time; clicking copies the exact identity. About shows the label and commit. Keys are
+EN/CS/AR in both trees, and Getting started EN/CS documents it.
+
+**Tests and evidence.** Five unit tests cover UTC formatting (epoch, leap day, year end), the
+sequence/local/dirty/unknown labels and the unknown-commit rule; two UI tests cover the status bar and
+click-to-copy. Removing the status-bar call failed the UI test; restoring it passes. The build script
+was probed with pinned commit/sequence/channel/epoch and with/without an explicit dirty flag. A
+release build ran on Xvfb 1280×800 with an isolated profile; the label was readable at the bottom
+right as `20261215-181355-0.1.0-alpha-local+dirty`, and both panels rendered.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,795 passed,
+0 failed, 33 ignored**; all-targets **3,772 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** This is the build-identity part of #39; the issue's local model usage/performance screen is
+not claimed. A distribution build must pass the sequence and channel; no workflow was changed. The
+label is identification, not signed release provenance.
+
+**Next.** The plan queue is unchanged: STAB.8a (Poppler acquisition) and STAB.10/11's remaining
+acceptance. Issue triage: #63 (live answer/reasoning) is STAB.11 and still open; #64, #59, #55 and #62
+look historically covered but were not treated as verified here, so none was closed.
+
 ## 2026-12-14 — Remote project folders are reviewed as a destination, not refused as a local-only task
 
 **Goal and branch.** Continue STAB.10a from `036f45c` on

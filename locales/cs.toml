@@ -17,6 +17,7 @@ authors = ["RCommander contributors"]
 # Aplikace ------------------------------------------------------------------
 "app.title" = "RCommander"
 "app.version" = "Verze {version}"
+"app.build" = "Sestavení {label} · commit {commit}"
 
 # Hlavní nabídka ------------------------------------------------------------
 "menu.file" = "&Soubor"
@@ -241,6 +242,7 @@ authors = ["RCommander contributors"]
 
 # Stavový řádek -------------------------------------------------------------
 "status.ready" = "Připraven"
+"status.build_hint" = "Sestavení {label}\nCommit {commit} · postaveno {built}\nKliknutím zkopírujete úplnou identitu sestavení."
 "status.copying" = "Kopíruje se {count} z {total}"
 "status.opening" = "Otevírám {what}…"
 "status.running" = "Spouštím {what}…"

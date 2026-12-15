@@ -10,6 +10,7 @@ authors = ["RCommander contributors"]
 [strings]
 "app.title" = "RCommander"
 "app.version" = "الإصدار {version}"
+"app.build" = "البناء {label} · الالتزام {commit}"
 "menu.file" = "ملف"
 "menu.mark" = "تحديد"
 "menu.commands" = "أوامر"
@@ -214,6 +215,7 @@ authors = ["RCommander contributors"]
 "viewer.fit" = "ملاءمة النافذة"
 "viewer.offset" = "الإزاحة {offset}"
 "status.ready" = "جاهز"
+"status.build_hint" = "البناء {label}\nالالتزام {commit} · بُني {built}\nانقر لنسخ هوية البناء الكاملة."
 "status.copying" = "جارٍ نسخ {count} من {total}"
 "status.opening" = "جارٍ فتح {what}…"
 "status.running" = "جارٍ تشغيل {what}…"

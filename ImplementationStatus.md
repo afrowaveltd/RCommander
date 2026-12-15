@@ -1,5 +1,47 @@
 # Implementation Status
 
+## 2026-12-15 — the running build names itself in the status bar (issue #39, build identity)
+
+Issue #39's follow-up asked for a visible build identity so an artifact under test cannot be confused
+with another. The About dialog showed only the Cargo version, and the status bar showed nothing.
+
+**What changed.**
+
+* `crates/rcommander/build.rs` embeds the UTC build epoch, the full commit, the tree's dirtiness, the
+  channel and an optional distribution sequence. A release job can pin `RCOMMANDER_BUILD_SHA`,
+  `RCOMMANDER_BUILD_DIRTY`, `RCOMMANDER_BUILD_SEQUENCE`, `RCOMMANDER_BUILD_CHANNEL` and
+  `SOURCE_DATE_EPOCH`; without them the checkout answers. A pinned SHA does **not** imply a clean
+  tree: dirtiness is still asked of Git, and an archive build may pass `clean` explicitly.
+* `rcommander::build_info` formats the label:
+  `YYYYMMDD-HHMMSS-<version>-<channel>-<sequence>` for a distribution build, `…-local` for a local
+  one, with `+dirty` or `+unknown` when the tree is modified or Git is unavailable. Cargo's SemVer
+  remains the canonical version; the label is for people and support reports.
+* The status bar always shows the label — full when it fits, the narrow form otherwise. Hover names
+  the short commit and build time; a click copies the exact identity (full commit, build time,
+  sequence). The About dialog shows the same label and commit. Keys are EN/CS/AR in both trees;
+  Getting started EN/CS explains the label and the overrides.
+
+**Tests, with red evidence.** Five unit tests pin UTC formatting (epoch, leap day, year end), the
+sequence/local/dirty/unknown labels, and the rule that an unknown commit is never dressed up as one.
+Two UI tests pin that the status bar shows the full label at 1100 px and that clicking it copies the
+exact details. Removing the status-bar call failed `the_status_bar_names_the_running_build`; restoring
+it passes. The build script was probed directly with a pinned commit, sequence, channel and epoch,
+with and without an explicit dirtiness flag.
+
+**Real window.** Release build on Xvfb 1280×800, isolated profile: both panels render and the label is
+readable at the bottom right as `20261215-181355-0.1.0-alpha-local+dirty` — the local build correctly
+does not claim a distribution sequence.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,795 passed, 0 failed, 33 ignored**; all-targets **3,772 / 0 / 33**; release build and
+the Windows GNU check exit 0.
+
+**Scope and issue state.** This delivers the build-identity part of #39. The issue also discusses a
+local model usage/performance status screen; this slice makes no claim about that part. No sequence
+is invented locally, and no workflow was changed: a distribution job must supply
+`RCOMMANDER_BUILD_SEQUENCE` and the channel. The label is identification, not signed release
+provenance.
+
 ## 2026-12-14 — A remote model can be given a folder only through a reviewed destination (STAB.10a, partial)
 
 The owner's Windows correction was concrete: granting project access with a remote model produced

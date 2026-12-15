@@ -164,6 +164,55 @@ fn the_main_window_renders_both_panels() {
     );
 }
 
+/// The build label is the only thing in the window that says which artifact is running. It must be
+/// present on the ordinary status bar, not only in the About dialog.
+#[test]
+fn the_status_bar_names_the_running_build() {
+    let (left, right) = fixture();
+    let harness = harness(app(left.path(), right.path()));
+    let label = rcommander::build_info::BUILD.short_label();
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains(label.as_str())
+            .count()
+            > 0,
+        "the status bar must show the build label {label}"
+    );
+    // At the harness's 1100 px width the whole chronological label fits; the narrow form is only
+    // for windows that cannot hold it.
+    let full = rcommander::build_info::BUILD.label();
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains(full.as_str())
+            .count()
+            > 0,
+        "the full build label {full} must fit at 1100 px"
+    );
+}
+
+/// The label is also the shortest path to a complete support report: one click copies the exact
+/// identity, including the full commit and build time that the visible label omits.
+#[test]
+fn clicking_the_build_label_copies_its_exact_identity() {
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    let full = rcommander::build_info::BUILD.label();
+    harness.root().get_by_label(&full).click();
+    harness.step();
+    let details = rcommander::build_info::BUILD.details();
+    assert!(
+        harness
+            .state()
+            .model
+            .clipboard
+            .iter()
+            .any(|part| part == &details),
+        "the clipboard must hold the exact build identity: {details}"
+    );
+}
+
 #[test]
 fn drive_selector_is_shown_in_each_panel_and_respects_layout_setting() {
     let (left, right) = fixture();
