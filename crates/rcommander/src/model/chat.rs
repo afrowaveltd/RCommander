@@ -408,13 +408,19 @@ impl ChatSession {
         (!self.analysis_provisional.trim().is_empty()).then_some(self.analysis_provisional.as_str())
     }
 
+    /// Take the provisional text out of the session.
+    ///
+    /// A committed range clears it because the accepted report replaces it; a failed or stopped
+    /// turn keeps the text the owner already saw, so the caller materializes it into the answer
+    /// line before adding the reason.
+    pub(crate) fn take_analysis_provisional(&mut self) -> Option<String> {
+        let text = std::mem::take(&mut self.analysis_provisional);
+        (!text.trim().is_empty()).then_some(text)
+    }
+
     /// Forget the provisional text; this is what a committed range does.
     pub(crate) fn clear_analysis_provisional(&mut self) -> bool {
-        if self.analysis_provisional.is_empty() {
-            return false;
-        }
-        self.analysis_provisional.clear();
-        true
+        self.take_analysis_provisional().is_some()
     }
 
     /// Append reasoning the provider supplied as its own field.
@@ -606,7 +612,7 @@ impl ChatSession {
         }
     }
 
-    fn push_streaming(&mut self, local_context: bool) -> usize {
+    pub(crate) fn push_streaming(&mut self, local_context: bool) -> usize {
         let seq = self.next_seq;
         self.next_seq += 1;
         self.lines.push(ChatLine {
@@ -3791,7 +3797,31 @@ impl Model {
     }
 
     fn finish_chat_fragment(&mut self) {
-        self.chat_session.clear_analysis_provisional();
+        // Text the owner has already seen is not thrown away because the turn failed or was
+        // stopped: it is moved into the answer line, where the view had been showing it live, and
+        // the system note that follows names the reason. A reasoning-only failure has no answer
+        // text, so nothing is promoted from reasoning.
+        if let Some(text) = self.chat_session.take_analysis_provisional() {
+            let streaming = self
+                .chat_session
+                .lines
+                .last()
+                .is_some_and(|line| line.streaming);
+            if streaming {
+                let line = self
+                    .chat_session
+                    .lines
+                    .last_mut()
+                    .expect("the last line was just observed");
+                if !line.text.is_empty() {
+                    line.text.push_str("\n\n");
+                }
+                line.text.push_str(text.trim_end());
+            } else {
+                let index = self.chat_session.push(Speaker::Model, text.trim_end());
+                self.chat_session.lines[index].streaming = false;
+            }
+        }
         if let Some(line) = self.chat_session.lines.last_mut()
             && line.streaming
         {
@@ -9028,6 +9058,35 @@ mod tests {
             .len();
         assert!(kept <= super::MAX_PROVISIONAL_BYTES, "kept: {kept}");
         assert!(kept > 0);
+    }
+
+    /// A failed or stopped analysis keeps the text the owner was already reading. The text moves
+    /// into the answer line, so it stays in the transcript, and the reason is a separate system
+    /// note rather than a replacement for the answer.
+    #[test]
+    fn a_failed_analysis_keeps_the_answer_text_it_had_already_shown() {
+        let (_profile, mut model, _) = local_tool_model(vec!["report"]);
+        model.chat_session.push_streaming(true);
+        model
+            .chat_session
+            .push_analysis_provisional("The first half of the answer.");
+        model.record_chat_failure("connection lost", true);
+
+        assert!(model.chat_session.analysis_provisional().is_none());
+        let answer = model
+            .chat_session
+            .lines
+            .iter()
+            .find(|line| line.speaker == super::Speaker::Model)
+            .expect("the answer line stays");
+        assert!(!answer.streaming);
+        assert_eq!(answer.text, "The first half of the answer.");
+        assert!(
+            model.chat_session.lines.iter().any(|line| {
+                line.speaker == super::Speaker::System && line.text.contains("connection lost")
+            }),
+            "the reason is a system note"
+        );
     }
 
     #[test]

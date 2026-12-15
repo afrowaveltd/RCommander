@@ -1,5 +1,49 @@
 # Implementation Status
 
+## 2026-12-15 — the analysis answer is read in its transcript message (STAB.11, partial)
+
+STAB.11 and issue #63: while an analysis range streamed, the answer text was drawn in the lower
+live-status area, and only the accepted report appeared in the transcript. The owner read the answer
+in one place and its settled form in another. Now the text being written is rendered in the assistant
+message that will hold the accepted report; the lower area keeps reasoning and progress only.
+
+**What changed.**
+
+* `ChatSession::take_analysis_provisional` hands the visible text to the failure path.
+  `finish_chat_fragment` moves it into the answer line before the reason is added, so a transport
+  error, provider error, length stop or **Stop** keeps the text the owner already saw. A
+  reasoning-only failure has no answer text and nothing is promoted from reasoning.
+* The transcript body identifies the last streaming assistant line and gives it the provisional text.
+  `transcript_line` renders the stored accepted text first, then the localized *Being read now — not
+  yet verified* marker and the live tail. Accepted ranges in the same message never disappear behind
+  the live text; a committed range clears the buffer and appends its report to that same entry.
+* The lower `provisional_analysis` panel and its scroll area are gone. Reasoning and progress stay in
+  the live-status area.
+
+**Tests, with red evidence.** Five new tests:
+
+* `ui::chat_window::transcript_tests::the_live_analysis_answer_belongs_to_the_last_streaming_assistant_line`
+  and `…::a_finished_or_system_line_never_carries_live_text` pin the placement rule.
+* `…::clipboard_tests::a_streaming_analysis_answer_is_read_in_the_transcript` pins the visible live
+  text and the single unverified marker. Red: passing an empty live body failed it.
+* `…::clipboard_tests::accepted_analysis_ranges_stay_visible_beside_the_live_tail` pins that the live
+  tail is appended to, not substituted for, accepted text. Red: hiding the stored text when live
+  failed it.
+* `model::chat::tests::a_failed_analysis_keeps_the_answer_text_it_had_already_shown` pins the failure
+  retention and the separate reason note. Red: disabling the materialization failed at “the answer
+  line stays”.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,800 passed, 0 failed, 33 ignored**; all-targets **3,777 / 0 / 33**; release build and
+the Windows GNU check exit 0.
+
+**Scope.** Partial STAB.11: live placement and partial retention for progressive analysis. Ordinary
+chat already streamed into its message. Not claimed here: a scroll policy that never follows when the
+owner is reading older lines (`stick_to_bottom(true)` is still unconditional), copying the live text
+before it settles, a detached/embedded history-reopen test, interleaved reasoning ordering, and a
+deterministic provider-stream replay at the widget level. Analysis copy still returns accepted
+findings, never unverified text. Issue #63 remains open for those parts.
+
 ## 2026-12-15 — the running build names itself in the status bar (issue #39, build identity)
 
 Issue #39's follow-up asked for a visible build identity so an artifact under test cannot be confused

@@ -6,8 +6,11 @@ zeptat na to, na co se právě díváte, aniž byste přepínali okna. Otevřete
 
 ## Co umí
 
-- Odpověď **proudí**: text se objevuje už během generování. Tlačítko *Zastavit*
-  zachová, co už dorazilo, místo aby text zahodilo.
+- Odpověď **proudí přímo do své zprávy** v transkriptu: text se objevuje tam,
+  kde zůstane, už během generování. Odpověď analýzy je označená *Právě se čte —
+  zatím neověřeno*, dokud není její rozsah přijat; přijaté zprávy zůstávají ve
+  stejné zprávě. *Zastavit* nebo chyba zachová už zobrazený text a pod něj
+  doplní důvod.
 - Doplňující otázky mohou využít dřívější zprávy. U modelu s nastaveným
   limitem kontextu vybírá RCommander relevantní historii a může použít
   citace z předchozích výměn. Transkript zůstává celý. Soukromý kontext

@@ -6,8 +6,11 @@ can ask about what you are looking at without switching windows. Open it from
 
 ## What it does
 
-- The answer is **streamed**: text appears while the model is still generating.
-  *Stop* keeps what already arrived instead of throwing it away.
+- The answer is **streamed into its message** in the transcript: text appears
+  where it will stay while the model is still generating. An analysis answer is
+  marked *Being read now — not yet verified* until its range is accepted; accepted
+  reports stay in the same message. *Stop* or a failure keeps the text already
+  shown and adds the reason below it.
 - Follow-up questions can recall earlier eligible messages. When a configured
   model has a known context limit, RCommander fits relevant history around the
   current turn and may quote excerpts of earlier exchanges. The transcript

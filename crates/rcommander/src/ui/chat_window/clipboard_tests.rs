@@ -180,6 +180,66 @@ fn settle(harness: &mut Harness<'_, (Model, ChatUi)>) {
     harness.run();
 }
 
+/// The answer for an uncommitted analysis range is read in the assistant message that will hold
+/// the accepted report, not in the live-status area below the transcript.
+#[test]
+fn a_streaming_analysis_answer_is_read_in_the_transcript() {
+    let (mut harness, _) = fixture("en", false, Vec::new());
+    harness.state_mut().0.chat_session.push_streaming(true);
+    harness
+        .state_mut()
+        .0
+        .chat_session
+        .push_analysis_provisional("The answer so far is **visible**.");
+    harness.run();
+
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("The answer so far is")
+            .count()
+            > 0,
+        "the provisional answer must be rendered in the transcript"
+    );
+    let label = harness.state().0.t("ai.chat.analysis_provisional");
+    assert_eq!(
+        harness.root().query_all_by_label_contains(&label).count(),
+        1,
+        "the unverified marker belongs to the same message"
+    );
+}
+
+/// Accepted ranges already in the message are not hidden while the next range streams.
+#[test]
+fn accepted_analysis_ranges_stay_visible_beside_the_live_tail() {
+    let (mut harness, _) = fixture("en", false, Vec::new());
+    let index = harness.state_mut().0.chat_session.push_streaming(true);
+    harness.state_mut().0.chat_session.lines[index].text = "**Accepted:** first range".into();
+    harness
+        .state_mut()
+        .0
+        .chat_session
+        .push_analysis_provisional("The next range is being read.");
+    harness.run();
+
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("Accepted: first range")
+            .count()
+            > 0,
+        "an accepted range must not disappear behind the live tail"
+    );
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("The next range is being read")
+            .count()
+            > 0,
+        "the live tail must be visible after it"
+    );
+}
+
 #[test]
 fn remote_file_confirmation_shows_the_destination_and_preserves_a_declined_draft() {
     for (language, embedded) in [("en", false), ("cs", true), ("ar", true)] {

@@ -1,3 +1,36 @@
+## 2026-12-15 — The analysis answer is read in its transcript message (STAB.11, partial)
+
+**Goal.** STAB.11 and issue #63: the answer for an analysis range streamed in the lower live-status
+area and only the accepted report reached the transcript. The answer should be read where it will
+stay, labelled while it is unverified, and must not vanish on failure or **Stop**.
+
+**Delivered.** `ChatSession::take_analysis_provisional` and `Model::finish_chat_fragment` now move the
+visible provisional text into the answer line when a turn fails or is stopped, before the localized
+reason note; reasoning alone is never promoted. The transcript finds the last streaming assistant
+line and renders the stored accepted text first, then the *Being read now — not yet verified* marker
+and the live tail. A committed range clears the buffer and appends its report to the same entry, so
+accepted ranges stay visible and the words are not duplicated. The lower provisional panel was
+removed; reasoning and progress remain there.
+
+**Tests and evidence.** Five new tests: the placement rule (last streaming assistant line, never a
+system or finished line), the live text and single marker in the transcript, accepted text staying
+visible beside the live tail, and failure retention with a separate reason note. Red evidence: an
+empty live body failed the transcript test; hiding stored text when live failed the accepted-tail
+test; disabling the materialization failed the model retention test. Focused `ui::chat_window` 36 and
+`model::chat` 252 tests pass.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,800 passed,
+0 failed, 33 ignored**; all-targets **3,777 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** This is partial STAB.11: live placement and partial retention for progressive analysis.
+It does not change the unconditional `stick_to_bottom` scroll policy, add copying the live text before
+settlement, test reopening a persisted conversation, or pin interleaved reasoning ordering. Analysis
+copy still returns accepted findings, not unverified words. Issue #63 remains open.
+
+**Next.** The plan queue still has STAB.8a (Poppler acquisition, deferred to the Windows weekend) and
+the STAB.10/11 acceptance above. On Linux, the next ready items are the scroll/copy/reopen parts of
+STAB.11 or STAB.9's shared fast model selector.
+
 ## 2026-12-15 — The running build names itself in the status bar (issue #39)
 
 **Goal.** Issue #39's follow-up: a person testing an artifact must be able to say which artifact is

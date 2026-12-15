@@ -24,6 +24,8 @@ mod clipboard_tests;
 mod generation;
 #[cfg(test)]
 mod model_tests;
+#[cfg(test)]
+mod transcript_tests;
 use clipboard::ClipboardSnapshot;
 
 /// State the view keeps between frames (scroll position, focus, parsed answers).
@@ -59,7 +61,8 @@ impl ChatUi {
     /// The parsed blocks of a line, reusing the previous parse while the text is unchanged.
     ///
     /// The length is enough of a fingerprint here: a streaming answer only ever grows, and any
-    /// other change comes with a new line identity.
+    /// other change comes with a new line identity. The live analysis answer is not cached: it is
+    /// parsed in the same frame that draws it, because it is the growing tail of the message.
     fn blocks(&mut self, seq: u64, text: &str) -> &[rc_help::Block] {
         let stale = match self.parsed.get(&seq) {
             Some((len, _)) => *len != text.len(),
@@ -510,7 +513,6 @@ fn body(
                     ui.label(RichText::new(model.t("ai.chat.clipboard.response_copied")).small());
                 }
             });
-            provisional_analysis(ui, model, palette, rtl);
             craft_offer_panel(ui, model, running);
             missing_tool_panel(ui, model, running);
             reasoning(ui, model, ui_state, palette, rtl);
@@ -535,20 +537,31 @@ fn body(
             ui_state.invalidate();
             ui.label(RichText::new(&label_empty).italics().color(palette.hidden));
         }
-        for line in lines {
+        // The answer being written for the current analysis range belongs to its assistant
+        // message in the transcript, not to the live-status area below. The buffer is the same
+        // text the model keeps until the range commits; rendering it here means the owner reads
+        // the answer where it will stay, and a commit replaces it in the same entry.
+        let provisional = model.chat_session.analysis_provisional();
+        let provisional_label = model.t("ai.chat.analysis_provisional");
+        let live_line = live_analysis_line(lines, provisional.is_some());
+        for (index, line) in lines.iter().enumerate() {
             let speaker = match line.speaker {
                 Speaker::User => &you,
                 Speaker::Model => &assistant,
                 Speaker::System => &system,
             };
+            let live = provisional.filter(|_| Some(index) == live_line);
             transcript_line(
                 ui,
                 line,
-                speaker,
                 palette,
                 ui_state,
-                &copy_reply,
-                &code_labels,
+                TranscriptLineView {
+                    speaker,
+                    copy_reply: &copy_reply,
+                    code_labels: &code_labels,
+                    live: live.map(|text| (text, provisional_label.as_str())),
+                },
             );
         }
         if let Some(error) = &ui_state.dispatch_error {
@@ -723,38 +736,6 @@ fn row<R>(ui: &mut egui::Ui, rtl: bool, contents: impl FnOnce(&mut egui::Ui) -> 
         contents,
     )
     .inner
-}
-
-/// The text arriving for an analysis range that has not been committed yet.
-///
-/// It is shown as provisional on purpose: the same words appear in the transcript only once
-/// the range is accepted and its report recorded, so nothing is ever presented twice with one
-/// copy looking like evidence.
-fn provisional_analysis(ui: &mut egui::Ui, model: &Model, palette: &Palette, rtl: bool) {
-    let Some(text) = model
-        .chat_session
-        .analysis_provisional()
-        .map(str::to_string)
-    else {
-        return;
-    };
-    row(ui, rtl, |ui| {
-        ui.add(
-            egui::Label::new(
-                RichText::new(model.t("ai.chat.analysis_provisional"))
-                    .small()
-                    .color(palette.accent),
-            )
-            .wrap(),
-        );
-    });
-    egui::ScrollArea::vertical()
-        .max_height(120.0)
-        .stick_to_bottom(true)
-        .id_salt("analysis-provisional")
-        .show(ui, |ui| {
-            ui.add(egui::Label::new(RichText::new(text).small().color(palette.readonly)).wrap());
-        });
 }
 
 /// The provider's own reasoning, collapsed by default and collapsible away entirely.
@@ -1224,15 +1205,42 @@ fn prompt_picker(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         });
 }
 
+/// The transcript line that owns the answer still being written for an analysis range.
+///
+/// It is the last streaming assistant line: earlier lines are finished, and a system note or a
+/// question never carries the answer. The live text is rendered in that line's body, so accepting
+/// the range settles the same entry rather than moving the words to a new message.
+fn live_analysis_line(
+    lines: &[crate::model::chat::ChatLine],
+    has_provisional: bool,
+) -> Option<usize> {
+    if !has_provisional {
+        return None;
+    }
+    lines
+        .iter()
+        .rposition(|line| line.streaming && line.speaker == Speaker::Model)
+}
+
+/// The per-line labels and the live tail a transcript entry is drawn with.
+struct TranscriptLineView<'a> {
+    speaker: &'a str,
+    copy_reply: &'a str,
+    code_labels: &'a CodeCopyLabels<'a>,
+    live: Option<(&'a str, &'a str)>,
+}
+
 /// One transcript entry: speaker name, then the text with an "in progress" marker.
+///
+/// `view.live` carries the answer text still being produced for this line and the label that marks
+/// it as not yet verified. It is rendered after the stored text, in the same entry, so a committed
+/// range settles the message the owner is already reading instead of moving it.
 fn transcript_line(
     ui: &mut egui::Ui,
     line: &crate::model::chat::ChatLine,
-    speaker: &str,
     palette: &Palette,
     ui_state: &mut ChatUi,
-    copy_reply: &str,
-    code_labels: &CodeCopyLabels<'_>,
+    view: TranscriptLineView<'_>,
 ) {
     ui.horizontal_wrapped(|ui| {
         let colour = match line.speaker {
@@ -1240,12 +1248,12 @@ fn transcript_line(
             Speaker::Model => palette.directory,
             Speaker::System => palette.hidden,
         };
-        ui.label(RichText::new(speaker).strong().color(colour));
+        ui.label(RichText::new(view.speaker).strong().color(colour));
         if line.streaming {
             ui.label(RichText::new("…").color(palette.hidden));
         } else if line.speaker == Speaker::Model
             && !line.text.is_empty()
-            && ui.small_button(copy_reply).clicked()
+            && ui.small_button(view.copy_reply).clicked()
         {
             ui.ctx().copy_text(line.text.clone());
         }
@@ -1258,14 +1266,26 @@ fn transcript_line(
             // writes, and showing the markup characters instead would be harder to read.
             Speaker::Model => {
                 let mut link_target = None;
-                let blocks = ui_state.blocks(line.seq, &line.text);
-                render_blocks_with_copy(
-                    ui,
-                    blocks,
-                    palette,
-                    &mut link_target,
-                    (!line.streaming).then_some(code_labels),
-                );
+                // Accepted ranges already in the message stay visible while the next one is
+                // being written; the live tail is appended below them.
+                if !line.text.is_empty() {
+                    let blocks = ui_state.blocks(line.seq, &line.text);
+                    render_blocks_with_copy(
+                        ui,
+                        blocks,
+                        palette,
+                        &mut link_target,
+                        (!line.streaming).then_some(view.code_labels),
+                    );
+                }
+                if let Some((text, label)) = view.live {
+                    if !line.text.is_empty() {
+                        ui.add_space(4.0);
+                    }
+                    ui.label(RichText::new(label).small().color(palette.accent));
+                    let blocks = rc_help::parse_markdown(text);
+                    render_blocks_with_copy(ui, &blocks, palette, &mut link_target, None);
+                }
             }
             // A question and a system note are plain text, indented so they line up.
             _ => {
