@@ -539,6 +539,95 @@ shared conservative constant with a named reason rather than an invented figure.
 dedicated card is a supported case, not a degraded one, and the result is always advice: it is
 requested through `GenerationLimits.recommended_runtime_context`, never written into a preference.
 
+**STAB.1a — Priority regression: DeepSeek through Ollama reports too small
+a context (owner report, 2026-12-15).** Treat this as the next blocking
+STAB.1 investigation/fix, before optional expansion and without delaying
+independent stabilization. The owner reports the local model works, while
+DeepSeek through Ollama refuses with a context-too-small error despite an
+expected 1M-class window. The actual operation, exact error text, installed
+revision, model tag, endpoint and effective provider limit are not yet
+captured. The Hermes screenshot concerns DiskChecker tasks, not RC's error.
+Do not declare a provider limit or a confirmed root cause from this report.
+
+Initial source inspection (main, 2026-12-15) identifies concrete suspects:
+`rc-core/src/model_catalog.rs` takes the minimum of configured, separately
+recorded and listed context; stale or differently scoped metadata can
+therefore constrain a new cloud model. `rc-llm/src/lib.rs`
+(`OllamaModelDetails::has_local_weights`, `loaded_local_context`,
+`generation_capabilities`) correctly declines to treat local /api/ps as
+remote runner evidence, but missing hosted metadata must not become a
+fictitious small provider ceiling. `rc-llm/src/ollama_generation.rs`
+reads architecture-specific context metadata. `rcommander/src/model/chat/generation.rs`
+uses a conservative unknown-context budget in some paths and projects
+against the resolved window and output reserve. `ProjectionError::Incomplete`
+also shares the generic context-too-small locale key; distinguish request
+construction failure from a measured shortage. These are inspection leads,
+not proof of the reported failure.
+
+- Reproduce with the exact selected model/connection and action when known.
+  Cover both direct Ollama Cloud and a local Ollama daemon forwarding a
+  cloud alias, with fixture metadata matching the actual returned schema.
+  Compare local model, hosted alias, native DeepSeek and provider switching.
+  Keep exact model tag/revision and connection provenance; inspect /api/tags,
+  /api/show and supported hosted metadata, not local /api/ps as remote
+  capacity. Verify upstream docs for the relevant version before relying on
+  any specific numerical hosted limit or requested num_ctx behavior.
+- Trace catalogue discovery, saved owner override, stale recorded caps,
+  capability resolution, requested working window, output/reasoning reserve,
+  actual serialized request, admission, transport and provider response.
+  Distinguish tokens from bytes, provider maximum from working context,
+  unknown from observed limits, and local allocation from remote capacity.
+  Do not silently clamp a valid 1M-class model to a fallback or to the
+  previous local model's limit. Preserve legitimate narrower limits and
+  explicit owner choices. An unknown provider capacity is not proof of
+  exhaustion; retain bounded estimation, progressive processing and honest
+  diagnostics without inventing capacity or automatically increasing cost.
+- **Owner clarification (2026-12-15): ask once when context capacity is
+  unknown.** When reliable model-specific metadata and a saved user choice
+  are both absent, offer a simple context selector at discovery/configuration
+  or before the first workload that needs a context budget, rather than
+  silently imposing an 8K or 4K working window. The prominent choices are
+  16K, 32K, 64K, 128K, 256K, 512K and 1M (1,048,576 tokens); retain the
+  existing advanced/custom selector, exact values and smaller local-model
+  options under STAB.1. Show an evidence-backed recommendation if available;
+  otherwise label the capacity unknown and the selected value a user
+  assumption, not a confirmed provider maximum. For hosted models present
+  256K–1M choices prominently without assuming all cloud models support
+  256K or more. Never silently preselect an unsupported hard limit.
+  Preserve a previously confirmed choice per connection/model identity and
+  across restarts and rediscovery; do not repeatedly ask for the same
+  information. Reopen the choice on meaningful model/endpoint changes or
+  contradictory fresh evidence, explaining why. Offer cancel/defer without
+  losing the prompt or automatically switching models. Respect an explicit
+  smaller working window and genuine reported ceilings. An unknown
+  architecture/runtime capacity is distinct from a conservative budgeting
+  recommendation, and selecting a working context does not itself configure
+  remote runtime allocation, change output limits or authorize new spending.
+  Test first-use selection, persistence, no repeated prompt, explicit
+  override, conflicting metadata, local 8K model, hosted unknown model,
+  cancellation and actual downstream use of the selected capacity.
+- TDD: fixtures with 1,000,000 and 1,048,576 tokens, missing/zero or stale
+  metadata, a smaller genuine provider limit, manual 512K/1M settings,
+  legacy settings, proxy routing and alias/version changes. Exercise
+  actual chat and the relevant analysis/edit/tool path, including a request
+  above the conservative fallback but within the verified working budget;
+  assert dispatch to the chosen provider, correct model and preserved
+  result, not a silent fallback to a local model. Verify the small local
+  model still behaves correctly. Do not retry an uncertain paid request
+  automatically or relax disclosure policy.
+- Report source of each limit, measured/estimated input, reserved output,
+  remaining tokens, actual rejecting layer, HTTP/provider error if present,
+  and model/connection identity in sanitized EN/CS/AR diagnostics. If the
+  exact live endpoint cannot be tested within existing authorization,
+  record that acceptance as pending; never claim fixture success proves
+  the owner's installation is repaired.
+
+**Exit gate:** regression test demonstrating the false refusal before the
+fix, green targeted and relevant workspace tests after it, actual
+selected-provider request evidence and no regression of local inference.
+Owner's real Ollama/DeepSeek endpoint acceptance remains explicit. Update
+ImplementationStatus and handoff with the exact revision and evidence.
+
 **STAB.2 — Windows SFTP.** Build on the existing OpenSSL MSVC change,
 `SshFailure::report`, explicit HostTrust flow and auth guard. The documented
 windows-test-52 artifact is a compiled candidate, not native endpoint
@@ -2419,6 +2508,49 @@ Hermes version or verified RC implementation.
   rollback, disabled mode and actual cross-runtime skill interchange
   where supported. Show the real changes in the activity UI, not merely
   an agent's assertion that it learned. No mandatory external runtime.
+
+  **Reference acceptance case (owner observation, 2026-12-15):** a
+  DeepSeek worker in Hermes independently continued a .NET project from
+  its plan and status, reconciled a stale handoff against Git, completed
+  a test-first slice, and then performed a separate read-only codebase
+  audit. The owner observed two retrospective activity entries reporting
+  an updated TDD skill, a created/updated implementation-handoff skill,
+  a new codebase-audit skill with .NET scan references and an audit-report
+  template, and an updated code-review skill. This is inspiration and
+  observed external activity, not verification of the generated skill
+  contents or evidence of native RC implementation.
+
+  Extend the HERM.10 acceptance fixture, reusing HERM.5, PEER.7,
+  Phase 31 and the Phase 43 development workflow:
+
+  - A worker finishes a planned slice, reconciles actual Git state with
+    a stale handoff and records verified tests, unresolved failures and
+    authentication/integration blockers separately. A retrospective
+    captures a transferable TDD or handoff lesson, without mistaking
+    a compilation RED for proof of a behavioural regression or read-only
+    repository access for write authorization.
+  - A separate read-only audit produces source-revision and file/line
+    evidence, severity, consequences, uncertainty, remediation and
+    proposed reproductions. Preserve the audit as a project artifact;
+    extract only reusable methods into a procedural skill, language or
+    toolchain-specific references and a reusable report template. Audit
+    findings remain claims pending verification; no unsolicited source
+    changes or destructive test actions are implied by an audit.
+  - Demonstrate a second eligible model/runtime finding the relevant
+    skill by its small metadata record, loading the necessary references
+    and applying the pinned version to a different authorized project.
+    The second worker can propose an evidence-backed refinement;
+    preserve authorship, revision, review state and conflicting edits.
+    Shared office learning must survive replacing the original model or
+    provider. Scope and current permissions still govern all tool calls.
+  - In the activity view show actual created/changed skill files,
+    references/templates, review outcome and a concise diff, including
+    no-change reviews. The owner can inspect, compare, edit, select,
+    disable, restore or reject changes; review or publish shared
+    knowledge under the existing scope rules. Never copy raw private
+    project data, credentials, personal paths or unverified findings
+    into a general reusable skill. Test cross-project isolation,
+    unsupported or stale instructions, rollback and cross-model reuse.
 
 All slices are planned, with test-first acceptance and native Linux/Windows
 evidence where applicable. EN/CS/AR UI, EN/CS help, accessible controls,
