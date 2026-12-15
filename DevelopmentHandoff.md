@@ -1,3 +1,21 @@
+## 2026-12-15 — `--version` names the exact build (issue #39)
+
+**Goal.** The status bar and About carried the build identity; the command line still printed only the
+Cargo version, so scripts and terminal users could not distinguish two builds.
+
+**Delivered.** `BuildInfo::version_line` returns `rcommander <label> (commit <short>)`; `--version`
+prints it. The real local output was
+`rcommander 20261215-190526-0.1.0-alpha-local+dirty (commit f7af95d9e30c)`, including the dirty marker
+the tree actually had. A distribution build shows its supplied sequence instead of `local`.
+
+**Tests and evidence.** `the_command_line_names_the_exact_build` pins a distribution and a local/dirty
+line; omitting the commit failed it. The command was also run and its output inspected.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,802 passed,
+0 failed, 33 ignored**; all-targets **3,779 / 0 / 33**; release and the Windows GNU check exit 0.
+
+**Scope.** Identification, not signed provenance. No release workflow or sequence was added.
+
 ## 2026-12-15 — The transcript does not move a scrolled-up reader (STAB.11 evidence)
 
 **Goal.** The previous STAB.11 entry listed the unconditional `stick_to_bottom(true)` as an open risk:

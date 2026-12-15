@@ -123,6 +123,15 @@ impl BuildInfo {
             self.sequence.unwrap_or("local")
         )
     }
+
+    /// The one line a script or a terminal user sees for `--version`.
+    pub fn version_line(&self) -> String {
+        format!(
+            "rcommander {} (commit {})",
+            self.label(),
+            self.short_commit()
+        )
+    }
 }
 
 /// `YYYYMMDD-HHMMSS`, always UTC.
@@ -215,5 +224,19 @@ mod tests {
         info.sha = "unknown";
         assert_eq!(info.short_commit(), "unknown");
         assert!(info.details().contains("Commit unknown (dirty)"));
+    }
+
+    #[test]
+    fn the_command_line_names_the_exact_build() {
+        let info = build(1_797_163_200, Some("7"), Dirtiness::Clean);
+        assert_eq!(
+            info.version_line(),
+            "rcommander 20261213-120000-0.1.0-alpha-7 (commit 0123456789ab)"
+        );
+        let local = build(0, None, Dirtiness::Dirty);
+        assert_eq!(
+            local.version_line(),
+            "rcommander 19700101-000000-0.1.0-alpha-local+dirty (commit 0123456789ab)"
+        );
     }
 }

@@ -32,7 +32,8 @@ Stavový řádek vždy nese štítek sestavení, například
 a pořadové číslo distribuce. Sestavení mimo release job končí na `local`
 a `+dirty` označuje checkout s necommitnutými změnami. Najetím na štítek
 zobrazíte krátký commit a čas sestavení; kliknutím zkopírujete úplnou identitu
-(plný commit, čas a pořadí) pro hlášení chyby. Totéž ukazuje dialog O aplikaci.
+(plný commit, čas a pořadí) pro hlášení chyby. Totéž ukazuje dialog O aplikaci
+a `rcommander --version` vypíše identitu na jeden řádek.
 
 ## Tipy
 
