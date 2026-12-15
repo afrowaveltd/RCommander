@@ -193,6 +193,11 @@ pub struct SelectableModel {
     pub locality: rc_core::locality::Locality,
     /// False when the model is disabled or its connection is not resolvable.
     pub enabled: bool,
+    /// True when the owner switched this model or its connection off; clicking may enable it.
+    ///
+    /// An unavailable engine, missing weights or an incompatible model is *not* owner-disabled:
+    /// clicking must not pretend to repair it.
+    pub owner_disabled: bool,
     /// What this session knows about the connection's engine, when it knows anything.
     pub state: Option<&'static str>,
     /// The reason the model cannot be used, when it cannot.
@@ -262,6 +267,58 @@ impl Model {
         let message = self.t("ai.chat.binding_unavailable");
         self.report_error(&message);
         CommandOutcome::Failed(message)
+    }
+
+    /// Enable a model (and its connection) the owner switched off, then select that exact binding.
+    ///
+    /// A genuinely unavailable engine, missing weights or an incompatible model is refused with its
+    /// reason instead: clicking must not imply that it repairs an installation or grants permission.
+    pub fn activate_and_select_model(&mut self, model_id: &str) -> CommandOutcome {
+        let Some(entry) = self
+            .selectable_models()
+            .into_iter()
+            .find(|entry| entry.model == model_id)
+        else {
+            let message = self.tf("ai.model.unknown", &[("model", model_id)]);
+            self.report_error(message.clone());
+            return CommandOutcome::Failed(message);
+        };
+        if entry.owner_disabled {
+            let mut catalogue = std::mem::take(&mut self.settings.agent.model_catalog);
+            let connection = entry.connection.clone();
+            let outcome = self.edit_catalogue(&mut catalogue, |catalogue| {
+                if let Some(model) = catalogue
+                    .models
+                    .iter_mut()
+                    .find(|model| model.id == model_id)
+                {
+                    model.enabled = true;
+                }
+                if let Some(id) = connection.as_deref()
+                    && let Some(connection) = catalogue
+                        .connections
+                        .iter_mut()
+                        .find(|connection| connection.id == id)
+                {
+                    connection.enabled = true;
+                }
+            });
+            self.settings.agent.model_catalog = catalogue;
+            if let Err(error) = outcome {
+                self.report_error(error.clone());
+                return CommandOutcome::Failed(error);
+            }
+            self.mark_settings_dirty();
+        } else if !entry.enabled {
+            let reason = entry
+                .reason
+                .clone()
+                .unwrap_or_else(|| self.t("ai.model.none"));
+            self.report_error(reason.clone());
+            return CommandOutcome::Failed(reason);
+        }
+        self.chat_session.remote_model_selected = !entry.local;
+        self.set_model_selection(ModelSelection::Only(model_id.into()))
     }
 
     /// The catalogue models the selector offers, in the owner's route order.
@@ -353,6 +410,7 @@ impl Model {
                     local: locality.is_on_device(),
                     locality,
                     enabled: true,
+                    owner_disabled: false,
                     state: None,
                     reason: None,
                 })
@@ -375,6 +433,8 @@ impl Model {
         let state = connection
             .and_then(|connection| self.service_state(&connection.id))
             .map(rc_runtime::local_service::ServiceState::label_key);
+        let owner_disabled =
+            !entry.enabled || connection.is_some_and(|connection| !connection.enabled);
         let reason = match &resolved {
             Ok(_)
                 if entry.enabled
@@ -409,6 +469,7 @@ impl Model {
             local: locality.is_on_device(),
             locality,
             enabled: reason.is_none(),
+            owner_disabled,
             state,
             reason,
         })

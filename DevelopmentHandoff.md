@@ -1,3 +1,24 @@
+## 2026-12-15 — One grouped model selector (STAB.9, partial)
+
+**Goal.** The chat selector showed one provider's models at a time; the owner wanted one fast list of
+everything known.
+
+**Delivered.** One selector, four ordered groups (local, remote, both switched-off groups), provider
+and locality named per entry, duplicates kept distinct, Automatic first. A switched-off model is
+clickable and one action enables model/connection, persists, selects it. An unavailable model is
+disabled with its reason. A remote entry sets the explicit remote selection.
+
+**Tests and evidence.** Three widget tests click the real selector: groups and duplicate names,
+switched-off activation (EN/CS/AR), non-text disabled, and explicit remote choice. Disabling the
+activation call failed the group test.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,811 passed,
+0 failed, 33 ignored** on rerun; all-targets **3,788 / 0 / 33**; release exit 0; Windows GNU check exit
+0. One `provider_recovery` timing flake on the first workspace pass; it passed alone and on rerun.
+
+**Scope.** Chat surface only; other AI model-choice surfaces were not audited. Search and a
+narrow-window pass remain open. Selecting an entry sends no request.
+
 ## 2026-12-15 — An exhausted recovery gives the prompt back (STAB.10, partial)
 
 **Goal.** When every provider the recovery could try failed, the prompt was only in the recovery panel.

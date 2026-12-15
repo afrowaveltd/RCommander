@@ -873,88 +873,67 @@ fn model_selector(
     model: &mut Model,
     empty_provider: &mut Option<Option<String>>,
 ) {
-    use crate::model::chat_recovery::{ModelSelection, connection_label, engine_label};
-    let remote = model.chat_session.remote_model_selected;
+    use crate::model::chat_recovery::ModelSelection;
     let selection = model.model_selection();
-    let listed: Vec<_> = model
-        .selectable_models()
-        .into_iter()
-        .filter(|item| item.local != remote)
-        .collect();
+    let all = model.selectable_models();
     let chosen = selection
         .named()
-        .and_then(|id| listed.iter().find(|item| item.model == id));
-    let legacy_default = model.chat_preference(remote).is_none()
-        && !model.routing_enabled()
-        && (listed.iter().any(|entry| entry.connection.is_none()) || model.ai_model().is_none());
-    let mut providers: Vec<_> = model
-        .settings
-        .agent
-        .model_catalog
-        .connections
-        .iter()
-        .map(|connection| (Some(connection.id.clone()), connection_label(connection)))
-        .collect();
-    if legacy_default || listed.iter().any(|entry| entry.connection.is_none()) {
-        let kind = crate::model::ai::configured_provider(&model.settings.agent);
-        providers.push((None, engine_label(kind).into()));
-    }
-    for (id, label) in &mut providers {
-        let localities: std::collections::BTreeSet<_> = listed
-            .iter()
-            .filter(|item| &item.connection == id)
-            .map(|item| item.locality)
-            .collect();
-        for locality in localities {
-            label.push_str(" · ");
-            label.push_str(&model.t(locality.label_key()));
-        }
-    }
+        .and_then(|id| all.iter().find(|item| item.model == id));
     let automatic = model.t("ai.model.automatic");
-    let mut active = empty_provider
-        .clone()
-        .or_else(|| chosen.map(|item| item.connection.clone()))
-        .or_else(|| legacy_default.then_some(None));
-    let provider_label = active
-        .as_ref()
-        .and_then(|id| {
-            providers
-                .iter()
-                .find(|(connection, _)| connection == id)
-                .map(|(_, label)| label.clone())
-        })
-        .unwrap_or_else(|| {
-            if selection.named().is_some() {
-                model.t("ai.chat.binding_unavailable")
-            } else {
-                automatic.clone()
-            }
-        });
-    let mut next = None;
-    egui::ComboBox::new("chat-provider-selection", model.t("ai.chat.provider"))
-        .selected_text(provider_label)
-        .width(125.0)
+    let caption = model.t("ai.chat.provider");
+    let selected_text = chosen.map(|item| item.name.clone()).unwrap_or_else(|| {
+        if selection.named().is_some() {
+            model.t("ai.chat.binding_unavailable")
+        } else {
+            automatic.clone()
+        }
+    });
+    let mut next: Option<String> = None;
+    let mut automatic_chosen = false;
+    egui::ComboBox::new("chat-provider-selection", caption)
+        .selected_text(selected_text)
+        .width(180.0)
         .show_ui(ui, |ui| {
-            if ui.selectable_label(active.is_none(), &automatic).clicked() {
-                *empty_provider = None;
-                active = None;
-                next = Some(ModelSelection::Automatic);
+            if ui
+                .selectable_label(selection.named().is_none(), &automatic)
+                .clicked()
+            {
+                automatic_chosen = true;
             }
-            for (id, label) in &providers {
-                if ui
-                    .selectable_label(active.as_ref() == Some(id), label)
-                    .clicked()
-                    && active.as_ref() != Some(id)
-                {
-                    active = Some(id.clone());
-                    let first = listed
-                        .iter()
-                        .find(|item| &item.connection == id && item.enabled);
-                    if let Some(entry) = first {
-                        *empty_provider = None;
-                        next = Some(ModelSelection::Only(entry.model.clone()));
+            for (heading, local, enabled) in [
+                ("ai.model.group.local", true, true),
+                ("ai.model.group.remote", false, true),
+                ("ai.model.group.local_disabled", true, false),
+                ("ai.model.group.remote_disabled", false, false),
+            ] {
+                let items: Vec<_> = all
+                    .iter()
+                    .filter(|item| item.local == local && item.enabled == enabled)
+                    .collect();
+                if items.is_empty() {
+                    continue;
+                }
+                ui.add_space(2.0);
+                ui.label(RichText::new(model.t(heading)).small().strong());
+                for item in items {
+                    let selected = chosen.is_some_and(|chosen| chosen.model == item.model);
+                    let clickable = item.enabled || item.owner_disabled;
+                    let text = if clickable {
+                        RichText::new(&item.label)
                     } else {
-                        *empty_provider = active.clone();
+                        RichText::new(&item.label).weak()
+                    };
+                    let response =
+                        ui.add_enabled(clickable, egui::Button::selectable(selected, text));
+                    let response = if item.owner_disabled {
+                        response.on_hover_text(model.t("ai.model.click_to_enable"))
+                    } else if !item.enabled {
+                        response.on_disabled_hover_text(item.reason.clone().unwrap_or_default())
+                    } else {
+                        response.on_hover_text(&item.label)
+                    };
+                    if response.clicked() {
+                        next = Some(item.model.clone());
                     }
                 }
             }
@@ -963,69 +942,41 @@ fn model_selector(
                 let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
             }
         });
-    let displayed = chosen.filter(|item| active.as_ref() == Some(&item.connection));
-    let legacy_name = (legacy_default && active == Some(None))
-        .then(|| model.ai_model())
-        .flatten();
-    let model_label = displayed
-        .map(|item| item.name.as_str())
-        .or(legacy_name)
-        .map(str::to_owned)
-        .unwrap_or_else(|| {
-            if active.is_none() && selection.named().is_none() {
-                automatic
-            } else {
-                model.t("ai.model.none")
+    if automatic_chosen {
+        *empty_provider = None;
+        let _ = model.set_model_selection(ModelSelection::Automatic);
+    }
+    if let Some(id) = next {
+        *empty_provider = None;
+        if all
+            .iter()
+            .find(|item| item.model == id)
+            .is_some_and(|item| item.owner_disabled)
+        {
+            let _ = model.activate_and_select_model(&id);
+        } else {
+            if let Some(item) = all.iter().find(|item| item.model == id) {
+                model.chat_session.remote_model_selected = !item.local;
             }
-        });
-    egui::ComboBox::new("chat-model-selection", model.t("ai.model.caption"))
-        .selected_text(model_label)
-        .width(120.0)
-        .show_ui(ui, |ui| {
-            for item in listed
-                .iter()
-                .filter(|item| active.as_ref() == Some(&item.connection))
-            {
-                let reason = item.reason.clone().unwrap_or_default();
-                if ui
-                    .add_enabled(
-                        item.enabled,
-                        egui::Button::selectable(displayed == Some(item), &item.name),
-                    )
-                    .on_hover_text(&item.label)
-                    .on_disabled_hover_text(reason)
-                    .clicked()
-                {
-                    *empty_provider = None;
-                    next = Some(ModelSelection::Only(item.model.clone()));
-                }
-            }
-            if active == Some(None) && ui.button(model.t("ai.chat.refresh_models")).clicked() {
-                let _ = model.refresh_ai_models();
-            }
-            if ui.button(model.t("ai.model.settings")).clicked() {
-                ui.close();
-                let _ = model.open_options_on(crate::model::dialogs::OptionsTab::Models);
-            }
-        });
-    if !remote
-        && let Some(id) = selection.named()
-        && displayed.is_some_and(|item| item.connection.is_some() && item.enabled)
+            let _ = model.set_model_selection(ModelSelection::Only(id));
+        }
+    }
+    if let Some(id) = selection.named()
+        && let Some(item) = all.iter().find(|item| item.model == id)
+        && item.enabled
+        && item.connection.is_some()
     {
         let mut fallback = selection.allows_fallback();
         if ui
             .checkbox(&mut fallback, model.t("ai.chat.allow_fallback"))
             .changed()
         {
-            next = Some(if fallback {
+            let _ = model.set_model_selection(if fallback {
                 ModelSelection::Prefer(id.into())
             } else {
                 ModelSelection::Only(id.into())
             });
         }
-    }
-    if let Some(next) = next {
-        let _ = model.set_model_selection(next);
     }
 }
 

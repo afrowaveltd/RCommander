@@ -242,8 +242,16 @@ umístění. Koncept i probíhající požadavky zůstanou v konverzaci.
 
 ## Modely
 
-V nabídkách **Poskytovatel** a **Model** pod konceptem vyberte připojení a
-model pro příští otázku. Seznam modelů odpovídá zvolenému poskytovateli.
+V nabídce modelu pod konceptem vyberte přesné připojení a model pro příští
+otázku. Nabídka uvádí všechny známé modely ve čtyřech skupinách v tomto pořadí:
+na tomto počítači, vzdálené, na tomto počítači vypnuté a vzdálené vypnuté.
+Každý záznam uvádí poskytovatele, model a místo běhu, takže dva modely se
+stejným názvem na různých připojeních zůstávají rozlišitelné. Vypnutý model je
+ztlumený, ale stále volitelný: jedním kliknutím se zapne a vybere. Skutečně
+nedostupný model — bez podpory textu, nenainstalovaný nebo nekompatibilní — je
+neaktivní a uvede důvod; kliknutím se nic neinstaluje, neopravuje ani
+nezpřístupňuje.
+
 Chat si nezávisle pamatuje místní a vzdálený model i při změně konverzace nebo
 po restartu. Vzdálený model vyberete po zaškrtnutí **Použít vzdálený
 model**. Tato volba zůstává aktivní po odeslání i po odmítnutí souhlasu.

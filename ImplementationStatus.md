@@ -1,5 +1,38 @@
 # Implementation Status
 
+## 2026-12-15 — One grouped model selector (STAB.9, partial)
+
+The chat surface had two dropdowns: a provider, then only that provider's models. It now has one
+model selector listing every known model in four ordered groups: on this computer, remote, on this
+computer but switched off, and remote but switched off. Each entry names its provider, model and
+locality, so a duplicate name on two connections stays two distinct entries. **Automatic** remains
+the first choice.
+
+A switched-off model is subdued but still clickable: one action enables the model (and its connection
+if that was off), persists the change, selects that exact binding and moves it into the active group.
+A genuinely unavailable model — no text capability, uninstalled or incompatible — is disabled and
+explains why; clicking it cannot install, repair or grant anything. Choosing a remote entry sets the
+explicit remote selection and stores the remote preference.
+
+**Tests, with red evidence.** Three widget tests drive the real selector:
+
+* four group headings, the duplicate name twice, and a switched-off model enabled and selected by one
+  click (EN/CS/AR);
+* a non-text model is disabled and distinct from switched off;
+* a remote entry selects that model and turns the explicit remote selection on.
+
+Red: disabling the activation call failed the group test. Focused: 8 selector tests, 4 selection
+tests and `i18n_keys` pass.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,811 passed,
+0 failed, 33 ignored** on rerun; all-targets **3,788 / 0 / 33**; release exit 0; Windows GNU check exit
+0. The first workspace run hit a `provider_recovery` timing flake (`an_answer_that_had_already_started_is_not_replayed_anywhere`
+reported `ai.route.failed` under parallel load); the single test and the full rerun passed.
+
+**Scope.** This is the chat surface. Document analysis, Edit with AI and other model-choice surfaces
+were not audited in this slice; a dedicated search field and a narrow-window pass remain open. No
+provider is contacted and no paid call is made by selecting an entry.
+
 ## 2026-12-15 — An exhausted recovery gives the prompt back (STAB.10, partial)
 
 A recovery that finds nothing left to try set its stage to `Unavailable`, reported the error and kept

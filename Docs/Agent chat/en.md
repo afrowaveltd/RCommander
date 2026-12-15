@@ -246,9 +246,17 @@ the conversation while you move it.
 
 ## Models
 
-Use **Provider** and **Model** under the draft to choose the exact connection
-and model for your next question. The model list follows the provider. Chat
-remembers a local choice and a separate remote choice across conversations
+Use the model selector under the draft to choose the exact connection and
+model for your next question. It lists every known model in four groups, in
+this order: on this computer, remote, on this computer but switched off, and
+remote but switched off. Each entry names its provider, model and locality, so
+two models with the same name on different connections stay distinct. A
+switched-off model is subdued but still selectable: one click switches it on
+and selects it. A model that is genuinely unavailable — no text capability,
+not installed or incompatible — is disabled and explains why; clicking it does
+not install, repair or grant anything.
+
+Chat remembers a local choice and a separate remote choice across conversations
 and restarts. Check **Use a remote model** to select the remote provider and
 model. That choice stays active while the application is open, including
 after a Send or a declined disclosure. RCommander starts in local mode when
