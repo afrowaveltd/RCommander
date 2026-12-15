@@ -2011,6 +2011,49 @@ Hermes version or verified RC implementation.
   where supported. Show the real changes in the activity UI, not merely
   an agent's assertion that it learned. No mandatory external runtime.
 
+  **Reference acceptance case (owner observation, 2026-12-15):** a
+  DeepSeek worker in Hermes independently continued a .NET project from
+  its plan and status, reconciled a stale handoff against Git, completed
+  a test-first slice, and then performed a separate read-only codebase
+  audit. The owner observed two retrospective activity entries reporting
+  an updated TDD skill, a created/updated implementation-handoff skill,
+  a new codebase-audit skill with .NET scan references and an audit-report
+  template, and an updated code-review skill. This is inspiration and
+  observed external activity, not verification of the generated skill
+  contents or evidence of native RC implementation.
+
+  Extend the HERM.10 acceptance fixture, reusing HERM.5, PEER.7,
+  Phase 31 and the Phase 43 development workflow:
+
+  - A worker finishes a planned slice, reconciles actual Git state with
+    a stale handoff and records verified tests, unresolved failures and
+    authentication/integration blockers separately. A retrospective
+    captures a transferable TDD or handoff lesson, without mistaking
+    a compilation RED for proof of a behavioural regression or read-only
+    repository access for write authorization.
+  - A separate read-only audit produces source-revision and file/line
+    evidence, severity, consequences, uncertainty, remediation and
+    proposed reproductions. Preserve the audit as a project artifact;
+    extract only reusable methods into a procedural skill, language or
+    toolchain-specific references and a reusable report template. Audit
+    findings remain claims pending verification; no unsolicited source
+    changes or destructive test actions are implied by an audit.
+  - Demonstrate a second eligible model/runtime finding the relevant
+    skill by its small metadata record, loading the necessary references
+    and applying the pinned version to a different authorized project.
+    The second worker can propose an evidence-backed refinement;
+    preserve authorship, revision, review state and conflicting edits.
+    Shared office learning must survive replacing the original model or
+    provider. Scope and current permissions still govern all tool calls.
+  - In the activity view show actual created/changed skill files,
+    references/templates, review outcome and a concise diff, including
+    no-change reviews. The owner can inspect, compare, edit, select,
+    disable, restore or reject changes; review or publish shared
+    knowledge under the existing scope rules. Never copy raw private
+    project data, credentials, personal paths or unverified findings
+    into a general reusable skill. Test cross-project isolation,
+    unsupported or stale instructions, rollback and cross-model reuse.
+
 All slices are planned, with test-first acceptance and native Linux/Windows
 evidence where applicable. EN/CS/AR UI, EN/CS help, accessible controls,
 bounded operations, visible failure and no mandatory AI for ordinary RC.
