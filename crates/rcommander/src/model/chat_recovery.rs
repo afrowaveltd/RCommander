@@ -643,6 +643,9 @@ impl Model {
         // The stage stays in the session so the surface can show the attempts; the error is what the
         // owner was waiting for.
         self.report_error(text.clone());
+        // Nothing answered, so the task goes back to the owner exactly as it was asked. A newer
+        // draft wins and the failed prompt waits beside it, as with any other terminal failure.
+        self.restore_turn_draft();
         CommandOutcome::Failed(text)
     }
 

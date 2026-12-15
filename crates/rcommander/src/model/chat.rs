@@ -540,6 +540,11 @@ impl ChatSession {
         self.parked_is_failed = failed;
     }
 
+    #[cfg(test)]
+    pub(super) fn set_turn_input_for_test(&mut self, text: &str) {
+        self.turn_input = text.to_string();
+    }
+
     pub(crate) fn reset_empty_draft_privacy(&mut self) -> bool {
         let empty = self.input.trim().is_empty();
         if empty {
@@ -5889,7 +5894,7 @@ impl Model {
     /// A newer draft is never overwritten: the owner's current words win. A clipboard turn already
     /// kept its draft, so its composer is not empty and this does nothing. The transcript still
     /// holds the question as the user line, so the prompt was never the only copy.
-    fn restore_turn_draft(&mut self) {
+    pub(super) fn restore_turn_draft(&mut self) {
         let prompt = self.chat_session.turn_input.clone();
         if prompt.is_empty() {
             return;

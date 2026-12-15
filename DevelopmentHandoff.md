@@ -1,3 +1,21 @@
+## 2026-12-15 — An exhausted recovery gives the prompt back (STAB.10, partial)
+
+**Goal.** When every provider the recovery could try failed, the prompt was only in the recovery panel.
+
+**Delivered.** `recovery_exhausted` restores the frozen turn prompt through the same path as any
+terminal failure: empty box gets the exact text, a newer draft wins and parks the failed prompt, a
+clipboard draft is untouched.
+
+**Tests and evidence.** The existing exhausted-recovery test now sets the frozen input and asserts it
+returns; removing the restore call failed it.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,808 passed,
+0 failed, 33 ignored**; all-targets **3,785 / 0 / 33** on rerun (one timing flake on the first pass,
+also passing alone); release exit 0; Windows GNU check exit 0.
+
+**Scope.** Closes "all models fail, prompt restored". Paid/unknown-cost remote fallback is still not
+implemented; the current rule is local fallback or an explicit owner decision.
+
 ## 2026-12-15 — The failed prompt waits beside a newer draft (STAB.10, partial)
 
 **Goal.** A newer draft must not be overwritten, but the failed prompt should still be one action away.

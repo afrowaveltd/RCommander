@@ -1459,6 +1459,7 @@ mod automatic_tests {
             .command_line()
         };
         let mut model = model(dir.path(), Some(configured(dir.path(), true, &approved)));
+        model.chat_session.set_turn_input_for_test("hello");
         let waiting = PendingRestart::new("engine", "hello");
         assert!(matches!(
             model.start_configured_service(&engine_attempt(), waiting),
@@ -1491,6 +1492,10 @@ mod automatic_tests {
             "the owner's question is kept, not discarded with the failed start"
         );
         assert!(model.last_error.is_some(), "the failure is reported");
+        assert_eq!(
+            model.chat_session.input, "hello",
+            "the exhausted recovery puts the frozen prompt back"
+        );
     }
 
     #[test]

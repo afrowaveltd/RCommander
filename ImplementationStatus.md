@@ -1,5 +1,27 @@
 # Implementation Status
 
+## 2026-12-15 — An exhausted recovery gives the prompt back (STAB.10, partial)
+
+A recovery that finds nothing left to try set its stage to `Unavailable`, reported the error and kept
+the frozen request only in the recovery panel; the composer stayed empty. `recovery_exhausted` now
+calls the same `restore_turn_draft` as any other terminal failure: the exact prompt returns when the
+box is empty, a newer draft wins and the failed prompt waits beside it, and a clipboard draft is not
+displaced.
+
+**Test, with red evidence.** The existing
+`an_approved_unchanged_configuration_starts_without_asking_again` now records the frozen turn input
+and asserts that `hello` is back in the composer after the fixture engine refuses to start and there
+is no second provider. Removing the restore call failed it.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; workspace **3,808 passed,
+0 failed, 33 ignored**; all-targets **3,785 / 0 / 33**; release exit 0; Windows GNU check exit 0. The
+first all-targets run hit one timing flake (`declining_the_start_falls_back_instead_of_abandoning_the_question`,
+"no review appeared" under parallel load); the single test and a full rerun both passed.
+
+**Scope.** This closes the "all models fail, prompt restored" half of the STAB.10 acceptance. A
+paid/unknown-cost remote offer and its Yes/No decision are not implemented in the recovery path yet;
+the current rule remains "a fallback is local or it is a decision".
+
 ## 2026-12-15 — The failed prompt waits beside a newer draft (STAB.10, partial)
 
 When a turn failed or was stopped after the owner had started a newer draft, the old prompt was left
