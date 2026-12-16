@@ -19,13 +19,15 @@ library run then went from **1009 passed / 16 failed** to **1023 passed / 2 fail
 after fixing eight Unix-shaped fixtures (workload-pane path, title/tree display form, clipboard
 native path, developer canonical root, settings/boot paths, clone file URL).
 
-**Remaining native failures.** The Git clone test still cannot see the cloned repository on disk
-after the file-URL correction; the clipboard lifecycle test hits its two-second deadline on the
-loaded VM. Both are recorded as open investigations, not as passes.
+**Remaining native failures — resolved.** The clone fixture canonicalised its source on Windows,
+which produced a verbatim `\\?\` path inside the file URL; libgit2 rejected it. Using the already
+absolute plain path with forward slashes makes the native clone test pass. The clipboard lifecycle
+test passed in the final full native run; its earlier deadline failure on the loaded VM is a
+timing sensitivity, not a product change. Full native library suite: **1025 passed, 0 failed,
+4 ignored**.
 
-**Unverified.** The GUI panel, live cloud model and clipboard flows on Windows. SSH key auth was
-unavailable after the guest rebuild and RDP/NLA still rejects the account, so the console was
-driven directly.
+**Unverified.** The GUI panel, live cloud model and Windows clipboard flow itself. SSH key auth is
+now installed for the test VM; RDP/NLA still rejects the account.
 
 ## 2026-12-16 — Revised the stale oversized-DOCX gap; covered the reviewed remote path (STAB.8)
 

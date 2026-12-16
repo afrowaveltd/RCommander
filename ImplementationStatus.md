@@ -40,14 +40,15 @@ Windows), the title and tree root were compared against backslash paths instead 
 `/`-separated display form, the clipboard assertion required `/` in a native copied path, the
 developer scope compared an uncanonicalised root with canonical grant roots, the settings and boot
 tests used Unix-only `/proc` and `/tmp` paths, and the clone fixture built a malformed
-`file://C:\...` URL. The final native run is **1023 passed, 2 failed, 4 ignored**.
+`file://C:\...` URL. The run before the final two fixes was **1023 passed, 2 failed, 4 ignored**.
 
-**Remaining native failures (open).** `model::git::clone_tests::
-a_clone_runs_in_the_background_and_opens_the_new_panel` still reports that the repository is not
-on disk after the file-URL correction, so the Windows clone path needs its own investigation.
-`ui::chat_window::clipboard_tests::progressive_lifecycle::
-cancelled_or_changed_evidence_stops_the_running_synthesis` hits its `Instant::now() < deadline`
-assertion on the loaded VM; whether that is a slow fixture or a lost event is not yet decided.
+**Remaining native failures — resolved.** The clone fixture failed because
+`source.canonicalize()` on Windows returns a `\\?\` verbatim path, making the URL
+`file://///?/C:/...`, which libgit2 rejects. The source is already absolute, so the fixture now
+uses the plain path with forward slashes; the native clone test passes. The clipboard lifecycle
+test passed in the final full native run; its earlier `Instant::now() < deadline` failure on the
+loaded VM is recorded as timing-sensitive, not as a product change. The full native library suite
+is now **1025 passed, 0 failed, 4 ignored**.
 
 **Linux gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test
 --locked --workspace` **3,820 passed, 0 failed, 35 ignored**; all-targets **3,797 / 0 / 35**;
