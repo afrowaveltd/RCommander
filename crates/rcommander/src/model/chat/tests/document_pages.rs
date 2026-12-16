@@ -1163,6 +1163,104 @@ fn a_section_far_larger_than_the_window_is_read_in_fragments() {
     );
 }
 
+#[test]
+fn a_reviewed_remote_analysis_reads_an_oversized_docx_section_in_fragments() {
+    let wire = super::ReviewedWire::start_for_model(std::time::Duration::ZERO, "tiny:cloud");
+    let (mut model, workspace) = super::reviewed_model(&wire);
+    model.settings.agent.model = "tiny:cloud".into();
+    std::fs::write(
+        workspace.path().join("large.docx"),
+        crate::model::toolchat::synthetic_docx_sections(&[(
+            "Quarterly report",
+            &oversized_section(),
+        )]),
+    )
+    .unwrap();
+    mark(&mut model, workspace.path(), "large.docx");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the section".into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(
+        model.chat_send(),
+        CommandOutcome::Ok,
+        "{:?}",
+        model.last_error
+    );
+    assert!(
+        model.chat_remote_review().is_some(),
+        "a reviewed send names what it discloses"
+    );
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(
+        model.chat_context_choice().is_some(),
+        "the reviewed fixture reports no window"
+    );
+    assert_eq!(model.chat_choose_context(16_384), CommandOutcome::Ok);
+    settle(&mut model);
+    let mut passes = 0;
+    while model.chat_can_continue_analysis() && passes < 40 {
+        assert_eq!(
+            model.chat_continue_original(),
+            CommandOutcome::Ok,
+            "{:?}",
+            model.last_error
+        );
+        settle(&mut model);
+        passes += 1;
+    }
+    assert!(
+        !model.chat_can_continue_analysis(),
+        "the section was never read to its end"
+    );
+
+    let requests = wire.requests.lock().unwrap();
+    assert!(
+        requests.len() >= 3,
+        "a 92 KB section cannot fit three 16K-window requests: {}",
+        requests.len()
+    );
+    for (_, body) in requests.iter() {
+        assert!(
+            body.len() < 32_768,
+            "one reviewed request carried {} bytes, more than its window allows",
+            body.len()
+        );
+        assert!(
+            !body.contains("more than one read may return"),
+            "the reviewed path must continue, not refuse: {body}"
+        );
+        assert!(
+            !body.contains("word/document.xml") && !body.contains("<w:p"),
+            "the container must never leave this machine"
+        );
+    }
+    let all = requests
+        .iter()
+        .map(|(_, body)| body.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("Úvodní odstavec"),
+        "the opening was never read"
+    );
+    assert!(
+        all.contains("THE-END-OF-THE-SECTION"),
+        "the end was never read"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|(_, body)| !(body.contains("Úvodní odstavec")
+                && body.contains("THE-END-OF-THE-SECTION"))),
+        "no single reviewed request may carry the whole section"
+    );
+    assert!(
+        model.chat_analysis_coverage().unwrap().complete,
+        "every byte was carried under the reviewed grant"
+    );
+}
+
 /// A document's window advice is sized from its extracted text, not from its container.
 ///
 /// The volume is unknown until the document has been opened, so the worker opens it before the

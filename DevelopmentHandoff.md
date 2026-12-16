@@ -1,3 +1,23 @@
+## 2026-12-16 — Revised the stale oversized-DOCX gap; covered the reviewed remote path (STAB.8)
+
+**Goal.** Take the often-named 92 KiB DOCX failure as the next slice and verify the current tree
+rather than the status claim.
+
+**Finding.** The mechanism is already delivered on this branch: `48f360c` and `25a7237`
+(2026-12-14) added bounded sub-fragments, a continuation cursor, part labels and coverage to the
+selected-document reader and the application scheduler. The status note that called the section
+open was stale. No production fix was invented.
+
+**Evidence.** The individual guards pass with Poppler: the 92,472-byte synthetic DOCX section at a
+4K window (≥10 requests, opening and end markers, no whole-section request, coverage complete), an
+oversized PDF page, and oversized workbook/deck/ODF units. The missing reviewed-remote half is now
+covered by `a_reviewed_remote_analysis_reads_an_oversized_docx_section_in_fragments`: a real
+reviewed send over the loopback wire at a 16K window, consent first, ≥3 bounded requests, no
+container bytes and complete coverage. `document_pages`: 31 passed / 0 failed; strict Clippy 0.
+
+**Unverified.** The owner's own DOCX, a native Windows run, rejected transfer and provider-failure
+branches.
+
 ## 2026-12-16 — Document composition follows the measured analysis window (STAB.1a)
 
 **Goal.** Close the composition half named as unaudited: *Create document* must use the window the

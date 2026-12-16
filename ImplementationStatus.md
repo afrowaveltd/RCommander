@@ -1,5 +1,35 @@
 # Implementation Status
 
+## 2026-12-16 — The oversized-unit mechanism was already delivered; the remote half is now covered (STAB.8)
+
+The previous STAB.1a entries listed the exact 92 KiB DOCX section as still open. Checking the tree
+showed that claim was **stale**: the 2026-12-14 commits `48f360c` (continue a document unit inside
+itself and resume at its byte) and `25a7237` (continue selected-document reads inside oversized
+units) already implemented bounded sub-fragments, the continuation cursor, truthful *part* labels,
+semantic/Unicode boundaries and coverage accounting in `toolchat/document.rs` and the application's
+progressive scheduler.
+
+**No production change was needed.** The existing guards were run individually, with Poppler
+present: `a_section_far_larger_than_the_window_is_read_in_fragments` (92,472-byte synthetic DOCX
+section at a 4K window, at least ten requests, no whole-section request, no refusal, coverage
+complete), `an_oversized_pdf_page_is_continued_without_reading_the_container`, and
+`oversized_workbook_deck_and_odf_units_are_read_in_fragments` — all pass.
+
+The acceptance half that was genuinely missing is the **reviewed remote** path. The new test
+`a_reviewed_remote_analysis_reads_an_oversized_docx_section_in_fragments` drives the real reviewed
+send through the loopback wire with a 16K window: consent first, then at least three bounded
+requests, no container bytes, no *more than one read may return*, the opening and end markers both
+seen, no single request carrying the whole section, and complete coverage under the grant. Focused
+`model::chat::tests::document_pages`: **31 passed, 0 failed**; strict Clippy on `rcommander` exit 0.
+
+**Remaining.** The owner's actual DOCX and a native Windows run are still unverified, as are the
+rejected-transfer and provider-failure branches named in STAB.8. The earlier scope note stays in
+place as the record of what was believed then.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,819 passed, 0 failed, 35 ignored**; all-targets **3,796 / 0 / 35**; release build
+and the Windows GNU check exit 0. Hosted CI follows the push and is recorded in the next entry.
+
 ## 2026-12-16 — A composed document uses the window the analysis measured (STAB.1a, composition)
 
 The remaining composition gap named in the previous entry was real: `document_context_budget`
