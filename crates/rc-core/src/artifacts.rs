@@ -1213,9 +1213,14 @@ mod tests {
         std::fs::write(&target, b"kept").unwrap();
         let reviewed = OriginalSnapshot::capture(&target).unwrap();
         // The store is pinned while it exists, then becomes unavailable — the shape of a
-        // volume or folder that disappears mid-operation.
+        // volume or folder that disappears mid-operation. Windows cannot remove a directory
+        // whose guard deliberately denies delete sharing, so there the slot itself is made
+        // unusable instead; the copy failure and the rollback it must trigger are the same.
         let pinned = std::sync::Arc::new(directory(store.path()));
+        #[cfg(not(windows))]
         std::fs::remove_dir_all(store.path()).unwrap();
+        #[cfg(windows)]
+        std::fs::create_dir(store.path().join("copy.bin")).unwrap();
         let backup = BackupTarget::Store {
             directory: pinned,
             name: "copy.bin".into(),
