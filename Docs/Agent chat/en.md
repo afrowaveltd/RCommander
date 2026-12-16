@@ -319,6 +319,14 @@ output. File analysis uses the known working limit or a conservative allowance
 when capacity is unknown. A requested runtime context can reload the model and
 consume more memory.
 
+When neither the model nor your settings state a window, a document analysis
+pauses once and asks you to choose one (16K to 1M, with a smaller option when
+the model's own metadata states a lower ceiling). The chosen value is saved for
+that exact connection and model as your working assumption, not as a confirmed
+provider maximum; the same analysis then continues. **Not now** keeps the task
+and runs it in the conservative allowance the panel named, without saving a
+setting.
+
 Open **Generation settings** after a chat request to inspect its context budget when
 RCommander used a known or configured window. The details name the model, the
 source of the limit, the estimated tokens for instructions, the current turn,

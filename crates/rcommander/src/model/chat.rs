@@ -157,6 +157,27 @@ pub struct MissingTool {
     pub offered: bool,
 }
 
+/// A document analysis that would spend a conservative stand-in window has to ask its owner first.
+///
+/// The window is not a provider fact here: neither the catalogue nor the model reported one. The
+/// stand-in is honest but tiny, and silently reading a capable model in it produces a *context too
+/// small* refusal that blames the question instead of the assumption. The choice below is the
+/// owner's working assumption for this exact binding; it is saved through the ordinary generation
+/// preferences and is never presented as a provider maximum.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextChoice {
+    /// The exact connection and model the choice is saved for and the analysis runs against.
+    pub binding: GenerationBinding,
+    /// The conservative window the analysis would otherwise use.
+    pub fallback: u64,
+    /// What the application recommended from this machine's memory and this source, when it could.
+    pub recommendation: Option<u64>,
+    /// What the model's own metadata states as a ceiling, when it states one.
+    pub architecture: Option<u64>,
+    /// Source bytes this analysis expects to read, when the workspace knows them.
+    pub source_bytes: Option<u64>,
+}
+
 /// The chat panel's state.
 #[derive(Default)]
 pub struct ChatSession {
@@ -205,6 +226,11 @@ pub struct ChatSession {
     pending_remote: Option<remote::Review>,
     /// The component that stopped the last analysis, while its offer is relevant.
     pub missing_tool: Option<MissingTool>,
+    /// An analysis paused because the model never reported a context window.
+    ///
+    /// The question is the stand-in, not the provider: nothing has been sent while this is set, and
+    /// the prompt and the selected sources stay in the session until the owner chooses or declines.
+    pub(crate) context_choice: Option<ContextChoice>,
     /// Explicit opt-out of local panel context for ordinary external-tool chat.
     pub context_free: bool,
     /// The system prompt sent before the conversation.
@@ -1327,6 +1353,11 @@ pub(crate) enum ChatEvent {
     /// Unlike a failure, the turn is not lost: the prompt, the sources and the evidence remain,
     /// and a missing component can be supplied before the owner continues the same analysis.
     AnalysisUnavailable(progressive::Unreadable),
+    /// The analysis would have to run in the conservative stand-in window, so it asks first.
+    ///
+    /// Nothing has been sent when this arrives: the prompt, the sources and the evidence stay in the
+    /// session, and the owner's choice (or a decline) resumes the same turn.
+    ContextUnknown(Box<ContextChoice>),
     AnalysisError(AnalysisError),
     /// The worker stopped after reporting its own reason and has no further event to send.
     ///
@@ -1862,6 +1893,57 @@ impl Model {
         if let Some(tool) = &mut self.chat_session.missing_tool {
             tool.offered = false;
         }
+    }
+
+    /// The context question the running analysis is waiting for, while it is relevant.
+    pub fn chat_context_choice(&self) -> Option<&ContextChoice> {
+        self.chat_session.context_choice.as_ref()
+    }
+
+    /// Answer the context question with a working window and resume the same analysis.
+    ///
+    /// The choice is saved as this binding's `Original` generation preference, so rediscovery,
+    /// restart and the next document all see the same statement and the question is not repeated.
+    /// It is an owner assumption, not a provider maximum: the resolver still applies the
+    /// architecture ceiling and every other limit, and no provider runtime is reconfigured by
+    /// saving it.
+    pub fn chat_choose_context(&mut self, tokens: u64) -> CommandOutcome {
+        let Some(choice) = self.chat_session.context_choice.take() else {
+            return CommandOutcome::None;
+        };
+        let Some(tokens) = std::num::NonZeroU64::new(tokens) else {
+            self.chat_session.context_choice = Some(choice);
+            return CommandOutcome::None;
+        };
+        let mut preferences = self
+            .settings
+            .agent
+            .generation_profiles
+            .get(
+                &choice.binding,
+                Some(rc_core::generation::GenerationTask::Original),
+            )
+            .cloned()
+            .unwrap_or_default();
+        preferences.working_context = Some(tokens);
+        self.chat_save_generation_preferences(
+            choice.binding,
+            Some(rc_core::generation::GenerationTask::Original),
+            preferences,
+        );
+        self.chat_continue_original()
+    }
+
+    /// Keep the paused analysis but stop asking for a window in this task.
+    ///
+    /// The analysis then runs within the conservative stand-in the panel named, which is honest but
+    /// small. Nothing is saved, so a later task asks again instead of turning a deferral into a
+    /// silent setting.
+    pub fn chat_decline_context(&mut self) {
+        if let Some(pass) = &mut self.chat_session.progressive {
+            pass.ask_unknown_context = false;
+        }
+        self.chat_session.context_choice = None;
     }
 
     pub(crate) fn chat_can_continue_analysis(&self) -> bool {
@@ -2588,6 +2670,9 @@ impl Model {
             return CommandOutcome::Failed(message);
         }
         self.chat_session.missing_tool = None;
+        // A new or resumed turn supersedes any earlier context question. The choice itself is
+        // already saved by `chat_choose_context`; this only drops a stale panel.
+        self.chat_session.context_choice = None;
         let continuing = continuation.is_some();
         let (mut progressive, analysis_operation) = continuation
             .map_or((None, AnalysisOperation::Read), |(pass, operation)| {
@@ -3471,6 +3556,12 @@ impl Model {
                 }
                 if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                     generation.constrain_pass(pass);
+                    // An unreported window is the owner's question, not a 4 KiB decision. Nothing
+                    // has been sent when this returns; the paused pass and the prompt are kept.
+                    if let Some(choice) = pass.unknown_context_question(generation) {
+                        let _ = sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
+                        return;
+                    }
                 }
                 let progressive = pass.is_some();
                 let projection_budget = generation
@@ -4433,6 +4524,12 @@ impl Model {
             }
             if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                 generation.constrain_pass(pass);
+                // The same question as the direct path: no request is built while the window is
+                // an unreported stand-in.
+                if let Some(choice) = pass.unknown_context_question(generation) {
+                    let _ = worker_sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
+                    return;
+                }
             }
             let progressive = pass.is_some();
             let projection_budget = match &generation {
@@ -5400,6 +5497,15 @@ impl Model {
                     finished = true;
                     changed = true;
                 }
+                Ok(ChatEvent::ContextUnknown(choice)) => {
+                    // A question, not a failure: the prompt and the sources stay in the session, and
+                    // the channel closing after this event is exactly what an answered question
+                    // expects. Nothing was sent, so no answer text can be lost here.
+                    self.chat_session.context_choice = Some(*choice);
+                    failure = None;
+                    finished = true;
+                    changed = true;
+                }
                 Ok(ChatEvent::AnalysisVerified {
                     source,
                     path,
@@ -6155,6 +6261,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     mod analysis_budget;
+    mod context_choice;
     mod document_pages;
     mod live_editing;
     mod remote_workspace;
@@ -6363,6 +6470,15 @@ mod tests {
                 tool_calls: Vec::new(),
                 reasoning: None,
             })
+        }
+
+        /// The fixture stands for a model that reports a conservative window.
+        ///
+        /// STAB.1a turns an *unreported* window into a question, and a fixture that reported none
+        /// would pause every direct-path analysis test to answer a question the test is not about.
+        /// The routed fixtures keep the default (`None`) and exercise the question separately.
+        fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
+            Ok(Some(4_096))
         }
     }
 

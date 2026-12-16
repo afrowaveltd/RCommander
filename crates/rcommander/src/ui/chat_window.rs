@@ -529,6 +529,7 @@ fn body(
             });
             craft_offer_panel(ui, model, running);
             missing_tool_panel(ui, model, running);
+            context_choice_panel(ui, model, running);
             reasoning(ui, model, ui_state, palette, rtl);
             chat_status(ui, model, ui_state, palette, rtl, wait_status.as_deref());
         });
@@ -676,6 +677,105 @@ fn missing_tool_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) 
                 model.chat_decline_missing_tool();
             }
         });
+    });
+}
+
+/// The sizes offered when a model never reported a window (STAB.1a).
+///
+/// The prominent list is the one the owner asked for; smaller values appear only when the model's
+/// own metadata states a ceiling below 16K, so a genuinely small local model is not offered a
+/// window it cannot hold. The values are exact token counts; the button is their short label.
+const CONTEXT_SIZES: [u64; 7] = [16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576];
+
+fn context_sizes(architecture: Option<u64>) -> Vec<u64> {
+    let mut sizes = Vec::new();
+    if let Some(ceiling) = architecture
+        && ceiling < 16_384
+    {
+        for small in [4_096u64, 8_192] {
+            if ceiling >= small {
+                sizes.push(small);
+            }
+        }
+    }
+    sizes.extend(
+        CONTEXT_SIZES
+            .iter()
+            .copied()
+            .filter(|tokens| architecture.is_none_or(|ceiling| *tokens <= ceiling)),
+    );
+    sizes
+}
+
+fn context_size_label(tokens: u64) -> String {
+    if tokens >= 1_048_576 {
+        format!("{}M", tokens / 1_048_576)
+    } else {
+        format!("{}K", tokens / 1_024)
+    }
+}
+
+/// Ask once for the working window an analysis will use, instead of spending the 4 KiB stand-in.
+///
+/// The panel names what is unknown, shows the application's own recommendation when it made one,
+/// and offers exact sizes. Choosing saves the value for this exact binding as an owner working
+/// assumption and resumes the paused analysis; *Not now* keeps the task and runs it in the
+/// conservative window the panel named. Nothing here installs, repairs, contacts a provider or
+/// claims a maximum the provider never stated.
+fn context_choice_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) {
+    let Some(choice) = model.chat_context_choice().cloned() else {
+        return;
+    };
+    ui.group(|ui| {
+        ui.label(egui::RichText::new(model.t("ai.chat.context_choice.title")).strong());
+        ui.add(
+            egui::Label::new(model.tf(
+                "ai.chat.context_choice.body",
+                &[("fallback", &choice.fallback.to_string())],
+            ))
+            .wrap(),
+        );
+        if let Some(recommended) = choice.recommendation {
+            ui.label(model.tf(
+                "ai.chat.context_choice.recommended",
+                &[("tokens", &recommended.to_string())],
+            ));
+        }
+        if let Some(ceiling) = choice.architecture {
+            ui.label(model.tf(
+                "ai.chat.context_choice.ceiling",
+                &[("tokens", &ceiling.to_string())],
+            ));
+        }
+        ui.horizontal_wrapped(|ui| {
+            for tokens in context_sizes(choice.architecture) {
+                let label = context_size_label(tokens);
+                let response = ui
+                    .add_enabled(!chat_running, egui::Button::new(label))
+                    .on_hover_text(model.tf(
+                        "ai.chat.context_choice.exact",
+                        &[("tokens", &tokens.to_string())],
+                    ));
+                if response.clicked() {
+                    let _ = model.chat_choose_context(tokens);
+                }
+            }
+            if ui
+                .add_enabled(
+                    !chat_running,
+                    egui::Button::new(model.t("ai.chat.context_choice.not_now")),
+                )
+                .clicked()
+            {
+                model.chat_decline_context();
+            }
+        });
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(model.t("ai.chat.context_choice.assumption")).small(),
+            )
+            .wrap(),
+        );
     });
 }
 

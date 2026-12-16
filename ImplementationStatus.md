@@ -1,5 +1,59 @@
 # Implementation Status
 
+## 2026-12-16 — An unreported context is asked about, not spent (STAB.1a, first slice)
+
+The owner's report was a working local model and a *context too small* refusal from DeepSeek
+through Ollama despite an expected 1M-class window. The source inspection named the conservative
+stand-in: when neither the catalogue nor the provider states a window, an ordinary document
+analysis resolved to `FALLBACK_CONTEXT` (4,096 tokens) and sent the first request in it without
+telling anyone. A capable model was read far below its capacity and the resulting refusal blamed
+the question.
+
+Now the resolved `Fallback` source of an ordinary original analysis is a **question**, raised on
+the worker before any request is built, on both the direct and routed paths. The turn stops
+orderly with `ChatEvent::ContextUnknown`: the prompt, the selected sources and the checkpoint stay
+in the session, and nothing was sent. The chat surface shows a small panel above the composer with
+the sizes the owner asked for (16K, 32K, 64K, 128K, 256K, 512K, 1M; 4K/8K only when the model's
+own metadata states a ceiling below 16K), the application's recommendation when it made one, and
+the architecture ceiling. Each button's hint names the exact token count. **Not now** keeps the
+task and runs it in the named 4,096-token stand-in without saving a setting.
+
+A chosen size is saved through the existing generation profiles for that exact binding and the
+`Original` task, so restart, rediscovery and the next document see it and the question is not
+repeated. It is an owner working assumption, not a provider maximum; the resolver still applies
+the architecture ceiling and every other limit, and saving it requests no provider runtime or
+spend. The same analysis resumes once through `chat_continue_original`.
+
+**Tests, with red evidence.** Four model tests drive the real send path:
+
+* `an_unreported_window_is_a_question_before_anything_is_sent` — the choice names the fixture
+  binding and the 4,096 stand-in, the backend received no request, the analysis can continue and
+  the turn is not an error.
+* `choosing_a_window_saves_it_for_that_model_and_resumes_the_same_analysis` — 128K is saved for
+  the binding/task, the question clears, the same turn resumes and its budget is 131,072.
+* `a_window_saved_earlier_means_the_question_is_not_asked_again` — after a restart-like reset the
+  saved choice is used and no panel appears.
+* `declining_keeps_the_paused_analysis_and_is_not_asked_again` — Not now keeps the turn, the
+  resumed budget is 4,096 and the question is not repeated for the task.
+
+Red: replacing the routed question with `None` failed all four (no panel, request sent).
+
+Two widget tests click the real panel in EN/CS/AR: all seven sizes are present, **128K** saves
+131,072 for the binding, and **Not now** saves nothing.
+
+**Fixtures.** The direct-path and clipboard test providers now state an 8,192-token window, because
+those tests are not about the question; the routed fixtures keep the default (no window) and cover
+it.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,817 passed, 0 failed, 33 ignored**; all-targets **3,794 / 0 / 33**; release build
+and the Windows GNU check exit 0.
+
+**Scope.** STAB.1a remains partial. The live Ollama/Cloud DeepSeek endpoint and the owner's exact
+92 KiB DOCX section were not exercised; Edit with AI and the document-composition path were not
+audited for the same stand-in; no native Windows run of the panel. Selecting a size is a working
+assumption and does not raise a provider's reported ceiling.
+
 ## 2026-12-15 — Open issue triage and a single delivery map
 
 Nineteen open issues were read against the code, tests, status and the current

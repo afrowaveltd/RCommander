@@ -1,3 +1,29 @@
+## 2026-12-16 — An unreported context is asked about, not spent (STAB.1a, first slice)
+
+**Goal.** Stop an ordinary document analysis from silently spending the 4,096-token stand-in when
+neither the provider nor the owner states a window, and ask once for the working window instead.
+
+**Delivered.** The worker detects a resolved `Fallback` working context on an ordinary original
+analysis, on both direct and routed paths, and stops before building any request with
+`ChatEvent::ContextUnknown`. The prompt, sources and checkpoint stay in the session. The chat
+surface shows a panel with 16K–1M sizes (4K/8K only under a lower architecture ceiling), the
+application's recommendation and the architecture ceiling, and exact token counts in the button
+hints. A choice is saved for the exact binding and `Original` task through the existing generation
+profiles and resumes the same analysis once; **Not now** runs it in the named stand-in and saves
+nothing. No provider runtime, spend or disclosure is changed by saving the assumption.
+
+**Tests and evidence.** Four model tests cover the question, the saved choice and resume, no repeat
+after a restart-like reset, and decline; disabling the routed detection failed all four. Two widget
+tests click the real panel in EN/CS/AR and check the saved value and deferral. Direct-path and
+clipboard fixtures now state an 8,192-token window because those tests are not about the question.
+
+**Gates.** fmt clean; strict workspace Clippy exit 0; workspace **3,817 passed, 0 failed, 33
+ignored**; all-targets **3,794 / 0 / 33**; release and Windows GNU check exit 0.
+
+**Scope.** STAB.1a is still partial: the owner's live Ollama/Cloud DeepSeek endpoint and exact
+92 KiB DOCX were not exercised, and Edit with AI/document composition were not audited for the same
+stand-in. No native Windows run of this panel yet.
+
 ## 2026-12-15 — Open issue triage and a single delivery map
 
 **Goal.** Read every open GitHub issue, distinguish implemented, partial, planned
