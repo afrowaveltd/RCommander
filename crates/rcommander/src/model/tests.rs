@@ -156,8 +156,11 @@ fn boot_survives_a_missing_directory() {
 fn window_title_shows_both_paths() {
     let (left, right, model) = fixture();
     let title = model.window_title();
-    assert!(title.contains(&left.path().to_string_lossy().to_string()));
-    assert!(title.contains(&right.path().to_string_lossy().to_string()));
+    // The title uses the panel's display form, which is `/`-separated on every platform.
+    assert!(title.contains(&model.left.location().display()));
+    assert!(title.contains(&model.right.location().display()));
+    assert!(title.contains(&left.path().to_string_lossy().replace('\\', "/")));
+    assert!(title.contains(&right.path().to_string_lossy().replace('\\', "/")));
     assert!(title.starts_with("RCommander"));
 }
 
@@ -999,7 +1002,8 @@ fn tree_dialog_collects_nested_directories() {
     };
     assert!(state.entries.iter().any(|p| p.ends_with("sub")));
     assert!(state.entries.iter().any(|p| p.ends_with("deeper")));
-    assert_eq!(state.root, left.path().to_string_lossy());
+    // The tree stores the same `/`-separated display form the path bar uses.
+    assert_eq!(state.root, left.path().to_string_lossy().replace('\\', "/"));
 }
 
 /// Write `content` to `path` and pin its modification time to `seconds`.
