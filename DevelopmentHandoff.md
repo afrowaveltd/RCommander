@@ -14,12 +14,18 @@ Windows guard deliberately pins without delete sharing; the test now makes the r
 unusable on Windows and the artifacts suite is **23 passed, 0 failed**.
 
 **Changed.** `FileIdentity::of(path, metadata)` with a Win32 implementation and a platform-identity
-test; `OriginalSnapshot::of_file` carries the path; the rollback test is portable. Linux focused
-tests and the Windows GNU check pass; full Linux gates are recorded for the final revision.
+test; `OriginalSnapshot::of_file` carries the path; the rollback test is portable. A full native
+library run then went from **1009 passed / 16 failed** to **1023 passed / 2 failed / 4 ignored**
+after fixing eight Unix-shaped fixtures (workload-pane path, title/tree display form, clipboard
+native path, developer canonical root, settings/boot paths, clone file URL).
 
-**Unverified.** Full native `--workspace` run, the GUI panel, live cloud model and clipboard flows
-on Windows. SSH key auth was unavailable after the guest rebuild and RDP/NLA still rejects the
-account, so the console was driven directly.
+**Remaining native failures.** The Git clone test still cannot see the cloned repository on disk
+after the file-URL correction; the clipboard lifecycle test hits its two-second deadline on the
+loaded VM. Both are recorded as open investigations, not as passes.
+
+**Unverified.** The GUI panel, live cloud model and clipboard flows on Windows. SSH key auth was
+unavailable after the guest rebuild and RDP/NLA still rejects the account, so the console was
+driven directly.
 
 ## 2026-12-16 — Revised the stale oversized-DOCX gap; covered the reviewed remote path (STAB.8)
 

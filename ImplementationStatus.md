@@ -33,6 +33,22 @@ deliberately opens without delete sharing (error 32). The product behaviour was 
 way of making the copy fail was Unix-only. On Windows the test now makes the reserved slot
 unusable instead, and the suite is **23 passed, 0 failed**.
 
+**Full native library suite.** `cargo test -p rcommander --lib` at `54f02aa` first reported
+**1009 passed, 16 failed, 4 ignored**. Triage found eight more Unix-shaped fixtures rather than
+product defects: the workload-pane fixture embedded an absolute path in one file name (invalid on
+Windows), the title and tree root were compared against backslash paths instead of the
+`/`-separated display form, the clipboard assertion required `/` in a native copied path, the
+developer scope compared an uncanonicalised root with canonical grant roots, the settings and boot
+tests used Unix-only `/proc` and `/tmp` paths, and the clone fixture built a malformed
+`file://C:\...` URL. The final native run is **1023 passed, 2 failed, 4 ignored**.
+
+**Remaining native failures (open).** `model::git::clone_tests::
+a_clone_runs_in_the_background_and_opens_the_new_panel` still reports that the repository is not
+on disk after the file-URL correction, so the Windows clone path needs its own investigation.
+`ui::chat_window::clipboard_tests::progressive_lifecycle::
+cancelled_or_changed_evidence_stops_the_running_synthesis` hits its `Instant::now() < deadline`
+assertion on the loaded VM; whether that is a slow fixture or a lost event is not yet decided.
+
 **Linux gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test
 --locked --workspace` **3,820 passed, 0 failed, 35 ignored**; all-targets **3,797 / 0 / 35**;
 release and the Windows GNU check exit 0 at the final revision. Hosted CI follows the push.
