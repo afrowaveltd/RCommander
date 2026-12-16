@@ -1873,7 +1873,11 @@ mod clone_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(!model.is_pushing(), "the clone finished");
-        assert!(target.join(".git").is_dir(), "the repository is on disk");
+        assert!(
+            target.join(".git").is_dir(),
+            "the repository is on disk: {:?}",
+            model.last_error
+        );
         assert_eq!(
             model.panel(crate::Side::Left).location().as_path(),
             Some(target.as_path()),
