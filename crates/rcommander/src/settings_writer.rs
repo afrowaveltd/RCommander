@@ -217,7 +217,13 @@ mod tests {
 
     #[test]
     fn a_failure_is_reported_instead_of_panicking() {
-        let bad = PathBuf::from("/proc/definitely/not/writable/settings.toml");
+        // A path whose parent is a regular file cannot be created on any platform. The old
+        // Unix-only /proc path happened to be writable as C:\proc\... on Windows, so the writer
+        // succeeded and the test read that as a product failure.
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").unwrap();
+        let bad = blocker.join("settings.toml");
         let mut settings = Settings::default();
         let mut writer = SettingsWriter::with_current(bad, &settings).with_interval(Duration::ZERO);
         settings.layout.show_tabs = false;

@@ -134,11 +134,11 @@ fn failed_history_navigation_does_not_consume_the_target() {
 #[test]
 fn boot_survives_a_missing_directory() {
     let settings = Settings::default();
-    let model = Model::for_test(
-        settings,
-        Location::local("/definitely/not/here"),
-        Location::local("/tmp"),
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let missing = Location::local(blocker.join("missing"));
+    let model = Model::for_test(settings, missing, Location::local(dir.path()));
     assert!(
         model.left.entries().iter().all(|entry| entry.name == ".."),
         "a directory that cannot be read offers nothing but the way back out: {:?}",
