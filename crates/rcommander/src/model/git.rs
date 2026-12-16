@@ -1812,7 +1812,17 @@ mod clone_tests {
         let signature = git2::Signature::now("Test", "t@example.com").unwrap();
         repo.commit(Some("HEAD"), &signature, &signature, "first", &tree, &[])
             .unwrap();
-        (format!("file://{}", source.display()), source)
+        // A file URL needs forward slashes; Windows also needs the third slash after `file://`.
+        let path = source
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        #[cfg(windows)]
+        let url = format!("file:///{path}");
+        #[cfg(not(windows))]
+        let url = format!("file://{path}");
+        (url, source)
     }
 
     fn model_in(dir: &std::path::Path) -> Model {

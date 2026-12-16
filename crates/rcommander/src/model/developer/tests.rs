@@ -269,7 +269,8 @@ fn switching_provider_during_review_requires_a_new_grant() {
 #[test]
 fn the_owner_grants_one_folder_and_the_grant_says_exactly_what_it_covers() {
     let dir = tempfile::tempdir().unwrap();
-    let root = project(dir.path());
+    // The scope stores canonical roots; compare against the same canonical form.
+    let root = project(dir.path()).canonicalize().unwrap();
     let mut model = model_in(&root, dir.path());
     assert!(!model.has_developer_scope());
     assert_eq!(grant_project(&mut model), CommandOutcome::Ok);

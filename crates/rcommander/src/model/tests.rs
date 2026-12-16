@@ -2219,7 +2219,7 @@ fn numbered_command_families_work() {
 
 #[test]
 fn clipboard_commands_queue_text_for_the_view_layer() {
-    let (_l, _r, mut model) = fixture();
+    let (left, _r, mut model) = fixture();
     model.left.selection.set(["alpha.txt", "beta.log"]);
     assert!(model.execute("cm_CopyNamesToClip").is_ok());
     assert_eq!(model.clipboard.len(), 1);
@@ -2231,7 +2231,7 @@ fn clipboard_commands_queue_text_for_the_view_layer() {
     model.clipboard.clear();
     assert!(model.execute("cm_CopyFullNamesToClip").is_ok());
     assert!(
-        model.clipboard[0].contains('/'),
+        model.clipboard[0].contains(&left.path().to_string_lossy().to_string()),
         "full paths are copied: {}",
         model.clipboard[0]
     );
