@@ -47,7 +47,10 @@ default (no window) and cover it.
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,817 passed, 0 failed, 33 ignored**; all-targets **3,794 / 0 / 33**; release build
-and the Windows GNU check exit 0.
+and the Windows GNU check exit 0. Hosted [quality gates run
+49876977184](https://github.com/afrowaveltd/RCommander/actions/runs/49876977184) at `3b369be`:
+success (Linux workspace, Windows test build artifact, Windows authentication guard; the optional
+live SFTP and snapshot jobs were skipped).
 
 **Scope.** STAB.1a remains partial. The live Ollama/Cloud DeepSeek endpoint and the owner's exact
 92 KiB DOCX section were not exercised; Edit with AI and the document-composition path were not

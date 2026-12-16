@@ -18,7 +18,10 @@ tests click the real panel in EN/CS/AR and check the saved value and deferral. D
 clipboard fixtures now state a window (4,096/8,192) because those tests are not about the question.
 
 **Gates.** fmt clean; strict workspace Clippy exit 0; workspace **3,817 passed, 0 failed, 33
-ignored**; all-targets **3,794 / 0 / 33**; release and Windows GNU check exit 0.
+ignored**; all-targets **3,794 / 0 / 33**; release and Windows GNU check exit 0. Hosted
+[quality gates run
+49876977184](https://github.com/afrowaveltd/RCommander/actions/runs/49876977184) at `3b369be`:
+success; optional live SFTP and snapshot jobs skipped.
 
 **Scope.** STAB.1a is still partial: the owner's live Ollama/Cloud DeepSeek endpoint and exact
 92 KiB DOCX were not exercised, and Edit with AI/document composition were not audited for the same
