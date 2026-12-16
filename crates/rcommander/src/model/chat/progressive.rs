@@ -684,10 +684,13 @@ impl ProgressivePass {
     /// Only a fresh range-reading pass of ordinary original analysis asks. A synthesis pass already
     /// works within the window its ranges used, and a workspace pass has its own reviewed limits.
     /// The question is about an assumption, not a provider fact, so the panel names the stand-in and
-    /// the recommendation instead of pretending a maximum is known.
+    /// the recommendation instead of pretending a maximum is known. A reviewed remote run has no
+    /// generation diagnostics (it does not probe), so `context_limit` is `None` there and the same
+    /// question applies with the shared stand-in.
     pub fn unknown_context_question(
         &self,
-        generation: &super::generation::GenerationDiagnostics,
+        binding: super::GenerationBinding,
+        architecture: Option<u64>,
     ) -> Option<super::ContextChoice> {
         if !self.session.ask_unknown_context
             || self.operation != AnalysisOperation::Read
@@ -695,22 +698,20 @@ impl ProgressivePass {
         {
             return None;
         }
-        let (fallback, source) = self.context_limit?;
-        if source != WorkingContextSource::Fallback {
-            return None;
-        }
+        let fallback = match self.context_limit {
+            Some((tokens, WorkingContextSource::Fallback)) => tokens,
+            None => rc_runtime::original_analysis::FALLBACK_CONTEXT,
+            Some(_) => return None,
+        };
         Some(super::ContextChoice {
-            binding: generation.binding.clone(),
+            binding,
             fallback,
             recommendation: self
                 .recommendation
                 .as_ref()
                 .map(|advice| advice.tokens.get())
                 .filter(|tokens| *tokens != fallback),
-            architecture: generation
-                .capabilities
-                .architecture_context
-                .map(std::num::NonZeroU64::get),
+            architecture,
             source_bytes: self
                 .recommendation
                 .as_ref()

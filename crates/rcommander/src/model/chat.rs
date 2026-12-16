@@ -3298,6 +3298,9 @@ impl Model {
                 remote.is_none() && (loopback || self.settings.agent.allow_remote_models);
             let generation_task = generation::task(progressive.is_some());
             let binding = generation::direct_binding(provider.as_ref(), &request_model);
+            // The pass needs the binding after the generation plan has consumed it, so a reviewed
+            // run (which resolves no plan) can still name the model in the window question.
+            let pass_binding = binding.clone();
             if remote.is_none()
                 && let Some(next) = self
                     .chat_generation_override()
@@ -3556,9 +3559,18 @@ impl Model {
                 }
                 if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                     generation.constrain_pass(pass);
+                }
+                if let Some(pass) = &pass {
+                    let architecture = generation
+                        .as_ref()
+                        .and_then(|generation| generation.capabilities.architecture_context)
+                        .map(std::num::NonZeroU64::get);
                     // An unreported window is the owner's question, not a 4 KiB decision. Nothing
                     // has been sent when this returns; the paused pass and the prompt are kept.
-                    if let Some(choice) = pass.unknown_context_question(generation) {
+                    if let Some(choice) = pass_binding
+                        .clone()
+                        .and_then(|binding| pass.unknown_context_question(binding, architecture))
+                    {
                         let _ = sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
                         return;
                     }
@@ -4524,9 +4536,23 @@ impl Model {
             }
             if let (Some(generation), Some(pass)) = (&generation, &mut pass) {
                 generation.constrain_pass(pass);
+            }
+            if let Some(pass) = &pass {
+                let architecture = generation
+                    .as_ref()
+                    .and_then(|generation| generation.capabilities.architecture_context)
+                    .map(std::num::NonZeroU64::get)
+                    .or_else(|| {
+                        entry
+                            .probed
+                            .as_ref()
+                            .and_then(|probed| probed.architecture_context)
+                    });
                 // The same question as the direct path: no request is built while the window is
-                // an unreported stand-in.
-                if let Some(choice) = pass.unknown_context_question(generation) {
+                // an unreported stand-in, including a reviewed remote run that does not probe.
+                if let Some(choice) = pass
+                    .unknown_context_question(GenerationBinding::routed(&resolved), architecture)
+                {
                     let _ = worker_sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
                     return;
                 }
@@ -6262,6 +6288,7 @@ impl Model {
 mod tests {
     mod analysis_budget;
     mod context_choice;
+    mod context_choice_live;
     mod document_pages;
     mod live_editing;
     mod remote_workspace;
@@ -9297,6 +9324,15 @@ mod tests {
             assert_eq!(model.chat_begin_remote_review(id), CommandOutcome::Ok);
             assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
             settle(&mut model);
+            // The direct reviewed fixture reports no window; the routed one states 8,192 in its
+            // catalogue, so only the direct variant asks.
+            if !routed {
+                assert!(model.chat_context_choice().is_some());
+                assert_eq!(model.chat_choose_context(8_192), CommandOutcome::Ok);
+                settle(&mut model);
+            } else {
+                assert!(model.chat_context_choice().is_none());
+            }
             let first = observed.lock().unwrap().len();
             assert!(first > 0);
             let (_, covered, total, _) = progress_of(&model).unwrap();
@@ -9804,6 +9840,18 @@ mod tests {
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
         settle(&mut model);
+        // The reviewed cloud model reports no window, so the analysis asks before sending.
+        assert!(model.chat_context_choice().is_some());
+        assert_eq!(wire.count(), 0, "the question precedes every request");
+        assert_eq!(model.chat_choose_context(8_192), CommandOutcome::Ok);
+        settle(&mut model);
+        for _ in 0..4 {
+            if !model.chat_can_continue_analysis() {
+                break;
+            }
+            assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+            settle(&mut model);
+        }
         assert!(wire.count() > 0);
         assert!(
             wire.bodies()
@@ -9918,6 +9966,12 @@ mod tests {
         model.chat().remote_model_selected = true;
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+        settle(&mut model);
+        assert!(
+            model.chat_context_choice().is_some(),
+            "the reviewed fixture reports no window"
+        );
+        assert_eq!(model.chat_choose_context(8_192), CommandOutcome::Ok);
         assert!(wire.wait_for(1), "the fixture never saw the first exchange");
         assert_eq!(model.chat_stop(), CommandOutcome::Ok);
         settle(&mut model);
@@ -10008,6 +10062,17 @@ mod tests {
         assert_eq!(model.chat_begin_remote_review(None), CommandOutcome::Ok);
         assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
         settle(&mut model);
+        // The reviewed fixture reports no window, so the same question precedes the send.
+        assert!(model.chat_context_choice().is_some());
+        assert_eq!(model.chat_choose_context(8_192), CommandOutcome::Ok);
+        settle(&mut model);
+        for _ in 0..4 {
+            if !model.chat_can_continue_analysis() {
+                break;
+            }
+            assert_eq!(model.chat_continue_original(), CommandOutcome::Ok);
+            settle(&mut model);
+        }
         assert!(wire.count() > 0);
         assert!(model.chat_remote_destination().is_some());
         assert!(

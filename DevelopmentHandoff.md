@@ -1,3 +1,30 @@
+## 2026-12-16 — Live hosted and local acceptance of the window question (STAB.1a)
+
+**Goal.** Test the unknown-window question on the real machine, including the owner's paid Ollama
+Cloud DeepSeek alias, and prove the local model is not asked.
+
+**Delivered.** The question now also applies to a reviewed remote analysis, which has no generation
+diagnostics: the helper takes the binding and architecture from the caller and treats an unresolved
+`None` like `Fallback`. Two opt-in live tests drive the production app model against
+`127.0.0.1:11434`:
+`deepseek-v4.1-flash:cloud` through the real remote review pauses with fallback 4,096, accepts
+65,536, resumes and returns a real 1,261-character finding over 3,726/3,726 bytes with budget
+65,536 (first run 6.7 s); `granite4.1:8b`, loaded at 4,096, is **not** asked and completes in the
+documented local `RuntimeAllocation` budget of 32,768.
+
+**Evidence.** `/api/show` reports format `""` and architecture 1,048,576 for the cloud alias, no
+runtime capacity; `/api/ps` is empty for it. Synthetic source only; no owner file or credential.
+Live switches: `RCOMMANDER_LIVE_CONTEXT=1`, `RCOMMANDER_LIVE_CONTEXT_MODEL`,
+`RCOMMANDER_LIVE_CONTEXT_LOCAL_MODEL`.
+
+**Gates.** Focused: 4 question tests passed / 2 live ignored; 12 remote-review tests passed;
+strict Clippy on `rcommander` exit 0. Full workspace gates and hosted CI are recorded in status
+for this revision.
+
+**Scope.** Still partial for the exact 92 KiB DOCX section, Edit with AI/document composition and
+a native Windows run. Direct DeepSeek API and Codex were not used; the Ollama Cloud alias is the
+owner's reported path and was paid for under the owner's authorization.
+
 ## 2026-12-16 — An unreported context is asked about, not spent (STAB.1a, first slice)
 
 **Goal.** Stop an ordinary document analysis from silently spending the 4,096-token stand-in when

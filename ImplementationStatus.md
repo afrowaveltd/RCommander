@@ -1,5 +1,53 @@
 # Implementation Status
 
+## 2026-12-16 — The hosted alias asks on the real endpoint; the local model does not (STAB.1a, live)
+
+Owner-authorized live acceptance on this machine's real Ollama (`127.0.0.1:11434`, 0.40.22),
+using the paid hosted alias `deepseek-v4.1-flash:cloud` (the owner's "DeepSeek through Ollama"
+case) and the installed `granite4.1:8b`. Synthetic 3.7 KiB Czech source only; no owner file and no
+credential was read or printed.
+
+**What the provider actually states.** `/api/show` for the cloud alias reports format `""` (not
+gguf/safetensors), so it has no local weights; it states `deepseek_v41.context_length = 1,048,576`
+as the architecture and no runtime capacity, and `/api/ps` lists nothing. The application therefore
+resolves the conservative 4,096-token stand-in — exactly the condition the question exists for.
+
+**Hosted, reviewed remote analysis.** The analysis was started through the real remote review
+(`chat_begin_remote_review` → confirm, one sentence displayed), then the worker paused before any
+request with the question: fallback 4,096, no recommendation, no architecture (no probe in a
+reviewed run), binding = the cloud alias. Choosing **65,536** saved it for that binding and
+resumed the same turn: measured budget **context 65,536**, range 10,752 bytes, range output 4,096,
+intermediate 4,096, final 16,384; one finding of **1,261 characters**, coverage **3,726/3,726
+bytes**, saved window 65,536. The real cloud request was made and answered; the first run of the
+test completed in **6.7 s**. The reviewed path required the extension below: it carries no
+generation diagnostics, so its unresolved window is `None` rather than `Fallback`.
+
+**Local non-regression.** `granite4.1:8b` was loaded first and `/api/ps` reported a 4,096-token
+runner. The same analysis **did not ask**, resolved the window and used the documented local
+recommendation (`context 32,768`, source `RuntimeAllocation`), returned one finding and completed.
+A reported window remains a fact, not a question.
+
+**Extension in this slice.** `unknown_context_question` now takes the binding and architecture from
+the caller and treats both a resolved `Fallback` and a reviewed run's unresolved `None` as reasons
+to ask; the direct and routed workers pass the binding explicitly. This is what makes the reviewed
+remote path — the owner's actual Ollama Cloud path — reachable.
+
+**Tests.** The live checks are ignored by default and opt in with `RCOMMANDER_LIVE_CONTEXT=1`
+(plus `RCOMMANDER_LIVE_CONTEXT_MODEL` and `RCOMMANDER_LIVE_CONTEXT_LOCAL_MODEL`). The offline suite
+still covers the question, save/resume, no-repeat and decline; focused `model::chat::tests`: **207
+passed, 0 failed, 4 ignored**, including the 12 remote-review tests; strict Clippy on `rcommander`
+exit 0. Both live checks passed against the real endpoint.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,817 passed, 0 failed, 35 ignored** (the two live checks are ignored by default);
+all-targets **3,794 / 0 / 35**; release build and the Windows GNU check exit 0. Hosted CI is
+dispatched after the push and its run is recorded in the next entry.
+
+**Scope.** STAB.1a remains partial for the exact 92 KiB DOCX section (STAB.8's oversized-unit
+work), Edit with AI and document composition, and a native Windows run. The direct DeepSeek API
+and Codex were not used for this case; the Ollama Cloud alias is the owner's reported path and was
+paid for under the owner's authorization.
+
 ## 2026-12-16 — An unreported context is asked about, not spent (STAB.1a, first slice)
 
 The owner's report was a working local model and a *context too small* refusal from DeepSeek
