@@ -90,7 +90,7 @@ to serialize independent fixes. Reconcile open PRs #73, #75, #77, #78 against
 the current branch; do not blindly merge older work or duplicate delivered
 changes. Review any owner-reported failures even if mock tests are green.
 
-### STAB.8–STAB.11 — Windows owner acceptance follow-ups (owner direction, 2026-12-14)
+### STAB.8–STAB.14 — Owner acceptance follow-ups (2026-12-14 to 2026-12-16)
 
 These are approved stabilization slices, ahead of optional new capabilities.
 They extend the existing CM, PA, STAB.1/STAB.4 and 25.11 contracts, not parallel
@@ -456,6 +456,150 @@ including incomplete code fences/tables until subsequent text arrives.
   lower area never contains answer text, and surviving partial text equals
   received answer deltas; no fake completion. Test actual widget surfaces
   plus model event lifecycle, not only provider parser.
+
+**STAB.12 — Complete a long analysis without routine manual continuation
+(P1, owner correction, 2026-12-16; extends STAB.8, STAB.10–11,
+PA.1–PA.3a, 16.10c.3 and #64).** The owner reports successful progressive
+remote analysis but must repeatedly click Continue after several ranges.
+At the end, visible output was delivered and the header showed all X of X
+bytes read, yet the task reported an error/incomplete state. These are
+owner observations; the exact last-stage error and build are not yet
+reproduced. At main `625cce5`, `model/chat/progressive.rs::ProgressivePass::run`
+uses `automatic = self.session.workspace.is_some() && workspace_checkpoint::supported()`
+and otherwise stops its loop at `RANGES_PER_PASS` (8 in
+`rc-runtime/src/original_analysis.rs`). This explains the ordinary
+original-analysis pass boundary; it does not diagnose the final error.
+
+- Default to one Send for the entire requested read/analysis, local or
+  explicitly reviewed remote, including long originals, extracted documents,
+  multiple sources and existing workspace-copy paths. Continue successive
+  bounded/adaptive ranges and any consolidation/final synthesis automatically
+  within the authorized task. Keep the existing range/pass size as an internal
+  scheduling/checkpoint/revalidation boundary, not a reason to require human
+  clicks, and do not send the whole document in one oversized request.
+  Reuse the shared progressive scheduler, per-range accepted evidence and
+  durable checkpoint/session facilities where supported; preserve responsiveness
+  and Stop/Pause, and offer manual Continue/Retry when actually paused. No
+  duplicate user/assistant turns for internal pass transitions. Recalculate
+  the range budget for the actual model; avoid unnecessary tiny ranges.
+- A single source/destination/task review should cover the clearly disclosed
+  full analysis where authorized, not require repeated identical confirmations
+  solely because another range/pass is needed. Complete the applicable #64
+  grant lifecycle; validate source identity and revision, selected binding,
+  current policy/egress, cost/admission, quota and cancellation at each
+  boundary. Pause with a precise reason if genuinely new permission, resource
+  budget, changed source, provider failure, missing capability or owner action
+  is required. Preserve accepted findings and resume from the first uncommitted
+  range, without rereading or double billing accepted work. No silent provider
+  change, repeated non-progress or unlimited retries.
+- Diagnose the terminal report independently: trace the last accepted range,
+  reading completion, consolidation/final generation, finish reason, worker
+  terminal event, UI polling, persistence and rendered answer. Display reading
+  progress (bytes or extracted logical units) separately from synthesis and
+  overall outcome. 100% reading is not itself proof of a complete answer;
+  conversely a valid successful terminal result must settle the same message
+  once without a false failed/disconnected/incomplete notice. Distinguish
+  deliberate pause, successful completion, genuine failure, cancellation and
+  genuine incomplete/length-limited synthesis. Preserve visible partial text
+  and accepted evidence; use bounded model-led continuation where authorized,
+  leave retry synthesis available without rereading, and name the actual
+  failing stage and reason. Never hide a real failure or mark unverified
+  output as complete.
+- Acceptance: synthetic text and a structured document large enough for
+  more than two ordinary eight-range passes, multi-source, small and large
+  effective contexts, both local and reviewed remote recording fixtures
+  through actual Send. Assert one user action through 100% verified coverage
+  and successful synthesis, no artificial Continue or repeated identical
+  approval, contiguous coverage, exactly-once reports/terminal settlement,
+  no duplicate billing, responsive Stop at range/pass/synthesis boundaries,
+  explicit low budgets and revoked/changed permission, stale source, genuine
+  transport/output/terminal failures (including after full read and after
+  visible output), recoverable retry, and reopen/late events. Repeat bounded
+  owner-authorized live local/remote and native Windows/Linux acceptance
+  separately; capture the owner's exact final error if reproducible.
+
+**STAB.13 — Select and copy the whole conversation (P2, owner direction,
+2026-12-16; additive follow-up to #62, STAB.11, 14.8/14.9 and 16.1).**
+The existing complete-response clipboard action copies the latest answer,
+not the complete conversation. Retain it and existing per-message/code
+copy, but add a discoverable localized Copy chat / Copy entire conversation
+action that copies the full current transcript in chronological order:
+user and assistant messages with clear speaker labels, visible status/error
+notes and received partial responses labelled as such. Prefer lossless
+readable Markdown/plain text, optionally reuse the existing Markdown export
+for an explicitly chosen file, and never reconstruct text from just the
+rendered viewport. Include the current visible live output on an explicit
+whole-chat/selection snapshot with its provisional label, not as accepted
+analysis evidence. Do not include hidden prompts, credential-store values, internal reasoning or
+unshown tool payloads; preserve the user's actual visible text and do not
+broaden the existing Copy response contract.
+Provide normal mouse drag and keyboard selection/copy across adjacent
+messages, Markdown blocks, code and off-screen text, with scrolling and
+Select all within the transcript (not the composer). If rich widgets cannot
+support reliable cross-block selection, provide a readily accessible
+selectable transcript-text view backed by the same complete snapshot.
+No arbitrary message/character limit or silent truncation; use the existing
+conversation store and bounded layout, report genuine OS clipboard/storage
+limits honestly. Copy is an explicit local action, never a new inference call
+or upload. Acceptance: long multi-turn persisted and live conversations,
+multi-pass analysis, partial/failed output, Unicode/RTL, whitespace/code,
+off-screen selections and whole-chat copy, exact ordering/text, ordinary
+response/code copy and composer shortcuts unchanged; no unintended clipboard
+write or hidden data; actual embedded/detached widgets on Linux and Windows.
+
+**STAB.14 — Functional chat links and actionable dependency recovery
+(P2 independent UI slice; missing-tool recovery remains P1 under STAB.8a;
+owner direction, 2026-12-16).** At main `625cce5`,
+`ui/chat_window.rs::transcript_line` passes a local `link_target` to the
+shared Markdown renderer, but does not dispatch the returned target;
+`ui/markdown_view.rs::render_spans` records it on click. The missing-tool
+panel displays localized obtain text and offers Try again / Not now, but
+does not yet offer to install. Reuse shared Markdown rendering, the
+existing native open/Open With actions and STAB.8a capability recovery
+rather than invent a new browser, file association service or installer.
+
+- Make Markdown hyperlinks, explicit plain web URLs and unambiguous linked
+  local documents (including input references and successfully generated,
+  saved artifacts) actionable in the transcript. On an intentional click
+  open ordinary http/https pages in the OS default browser and existing
+  authorized local documents with their associated application; resolve
+  relative paths against the known source/project context, not an arbitrary
+  process working directory. Support spaces, Unicode and Windows/Linux
+  paths; offer Open With or a clear reason if no association exists. For
+  remote files, use their actual connection/source identity and existing
+  reviewed fetch/open flow, not an unrelated same-named local file. Do not
+  present unsaved/invented artifacts as existing; show target/destination
+  on hover or equivalent accessible interaction, provide Copy link/path
+  and preserve text selection. No extra generic confirmation for ordinary
+  user-clicked web/document opening unless actual policy requires it.
+- Treat chat/model/document links as untrusted data: no auto-follow,
+  auto-download, preview network request, command execution or automatic
+  launch during rendering, streamed deltas, reopening, or copy. Use typed
+  OS association APIs/argument-safe existing open actions, never shell
+  interpolation or arbitrary protocol handlers. Clearly refuse unsafe
+  executable/script/command URI targets through chat; do not leak local
+  files via remote schemes or bypass broker/OS policy. Handle nonexistent
+  paths, ambiguous relative targets, remote/local identity and launch
+  failures with a localized reason.
+- Complete STAB.8a rather than duplicate it: a missing Poppler or other
+  known optional capability offers a verified official/project or supported
+  distribution download/documentation link, plus Install (recommended),
+  Locate existing and Not now/Try again as applicable. Display the reviewed
+  platform-specific install and any necessary OS-mediated authorization.
+  No model-invented download URL or silent installation; respect workplace
+  policy. After successful verification resume the exact paused analysis
+  or F3 operation automatically; preserve the task on decline/failure.
+- Acceptance: actual link clicks in model, user and system/dependency
+  messages, Markdown/raw URLs and source/generated file links, embedded/
+  detached and streamed/settled/reopened chat, browser/document association
+  dispatch captured by a recording launcher, native Windows/Linux smoke
+  with harmless local files, missing or ambiguous path, no association,
+  remote identity, disallowed scheme/executable, Unicode/space/RTL,
+  copy vs click and zero launch/network side effects without a click.
+  Clean no-Poppler fixture offers a working vetted link and install/retry
+  actions; decline and failing installation preserve the exact request,
+  verified successful installation resumes once. Reuse STAB.8a's native
+  installation acceptance; no installation on the owner's work PC now.
 
 Deliver each slice test-first with meaningful RED where reproducible, focused
 and workspace gates, fmt/Clippy, release and Windows check; run hosted native
@@ -3236,8 +3380,8 @@ privilege or data disclosure.
 | --- | --- | --- | --- |
 | [#55](https://github.com/afrowaveltd/RCommander/issues/55) | **closed 2026-12-15** | PA/CM explicit analysis | Unmarked cursor target, empty/one-byte files and a routed text-only model are covered; three native Windows tests passed at `343ed35`. |
 | [#64](https://github.com/afrowaveltd/RCommander/issues/64) | partial | STAB.10a, PA, egress broker | Reviewed remote original analysis exists. Remaining: an explicit session-scoped source grant, local-model alternative, and fail-closed revalidation for every snapshot/source/destination change. |
-| [#63](https://github.com/afrowaveltd/RCommander/issues/63) | partial | STAB.11, CM.2a | Live analysis text is in its transcript message (`e529ccf`). Remaining: scroll policy, persisted-conversation reopen, interleaved reasoning ordering, deterministic stream replay. |
-| [#62](https://github.com/afrowaveltd/RCommander/issues/62) | code complete | 14.8/14.9, 16 chat UI | Collapsible details, bottom model status and complete-response copy are on main. Keep open only for native Windows chat/clipboard acceptance. |
+| [#63](https://github.com/afrowaveltd/RCommander/issues/63) | partial | STAB.11, CM.2a | Live analysis text is in its transcript message (`e529ccf`). Remaining: scroll policy, persisted-conversation reopen, interleaved reasoning ordering, deterministic stream replay. STAB.12 handles the related full-analysis terminal lifecycle; STAB.13 handles explicit whole-chat snapshots. |
+| [#62](https://github.com/afrowaveltd/RCommander/issues/62) | code complete | 14.8/14.9, 16 chat UI | Collapsible details, bottom model status and complete-response copy are on main. Keep open for native Windows chat/clipboard acceptance of the original scope. STAB.13 is the additive whole-conversation/selection follow-up. |
 | [#59](https://github.com/afrowaveltd/RCommander/issues/59) | partial | 17/31.2, STAB.4 | Shared decoder covers the first DOS/OEM pages. Remaining: CP775/855/857/858/869, stateful/regional codecs, malformed-range diagnostics and actual model-request tests. |
 | [#58](https://github.com/afrowaveltd/RCommander/issues/58) | partial | 16.10c, 17, 31.2 | New-document synthesis and bounded directory inventory landed. Remaining: multi-directory/incremental documentation, reviewed overwrite/restore paths and native live acceptance. |
 | [#57](https://github.com/afrowaveltd/RCommander/issues/57) | partial | 16.10c, PA | Source set, per-turn snapshot and Add/Replace/Keep/Cancel consent are wired. Remaining: authenticated live Windows/Linux acceptance, hidden/detached edge cases, changed-source continuation. |

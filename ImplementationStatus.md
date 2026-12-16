@@ -1,5 +1,29 @@
 # Implementation Status
 
+## 2026-12-16 — Owner feedback: long-analysis completion, whole chat and links (planned)
+
+The owner reports that long remote analysis now reads successfully, but
+repeatedly requires manual Continue after several ranges, and eventually
+displayed all bytes read and answer text while reporting an error/incomplete
+state. On the work PC missing Poppler still gives instructions rather than
+a functional acquisition action. The owner requests whole-chat clipboard
+copy, normal multi-message text selection, and clickable web/document links.
+
+Source review at `625cce5`: `model/chat/progressive.rs::ProgressivePass::run`
+automatically crosses pass boundaries only for a workspace with supported
+checkpoints; otherwise the eight-range `RANGES_PER_PASS` boundary applies.
+The exact last-stage error is not yet reproduced. In `ui/chat_window.rs`,
+`transcript_line` does not dispatch the link target returned by the shared
+Markdown renderer; the footer's existing copy action collects the current
+response fragments, and the missing-tool panel offers retry/decline only.
+These are code observations, not end-to-end reproduction.
+
+**Planned:** STAB.12 (automatic full-analysis progression and truthful
+terminal lifecycle), STAB.13 (whole-chat snapshot and selection), STAB.14
+(functional link dispatch and explicit STAB.8a missing-tool recovery).
+Existing acceptance evidence is preserved; no implementation, tests, live
+provider calls or installation performed in this planning-only update.
+
 ## 2026-12-15 — Open issue triage and a single delivery map
 
 Nineteen open issues were read against the code, tests, status and the current

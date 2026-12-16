@@ -1,3 +1,21 @@
+## 2026-12-16 — Owner acceptance follow-ups (planning only)
+
+Owner requests uninterrupted long-document analysis, correct final status,
+whole-chat clipboard export/selection, functional links and automatic
+missing-Poppler recovery. Plan updated with STAB.12–14, reusing PA,
+STAB.8a/10/11 and #62/#63/#64 rather than parallel engines. Source review at
+`625cce5` confirms the non-workspace eight-range pass limit and discarded
+Markdown link target; final-error cause remains unknown. No source changes,
+tests or live calls were made.
+
+Next bounded slice: reproduce STAB.12 via actual Send with more than two
+passes and record the precise terminal event/finish reason, then extend the
+shared scheduler and terminal lifecycle test-first. STAB.13 and STAB.14 UI
+work may proceed independently; complete the existing STAB.8a reviewed tool
+install/resume flow, not a second installer. Keep existing issue acceptance
+and permissions unchanged. No owner workstation installation or external
+inference is authorized by this planning note.
+
 ## 2026-12-15 — Open issue triage and a single delivery map
 
 **Goal.** Read every open GitHub issue, distinguish implemented, partial, planned
