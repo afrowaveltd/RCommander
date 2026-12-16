@@ -1813,11 +1813,9 @@ mod clone_tests {
         repo.commit(Some("HEAD"), &signature, &signature, "first", &tree, &[])
             .unwrap();
         // A file URL needs forward slashes; Windows also needs the third slash after `file://`.
-        let path = source
-            .canonicalize()
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        // Do not canonicalise here: Windows returns a `\\?\` verbatim path, which is not a valid
+        // local file URI when turned into a URL.
+        let path = source.to_string_lossy().replace('\\', "/");
         #[cfg(windows)]
         let url = format!("file:///{path}");
         #[cfg(not(windows))]
