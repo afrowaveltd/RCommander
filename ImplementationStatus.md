@@ -28,7 +28,10 @@ place as the record of what was believed then.
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,819 passed, 0 failed, 35 ignored**; all-targets **3,796 / 0 / 35**; release build
-and the Windows GNU check exit 0. Hosted CI follows the push and is recorded in the next entry.
+and the Windows GNU check exit 0. Hosted [quality gates run
+49896439344](https://github.com/afrowaveltd/RCommander/actions/runs/49896439344) at `ec75352`:
+success (Linux workspace, Windows test build artifact, Windows authentication guard; the optional
+live SFTP and snapshot jobs were skipped).
 
 ## 2026-12-16 — A composed document uses the window the analysis measured (STAB.1a, composition)
 
