@@ -15,7 +15,7 @@ nothing. No provider runtime, spend or disclosure is changed by saving the assum
 **Tests and evidence.** Four model tests cover the question, the saved choice and resume, no repeat
 after a restart-like reset, and decline; disabling the routed detection failed all four. Two widget
 tests click the real panel in EN/CS/AR and check the saved value and deferral. Direct-path and
-clipboard fixtures now state an 8,192-token window because those tests are not about the question.
+clipboard fixtures now state a window (4,096/8,192) because those tests are not about the question.
 
 **Gates.** fmt clean; strict workspace Clippy exit 0; workspace **3,817 passed, 0 failed, 33
 ignored**; all-targets **3,794 / 0 / 33**; release and Windows GNU check exit 0.

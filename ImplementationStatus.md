@@ -41,9 +41,9 @@ Red: replacing the routed question with `None` failed all four (no panel, reques
 Two widget tests click the real panel in EN/CS/AR: all seven sizes are present, **128K** saves
 131,072 for the binding, and **Not now** saves nothing.
 
-**Fixtures.** The direct-path and clipboard test providers now state an 8,192-token window, because
-those tests are not about the question; the routed fixtures keep the default (no window) and cover
-it.
+**Fixtures.** The direct-path and clipboard test providers now state a window (4,096 and 8,192
+tokens respectively), because those tests are not about the question; the routed fixtures keep the
+default (no window) and cover it.
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,817 passed, 0 failed, 33 ignored**; all-targets **3,794 / 0 / 33**; release build
