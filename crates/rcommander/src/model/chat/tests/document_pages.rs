@@ -807,6 +807,46 @@ fn creating_a_document_refuses_a_text_source_that_changed_after_its_analysis() {
     );
 }
 
+/// The document budget follows the window the analysis actually measured.
+///
+/// A reviewed remote analysis has no generation diagnostics, so the old composition path fell
+/// back to 4,096 tokens even after the owner chose a larger window and the reports were read in
+/// it. The measured budget is the fact the composition needs.
+#[test]
+fn a_composed_document_uses_the_window_the_analysis_actually_measured() {
+    use crate::model::chat::generation::AnalysisContextDiagnostics;
+    use rc_core::generation::WorkingContextSource;
+    use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
+
+    let (mut model, _calls, _dir) = page_model();
+    assert!(model.chat_analysis_context().is_none());
+    model.chat_session.analysis_context = Some(AnalysisContextDiagnostics {
+        model: "tiny".into(),
+        source: WorkingContextSource::Owner,
+        budget: AnalysisBudget::new(AnalysisBudgetRequest {
+            context: Some(65_536),
+            ..AnalysisBudgetRequest::default()
+        }),
+        recommendation: None,
+        range: None,
+        refusal: None,
+        stage: None,
+        stop: None,
+    });
+    assert_eq!(
+        model.document_context_budget(),
+        65_536,
+        "a reviewed remote analysis has no generation diagnostics, but its measured window is \
+         the one the reports were read in"
+    );
+    model.chat_session.analysis_context = None;
+    assert_eq!(
+        model.document_context_budget(),
+        rc_runtime::original_analysis::FALLBACK_CONTEXT,
+        "with no analysis at all the conservative stand-in remains the last resort"
+    );
+}
+
 /// A range is named in the unit of the document it came from.
 ///
 /// The sentence a finding is attributed with is the one the owner can find the place by: a PDF says

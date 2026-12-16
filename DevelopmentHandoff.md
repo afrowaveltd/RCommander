@@ -1,3 +1,19 @@
+## 2026-12-16 — Document composition follows the measured analysis window (STAB.1a)
+
+**Goal.** Close the composition half named as unaudited: *Create document* must use the window the
+reports were read in, including after a reviewed remote analysis that carries no generation
+diagnostics.
+
+**Delivered.** `document_context_budget` now prefers the session's measured
+`analysis_context.budget.context`, falls back to the resolved generation diagnostics, and only then
+to the 4,096 stand-in. The new test
+`a_composed_document_uses_the_window_the_analysis_actually_measured` failed against the old helper
+with `4096` instead of `65536`; it now passes and also pins the stand-in as the last resort.
+Focused `document_pages`: 30 passed / 0 failed; strict Clippy exit 0.
+
+**Unverified.** No live composition call in this slice; the hosted live analysis already produced
+the measured budget this path now reads. The draft remains owner-reviewed before writing.
+
 ## 2026-12-16 — Live hosted and local acceptance of the window question (STAB.1a)
 
 **Goal.** Test the unknown-window question on the real machine, including the owner's paid Ollama

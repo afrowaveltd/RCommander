@@ -1,5 +1,32 @@
 # Implementation Status
 
+## 2026-12-16 — A composed document uses the window the analysis measured (STAB.1a, composition)
+
+The remaining composition gap named in the previous entry was real: `document_context_budget`
+read only `generation_diagnostics`, which a **reviewed remote** analysis does not have. Even after
+the owner chose 65,536 and the reports were read in that window, *Create document* still budgeted
+the 4,096-token stand-in and could refuse a draft that fit the analysis.
+
+The composition now prefers the measured `analysis_context.budget.context` from the session, then
+the resolved generation diagnostics, and only then the conservative stand-in. The measured window
+is the fact the reports were actually read in; the diagnostics remain the fallback for a session
+without an analysis context.
+
+**Red evidence.** The new test
+`a_composed_document_uses_the_window_the_analysis_actually_measured` failed against the old helper
+with `left: 4096, right: 65536`; with the corrected preference it passes and also checks the
+stand-in remains the last resort when no analysis context exists. Focused
+`model::chat::tests::document_pages`: **30 passed, 0 failed**; strict Clippy on `rcommander` exit 0.
+
+**Scope.** Composition was not exercised live against the hosted model in this slice; the earlier
+live analysis proved the measured budget the composition now reads. The draft still passes the
+owner's review before anything is written.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,818 passed, 0 failed, 35 ignored**; all-targets **3,795 / 0 / 35**; release build
+and the Windows GNU check exit 0. Hosted CI is dispatched after the push; the next entry records
+its run.
+
 ## 2026-12-16 — The hosted alias asks on the real endpoint; the local model does not (STAB.1a, live)
 
 Owner-authorized live acceptance on this machine's real Ollama (`127.0.0.1:11434`, 0.40.22),
