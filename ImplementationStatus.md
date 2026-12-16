@@ -24,8 +24,11 @@ owner's review before anything is written.
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,818 passed, 0 failed, 35 ignored**; all-targets **3,795 / 0 / 35**; release build
-and the Windows GNU check exit 0. Hosted CI is dispatched after the push; the next entry records
-its run.
+and the Windows GNU check exit 0. Hosted [quality gates run
+49889231561](https://github.com/afrowaveltd/RCommander/actions/runs/49889231561) at `214c611`:
+success (Linux workspace, Windows test build artifact, Windows authentication guard; the optional
+live SFTP and snapshot jobs were skipped). The earlier dispatch for `9331d3d` was superseded by
+this run's dispatch before it finished; the `214c611` revision contains that commit.
 
 ## 2026-12-16 — The hosted alias asks on the real endpoint; the local model does not (STAB.1a, live)
 
