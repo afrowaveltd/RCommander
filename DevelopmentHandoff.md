@@ -1,3 +1,13 @@
+## 2026-12-16 — Installation scope choice (planning only)
+
+STAB.8c extends the shared STAB.8a–b/14 install/verify/resume workflow:
+offer current-user and all-users installation where both are supported,
+default to current-user, delegate scoped administrator authentication to
+native Windows UAC / Linux sudo, and verify in the original user's context.
+No silent fallback or credential transfer to the model. Include scope
+selection and native authentication acceptance in the existing installer
+implementation slice. No code change or workstation installation performed.
+
 ## 2026-12-16 — Owner acceptance follow-ups (planning only)
 
 Owner requests uninterrupted long-document analysis, correct final status,

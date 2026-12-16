@@ -180,7 +180,8 @@ download/staging/verification, and application registration (18.7, Phase 27,
   Verify actual source and package names, integrity/publisher evidence,
   archive contents, licenses and platform requirements; do not assume that
   every upstream build is official or trusted. Respect workplace/package
-  policy, download and proxy controls, and user permissions. If a necessary
+  policy, download and proxy controls, and user permissions. Offer the
+  supported installation scopes according to STAB.8c. If a necessary
   package-manager elevation is authorized, use the normal OS-mediated
   approval mechanism; do not bypass restrictions or collect admin secrets.
   If a verified permitted route is unavailable, state the concrete blocker
@@ -292,6 +293,57 @@ install software on the owner's machine now.
   evidence from real OS acceptance. Schedule this alongside current
   dependency recovery work; broader environment provisioning follows the
   shared project lifecycle, not a new independent installer.
+
+**STAB.8c — User-selected installation scope and native authentication
+(P1, owner direction, 2026-12-16; extends STAB.8a–b, STAB.14, 18.7 and
+Phase 27).** Use the same reviewed installation flow for ordinary
+applications, optional dependencies and developer tools. Discover the
+actual installer/package capabilities and target-host policy before offering
+a scope; where both are supported and permitted, present two simple localized
+choices: **Only for me (current user)**, recommended by default, and
+**For all users (system-wide; administrator privileges required)**.
+Display the selected scope, target host, account/user profile, destination,
+version, footprint and material changes before approval. An installer or
+distribution package may support only one scope; explain the actual limits
+rather than invent a per-user/system-wide mode or silently choose the other.
+Respect the chosen scope, existing installation discovery, and explicit
+user preferences; changing scope requires a new reviewed decision.
+
+- A current-user installation must target the actual user's profile and
+  use a verified compatible per-user or app-managed distribution, without
+  elevation or global PATH/registry/package changes. On Windows distinguish
+  genuine per-user vs per-machine installer options; on Linux distinguish
+  user-local installs from system package managers. Do not silently use the
+  elevated account's home directory as the requesting user's profile.
+- For a permitted all-users selection, request OS-mediated elevation for
+  exactly the reviewed installation, not for the whole application or
+  agent. On Windows use the standard Run as administrator/UAC flow; allow
+  Windows to request an authorized administrator account and credentials
+  or consent according to its actual policy. On Linux use normal sudo
+  authentication (or the applicable trusted OS-managed mechanism) for
+  the required operation; prompt for the authorized account where the
+  system supports it and honor its configured credential requirements.
+  Reuse STAB.8b's exact-operation and trusted authentication contract:
+  no passwords in RC chat, model inputs, tool results, logs, arguments or
+  persistent agent credentials; no simulated UAC or elevation bypass.
+  Existing valid OS authorization is handled normally. A user without
+  administrative authority can decline or separately choose a supported
+  per-user route; never silently fall back, retry passwords automatically,
+  or upgrade a user-local approval to system-wide.
+- Verify installation in the chosen scope and usable capability from the
+  original user's context; refresh discovery and resume the pending task
+  once under STAB.8a–b. Denied/cancelled authentication, policy restrictions,
+  unsupported scope, missing trusted package, partial failure or changed
+  destination must preserve the task and explain the actual state. No
+  unrelated global mutation, permission expansion or second installer.
+- Acceptance: recording installer fixtures exposing both scopes, per-user
+  only, system-wide only, and neither permitted; actual UI scope selection
+  in EN/CS/AR; correct host/user/destination, no elevation for user-local,
+  exact system-wide request, actual native UAC/sudo behavior on authorized
+  Windows/Linux test hosts separately, authenticated success, decline,
+  wrong credentials/OS refusal, cancellation, stale task, no silent fallback,
+  no credential exposure, installation verification and exactly-once resume.
+  A planning requirement is not permission to install or elevate now.
 
 **STAB.9 — One fast model selector everywhere (P2; owner correction to CM.1–CM.2a).**
 Reuse the existing catalogue, stable binding identity, settings and selection

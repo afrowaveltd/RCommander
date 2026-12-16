@@ -1,5 +1,15 @@
 # Implementation Status
 
+## 2026-12-16 — Installation scope choice (STAB.8c, planned)
+
+Owner specifies a choice between current-user and system-wide installation
+where the actual software supports both. System-wide installation uses
+native Windows Run as administrator/UAC or Linux sudo authentication, with
+the OS managing credentials. Existing STAB.8a–b/14 installation recovery
+is extended, not duplicated. User-local is recommended, unsupported scopes
+are explained, and no silent scope change or credential exposure is permitted.
+Planning only: no code, tests, installation or elevation performed.
+
 ## 2026-12-16 — Owner feedback: long-analysis completion, whole chat and links (planned)
 
 The owner reports that long remote analysis now reads successfully, but
