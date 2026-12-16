@@ -1,3 +1,26 @@
+## 2026-12-16 — Native Windows acceptance caught a real identity defect (STAB.1a/STAB.8)
+
+**Goal.** Use the running Windows test VM for native evidence on the current branch, not a
+cross-compile.
+
+**Native evidence.** At `54f02aa` with rustc 1.100.1 MSVC, `build-windows.bat` finished the
+`rcommander` release build in 3m 21s; the context suite passed 23/0/3. The document suite found a
+real failure: `a_reviewed_overwrite_is_indexed_for_recovery` reported `original_identity = None`
+because Windows never implemented `FileIdentity`. The fix opens the path and calls
+`GetFileInformationByHandle` through the existing `windows-sys` dependency; the native document
+suite is now **82 passed, 0 failed, 9 ignored**. A second native-only failure in
+`a_failed_copy_stops_the_replacement_and_keeps_the_original` came from removing a directory the
+Windows guard deliberately pins without delete sharing; the test now makes the reserved slot
+unusable on Windows and the artifacts suite is **23 passed, 0 failed**.
+
+**Changed.** `FileIdentity::of(path, metadata)` with a Win32 implementation and a platform-identity
+test; `OriginalSnapshot::of_file` carries the path; the rollback test is portable. Linux focused
+tests and the Windows GNU check pass; full Linux gates are recorded for the final revision.
+
+**Unverified.** Full native `--workspace` run, the GUI panel, live cloud model and clipboard flows
+on Windows. SSH key auth was unavailable after the guest rebuild and RDP/NLA still rejects the
+account, so the console was driven directly.
+
 ## 2026-12-16 — Revised the stale oversized-DOCX gap; covered the reviewed remote path (STAB.8)
 
 **Goal.** Take the often-named 92 KiB DOCX failure as the next slice and verify the current tree

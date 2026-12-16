@@ -1,5 +1,47 @@
 # Implementation Status
 
+## 2026-12-16 — Native Windows found a missing file identity and a non-portable rollback test
+
+With the Windows test VM unlocked, the current branch was built and its focused suites were run
+natively on `SLAVEK-WIN11` (Windows, rustc **1.100.1 MSVC**, cargo 1.100.1). This is execution
+evidence, not a cross-compile.
+
+**Release build.** `build-windows.bat` (VCPKG_ROOT, `x64-windows-static-md`, OPENSSL_DIR/STATIC)
+built `rcommander` at `54f02aa`: **finished release in 3m 21s**.
+
+**Context suite.** `cargo test -p rcommander --lib context`: **23 passed, 0 failed, 3 ignored**,
+including the four question tests and the reviewed remote fixture.
+
+**Document suite — a real defect.** At `54f02aa`, `cargo test -p rcommander --lib document`
+reported **81 passed, 1 failed**:
+`model::chat::document::tests::a_reviewed_overwrite_is_indexed_for_recovery` panicked with
+`original_identity.is_some()` because Windows returned **no** `FileIdentity`: the stable
+`MetadataExt` accessors do not expose the file index, so the replace path skipped the same-file
+check. The existing comment named `GetFileInformationByHandle` as the required fix and a native
+session as the missing verification; both now exist.
+
+`FileIdentity::of` now takes the path and, on Windows, opens it and asks
+`GetFileInformationByHandle` for the volume serial number and 64-bit file index through the
+`windows-sys` dependency `rc-core` already used. `OriginalSnapshot::of_file` passes the path. A new
+platform-identity test covers it. After the fix the same native suite is **82 passed, 0 failed,
+9 ignored**.
+
+**Artifacts suite — a native-only test failure.** `cargo test -p rc-core --lib artifacts` reported
+**22 passed, 1 failed**: `a_failed_copy_stops_the_replacement_and_keeps_the_original` removed the
+pinned backup store with `remove_dir_all`, which Windows refuses because the directory guard
+deliberately opens without delete sharing (error 32). The product behaviour was correct; the test's
+way of making the copy fail was Unix-only. On Windows the test now makes the reserved slot
+unusable instead, and the suite is **23 passed, 0 failed**.
+
+**Linux gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test
+--locked --workspace` **3,820 passed, 0 failed, 35 ignored**; all-targets **3,797 / 0 / 35**;
+release and the Windows GNU check exit 0 at the final revision. Hosted CI follows the push.
+
+**Scope.** This is a native release build and focused suites, not a full native workspace run; the
+GUI panel, live cloud model and clipboard flows were not exercised on Windows. The RDP account
+still rejects NLA; SSH key auth was unavailable after the guest was rebuilt, so the console was
+driven directly.
+
 ## 2026-12-16 — The oversized-unit mechanism was already delivered; the remote half is now covered (STAB.8)
 
 The previous STAB.1a entries listed the exact 92 KiB DOCX section as still open. Checking the tree
