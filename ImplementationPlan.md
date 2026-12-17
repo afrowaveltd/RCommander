@@ -121,6 +121,42 @@ RC, with no project manifest, external MCP server or special plugin required.
   runner, a refused save and a printed pseudo-call. Verify the wording with
   a real model separately from the deterministic protocol tests.
 
+**STAB.15a.1 — Check current documentation before non-trivial coding.**
+
+- Apply 37.7 through STAB.5/SELF.4 to every coding agent, including
+  delegated work and code returned solely in chat. Before drafting tests,
+  scripts or implementation, identify the target and consult current
+  authoritative documentation for the decisions the task depends on.
+  A basic arithmetic expression needs no lookup. A calculator using a GUI
+  toolkit, packaging or a version-sensitive API does. Even a short script
+  qualifies when correctness depends on changed flags or deprecated APIs.
+- Respect the requested target and project constraints. Inspect permitted
+  manifests, lockfiles, runtime and toolchain evidence. For .NET distinguish
+  the installed SDK, global.json selection, target framework, language
+  version and package versions. For a new unconstrained project prefer a
+  current supported stable target compatible with deployment. Explain
+  assumptions and flag incompatibilities. Never silently upgrade a project
+  or adopt preview features.
+- Read relevant official reference pages, release notes and migration or
+  deprecation guidance for that target. Check that examples apply to the
+  selected version. Distinguish proposals from shipped features. Record
+  source links, checked date, applicable versions and the decision supported.
+  Share this small record with other agents. Each agent verifies relevance
+  before reuse. Refresh on changed targets, stale sources or conflicts.
+  Keep private project data out of searches and respect existing grants.
+- Prefer verified local references when offline. If current evidence is
+  unavailable, state the gap and provide useful qualified code where
+  possible under STAB.15a. Never claim a lookup, build or test without
+  evidence. Resolve uncertain compatibility with a focused compile or
+  runtime check when authorized. Surface material version choices and
+  sources concisely alongside the answer.
+- **Acceptance.** With recorded sources verify lookup or validated reuse
+  precedes code generation for a GUI calculator and a short script with
+  a changed flag. Cover a newer installed SDK than the project's target,
+  an obsolete example, a preview-only API, a second agent reusing evidence,
+  a target change invalidating it, offline/no-tool chat and simple arithmetic
+  without research. Preserve current workspace and execution priorities.
+
 **STAB.15b — Work in the folder the user grants.**
 
 - Reuse the current project review, provider pin, broker and audit. Show the
@@ -12589,7 +12625,7 @@ Public reference interfaces (checked 2026-11-27, compatibility not tested):
 | 37.4 | Documentation and general search | Learn MCP, optional SearXNG and additional providers | mock MCP/schema negotiation, unavailable/changed tools, disabled JSON, query privacy, approved live smoke checks |
 | 37.5 | Staged artifact download | web.download, scoped destination, partial-file cleanup, hash/size/provenance and installer handoff | redirects, traversal/collisions, cancellation, checksum mismatch and archive limits; no auto-install or execution; manual use without AI |
 | 37.6 | Research records, UI and cache | research.save/research.cite, session-scoped source notebook, search panel, source viewer, bounded cache and refresh | offline/stale labels, ETag/refresh, source access rechecked, retention/deletion, private by default |
-| 37.7 | Version-aware developer reference workload | inspect actual SDK, research official docs and Git specs, save evidence, run approved minimal compiler experiment | C# union fixture or equivalent post-training feature; distinguish proposal, shipped implementation and SDK/language version; conflicting docs and actual compiler check when available |
+| 37.7 | Version-aware developer reference workload (coding trigger in STAB.15a.1) | inspect actual SDK, research official docs and Git specs, save evidence, run approved minimal compiler experiment | C# union fixture or equivalent post-training feature; distinguish proposal, shipped implementation and SDK/language version; conflicting docs and actual compiler check when available |
 | 37.8 | Knowledge, browser and Workshop integration | Phase 31 index, Phase 30 dynamic retrieval, Phase 27 original plugin research/specification and Phase 32 workflow | source-linked implementation, license review, independent tests, permission/budget checks across handoffs; basic research works without optional extensions |
 
 ### Trust and research lifecycle
