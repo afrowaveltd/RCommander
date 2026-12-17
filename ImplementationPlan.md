@@ -639,10 +639,9 @@ not proof that all later remote project paths are implemented.
   review and error states, existing native Windows/Linux gates. Use
   synthetic folders; do not upload the owner's workplace material.
 
-**STAB.11 — Live answer in transcript, reasoning below (P1; extends PA.3a and
-existing chat stream/continuation contract).** The lower live-status area is
-for provider-exposed reasoning/thinking (if available) and progress only,
-not the user-facing answer. Do not invent reasoning or try to extract hidden
+**STAB.11 — Live answer and optional summary in transcript (P1; extends PA.3a and
+existing chat stream/continuation contract).** Keep progress in the lower live-status
+area. Show user-facing summaries above their replies per 16.34a.4. Do not invent reasoning or try to extract hidden
 provider reasoning. From the first actual answer delta, stream it directly
 into the assistant's live message in the main transcript above the composer,
 with normal incremental rendering and copyability. Do not buffer the visible
@@ -10594,6 +10593,31 @@ topic views and portable conversations. Server sync comes later.
      keyboard disclosure, model changes and stable reading position during
      expansion and recycling. Test dark, light and high-contrast themes,
      palette exhaustion, narrow layouts, RTL and detached windows.
+
+   **16.34a.4 — Optional reasoning summary per reply (STAB.11, #63).**
+   Attach a provider-supplied user-facing explanation or reasoning summary
+   to its own agent turn, separate from answer Markdown. Only accept content
+   explicitly intended for display. Never extract, reconstruct or persist
+   private reasoning. Retain the public summary with its message under the
+   same history policy. Keep it out of ordinary answer copy, speech, model
+   history and other agents' context by default.
+
+   - Offer Hidden (no indicator), Collapsed (default) and Expanded as a
+     saved display preference. Changing presentation does not change model
+     generation settings. Under the speaker name just above the reply, use
+     a small “+” to expand and “−” to collapse just that message. Use a
+     comfortable hit target, keyboard support, accessible name and state.
+     Render slightly smaller italic text with readable contrast and scaling.
+   - Show a separate reasoning-token count only when reported for that
+     turn by the provider. Label it as reasoning usage, distinct from the
+     summary length. If only usage is available show a passive count with
+     no disclosure button. With neither, reserve no space.
+   - Bind interleaved streams by participant and turn. Update in place
+     without stealing focus or moving the reading anchor. Keep manual
+     toggles across live updates, layout eviction and window detachment.
+     Avoid laying out collapsed text. Test concurrent replies, cancellation,
+     missing counts, count-only replies, all three modes, reopening saved
+     chats and temporary-session expiry.
 
 2. **16.34b — Files and memory.** Keep message-linked attachments as managed
    snapshots or explicit live links with revision hashes. Flag changed or
