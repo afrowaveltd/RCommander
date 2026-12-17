@@ -10607,7 +10607,14 @@ topic views and portable conversations. Server sync comes later.
      generation settings. Under the speaker name just above the reply, use
      a small “+” to expand and “−” to collapse just that message. Use a
      comfortable hit target, keyboard support, accessible name and state.
-     Render slightly smaller italic text with readable contrast and scaling.
+   - Set the expanded summary apart as a lightly indented block with a
+     continuous vertical rule on the leading edge (left in LTR, right in
+     RTL). Keep the rule alongside every paragraph and code block. Use
+     slightly smaller italics for prose only, with readable contrast and
+     scaling. Preserve native Markdown styling for other content. Keep
+     inline and fenced code upright and monospaced with syntax highlighting
+     where available. Draw the rule as decoration outside selectable text.
+     Test mixed prose and code in both directions and verify exact code copy.
    - Show a separate reasoning-token count only when reported for that
      turn by the provider. Label it as reasoning usage, distinct from the
      summary length. If only usage is available show a passive count with
