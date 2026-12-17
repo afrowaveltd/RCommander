@@ -7431,7 +7431,8 @@ Room modes:
 - **Collaborative Task:** agree on a plan, delegate scoped work, collect receipts,
   resolve conflicts and review changes through the existing approval pipeline.
 
-For indexed catch-up and independent reading positions see 16.34a.2.
+See 16.34a.2 for indexed catch-up and 16.34a.3 for participant colours
+and expandable speaker names.
 The human can invite/remove participants, address a named agent or everyone
 (`@AgentName`, `@all`), pause, stop, change the task through the authorized
 scope-change path, and inspect proposals and unresolved objections. The UI
@@ -10564,6 +10565,35 @@ topic views and portable conversations. Server sync comes later.
    both readers can return independently. Race joining and reconnecting
    with a draft replacement and completion. Verify no missing or duplicate
    updates, no excluded search hits and no further access after removal.
+
+   **16.34a.3 — Participant colours and expandable names (planned).**
+   Use the same speaker presentation for live and saved messages in both
+   chat windows. The first agent inherits the theme's default assistant
+   colour. Reserve distinct user and system colours. Assign each additional
+   agent a distinguishable theme-aware colour automatically. Apply it to
+   the name and normal message text from the first streamed fragment.
+   Preserve code highlighting, link cues, selection and warning semantics.
+
+   - Let users pick, preview and reset each agent's colour. Key preferences
+     by stable participant identity, independent of model, display name and
+     current roster order. Keep assignments stable on rejoin, reload and
+     scroll eviction. Check contrast against the active background. Offer
+     neutral body text with a coloured margin for readers who prefer it.
+     Always show a text label. Disambiguate duplicate names and repeated
+     colours with a stable short suffix where names would be ambiguous.
+   - Show a compact disclosure button per message, e.g. “Marvin”, falling
+     back to a short model name for unnamed agents. Click or press Enter
+     or Space to expand in place across the full header row, e.g.
+     “Marvin — Ollama · DeepSeek 4.1-flash:cloud”. Repeat to collapse.
+     Wrap long identifiers and expose expanded state to assistive technology.
+     Use the actual provider and model recorded for that turn, including
+     after rerouting. Keep historical attribution intact when settings change.
+     Label missing metadata honestly. Never infer it from today's selection.
+   - **Acceptance.** Stream two agents sharing one model, an unnamed agent
+     and a user. Verify distinct prose colours, manual override and reset,
+     keyboard disclosure, model changes and stable reading position during
+     expansion and recycling. Test dark, light and high-contrast themes,
+     palette exhaustion, narrow layouts, RTL and detached windows.
 
 2. **16.34b — Files and memory.** Keep message-linked attachments as managed
    snapshots or explicit live links with revision hashes. Flag changed or
