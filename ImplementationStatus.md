@@ -20,23 +20,30 @@ turn, one continuation is sent through the same project pin; it is never sent tw
 `create_project_text_file` joins the developer tools so the new (empty) workspace can actually be
 used: it resolves a not-yet-existing child through `ProjectScope::resolve_new` (the parent must be
 inside the scope and already exist), honours the owner's deny list, uses `create_new` so it can never
-replace a file, writes at most 1 MiB and returns the portable path and byte count. Reading the new
-file with the existing read tool is covered.
+replace a file, writes at most 1 MiB and returns the portable path, byte count and revision.
+`create_project_directory` creates one new folder without replacing anything.
+`list_project_directory` returns the direct children of a folder, including empty folders, with
+kind, size for files and modification time; symlinks are marked and not followed, and denied entries
+are omitted. Reading the new file with the existing read tool is covered.
 
 **Tests.** Six native-workspace tests cover a proposal without creation, path separators, reserved
 Windows names, an existing entry, a project-root proposal and unknown arguments. The model tests
 cover zero writes before confirmation, decline, an existing folder never adopted, a symlinked parent
 refused, a single pinned continuation, the offer event reaching the surface with no folder created,
 and a real broker round that creates `hello.txt` and reads it back inside the new workspace without a
-second question. The two locale copies were kept identical.
+second question. The developer tool tests cover empty-folder listing and entry information, a
+create-once folder, a create-once text file with a revision equal to the read revision, and a broker
+round that creates `scripts`, writes `scripts/hello.txt` and lists the folder without a repeat
+question. The two locale copies were kept identical.
 
 **Native check.** The first native Windows library run failed all 16 existing-folder reviews with
 `dev.scope.folder_changed`: the review stored the panel path while the scope root is canonical, so
 the canonical comparison failed on Windows. The review now stores the canonical root; the full
-native library then passed **1,034 / 0 / 4** (`5123660`). Under parallel load, two pre-existing test
-fixtures exposed timing assumptions: the stopped-dispatch wait now has a finite 30 s bound, and each
-loopback MCP fixture connection is served on its own thread instead of behind the previous
-connection's read timeout.
+native library then passed **1,035 / 0 / 4** (`f9cb192`). Under parallel load, two pre-existing test
+fixtures exposed timing assumptions: the stopped-dispatch wait and its backend stage gate now share
+one finite 30 s bound (the gate previously gave up after five seconds and panicked), and each loopback
+MCP fixture connection is served on its own thread instead of behind the previous connection's read
+timeout.
 
 **Live wording.** Against `deepseek-v4.1-flash:cloud` (the owner's paid Ollama Cloud account), the
 real system instruction and the real `request_workspace` schema, “Create a working folder named
@@ -45,14 +52,15 @@ STAB-15B-Live for this task and keep the work there.” returned exactly one str
 request with a code block and no printed call. No folder or file was created by these probes.
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
---workspace` **3,840 passed, 0 failed, 35 ignored**; all-targets **3,817 / 0 / 35**; release build
+--workspace` **3,843 passed, 0 failed, 35 ignored**; all-targets **3,820 / 0 / 35**; release build
 and the Windows GNU check exit 0. Hosted CI follows the push.
 
 **Scope.** This is the first vertical slice, not all of STAB.15b.1. Still open: an explicit
 destination or **Choose folder**, using an already existing folder with an appropriate access
-decision, nested directory creation, directory listing and entry information, the temporary/RAM
-fallback, opening the new folder in a panel, creating a child inside an already granted project, and
-live GUI/model wording. The private root is refused rather than silently rerouted when unavailable.
+decision, creating a multi-level path in one call (each component can be created in turn), the
+temporary/RAM fallback, opening or refreshing the new folder in a panel, creating a child inside an
+already granted project, and live GUI wording. The private root is refused rather than silently
+rerouted when unavailable.
 
 ## 2026-12-17 — Answer, save and run are distinct requests (STAB.15a, first slice)
 

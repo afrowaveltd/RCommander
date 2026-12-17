@@ -12,20 +12,25 @@ confirm creates the private root only when it is exactly `~/rc`, creates the chi
 refuses an existing entry or symlinked parent, canonicalizes the result, grants one task-scoped
 Read/Create/Write scope and audits it. A real turn is continued once through the same pin; decline
 leaves the target untouched. `create_project_text_file` adds guarded create-only text files (no
-overwrite, deny list, 1 MiB bound), so `hello.txt` can be written and read back in the new workspace.
+overwrite, deny list, 1 MiB bound, revision returned), `create_project_directory` adds a create-once
+folder, and `list_project_directory` returns entries including empty folders with kind, size and
+time. `hello.txt` can be written and read back in the new workspace, and `scripts/hello.txt` can be
+created and listed without a second question.
 
-**Tests.** 6 native tool tests, 4 workspace model tests, 1 continuation test, 1 offer-event test, 3
-create-tool tests and 1 broker round creating and reading `hello.txt` without a second question.
-Both locale copies match.
+**Tests.** 8 native tool tests, 4 workspace model tests, 1 continuation test, 1 offer-event test, 3
+create/listing tests and 2 broker rounds creating and reading `hello.txt`, then creating `scripts`,
+writing `scripts/hello.txt` and listing it, without a second question. Both locale copies match.
 
-**Not done.** Explicit destination/Choose folder, using an existing folder, nested directories,
-listing/entry information, temp/RAM fallback, opening the folder in a panel, creating inside an
-already granted project, live GUI/model wording. This is a partial STAB.15b.1.
+**Not done.** Explicit destination/Choose folder, using an existing folder, creating a multi-level
+path in one call (components can be created in turn), temp/RAM fallback, opening or refreshing the
+folder in a panel, creating inside an already granted project, live GUI wording. This is a partial
+STAB.15b.1.
 
-**Evidence.** Linux workspace **3,840 / 0 / 35**, all-targets **3,817 / 0 / 35**, fmt/strict Clippy/
-release/Windows GNU check exit 0. Native Windows full library **1,034 / 0 / 4** on `5123660` after
+**Evidence.** Linux workspace **3,843 / 0 / 35**, all-targets **3,820 / 0 / 35**, fmt/strict Clippy/
+release/Windows GNU check exit 0. Native Windows full library **1,035 / 0 / 4** on `f9cb192` after
 fixing the non-canonical existing-folder review; the parallel run also exposed and fixed two test
-timing assumptions (30 s stopped-dispatch bound, one thread per loopback MCP connection). A live
+timing assumptions (a shared 30 s bound for the stopped-dispatch wait and its backend gate, one
+thread per loopback MCP connection). A live
 `deepseek-v4.1-flash:cloud` probe called `request_workspace` with the exact name and no prose, and a
 no-tool code request returned a code block without a printed call; neither probe created anything.
 Hosted CI follows the push.
