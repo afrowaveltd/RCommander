@@ -53,7 +53,9 @@ request with a code block and no printed call. No folder or file was created by 
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,843 passed, 0 failed, 35 ignored**; all-targets **3,820 / 0 / 35**; release build
-and the Windows GNU check exit 0. Hosted CI follows the push.
+and the Windows GNU check exit 0. Hosted [CI 50157297775](https://github.com/afrowaveltd/RCommander/actions/runs/50157297775)
+passed on `f9cb192` (Linux workspace, Windows test build, Windows authentication guard; opt-in SFTP
+and snapshots skipped).
 
 **Scope.** This is the first vertical slice, not all of STAB.15b.1. Still open: an explicit
 destination or **Choose folder**, using an already existing folder with an appropriate access
