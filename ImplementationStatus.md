@@ -28,11 +28,19 @@ carries one more rule; its eight-range count and byte ceiling are unchanged. Str
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,823 passed, 0 failed, 35 ignored**; all-targets **3,800 / 0 / 35**; release build
-and the Windows GNU check exit 0. Hosted CI follows the push.
+and the Windows GNU check exit 0. Hosted CI
+[50125541002](https://github.com/afrowaveltd/RCommander/actions/runs/50125541002) on `1c1206e` is
+**success** (Linux workspace, Windows test build, Windows authentication guard); opt-in SFTP and
+snapshot jobs skipped.
 
 **Scope.** The reported five-built-in tool set, a real model's wording, a missing runner, a refused
 save and STAB.15b–d remain open. This slice changes instructions and protocol correction only; it
 does not add a file or execution tool.
+
+**Native Windows.** The native library suite on `1c1206e` is **1,028 passed, 0 failed, 4 ignored**
+(35.6 s), including the three new tests. The unused `set_turn_input_for_test` on Windows was gated to
+its Unix-only fixture after that run. The earlier **1,025 / 0 / 4** on `52010f2` remains the previous
+full-suite evidence.
 
 ## 2026-12-17 — Chat agent tools (STAB.15, source review and plan)
 

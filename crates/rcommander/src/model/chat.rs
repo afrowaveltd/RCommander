@@ -566,7 +566,7 @@ impl ChatSession {
         self.parked_is_failed = failed;
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn set_turn_input_for_test(&mut self, text: &str) {
         self.turn_input = text.to_string();
     }
