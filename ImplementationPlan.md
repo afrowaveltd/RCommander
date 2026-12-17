@@ -4485,7 +4485,8 @@ Requirements collected from the panel owner for this phase:
   implement honestly. Consumer subscription logins (a ChatGPT Plus session) are **not** a
   supported API; the plan must not pretend otherwise.
 * **Conversation history in a local store**: SQLite by default (bundled, no server), behind the
-  shared `SessionStore` contract so a deployment can point it at Postgres later. Not part of the
+  shared `SessionStore` contract (see 16.34a–f for personal and project chats,
+  topic views, portability and sync). Optional Postgres comes later. Not part of the
   first iteration.
 * **First real scenario** (the acceptance demo): the agent fills in missing translations of
   this application itself — reading `locales/en.toml`, proposing a complete `cs.toml` or a new
@@ -10458,6 +10459,91 @@ same graph/journal/scheduler, not a second execution engine.
 
 ### Conversations as records: keeping chats, and switching between them (requested 2026-11)
 
+#### 16.34a–f — Personal and project chats (owner direction, 2026-12-17, planned)
+
+Use RC as an everyday chatbot without opening a project or granting tools.
+Extend the same Phase 16.34/25 SessionStore and chat panel in milestone D.
+Keep existing Markdown interchange. These steps specify durable history,
+topic views and portable conversations. Server sync comes later.
+
+1. **16.34a — Find and resume.** Explain Keep history on first use and
+   retain the existing `chat.keep` default. Always offer a temporary chat
+   excluded from history, memory and sync. Look for saved chats under
+   `~/RC/Chats` or `%USERPROFILE%\RC\Chats` by default, configurable per
+   profile. Offer to migrate existing stores with backup, verification and
+   rollback. Preserve explicit paths. A missing root must be reported.
+   List standalone chats and project folders together with pinned, recent,
+   archived and searchable conversations. Support private project folders
+   under the root and explicitly linked project-local folders. Show the
+   actual path and warn about shared or version-controlled locations.
+   Track projects and chats by stable IDs across folder moves. Opening a
+   repository never automatically trusts its transcripts or grants access.
+   Create, rename, assign, detach, archive, delete, restore and resume in
+   either window. After the first user message let the selected agent title
+   the chat in its language within existing permissions. Fall back to a
+   local first-line title offline. Never overwrite a manual rename.
+
+2. **16.34b — Files and memory.** Keep message-linked attachments as managed
+   snapshots or explicit live links with revision hashes. Flag changed or
+   missing sources and offer relinking. Keep project files and instructions
+   distinct from chat-only material. Resume across model changes with speaker,
+   model, time, reply links and interrupted turns intact. Separate the full
+   transcript from bounded model context. Allow users to pin decisions and
+   inspect, edit, forget or disable sourced memories at chat, project or
+   explicit personal scope. Show which earlier messages informed a reply.
+   Search locally by text, topic, date, speaker, project and attachment.
+   Enforce scope before retrieval and provider disclosure. Invalidate stale
+   summaries, indexes and derived memories on edits, exclusions or deletion.
+   Keep operational ledgers independent of transcript retention.
+
+3. **16.34c — Branch, split and merge.** Continue from any message in a
+   new branch. Combine selected turns or entire chats as editable views
+   over stable message IDs. Preserve original order within threads, source
+   links, attachments, speaker identity and reply context. Deduplicate
+   shared ancestry by ID. Preview the result, support undo and edits to
+   membership, and keep originals available. Distinguish removing a view
+   from deleting source data. Preview affected views before a purge and
+   never resurrect purged content through a reference.
+
+4. **16.34d — Organize by topic on request.** Let the user say “Keep the
+   RCommander discussion here and group the detours by topic.” Propose
+   named virtual chats from non-adjacent passages across selected chats.
+   Show uncertain, mixed and overlapping selections with surrounding turns.
+   Allow passage-level corrections, inclusion in multiple views and a
+   jump to the full original. Apply only the reviewed mapping atomically.
+   Exclude detours from the cleaned project view, subsequent context and
+   project memory. Recompute affected summaries before reuse. A standalone
+   topic must not inherit unrelated project files, instructions or grants.
+   Offer manual organization offline without requiring a model.
+
+5. **16.34e — Take a chat along.** Export a readable Markdown transcript
+   or a versioned portable bundle for a chat, topic, project or selection.
+   Preview included messages, optional files and memories, missing links
+   and size. Export only selected passages and permitted dependencies.
+   Never silently include hidden originals, credentials, approvals or
+   machine-specific paths. Verify hashes and schema, reject unsafe paths
+   and oversized expansion, preview conflicts and import transactionally.
+   Repeated import must be idempotent. Imported text and tool records are
+   inert. Reconnect local files and providers explicitly.
+
+6. **16.34f — Optional Afrowave sync (later).** Select chats, projects,
+   attachments and memory scopes per account and device. Keep local-only
+   items private. Use authenticated, end-to-end encrypted incremental sync
+   with device pairing, recovery and revocation. Queue offline edits and
+   reconcile stable IDs, revisions and deletions. Preserve divergent replies
+   as branches, expose unresolved conflicts and show last successful sync.
+   Never sync live database files, local paths, secrets or tool grants.
+
+**Acceptance (tests first).** Restart mid-reply, race automatic naming with
+a rename, and resume a standalone chat in the detached window. Interleave
+two OpenTTD questions in an RC project thread, including a mixed message.
+Collect both in one resumable conversation with its own attachments, verify
+the next RC prompt excludes both detours, then undo and compare the original
+IDs and text. Round-trip that topic alone from Linux to Windows twice with
+no duplicates or unrelated content. Verify failed import leaves history
+unchanged. For sync, continue at work after starting at home, edit offline
+on both devices and test deletion, conflicts and revoked-device access.
+
 The request, in the owner's words: a setting to *keep chats*, stored in a local SQLite database, and
 then choosing a **session** — one for the Linux work, one for the Windows configuration, one for the
 server — the way this conversation already behaves. It is the same need Phase 16.31-16.35 already
@@ -10495,7 +10581,7 @@ able to point it at a server they already run.
 Three rules for the remote case, because a database is the first place this application would keep
 user data on somebody else's machine:
 
-- **Local first, remote explicitly.** The default is a file in the configuration directory. A remote
+- **Local first, remote explicitly.** The default chat location follows 16.34a. A remote
   store is a choice with a name and a test button, never a fallback.
 - **Credentials live in the encrypted store**, never in `settings.toml` — the secret store with argon2
   and AES-GCM already exists for exactly this, and a database password is not a preference.
