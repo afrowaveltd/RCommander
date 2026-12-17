@@ -1,5 +1,81 @@
 # Implementation Status
 
+## 2026-12-17 — Chat agent tools (STAB.15, source review and plan)
+
+The owner reports that a model declined to draft a PowerShell script when
+it could not execute commands. Source review at `main` / `1782502` found
+the quoted limitation in `model/chat.rs::chat_system_instruction`. The
+printed-call retry in `model/toolchat.rs` can reinforce that interpretation.
+The protocol already treats fenced examples as text. The model's decision
+has not been independently reproduced.
+
+- `model/developer.rs::confirm_developer_scope` grants Read, Create and
+  Write. The ordinary native chat registry offers system information plus
+  find, search, line reads and patch for a granted folder. A patch needs
+  an existing file, matching revision and nonempty search text.
+- `rc-core::developer::detect_commands` recognizes six fixed build/test
+  commands across five root manifests. The native registry omits
+  `run_project_command` when none match. Execution has a separate policy
+  check. The desktop terminal launcher does not return agent tool results.
+- The RC MCP server already publishes `create_directory` and
+  `write_text_file`. The workload executor has guarded `runtime.artifact`
+  creation. Neither is automatically a built-in chat tool. Reuse shared
+  services behind scoped checks. The current tool loop allows four rounds.
+
+The same default limitation and project tool set were checked at development
+revision `52010f2`. STAB.15 records the next agent priority. Documentation
+only. No runtime changes, test execution, live model calls or host commands
+through RC. Windows and Linux acceptance remains open.
+
+The owner clarified that an agent must also be able to start from a blank
+chat by creating XYZ and working there. At `ab22d7c`, `ProjectScope::new`
+requires an existing root. `request_developer_scope` starts with an existing
+local panel directory, while `process_with_agent` requires a selection and
+`Workspace::prepare` discards an empty copy set. STAB.15b.1 adds an on-demand
+private workspace and actionable fallback choices to the plan. The existing
+copy workflow remains separate. No runtime change or live test in this update.
+
+STAB.15c.1 specifies one execution review with Once off, Session and Full
+for the current task. At `370369c`, `ui/dialogs.rs` hides the ordinary
+Session choice for chat tools, `model/policy.rs::approve_pending_with`
+rejects that decision and `model/toolchat.rs::ToolApprovalAnswer::approves`
+accepts only Once or confirmed Always. Existing targeted gateway approvals
+are distinct. This is a source review and plan only. No execution behavior
+changed and the three-mode acceptance test is pending.
+
+## 2026-12-16 — Installation scope choice (STAB.8c, planned)
+
+Owner specifies a choice between current-user and system-wide installation
+where the actual software supports both. System-wide installation uses
+native Windows Run as administrator/UAC or Linux sudo authentication, with
+the OS managing credentials. Existing STAB.8a–b/14 installation recovery
+is extended, not duplicated. User-local is recommended, unsupported scopes
+are explained, and no silent scope change or credential exposure is permitted.
+Planning only: no code, tests, installation or elevation performed.
+
+## 2026-12-16 — Owner feedback: long-analysis completion, whole chat and links (planned)
+
+The owner reports that long remote analysis now reads successfully, but
+repeatedly requires manual Continue after several ranges, and eventually
+displayed all bytes read and answer text while reporting an error/incomplete
+state. On the work PC missing Poppler still gives instructions rather than
+a functional acquisition action. The owner requests whole-chat clipboard
+copy, normal multi-message text selection, and clickable web/document links.
+
+Source review at `625cce5`: `model/chat/progressive.rs::ProgressivePass::run`
+automatically crosses pass boundaries only for a workspace with supported
+checkpoints; otherwise the eight-range `RANGES_PER_PASS` boundary applies.
+The exact last-stage error is not yet reproduced. In `ui/chat_window.rs`,
+`transcript_line` does not dispatch the link target returned by the shared
+Markdown renderer; the footer's existing copy action collects the current
+response fragments, and the missing-tool panel offers retry/decline only.
+These are code observations, not end-to-end reproduction.
+
+**Planned:** STAB.12 (automatic full-analysis progression and truthful
+terminal lifecycle), STAB.13 (whole-chat snapshot and selection), STAB.14
+(functional link dispatch and explicit STAB.8a missing-tool recovery).
+Existing acceptance evidence is preserved; no implementation, tests, live
+provider calls or installation performed in this planning-only update.
 ## 2026-12-16 — Native Windows found a missing file identity and a non-portable rollback test
 
 With the Windows test VM unlocked, the current branch was built and its focused suites were run

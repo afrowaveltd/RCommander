@@ -1,3 +1,58 @@
+## 2026-12-17 — Next agent work in chat (STAB.15, planned)
+
+Start with STAB.15a in ImplementationPlan. At `main` / `1782502`, capture
+the default request and the corrective retry in the existing chat tests.
+Prove a code-only answer works without a tool and that a printed call never
+executes. Then use an empty temporary project for STAB.15b. Exercise the
+real grant, offer, broker, disk write, readback and revocation paths.
+Reuse guarded artifact creation and the existing edit transaction. The
+first write to an empty file needs coverage beyond anchored patches.
+
+Continue with separately approved local execution and a multi-round
+write/run/fix test (STAB.15c–d). Keep STAB.12 as the independent long
+analysis follow-up. Check the current development branch before editing
+shared chat code. This handoff records inspection and planning only.
+
+Start the folder slice with STAB.15b.1. First test “Create XYZ and work
+in it” from a fresh chat with no scope. RC must be able to provision a
+private task root before project tools are registered, then rebind them
+and resume the request. Exercise the granted parent, home, private temp
+and memory paths without granting the parent tree or losing the draft.
+
+For STAB.15c.1, test the real chat dialog, worker and broker together.
+Count execution prompts for three launches (original, identical retry,
+corrected script). Expect 3 for Once off, 2 for Session and 1 for Full.
+Keep all launches visible. Extend the scoped approval path without mapping
+Full to permanent Always or Session to global `Operation::Execute`.
+Verify revocation and expiry before accepting the terminal workflow.
+
+## 2026-12-16 — Installation scope choice (planning only)
+
+STAB.8c extends the shared STAB.8a–b/14 install/verify/resume workflow:
+offer current-user and all-users installation where both are supported,
+default to current-user, delegate scoped administrator authentication to
+native Windows UAC / Linux sudo, and verify in the original user's context.
+No silent fallback or credential transfer to the model. Include scope
+selection and native authentication acceptance in the existing installer
+implementation slice. No code change or workstation installation performed.
+
+## 2026-12-16 — Owner acceptance follow-ups (planning only)
+
+Owner requests uninterrupted long-document analysis, correct final status,
+whole-chat clipboard export/selection, functional links and automatic
+missing-Poppler recovery. Plan updated with STAB.12–14, reusing PA,
+STAB.8a/10/11 and #62/#63/#64 rather than parallel engines. Source review at
+`625cce5` confirms the non-workspace eight-range pass limit and discarded
+Markdown link target; final-error cause remains unknown. No source changes,
+tests or live calls were made.
+
+Next bounded slice: reproduce STAB.12 via actual Send with more than two
+passes and record the precise terminal event/finish reason, then extend the
+shared scheduler and terminal lifecycle test-first. STAB.13 and STAB.14 UI
+work may proceed independently; complete the existing STAB.8a reviewed tool
+install/resume flow, not a second installer. Keep existing issue acceptance
+and permissions unchanged. No owner workstation installation or external
+inference is authorized by this planning note.
 ## 2026-12-16 — Native Windows acceptance caught a real identity defect (STAB.1a/STAB.8)
 
 **Goal.** Use the running Windows test VM for native evidence on the current branch, not a

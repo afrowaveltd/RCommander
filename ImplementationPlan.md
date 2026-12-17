@@ -90,7 +90,173 @@ to serialize independent fixes. Reconcile open PRs #73, #75, #77, #78 against
 the current branch; do not blindly merge older work or duplicate delivered
 changes. Review any owner-reported failures even if mock tests are green.
 
-### STAB.8–STAB.11 — Windows owner acceptance follow-ups (owner direction, 2026-12-14)
+### STAB.15 — Everyday tools for chat agents (2026-12-17, planned)
+
+**Next agent priority.** Start with STAB.15a, then deliver folder operations
+and local command execution in that order. This extends STAB.10a, TR,
+16.7/16.13 and 42.8. Keep independent reliability work and STAB.12–14 open.
+The first usable workflow starts in an empty folder on the computer running
+RC, with no project manifest, external MCP server or special plugin required.
+
+**STAB.15a — Answer, save and run are distinct requests.**
+
+- Update the default chat instruction and the printed-call retry together.
+  A user asking for code can receive a complete script as Markdown even
+  with zero tools. Only actions on the user's behalf require structured
+  calls. Never interpret printed code or pseudo-calls as authorization.
+  Claim a save, execution or result only from the corresponding evidence.
+- Suggested instruction for ordinary chat, subject to prompt budget tests
+
+  > Answer questions and write requested code directly in chat. For actions
+  > on the computer, use only offered structured tools. Never print a tool
+  > call as a substitute. Report only actions confirmed by results. When an
+  > action is unavailable, explain that limit and still provide what you can.
+
+- If one requested step is unavailable, complete the useful permitted part,
+  explain exactly what remains and offer the relevant RC action. Preserve
+  custom instructions, source review and workspace-copy restrictions.
+- Test the actual outgoing messages and returned transcript with no tools
+  and with the reported five built-ins. A request to write a PowerShell
+  example returns code with zero file or process effects. Cover a missing
+  runner, a refused save and a printed pseudo-call. Verify the wording with
+  a real model separately from the deterministic protocol tests.
+
+**STAB.15b — Work in the folder the user grants.**
+
+- Reuse the current project review, provider pin, broker and audit. Show the
+  chosen folder and operations. Within that task, one grant covers ordinary
+  reads, creates and writes there without repeated prompts. Changing panels
+  must never retarget the grant. Honor denials, revocation and remote
+  disclosure decisions on every call, including calls queued before a change.
+- Offer a directory listing including empty folders, entry information,
+  nested directory creation, new text files with initial content, and
+  revision-checked writing including the first write to an empty file.
+  Keep search, range reads and anchored patches. Return the actual relative
+  path, byte count and revision for file writes, refresh the panel and let
+  the agent verify the result by reading it back.
+- Share the existing file services with the MCP and workload paths. Use
+  guarded creation (`artifacts::create_in` where applicable) and verified
+  backups for replacements. A create must never overwrite. Resolve missing
+  children from a verified parent, check each new component and bind the
+  final operation to the approved directory identity. Cover path traversal,
+  links and Windows junctions, a swapped parent, denied descendants, name
+  collisions, stale revisions, partial failures and concurrent user edits.
+  Keep deletion, execution and access outside the grant separate.
+
+**STAB.15b.1 — Start work without an existing project (owner clarification).**
+
+- From a fresh chat, “Create a folder named XYZ and work in it” must work
+  without preselecting a file, creating an empty folder by hand or restarting
+  chat. Make a workspace request available even before project tools exist.
+  RC resolves the destination and permissions, creates the folder and makes
+  it the task root and default working directory. Refresh the tools in the
+  same conversation and continue the original request exactly once. An
+  agent may request this workflow but cannot grant itself access.
+- Honor an explicit destination. For a relative name inside a granted
+  project use `<granted root>/XYZ`. With no chosen location, give the agent
+  a private per-task workspace on demand at `~/rc/XYZ` under the current
+  user's home, or use a unique project name for an unnamed task. No writes
+  for an ordinary question. A request to work in a new private folder covers
+  its creation and ordinary work there, subject to the user's settings.
+  Never expose the entire parent, other tasks, or the user's home.
+- When a decision is needed, offer the exact destination and a short action
+  such as **Create and work here**, **Use my workspace** or **Choose folder**.
+  Reuse valid approvals. If XYZ already exists, offer to use it with the
+  appropriate access or create a distinct folder. Never adopt an unrelated
+  directory by name. A declined request must leave that target untouched.
+- If the default home location is unavailable, try a private directory in
+  system temporary storage, then a RAM workspace with export or an explicitly
+  authorized Git destination. Show where work lives, warn about temporary
+  data and offer Save as before loss. Keep only supported actions available
+  in memory. Never silently reroute an explicit destination or publish work.
+  If all options fail, keep the draft, offer folder selection or permission
+  to create a folder, and provide any useful output directly in chat.
+- Reuse the session and workspace owners in 16.3, 16.11 and 25.1. Bind
+  creation to the user's request and a verified parent. Keep the new root
+  distinct from disposable copies used for analysis. Retain remote disclosure
+  and execution approvals. Show **Open folder** for disk-backed results.
+- Acceptance starts with no grant, no selection and no manifest. Create XYZ,
+  write and reopen `hello.txt` inside it with no repeat approval for covered
+  work. Verify the resulting path is `XYZ/hello.txt` relative to the parent.
+  Repeat with an approved parent and a switched panel. Cover duplicate names,
+  concurrent agents, a read-only home, unavailable temp, memory-only export,
+  an explicit unwritable destination, denial, cancellation and retry.
+  Confirm no sibling access, duplicate work or loss of the original request.
+
+**STAB.15c — Run approved commands on the RC host.**
+
+- Extend the existing project runner with a local terminal action independent
+  of build manifests. Support installed Windows PowerShell or pwsh, cmd and
+  Linux shells. Show the actual host, working directory, program, arguments
+  and script or command before execution. Pass program arguments separately
+  and use a shell only for an explicit shell operation. Use the current
+  user's OS identity. Review execution explicitly using STAB.15c.1. Bind
+  each launch to the actual command and script revision and check it against
+  the chosen scope immediately before starting the process.
+- A working directory only sets the starting location. A process can access
+  other files and the network under its OS permissions. Make that distinction
+  visible, enforce any promised isolation at the OS level and decline when
+  required isolation is unavailable. Never turn a folder grant into general
+  shell access or silently elevate. Keep remote inference distinct from
+  local execution and review what output may go back to the provider.
+- Stream bounded stdout and stderr, show exit status, duration, truncation,
+  cancellation and timeouts. Stop must terminate owned descendants and
+  release the UI even if a child holds a pipe. Keep a visible transcript.
+  Evaluate longer-lived interactive sessions after this single-command path.
+
+**STAB.15c.1 — One execution decision (owner clarification, 2026-12-17).**
+
+When a script or test needs approval, show one localized dialog with the
+purpose, actual command, arguments, working directory, host and account.
+Let the user inspect the script and changes since the previous run. Offer
+three choices with plain-language descriptions and a separate **Decline**.
+If the initial task review already covers execution, use that decision
+without a second tool or process prompt.
+
+| Choice | What the user approves | When RC asks again |
+| --- | --- | --- |
+| **Once off** | Run this exact invocation once. | Every subsequent launch, including an identical retry. |
+| **Session** | Repeat the reviewed invocation in this live chat and project, including across turns. | A different command, arguments, working directory or script revision, or a new session. |
+| **Full** | Let the agent finish the current task within the displayed project and execution scope. This includes editing the script, testing revised versions, diagnosing failures and rerunning approved workflows. | A step outside the agreed scope or a new task. |
+
+- Before Full, show which commands, tools and script changes the task can
+  use. A corrected script within that scope needs no fresh prompt. Expire
+  Full on completion, cancellation or task replacement. Neither Session nor
+  Full writes permanent trust or enables execution across RC.
+- Keep the active mode visible. Show each actual command before it starts
+  in a live, inspectable log, even when automatic. Show output and outcome
+  alongside it. Protect credentials. Let the user switch back to asking
+  for each launch, revoke access or Stop at any time. Recheck queued work
+  after every change. Stop cancels pending launches and running work.
+- Reuse the TR broker and approval flow. Bind grants to the initiating
+  agent, provider, session, host and project identity. Respect explicit
+  denials, always-ask settings and OS limits. Other permissions such as
+  elevation, installation and publication remain independent. Keep the
+  process isolation disclosure from STAB.15c visible.
+- Acceptance with a granted test folder and no other pending approvals
+  uses three launches in one task. Run a script, repeat it unchanged in
+  the next turn, then fix it and run again. Expect **3 / 2 / 1** execution
+  prompts for Once off / Session / Full respectively, with three visible
+  commands and results in every case. Check refusal, scope change, mode
+  downgrade, queued calls after revocation, Stop during a run, a finished
+  task and a restarted chat. Test embedded and detached chat on both OSes.
+
+**STAB.15d — Verify the whole task in chat.**
+
+Start with one empty granted folder. Create `scripts`, write a small script
+that reads a local sample CSV, read it back, run it with permission, correct
+a deliberate error and rerun. Verify the output and the unchanged sibling
+folder on Windows and Linux. Exercise embedded and detached chat, local and
+reviewed remote inference, refusal, cancellation and revocation. Include a
+sequence with more than four dependent tool rounds. Reconcile the current
+`MAX_TOOL_ROUNDS` guard with bounded progress, time and cost limits, Stop
+and repeated failures. Do not replay completed writes or executions.
+
+After this workflow, assess scoped copy, rename, move, recoverable deletion
+and Git status/diff against the existing services. These are follow-up
+candidates with distinct effects and permissions.
+
+### STAB.8–STAB.14 — Owner acceptance follow-ups (2026-12-14 to 2026-12-16)
 
 These are approved stabilization slices, ahead of optional new capabilities.
 They extend the existing CM, PA, STAB.1/STAB.4 and 25.11 contracts, not parallel
@@ -180,7 +346,8 @@ download/staging/verification, and application registration (18.7, Phase 27,
   Verify actual source and package names, integrity/publisher evidence,
   archive contents, licenses and platform requirements; do not assume that
   every upstream build is official or trusted. Respect workplace/package
-  policy, download and proxy controls, and user permissions. If a necessary
+  policy, download and proxy controls, and user permissions. Offer the
+  supported installation scopes according to STAB.8c. If a necessary
   package-manager elevation is authorized, use the normal OS-mediated
   approval mechanism; do not bypass restrictions or collect admin secrets.
   If a verified permitted route is unavailable, state the concrete blocker
@@ -292,6 +459,57 @@ install software on the owner's machine now.
   evidence from real OS acceptance. Schedule this alongside current
   dependency recovery work; broader environment provisioning follows the
   shared project lifecycle, not a new independent installer.
+
+**STAB.8c — User-selected installation scope and native authentication
+(P1, owner direction, 2026-12-16; extends STAB.8a–b, STAB.14, 18.7 and
+Phase 27).** Use the same reviewed installation flow for ordinary
+applications, optional dependencies and developer tools. Discover the
+actual installer/package capabilities and target-host policy before offering
+a scope; where both are supported and permitted, present two simple localized
+choices: **Only for me (current user)**, recommended by default, and
+**For all users (system-wide; administrator privileges required)**.
+Display the selected scope, target host, account/user profile, destination,
+version, footprint and material changes before approval. An installer or
+distribution package may support only one scope; explain the actual limits
+rather than invent a per-user/system-wide mode or silently choose the other.
+Respect the chosen scope, existing installation discovery, and explicit
+user preferences; changing scope requires a new reviewed decision.
+
+- A current-user installation must target the actual user's profile and
+  use a verified compatible per-user or app-managed distribution, without
+  elevation or global PATH/registry/package changes. On Windows distinguish
+  genuine per-user vs per-machine installer options; on Linux distinguish
+  user-local installs from system package managers. Do not silently use the
+  elevated account's home directory as the requesting user's profile.
+- For a permitted all-users selection, request OS-mediated elevation for
+  exactly the reviewed installation, not for the whole application or
+  agent. On Windows use the standard Run as administrator/UAC flow; allow
+  Windows to request an authorized administrator account and credentials
+  or consent according to its actual policy. On Linux use normal sudo
+  authentication (or the applicable trusted OS-managed mechanism) for
+  the required operation; prompt for the authorized account where the
+  system supports it and honor its configured credential requirements.
+  Reuse STAB.8b's exact-operation and trusted authentication contract:
+  no passwords in RC chat, model inputs, tool results, logs, arguments or
+  persistent agent credentials; no simulated UAC or elevation bypass.
+  Existing valid OS authorization is handled normally. A user without
+  administrative authority can decline or separately choose a supported
+  per-user route; never silently fall back, retry passwords automatically,
+  or upgrade a user-local approval to system-wide.
+- Verify installation in the chosen scope and usable capability from the
+  original user's context; refresh discovery and resume the pending task
+  once under STAB.8a–b. Denied/cancelled authentication, policy restrictions,
+  unsupported scope, missing trusted package, partial failure or changed
+  destination must preserve the task and explain the actual state. No
+  unrelated global mutation, permission expansion or second installer.
+- Acceptance: recording installer fixtures exposing both scopes, per-user
+  only, system-wide only, and neither permitted; actual UI scope selection
+  in EN/CS/AR; correct host/user/destination, no elevation for user-local,
+  exact system-wide request, actual native UAC/sudo behavior on authorized
+  Windows/Linux test hosts separately, authenticated success, decline,
+  wrong credentials/OS refusal, cancellation, stale task, no silent fallback,
+  no credential exposure, installation verification and exactly-once resume.
+  A planning requirement is not permission to install or elevate now.
 
 **STAB.9 — One fast model selector everywhere (P2; owner correction to CM.1–CM.2a).**
 Reuse the existing catalogue, stable binding identity, settings and selection
@@ -456,6 +674,150 @@ including incomplete code fences/tables until subsequent text arrives.
   lower area never contains answer text, and surviving partial text equals
   received answer deltas; no fake completion. Test actual widget surfaces
   plus model event lifecycle, not only provider parser.
+
+**STAB.12 — Complete a long analysis without routine manual continuation
+(P1, owner correction, 2026-12-16; extends STAB.8, STAB.10–11,
+PA.1–PA.3a, 16.10c.3 and #64).** The owner reports successful progressive
+remote analysis but must repeatedly click Continue after several ranges.
+At the end, visible output was delivered and the header showed all X of X
+bytes read, yet the task reported an error/incomplete state. These are
+owner observations; the exact last-stage error and build are not yet
+reproduced. At main `625cce5`, `model/chat/progressive.rs::ProgressivePass::run`
+uses `automatic = self.session.workspace.is_some() && workspace_checkpoint::supported()`
+and otherwise stops its loop at `RANGES_PER_PASS` (8 in
+`rc-runtime/src/original_analysis.rs`). This explains the ordinary
+original-analysis pass boundary; it does not diagnose the final error.
+
+- Default to one Send for the entire requested read/analysis, local or
+  explicitly reviewed remote, including long originals, extracted documents,
+  multiple sources and existing workspace-copy paths. Continue successive
+  bounded/adaptive ranges and any consolidation/final synthesis automatically
+  within the authorized task. Keep the existing range/pass size as an internal
+  scheduling/checkpoint/revalidation boundary, not a reason to require human
+  clicks, and do not send the whole document in one oversized request.
+  Reuse the shared progressive scheduler, per-range accepted evidence and
+  durable checkpoint/session facilities where supported; preserve responsiveness
+  and Stop/Pause, and offer manual Continue/Retry when actually paused. No
+  duplicate user/assistant turns for internal pass transitions. Recalculate
+  the range budget for the actual model; avoid unnecessary tiny ranges.
+- A single source/destination/task review should cover the clearly disclosed
+  full analysis where authorized, not require repeated identical confirmations
+  solely because another range/pass is needed. Complete the applicable #64
+  grant lifecycle; validate source identity and revision, selected binding,
+  current policy/egress, cost/admission, quota and cancellation at each
+  boundary. Pause with a precise reason if genuinely new permission, resource
+  budget, changed source, provider failure, missing capability or owner action
+  is required. Preserve accepted findings and resume from the first uncommitted
+  range, without rereading or double billing accepted work. No silent provider
+  change, repeated non-progress or unlimited retries.
+- Diagnose the terminal report independently: trace the last accepted range,
+  reading completion, consolidation/final generation, finish reason, worker
+  terminal event, UI polling, persistence and rendered answer. Display reading
+  progress (bytes or extracted logical units) separately from synthesis and
+  overall outcome. 100% reading is not itself proof of a complete answer;
+  conversely a valid successful terminal result must settle the same message
+  once without a false failed/disconnected/incomplete notice. Distinguish
+  deliberate pause, successful completion, genuine failure, cancellation and
+  genuine incomplete/length-limited synthesis. Preserve visible partial text
+  and accepted evidence; use bounded model-led continuation where authorized,
+  leave retry synthesis available without rereading, and name the actual
+  failing stage and reason. Never hide a real failure or mark unverified
+  output as complete.
+- Acceptance: synthetic text and a structured document large enough for
+  more than two ordinary eight-range passes, multi-source, small and large
+  effective contexts, both local and reviewed remote recording fixtures
+  through actual Send. Assert one user action through 100% verified coverage
+  and successful synthesis, no artificial Continue or repeated identical
+  approval, contiguous coverage, exactly-once reports/terminal settlement,
+  no duplicate billing, responsive Stop at range/pass/synthesis boundaries,
+  explicit low budgets and revoked/changed permission, stale source, genuine
+  transport/output/terminal failures (including after full read and after
+  visible output), recoverable retry, and reopen/late events. Repeat bounded
+  owner-authorized live local/remote and native Windows/Linux acceptance
+  separately; capture the owner's exact final error if reproducible.
+
+**STAB.13 — Select and copy the whole conversation (P2, owner direction,
+2026-12-16; additive follow-up to #62, STAB.11, 14.8/14.9 and 16.1).**
+The existing complete-response clipboard action copies the latest answer,
+not the complete conversation. Retain it and existing per-message/code
+copy, but add a discoverable localized Copy chat / Copy entire conversation
+action that copies the full current transcript in chronological order:
+user and assistant messages with clear speaker labels, visible status/error
+notes and received partial responses labelled as such. Prefer lossless
+readable Markdown/plain text, optionally reuse the existing Markdown export
+for an explicitly chosen file, and never reconstruct text from just the
+rendered viewport. Include the current visible live output on an explicit
+whole-chat/selection snapshot with its provisional label, not as accepted
+analysis evidence. Do not include hidden prompts, credential-store values, internal reasoning or
+unshown tool payloads; preserve the user's actual visible text and do not
+broaden the existing Copy response contract.
+Provide normal mouse drag and keyboard selection/copy across adjacent
+messages, Markdown blocks, code and off-screen text, with scrolling and
+Select all within the transcript (not the composer). If rich widgets cannot
+support reliable cross-block selection, provide a readily accessible
+selectable transcript-text view backed by the same complete snapshot.
+No arbitrary message/character limit or silent truncation; use the existing
+conversation store and bounded layout, report genuine OS clipboard/storage
+limits honestly. Copy is an explicit local action, never a new inference call
+or upload. Acceptance: long multi-turn persisted and live conversations,
+multi-pass analysis, partial/failed output, Unicode/RTL, whitespace/code,
+off-screen selections and whole-chat copy, exact ordering/text, ordinary
+response/code copy and composer shortcuts unchanged; no unintended clipboard
+write or hidden data; actual embedded/detached widgets on Linux and Windows.
+
+**STAB.14 — Functional chat links and actionable dependency recovery
+(P2 independent UI slice; missing-tool recovery remains P1 under STAB.8a;
+owner direction, 2026-12-16).** At main `625cce5`,
+`ui/chat_window.rs::transcript_line` passes a local `link_target` to the
+shared Markdown renderer, but does not dispatch the returned target;
+`ui/markdown_view.rs::render_spans` records it on click. The missing-tool
+panel displays localized obtain text and offers Try again / Not now, but
+does not yet offer to install. Reuse shared Markdown rendering, the
+existing native open/Open With actions and STAB.8a capability recovery
+rather than invent a new browser, file association service or installer.
+
+- Make Markdown hyperlinks, explicit plain web URLs and unambiguous linked
+  local documents (including input references and successfully generated,
+  saved artifacts) actionable in the transcript. On an intentional click
+  open ordinary http/https pages in the OS default browser and existing
+  authorized local documents with their associated application; resolve
+  relative paths against the known source/project context, not an arbitrary
+  process working directory. Support spaces, Unicode and Windows/Linux
+  paths; offer Open With or a clear reason if no association exists. For
+  remote files, use their actual connection/source identity and existing
+  reviewed fetch/open flow, not an unrelated same-named local file. Do not
+  present unsaved/invented artifacts as existing; show target/destination
+  on hover or equivalent accessible interaction, provide Copy link/path
+  and preserve text selection. No extra generic confirmation for ordinary
+  user-clicked web/document opening unless actual policy requires it.
+- Treat chat/model/document links as untrusted data: no auto-follow,
+  auto-download, preview network request, command execution or automatic
+  launch during rendering, streamed deltas, reopening, or copy. Use typed
+  OS association APIs/argument-safe existing open actions, never shell
+  interpolation or arbitrary protocol handlers. Clearly refuse unsafe
+  executable/script/command URI targets through chat; do not leak local
+  files via remote schemes or bypass broker/OS policy. Handle nonexistent
+  paths, ambiguous relative targets, remote/local identity and launch
+  failures with a localized reason.
+- Complete STAB.8a rather than duplicate it: a missing Poppler or other
+  known optional capability offers a verified official/project or supported
+  distribution download/documentation link, plus Install (recommended),
+  Locate existing and Not now/Try again as applicable. Display the reviewed
+  platform-specific install and any necessary OS-mediated authorization.
+  No model-invented download URL or silent installation; respect workplace
+  policy. After successful verification resume the exact paused analysis
+  or F3 operation automatically; preserve the task on decline/failure.
+- Acceptance: actual link clicks in model, user and system/dependency
+  messages, Markdown/raw URLs and source/generated file links, embedded/
+  detached and streamed/settled/reopened chat, browser/document association
+  dispatch captured by a recording launcher, native Windows/Linux smoke
+  with harmless local files, missing or ambiguous path, no association,
+  remote identity, disallowed scheme/executable, Unicode/space/RTL,
+  copy vs click and zero launch/network side effects without a click.
+  Clean no-Poppler fixture offers a working vetted link and install/retry
+  actions; decline and failing installation preserve the exact request,
+  verified successful installation resumes once. Reuse STAB.8a's native
+  installation acceptance; no installation on the owner's work PC now.
 
 Deliver each slice test-first with meaningful RED where reproducible, focused
 and workspace gates, fmt/Clippy, release and Windows check; run hosted native
@@ -3236,8 +3598,8 @@ privilege or data disclosure.
 | --- | --- | --- | --- |
 | [#55](https://github.com/afrowaveltd/RCommander/issues/55) | **closed 2026-12-15** | PA/CM explicit analysis | Unmarked cursor target, empty/one-byte files and a routed text-only model are covered; three native Windows tests passed at `343ed35`. |
 | [#64](https://github.com/afrowaveltd/RCommander/issues/64) | partial | STAB.10a, PA, egress broker | Reviewed remote original analysis exists. Remaining: an explicit session-scoped source grant, local-model alternative, and fail-closed revalidation for every snapshot/source/destination change. |
-| [#63](https://github.com/afrowaveltd/RCommander/issues/63) | partial | STAB.11, CM.2a | Live analysis text is in its transcript message (`e529ccf`). Remaining: scroll policy, persisted-conversation reopen, interleaved reasoning ordering, deterministic stream replay. |
-| [#62](https://github.com/afrowaveltd/RCommander/issues/62) | code complete | 14.8/14.9, 16 chat UI | Collapsible details, bottom model status and complete-response copy are on main. Keep open only for native Windows chat/clipboard acceptance. |
+| [#63](https://github.com/afrowaveltd/RCommander/issues/63) | partial | STAB.11, CM.2a | Live analysis text is in its transcript message (`e529ccf`). Remaining: scroll policy, persisted-conversation reopen, interleaved reasoning ordering, deterministic stream replay. STAB.12 handles the related full-analysis terminal lifecycle; STAB.13 handles explicit whole-chat snapshots. |
+| [#62](https://github.com/afrowaveltd/RCommander/issues/62) | code complete | 14.8/14.9, 16 chat UI | Collapsible details, bottom model status and complete-response copy are on main. Keep open for native Windows chat/clipboard acceptance of the original scope. STAB.13 is the additive whole-conversation/selection follow-up. |
 | [#59](https://github.com/afrowaveltd/RCommander/issues/59) | partial | 17/31.2, STAB.4 | Shared decoder covers the first DOS/OEM pages. Remaining: CP775/855/857/858/869, stateful/regional codecs, malformed-range diagnostics and actual model-request tests. |
 | [#58](https://github.com/afrowaveltd/RCommander/issues/58) | partial | 16.10c, 17, 31.2 | New-document synthesis and bounded directory inventory landed. Remaining: multi-directory/incremental documentation, reviewed overwrite/restore paths and native live acceptance. |
 | [#57](https://github.com/afrowaveltd/RCommander/issues/57) | partial | 16.10c, PA | Source set, per-turn snapshot and Add/Replace/Keep/Cancel consent are wired. Remaining: authenticated live Windows/Linux acceptance, hidden/detached edge cases, changed-source continuation. |
