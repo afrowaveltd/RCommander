@@ -1,3 +1,18 @@
+## 2026-12-17 — Next agent work in chat (STAB.15, planned)
+
+Start with STAB.15a in ImplementationPlan. At `main` / `1782502`, capture
+the default request and the corrective retry in the existing chat tests.
+Prove a code-only answer works without a tool and that a printed call never
+executes. Then use an empty temporary project for STAB.15b. Exercise the
+real grant, offer, broker, disk write, readback and revocation paths.
+Reuse guarded artifact creation and the existing edit transaction. The
+first write to an empty file needs coverage beyond anchored patches.
+
+Continue with separately approved local execution and a multi-round
+write/run/fix test (STAB.15c–d). Keep STAB.12 as the independent long
+analysis follow-up. Check the current development branch before editing
+shared chat code. This handoff records inspection and planning only.
+
 ## 2026-12-16 — Installation scope choice (planning only)
 
 STAB.8c extends the shared STAB.8a–b/14 install/verify/resume workflow:

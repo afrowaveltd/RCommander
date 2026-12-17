@@ -90,6 +90,95 @@ to serialize independent fixes. Reconcile open PRs #73, #75, #77, #78 against
 the current branch; do not blindly merge older work or duplicate delivered
 changes. Review any owner-reported failures even if mock tests are green.
 
+### STAB.15 — Everyday tools for chat agents (2026-12-17, planned)
+
+**Next agent priority.** Start with STAB.15a, then deliver folder operations
+and local command execution in that order. This extends STAB.10a, TR,
+16.7/16.13 and 42.8. Keep independent reliability work and STAB.12–14 open.
+The first usable workflow starts in an empty folder on the computer running
+RC, with no project manifest, external MCP server or special plugin required.
+
+**STAB.15a — Answer, save and run are distinct requests.**
+
+- Update the default chat instruction and the printed-call retry together.
+  A user asking for code can receive a complete script as Markdown even
+  with zero tools. Only actions on the user's behalf require structured
+  calls. Never interpret printed code or pseudo-calls as authorization.
+  Claim a save, execution or result only from the corresponding evidence.
+- Suggested instruction for ordinary chat, subject to prompt budget tests
+
+  > Answer questions and write requested code directly in chat. For actions
+  > on the computer, use only offered structured tools. Never print a tool
+  > call as a substitute. Report only actions confirmed by results. When an
+  > action is unavailable, explain that limit and still provide what you can.
+
+- If one requested step is unavailable, complete the useful permitted part,
+  explain exactly what remains and offer the relevant RC action. Preserve
+  custom instructions, source review and workspace-copy restrictions.
+- Test the actual outgoing messages and returned transcript with no tools
+  and with the reported five built-ins. A request to write a PowerShell
+  example returns code with zero file or process effects. Cover a missing
+  runner, a refused save and a printed pseudo-call. Verify the wording with
+  a real model separately from the deterministic protocol tests.
+
+**STAB.15b — Work in the folder the user grants.**
+
+- Reuse the current project review, provider pin, broker and audit. Show the
+  chosen folder and operations. Within that task, one grant covers ordinary
+  reads, creates and writes there without repeated prompts. Changing panels
+  must never retarget the grant. Honor denials, revocation and remote
+  disclosure decisions on every call, including calls queued before a change.
+- Offer a directory listing including empty folders, entry information,
+  nested directory creation, new text files with initial content, and
+  revision-checked writing including the first write to an empty file.
+  Keep search, range reads and anchored patches. Return the actual relative
+  path, byte count and revision for file writes, refresh the panel and let
+  the agent verify the result by reading it back.
+- Share the existing file services with the MCP and workload paths. Use
+  guarded creation (`artifacts::create_in` where applicable) and verified
+  backups for replacements. A create must never overwrite. Resolve missing
+  children from a verified parent, check each new component and bind the
+  final operation to the approved directory identity. Cover path traversal,
+  links and Windows junctions, a swapped parent, denied descendants, name
+  collisions, stale revisions, partial failures and concurrent user edits.
+  Keep deletion, execution and access outside the grant separate.
+
+**STAB.15c — Run approved commands on the RC host.**
+
+- Extend the existing project runner with a local terminal action independent
+  of build manifests. Support installed Windows PowerShell or pwsh, cmd and
+  Linux shells. Show the actual host, working directory, program, arguments
+  and script or command before execution. Pass program arguments separately
+  and use a shell only for an explicit shell operation. Use the current
+  user's OS identity and separate execution approval. Bind approval to the
+  reviewed operation, including the script revision, and invalidate it on
+  material changes.
+- A working directory only sets the starting location. A process can access
+  other files and the network under its OS permissions. Make that distinction
+  visible, enforce any promised isolation at the OS level and decline when
+  required isolation is unavailable. Never turn a folder grant into general
+  shell access or silently elevate. Keep remote inference distinct from
+  local execution and review what output may go back to the provider.
+- Stream bounded stdout and stderr, show exit status, duration, truncation,
+  cancellation and timeouts. Stop must terminate owned descendants and
+  release the UI even if a child holds a pipe. Keep a visible transcript.
+  Evaluate longer-lived interactive sessions after this single-command path.
+
+**STAB.15d — Verify the whole task in chat.**
+
+Start with one empty granted folder. Create `scripts`, write a small script
+that reads a local sample CSV, read it back, run it with permission, correct
+a deliberate error and rerun. Verify the output and the unchanged sibling
+folder on Windows and Linux. Exercise embedded and detached chat, local and
+reviewed remote inference, refusal, cancellation and revocation. Include a
+sequence with more than four dependent tool rounds. Reconcile the current
+`MAX_TOOL_ROUNDS` guard with bounded progress, time and cost limits, Stop
+and repeated failures. Do not replay completed writes or executions.
+
+After this workflow, assess scoped copy, rename, move, recoverable deletion
+and Git status/diff against the existing services. These are follow-up
+candidates with distinct effects and permissions.
+
 ### STAB.8–STAB.14 — Owner acceptance follow-ups (2026-12-14 to 2026-12-16)
 
 These are approved stabilization slices, ahead of optional new capabilities.
