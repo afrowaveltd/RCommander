@@ -1,5 +1,39 @@
 # Implementation Status
 
+## 2026-12-17 — Answer, save and run are distinct requests (STAB.15a, first slice)
+
+The default chat instruction told the model to use only offered tools and, without one, "state the
+limitation". That is defensible for actions but it also discouraged answering a request for code,
+which is the owner's reported case. The instruction now says to answer and write requested code
+directly, to use structured tools only for actions, never to print a call as a substitute, to report
+only result-confirmed actions, and, when an action is unavailable, to explain the limit and still
+provide what it can. An owner's custom instruction is still used verbatim, and the reviewed-source
+and workspace-copy restrictions are unchanged.
+
+The printed-call retry changed with it. A model with **no callable tools** no longer ends the turn
+with an error; it gets one corrective round that says printed calls are text, not authorization,
+asks for the complete code as a Markdown block when code was requested, and otherwise asks for the
+limitation plus any useful part. A second printed call still ends the turn, and no printed call is
+ever executed. The corrective message keeps the visible "No tool was executed" note.
+
+**Tests.** `the_default_instruction_allows_code_without_claiming_actions` pins the wording, the
+preserved custom prompt and the workspace restriction.
+`the_default_chat_request_asks_for_code_without_printing_actions` sends a real ordinary chat with
+no tools and checks the actual outgoing system message, the returned code answer and that the
+directory gained no file. `a_printed_call_with_no_tools_is_retried_once_as_code` drives the zero-tool
+retry to a code answer with zero transport calls; the printed-call tests (five) still pass. The
+routed small-window fixture was raised from 1,536 to 1,792 tokens because the instruction now
+carries one more rule; its eight-range count and byte ceiling are unchanged. Strict Clippy on
+`rcommander` exit 0.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,823 passed, 0 failed, 35 ignored**; all-targets **3,800 / 0 / 35**; release build
+and the Windows GNU check exit 0. Hosted CI follows the push.
+
+**Scope.** The reported five-built-in tool set, a real model's wording, a missing runner, a refused
+save and STAB.15b–d remain open. This slice changes instructions and protocol correction only; it
+does not add a file or execution tool.
+
 ## 2026-12-17 — Chat agent tools (STAB.15, source review and plan)
 
 The owner reports that a model declined to draft a PowerShell script when

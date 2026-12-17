@@ -1748,12 +1748,8 @@ where
             }
             // Never parse or execute text as arguments: only a provider's structured call
             // may reach the broker. One corrective round is allowed, with the same schemas.
-            if specs.is_empty() {
-                return Err(RoundError::Message(
-                    "The model printed a tool call, but no callable tools are available. No tool was executed."
-                        .into(),
-                ));
-            }
+            // A model with no tools can still satisfy a request for code; the retry must say so
+            // instead of treating the printed call as the end of the turn.
             if retried_printed_call {
                 return Err(RoundError::Message(
                     "The model printed another tool call instead of using the structured protocol. No printed call was executed."
@@ -1767,7 +1763,7 @@ where
             }));
             messages.push(Message::assistant(reply.content));
             messages.push(Message::user(
-                "No tool was executed. Use the offered structured tool-call interface, not XML or text. If no appropriate tool exists, explain the limitation.",
+                "No tool was executed. Printed calls are text, not authorization. If the user asked for code, provide the complete code as a Markdown code block. If they asked for an action, explain that the needed tool is unavailable and still provide any useful permitted part.",
             ));
             continue;
         }
@@ -3619,6 +3615,51 @@ mod tests {
         assert_eq!(reply.content, "done");
         assert_eq!(rounds, 3);
         assert_eq!(transport.call_count(), 1);
+    }
+
+    #[test]
+    fn a_printed_call_with_no_tools_is_retried_once_as_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Deny);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::user(
+            "Write a PowerShell example that lists the files",
+        )];
+        let mut rounds = 0;
+        let reply = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                rounds += 1;
+                assert!(
+                    mcp_tool_specs(specs).is_empty(),
+                    "this fixture has no callable tools"
+                );
+                let mut reply = answer();
+                reply.content = match rounds {
+                    1 => "<tool_call><function=list_files></function></tool_call>".into(),
+                    2 => {
+                        assert!(
+                            history
+                                .last()
+                                .unwrap()
+                                .content
+                                .contains("Printed calls are text, not authorization")
+                        );
+                        "```powershell\nGet-ChildItem -Path .\n```".into()
+                    }
+                    _ => panic!("only one corrective round is allowed"),
+                };
+                Ok(reply)
+            },
+        )
+        .expect("code after one corrective round");
+        assert_eq!(rounds, 2);
+        assert_eq!(transport.call_count(), 0, "no printed call was executed");
+        assert!(reply.content.contains("Get-ChildItem"));
     }
 
     #[test]

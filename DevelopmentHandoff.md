@@ -1,3 +1,23 @@
+## 2026-12-17 — Answer, save and run are distinct (STAB.15a, first slice)
+
+**Goal.** Stop the default chat instruction from discouraging a requested script when no action is
+available, and make the printed-call correction distinguish code from authorization.
+
+**Delivered.** The default instruction now says to answer and write requested code directly, use
+structured tools only for actions, never print a call as a substitute, and report only
+result-confirmed actions; an unavailable action must be explained while the useful part is still
+provided. The printed-call retry now runs once even with **zero tools** and asks for a complete code
+block or an honest limitation; a second printed call still ends the turn and nothing printed is
+executed. Custom prompts stay verbatim; reviewed-source and workspace-copy restrictions are
+untouched.
+
+**Tests.** Default wording, preserved custom prompt and workspace restriction; a real ordinary chat
+with no tools checking the outgoing system message, the code answer and no file effect; a zero-tool
+retry that returns code with zero transport calls. The five existing printed-call tests pass.
+
+**Not done.** Five-built-in registry coverage, a real model's wording, missing-runner/refused-save
+flows and STAB.15b–d.
+
 ## 2026-12-17 — Next agent work in chat (STAB.15, planned)
 
 Start with STAB.15a in ImplementationPlan. At `main` / `1782502`, capture
