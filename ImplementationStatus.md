@@ -5,10 +5,10 @@
 The default chat instruction told the model to use only offered tools and, without one, "state the
 limitation". That is defensible for actions but it also discouraged answering a request for code,
 which is the owner's reported case. The instruction now says to answer and write requested code
-directly, to use structured tools only for actions, never to print a call as a substitute, to report
-only result-confirmed actions, and, when an action is unavailable, to explain the limit and still
-provide what it can. An owner's custom instruction is still used verbatim, and the reviewed-source
-and workspace-copy restrictions are unchanged.
+directly in chat, to use structured tools only for actions, never to print a call as a substitute,
+to report only result-confirmed actions, and, when an action is unavailable, to explain the limit
+and still provide what it can. An owner's custom instruction is still used verbatim, and the
+reviewed-source and workspace-copy restrictions are unchanged.
 
 The printed-call retry changed with it. A model with **no callable tools** no longer ends the turn
 with an error; it gets one corrective round that says printed calls are text, not authorization,

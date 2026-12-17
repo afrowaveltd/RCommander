@@ -3,8 +3,8 @@
 **Goal.** Stop the default chat instruction from discouraging a requested script when no action is
 available, and make the printed-call correction distinguish code from authorization.
 
-**Delivered.** The default instruction now says to answer and write requested code directly, use
-structured tools only for actions, never print a call as a substitute, and report only
+**Delivered.** The default instruction now says to answer and write requested code directly in chat,
+use structured tools only for actions, never print a call as a substitute, and report only
 result-confirmed actions; an unavailable action must be explained while the useful part is still
 provided. The printed-call retry now runs once even with **zero tools** and asks for a complete code
 block or an honest limitation; a second printed call still ends the turn and nothing printed is
