@@ -59,9 +59,11 @@ request with a code block and no printed call. No folder or file was created by 
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,844 passed, 0 failed, 35 ignored**; all-targets **3,821 / 0 / 35**; release build
-and the Windows GNU check exit 0. Hosted [CI 50157297775](https://github.com/afrowaveltd/RCommander/actions/runs/50157297775)
-passed on `f9cb192` (Linux workspace, Windows test build, Windows authentication guard; opt-in SFTP
-and snapshots skipped).
+and the Windows GNU check exit 0. Hosted [CI 50169351611](https://github.com/afrowaveltd/RCommander/actions/runs/50169351611)
+passed on `a33bb44` (Linux workspace, Windows test build, Windows authentication guard; opt-in SFTP
+and snapshots skipped). An earlier run of the same code hit three timing-sensitive `rc-runtime`
+workload tests on the Windows guard runner; the same 25 tests passed natively on the VM in 0.52 s and
+the final hosted run passed.
 
 **Scope.** This is the first vertical slice, not all of STAB.15b.1. Still open: an explicit
 destination or **Choose folder**, creating a multi-level path in one call (each component can be

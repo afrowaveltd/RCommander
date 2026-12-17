@@ -36,8 +36,9 @@ assumptions (the stage gate waits for its explicit release, the MCP denial fixtu
 bound, one thread per loopback MCP connection). A live
 `deepseek-v4.1-flash:cloud` probe called `request_workspace` with the exact name and no prose, and a
 no-tool code request returned a code block without a printed call; neither probe created anything.
-Hosted [CI 50157297775](https://github.com/afrowaveltd/RCommander/actions/runs/50157297775) passed on
-`f9cb192`.
+Hosted [CI 50169351611](https://github.com/afrowaveltd/RCommander/actions/runs/50169351611) passed on
+`a33bb44`; an earlier run hit three timing-sensitive workload tests on the Windows guard runner, which
+passed natively in 0.52 s and in the final run.
 
 ## 2026-12-17 — Answer, save and run are distinct (STAB.15a, first slice)
 
