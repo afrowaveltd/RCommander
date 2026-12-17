@@ -7431,6 +7431,7 @@ Room modes:
 - **Collaborative Task:** agree on a plan, delegate scoped work, collect receipts,
   resolve conflicts and review changes through the existing approval pipeline.
 
+For indexed catch-up and independent reading positions see 16.34a.2.
 The human can invite/remove participants, address a named agent or everyone
 (`@AgentName`, `@all`), pause, stop, change the task through the authorized
 scope-change path, and inspect proposals and unresolved objections. The UI
@@ -10535,6 +10536,34 @@ topic views and portable conversations. Server sync comes later.
    jumping to latest, navigating back and capturing a new departure point. Verify page estimates settle, no missing or doubled text,
    exact cross-page copy and complete export after repeated eviction.
    Record Linux and Windows measurements before tuning the example budgets.
+
+   **16.34a.2 — Independent agent reading positions (group chat, planned).**
+   Invite a participant into an ongoing conversation without interrupting
+   the current speaker. Give each participant a private reading position,
+   return bookmark and separate last-seen event cursor. Reading older text
+   never moves another reader, changes the human's pinned pages or loses
+   updates. Existing moderation and turn budgets still govern replies.
+
+   - Expose indexed reads over the entire authorized conversation, including
+     output before the invitation. Seek by speaker, message, revision or
+     topic, read adjacent passages, inspect linked shared artifacts and cite
+     exact passages that the human can open. Use stable IDs and offsets
+     independent of UI pages. Fetch bounded excerpts on demand even after
+     layout eviction. Do not send the whole history on join.
+   - Pair the initial snapshot with an event sequence number. Replay from
+     that boundary and deduplicate on reconnect. Allow following visible
+     draft output while browsing history. Mark drafts provisional and
+     reconcile replacements, cancellation and finalization by revision.
+     Flag superseded citations before acting on them.
+   - Enforce current room, topic and provider disclosure rules on search,
+     snippets, artifacts and updates. Exclude hidden reasoning, private
+     prompts and unrelated memory. Removal stops reads and subscriptions.
+
+   **Acceptance.** Invite B while A streams. Have B locate and cite an
+   evicted early answer by A while the human reads elsewhere. Check that
+   both readers can return independently. Race joining and reconnecting
+   with a draft replacement and completion. Verify no missing or duplicate
+   updates, no excluded search hits and no further access after removal.
 
 2. **16.34b — Files and memory.** Keep message-linked attachments as managed
    snapshots or explicit live links with revision hashes. Flag changed or
