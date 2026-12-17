@@ -10483,6 +10483,49 @@ topic views and portable conversations. Server sync comes later.
    the chat in its language within existing permissions. Fall back to a
    local first-line title offline. Never overwrite a manual rename.
 
+   **16.34a.1 — Virtual scrolling and optional pages (UX.3, planned).**
+   Apply to embedded and detached chat, including temporary sessions. The
+   renderer at 47b89c1 in `ui/chat_window.rs` iterates all transcript lines.
+   Replace that traversal with indexed visible ranges. This UI work can
+   start against the in-memory session before durable storage lands.
+
+   - Draw only visible blocks plus small overscan. Separately cache nearby
+     layouts and prefetch in the scroll direction. Start by testing a budget
+     of 20 viewport heights total, reserving the latest three within those
+     20 even when reading far back. Merge overlapping ranges. Bound bytes
+     and decoded media separately, keeping a lightweight tail index under
+     pressure. Evict cached work only. Never discard messages, alter model
+     context or force temporary transcripts onto disk.
+   - Track estimated and measured block heights in a cumulative index for
+     direct jumps. Split oversized individual replies into renderable blocks
+     and virtualize huge code blocks by line. Reserve image geometry and
+     decode thumbnails on demand. Fetch persisted ranges by stable cursor.
+     Avoid full-history reads, scans, clones or reflow on each frame,
+     resize, token or seek. Update only affected ranges as text streams.
+   - Default to continuous scrolling. Offer a compact optional pager with
+     highlighted current page, estimated total (e.g. “42 of ≈180”), nearby
+     numbers, first/previous/next/latest and direct page entry. Page Up/Down
+     moves about one usable transcript height. Derive pages from available
+     width, wrapping, font metrics, zoom and remaining height after controls.
+     Refine estimates lazily. Preserve a stable message ID, text offset and
+     viewport position through measurement, resize, detachment and late
+     media loads. Bookmarks and search hits refer to content, never pages.
+   - Follow streaming only at the bottom. While reading history show new
+     activity without pulling the reader away. Keep “Jump to latest” always
+     reachable, with a return to the previous reading position. Preserve
+     selection across eviction. Full search, copy and export operate on the
+     underlying transcript, regardless of cached or visible pages.
+
+   **Acceptance (tests first).** Compare 1,000 and 100,000 messages at
+   identical geometry with one huge response, mixed RTL, code and images.
+   Instrument visited blocks, layout calls, storage reads, cache bytes,
+   frame times and jump latency. Assert bounded steady-state work and
+   direct seeks without walking intervening pages. Scroll back while a
+   reply streams, resize, switch windows, jump to latest and return to the
+   same passage. Verify page estimates settle, no missing or doubled text,
+   exact cross-page copy and complete export after repeated eviction.
+   Record Linux and Windows measurements before tuning the example budgets.
+
 2. **16.34b — Files and memory.** Keep message-linked attachments as managed
    snapshots or explicit live links with revision hashes. Flag changed or
    missing sources and offer relinking. Keep project files and instructions
