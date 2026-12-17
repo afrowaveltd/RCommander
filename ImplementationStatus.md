@@ -35,6 +35,14 @@ local panel directory, while `process_with_agent` requires a selection and
 private workspace and actionable fallback choices to the plan. The existing
 copy workflow remains separate. No runtime change or live test in this update.
 
+STAB.15c.1 specifies one execution review with Once off, Session and Full
+for the current task. At `370369c`, `ui/dialogs.rs` hides the ordinary
+Session choice for chat tools, `model/policy.rs::approve_pending_with`
+rejects that decision and `model/toolchat.rs::ToolApprovalAnswer::approves`
+accepts only Once or confirmed Always. Existing targeted gateway approvals
+are distinct. This is a source review and plan only. No execution behavior
+changed and the three-mode acceptance test is pending.
+
 ## 2026-12-16 — Installation scope choice (STAB.8c, planned)
 
 Owner specifies a choice between current-user and system-wide installation

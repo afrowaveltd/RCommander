@@ -19,6 +19,13 @@ private task root before project tools are registered, then rebind them
 and resume the request. Exercise the granted parent, home, private temp
 and memory paths without granting the parent tree or losing the draft.
 
+For STAB.15c.1, test the real chat dialog, worker and broker together.
+Count execution prompts for three launches (original, identical retry,
+corrected script). Expect 3 for Once off, 2 for Session and 1 for Full.
+Keep all launches visible. Extend the scoped approval path without mapping
+Full to permanent Always or Session to global `Operation::Execute`.
+Verify revocation and expiry before accepting the terminal workflow.
+
 ## 2026-12-16 — Installation scope choice (planning only)
 
 STAB.8c extends the shared STAB.8a–b/14 install/verify/resume workflow:

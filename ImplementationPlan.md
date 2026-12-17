@@ -190,9 +190,9 @@ RC, with no project manifest, external MCP server or special plugin required.
   Linux shells. Show the actual host, working directory, program, arguments
   and script or command before execution. Pass program arguments separately
   and use a shell only for an explicit shell operation. Use the current
-  user's OS identity and separate execution approval. Bind approval to the
-  reviewed operation, including the script revision, and invalidate it on
-  material changes.
+  user's OS identity. Review execution explicitly using STAB.15c.1. Bind
+  each launch to the actual command and script revision and check it against
+  the chosen scope immediately before starting the process.
 - A working directory only sets the starting location. A process can access
   other files and the network under its OS permissions. Make that distinction
   visible, enforce any promised isolation at the OS level and decline when
@@ -203,6 +203,43 @@ RC, with no project manifest, external MCP server or special plugin required.
   cancellation and timeouts. Stop must terminate owned descendants and
   release the UI even if a child holds a pipe. Keep a visible transcript.
   Evaluate longer-lived interactive sessions after this single-command path.
+
+**STAB.15c.1 — One execution decision (owner clarification, 2026-12-17).**
+
+When a script or test needs approval, show one localized dialog with the
+purpose, actual command, arguments, working directory, host and account.
+Let the user inspect the script and changes since the previous run. Offer
+three choices with plain-language descriptions and a separate **Decline**.
+If the initial task review already covers execution, use that decision
+without a second tool or process prompt.
+
+| Choice | What the user approves | When RC asks again |
+| --- | --- | --- |
+| **Once off** | Run this exact invocation once. | Every subsequent launch, including an identical retry. |
+| **Session** | Repeat the reviewed invocation in this live chat and project, including across turns. | A different command, arguments, working directory or script revision, or a new session. |
+| **Full** | Let the agent finish the current task within the displayed project and execution scope. This includes editing the script, testing revised versions, diagnosing failures and rerunning approved workflows. | A step outside the agreed scope or a new task. |
+
+- Before Full, show which commands, tools and script changes the task can
+  use. A corrected script within that scope needs no fresh prompt. Expire
+  Full on completion, cancellation or task replacement. Neither Session nor
+  Full writes permanent trust or enables execution across RC.
+- Keep the active mode visible. Show each actual command before it starts
+  in a live, inspectable log, even when automatic. Show output and outcome
+  alongside it. Protect credentials. Let the user switch back to asking
+  for each launch, revoke access or Stop at any time. Recheck queued work
+  after every change. Stop cancels pending launches and running work.
+- Reuse the TR broker and approval flow. Bind grants to the initiating
+  agent, provider, session, host and project identity. Respect explicit
+  denials, always-ask settings and OS limits. Other permissions such as
+  elevation, installation and publication remain independent. Keep the
+  process isolation disclosure from STAB.15c visible.
+- Acceptance with a granted test folder and no other pending approvals
+  uses three launches in one task. Run a script, repeat it unchanged in
+  the next turn, then fix it and run again. Expect **3 / 2 / 1** execution
+  prompts for Once off / Session / Full respectively, with three visible
+  commands and results in every case. Check refusal, scope change, mode
+  downgrade, queued calls after revocation, Stop during a run, a finished
+  task and a restarted chat. Test embedded and detached chat on both OSes.
 
 **STAB.15d — Verify the whole task in chat.**
 
