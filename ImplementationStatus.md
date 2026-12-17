@@ -29,7 +29,7 @@ carries one more rule; its eight-range count and byte ceiling are unchanged. Str
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,823 passed, 0 failed, 35 ignored**; all-targets **3,800 / 0 / 35**; release build
 and the Windows GNU check exit 0. Hosted CI
-[50125541002](https://github.com/afrowaveltd/RCommander/actions/runs/50125541002) on `1c1206e` is
+[50134102735](https://github.com/afrowaveltd/RCommander/actions/runs/50134102735) on `d0492dc` is
 **success** (Linux workspace, Windows test build, Windows authentication guard); opt-in SFTP and
 snapshot jobs skipped.
 
@@ -37,10 +37,10 @@ snapshot jobs skipped.
 save and STAB.15b–d remain open. This slice changes instructions and protocol correction only; it
 does not add a file or execution tool.
 
-**Native Windows.** The native library suite at `d4ebbf3` is **1,028 passed, 0 failed, 4 ignored**
-(17.0 s), including the three new tests and with no Windows dead-code warning after the Unix-only
-setter was gated to its fixture. The first run on `1c1206e` was **1,028 / 0 / 4** (35.6 s); the
-earlier **1,025 / 0 / 4** on `52010f2` remains the previous full-suite evidence.
+**Native Windows.** The native library suite at `d0492dc` is **1,028 passed, 0 failed, 4 ignored**
+(23.9 s). Earlier native runs were the same count at `d4ebbf3` (17.0 s) and `1c1206e` (35.6 s), with
+no Windows dead-code warning after the Unix-only setter was gated to its fixture. The earlier
+**1,025 / 0 / 4** on `52010f2` remains the previous full-suite evidence.
 
 ## 2026-12-17 — Chat agent tools (STAB.15, source review and plan)
 
