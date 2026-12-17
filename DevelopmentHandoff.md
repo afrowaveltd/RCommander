@@ -13,6 +13,12 @@ write/run/fix test (STAB.15c–d). Keep STAB.12 as the independent long
 analysis follow-up. Check the current development branch before editing
 shared chat code. This handoff records inspection and planning only.
 
+Start the folder slice with STAB.15b.1. First test “Create XYZ and work
+in it” from a fresh chat with no scope. RC must be able to provision a
+private task root before project tools are registered, then rebind them
+and resume the request. Exercise the granted parent, home, private temp
+and memory paths without granting the parent tree or losing the draft.
+
 ## 2026-12-16 — Installation scope choice (planning only)
 
 STAB.8c extends the shared STAB.8a–b/14 install/verify/resume workflow:

@@ -27,6 +27,14 @@ revision `52010f2`. STAB.15 records the next agent priority. Documentation
 only. No runtime changes, test execution, live model calls or host commands
 through RC. Windows and Linux acceptance remains open.
 
+The owner clarified that an agent must also be able to start from a blank
+chat by creating XYZ and working there. At `ab22d7c`, `ProjectScope::new`
+requires an existing root. `request_developer_scope` starts with an existing
+local panel directory, while `process_with_agent` requires a selection and
+`Workspace::prepare` discards an empty copy set. STAB.15b.1 adds an on-demand
+private workspace and actionable fallback choices to the plan. The existing
+copy workflow remains separate. No runtime change or live test in this update.
+
 ## 2026-12-16 — Installation scope choice (STAB.8c, planned)
 
 Owner specifies a choice between current-user and system-wide installation

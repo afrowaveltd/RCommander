@@ -143,6 +143,46 @@ RC, with no project manifest, external MCP server or special plugin required.
   collisions, stale revisions, partial failures and concurrent user edits.
   Keep deletion, execution and access outside the grant separate.
 
+**STAB.15b.1 — Start work without an existing project (owner clarification).**
+
+- From a fresh chat, “Create a folder named XYZ and work in it” must work
+  without preselecting a file, creating an empty folder by hand or restarting
+  chat. Make a workspace request available even before project tools exist.
+  RC resolves the destination and permissions, creates the folder and makes
+  it the task root and default working directory. Refresh the tools in the
+  same conversation and continue the original request exactly once. An
+  agent may request this workflow but cannot grant itself access.
+- Honor an explicit destination. For a relative name inside a granted
+  project use `<granted root>/XYZ`. With no chosen location, give the agent
+  a private per-task workspace on demand at `~/rc/XYZ` under the current
+  user's home, or use a unique project name for an unnamed task. No writes
+  for an ordinary question. A request to work in a new private folder covers
+  its creation and ordinary work there, subject to the user's settings.
+  Never expose the entire parent, other tasks, or the user's home.
+- When a decision is needed, offer the exact destination and a short action
+  such as **Create and work here**, **Use my workspace** or **Choose folder**.
+  Reuse valid approvals. If XYZ already exists, offer to use it with the
+  appropriate access or create a distinct folder. Never adopt an unrelated
+  directory by name. A declined request must leave that target untouched.
+- If the default home location is unavailable, try a private directory in
+  system temporary storage, then a RAM workspace with export or an explicitly
+  authorized Git destination. Show where work lives, warn about temporary
+  data and offer Save as before loss. Keep only supported actions available
+  in memory. Never silently reroute an explicit destination or publish work.
+  If all options fail, keep the draft, offer folder selection or permission
+  to create a folder, and provide any useful output directly in chat.
+- Reuse the session and workspace owners in 16.3, 16.11 and 25.1. Bind
+  creation to the user's request and a verified parent. Keep the new root
+  distinct from disposable copies used for analysis. Retain remote disclosure
+  and execution approvals. Show **Open folder** for disk-backed results.
+- Acceptance starts with no grant, no selection and no manifest. Create XYZ,
+  write and reopen `hello.txt` inside it with no repeat approval for covered
+  work. Verify the resulting path is `XYZ/hello.txt` relative to the parent.
+  Repeat with an approved parent and a switched panel. Cover duplicate names,
+  concurrent agents, a read-only home, unavailable temp, memory-only export,
+  an explicit unwritable destination, denial, cancellation and retry.
+  Confirm no sibling access, duplicate work or loss of the original request.
+
 **STAB.15c — Run approved commands on the RC host.**
 
 - Extend the existing project runner with a local terminal action independent
