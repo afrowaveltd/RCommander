@@ -2572,6 +2572,31 @@ Do not require media dependencies for ordinary file management.
   Do not assume speaker separation or exact lip-sync is always possible.
   Voice imitation requires appropriate authorization; distinguish synthetic
   output and retain provenance.
+  - **MEDIA.3a — Local speech feasibility (#36, planned 2026-12-17).**
+    Evaluate [Gradium Phonon / ptts](https://github.com/gradium-ai/xn-ptts)
+    directly on Debian x86-64 CPU without Ollama or GPU. Synthesize an English
+    sample to WAV, replay offline after explicit download and measure cold/warm
+    time to first audio, real-time factor and peak memory alongside text inference.
+    Check workspace Rust compatibility, Windows GNU build and Windows playback.
+    Record versions, sources, supported languages and separate engine, model and
+    voice licenses before distribution. Report gaps, including Czech, explicitly.
+  - **MEDIA.3b — Optional shared speech service.** Build a headless `rc-speech`
+    interface for voice/language discovery, streaming synthesis, playback and WAV
+    export. Start with a verified local adapter. Probe Ollama and other compatible
+    `/v1/audio/speech` servers separately. Evaluate Piper for missing languages.
+    Keep speech off by default, downloads opt-in and remote text behind existing
+    egress review. Never switch to a remote voice silently. Show linked tool and
+    author credits per STAB.6. Keep microphone input and STT as later #36 work.
+  - **MEDIA.3c — Read aloud.** Share keyboard-accessible play, pause, stop,
+    volume and voice preview across document selections, chat and detached chat.
+    Allow per-agent voices independent of the LLM, optional automatic reading
+    of completed sentences during generation and skipping fenced code by default.
+    Serialize speakers in one bounded queue. Stop must cancel synthesis and
+    flush pending audio without interrupting text generation.
+    **DoD for b/c:** write fake-provider and audio-sink tests first for split
+    sentences and code fences, no duplicate or overlapping speech, cancellation,
+    missing devices/voices and denied network access. Verify real playback,
+    exported WAV and keyboard/screen-reader operation on Linux and Windows.
 - **MEDIA.4 — Video both directions.** Read visual scenes, audio, subtitles,
   metadata and timestamps; create, edit, assemble and export media, including
   generated clips when supported. Use bounded frame/scene processing rather
