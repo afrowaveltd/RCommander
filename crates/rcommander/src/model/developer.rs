@@ -117,9 +117,10 @@ impl Model {
             }
         };
         let remote = self.project_pin_is_remote(&pin);
+        let folder = scope.roots()[0].clone();
         self.open_dialog(super::Dialog::DeveloperScopeReview(DeveloperScopeReview {
             scope: Some(scope),
-            destination: directory,
+            destination: folder,
             create: false,
             pin,
             remote,
