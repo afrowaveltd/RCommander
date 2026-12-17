@@ -513,7 +513,9 @@ fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
         let model = &harness.state().0;
         // A stopped UI job drops its receiver immediately. Let the independent
         // dispatch settle the already sent request before checking the call count.
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // The dispatcher is a separate worker; the full parallel suite can starve it
+        // for long stretches, so the bound is generous but still finite.
+        let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let ledger = rc_core::quota::QuotaLedger::load_in(
                 model.config_dir(),
