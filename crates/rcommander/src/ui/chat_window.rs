@@ -528,6 +528,7 @@ fn body(
                 }
             });
             craft_offer_panel(ui, model, running);
+            workspace_offer_panel(ui, model, running);
             missing_tool_panel(ui, model, running);
             context_choice_panel(ui, model, running);
             reasoning(ui, model, ui_state, palette, rtl);
@@ -637,6 +638,51 @@ fn body(
         _ => {}
     }
     actions
+}
+
+/// Keep a proposed task workspace visible until the owner decides.
+///
+/// Nothing has been created when this panel appears. The path is the exact one the agent asked for;
+/// approving opens the ordinary project review, where a remote provider and the folder are shown
+/// together before any access is granted.
+fn workspace_offer_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) {
+    let Some(offer) = model.chat_workspace_offer().cloned() else {
+        return;
+    };
+    ui.group(|ui| {
+        ui.label(egui::RichText::new(model.t("workspace.offer.title")).strong());
+        ui.label(model.tf(
+            "workspace.offer.body",
+            &[("folder", &offer.path.display().to_string())],
+        ));
+        if offer.exists {
+            ui.label(model.tf(
+                "workspace.offer.exists",
+                &[("folder", &offer.path.display().to_string())],
+            ));
+        }
+        ui.horizontal_wrapped(|ui| {
+            if !offer.exists
+                && ui
+                    .add_enabled(
+                        !chat_running,
+                        egui::Button::new(model.t("workspace.offer.create")),
+                    )
+                    .clicked()
+            {
+                let _ = model.chat_review_workspace_offer();
+            }
+            if ui
+                .add_enabled(
+                    !chat_running,
+                    egui::Button::new(model.t("workspace.offer.not_now")),
+                )
+                .clicked()
+            {
+                model.chat_decline_workspace_offer();
+            }
+        });
+    });
 }
 
 /// Keep a paused analysis visible: what is missing, how to obtain it, and the same request.

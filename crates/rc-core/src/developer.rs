@@ -249,6 +249,37 @@ impl ProjectScope {
         })
     }
 
+    /// Resolve a path that must not exist yet, for a guarded create.
+    ///
+    /// The parent must already exist inside the scope and is resolved through
+    /// [`Self::resolve_existing`], so a link in the middle of the path cannot leave the roots. The
+    /// last component is a single ordinary name: a parent step or a trailing separator is refused
+    /// instead of interpreted. An entry already at the destination is refused, because a create
+    /// must never replace what is there.
+    pub fn resolve_new(&self, path: impl AsRef<Path>) -> Result<PathBuf, DevError> {
+        let path = path.as_ref();
+        let Some(Component::Normal(name)) = path.components().next_back() else {
+            return Err(DevError::Invalid(
+                "A new file needs an ordinary name, without a parent step or separator."
+                    .to_string(),
+            ));
+        };
+        let parent = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .map(|parent| self.resolve_existing(parent))
+            .transpose()?
+            .unwrap_or_else(|| self.roots[0].clone());
+        let candidate = parent.join(name);
+        if std::fs::symlink_metadata(&candidate).is_ok() {
+            return Err(DevError::Invalid(format!(
+                "“{}” already exists; a create does not replace it.",
+                candidate.display()
+            )));
+        }
+        Ok(candidate)
+    }
+
     /// The portable spelling of a resolved path: relative to its root, `/`-separated.
     fn portable(&self, resolved: &Path) -> String {
         let relative = self

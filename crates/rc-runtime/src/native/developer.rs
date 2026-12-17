@@ -36,6 +36,8 @@ pub const SEARCH_TOOL: &str = "search_project";
 pub const READ_TOOL: &str = "read_project_lines";
 /// Apply anchored edits to one file.
 pub const PATCH_TOOL: &str = "apply_project_patch";
+/// Create a new text file, without replacing anything.
+pub const CREATE_TOOL: &str = "create_project_text_file";
 /// Run one of the project's own build or test commands.
 pub const RUN_TOOL: &str = "run_project_command";
 
@@ -120,6 +122,9 @@ impl DeveloperTools {
                 tools: shared.clone(),
             }),
             Arc::new(ApplyPatch {
+                tools: shared.clone(),
+            }),
+            Arc::new(CreateTextFile {
                 tools: shared.clone(),
             }),
         ];
@@ -536,6 +541,120 @@ impl NativeTool for ApplyPatch {
             "revision": outcome.revision,
             "applied": outcome.applied,
             "diff": outcome.diff,
+        }))
+    }
+}
+
+/// Create a new text file inside the project, without replacing anything.
+struct CreateTextFile {
+    tools: Arc<DeveloperTools>,
+}
+
+impl NativeTool for CreateTextFile {
+    fn name(&self) -> &'static str {
+        CREATE_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "Create one new UTF-8 text file inside the project. The parent folder must already ",
+            "exist and the path must not exist: a create never replaces a file. Use ",
+            "read_project_lines and apply_project_patch for an existing file. Returns the ",
+            "portable path and the byte count."
+        )
+    }
+
+    fn danger(&self) -> Danger {
+        Danger::Mutating
+    }
+
+    fn declared_effect(&self, arguments: &Value) -> Option<DeclaredEffect> {
+        let path = arguments.get("path")?.as_str()?.trim();
+        if path.is_empty() {
+            return None;
+        }
+        let resolved = self.tools.scope.resolve_new(path).ok()?;
+        Some(DeclaredEffect {
+            operation: Operation::Create,
+            resource: resolved,
+        })
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path of the new file, relative to the project root."
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Initial UTF-8 text. It is written exactly as given."
+                    }
+                },
+                "required": ["path", "content"],
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-create-project-text-file-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        const MAX_CREATED_BYTES: usize = 1024 * 1024;
+        let object = reject_unknown(arguments, self.name(), &["path", "content"])?;
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("“path” is required: the new file to create.")?;
+        let content = object
+            .get("content")
+            .and_then(Value::as_str)
+            .ok_or("“content” is required: the initial text.")?;
+        if content.len() > MAX_CREATED_BYTES {
+            return Err(format!(
+                "The initial text is larger than {MAX_CREATED_BYTES} bytes; split it instead."
+            ));
+        }
+        let resolved = self.tools.scope.resolve_new(path).map_err(refused)?;
+        if self.tools.denials.denies(&resolved) {
+            return Err(format!(
+                "“{}” is protected by the owner's deny list.",
+                resolved.display()
+            ));
+        }
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&resolved)
+            .map_err(|error| {
+                format!(
+                    "The new file “{}” could not be created: {error}",
+                    resolved.display()
+                )
+            })?;
+        if let Err(error) = std::io::Write::write_all(&mut file, content.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&resolved);
+            return Err(format!(
+                "The new file “{}” could not be written: {error}",
+                resolved.display()
+            ));
+        }
+        let relative = self
+            .tools
+            .scope
+            .roots()
+            .iter()
+            .find_map(|root| resolved.strip_prefix(root).ok())
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| resolved.display().to_string());
+        Ok(json!({
+            "path": relative,
+            "bytes": content.len(),
+            "created": true,
         }))
     }
 }

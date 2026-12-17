@@ -458,6 +458,47 @@ fn inside_the_granted_project_a_patch_needs_no_second_question() {
 }
 
 #[test]
+fn a_created_workspace_can_write_and_read_hello_without_another_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let target = dir.path().join("notes");
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+    assert_eq!(model.chat_review_workspace_offer(), CommandOutcome::Ok);
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    let mut round = project_round(&model);
+    round.approval_timeout = std::time::Duration::from_millis(50);
+    let mut events = Vec::new();
+
+    drive(
+        &round,
+        vec![
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__create_project_text_file",
+                json!({ "path": "hello.txt", "content": "hello workspace\n" }),
+            )]),
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__read_project_lines",
+                json!({ "path": "hello.txt", "first_line": 1, "lines": 3 }),
+            )]),
+            reply(Vec::new()),
+        ],
+        &mut events,
+    )
+    .expect("the answer completes");
+
+    assert!(
+        !events.iter().any(|event| event == "question"),
+        "a create inside the approved workspace asked again: {events:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("hello.txt")).unwrap(),
+        "hello workspace\n"
+    );
+}
+
+#[test]
 fn outside_the_granted_project_the_scope_refuses_before_any_write() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
@@ -916,4 +957,110 @@ fn turning_remote_models_off_refuses_the_granted_project_turn() {
     );
     assert!(!model.chat_is_running());
     assert!(model.chat_session.project_pin.is_some(), "the task is kept");
+}
+
+fn workspace_offer(path: &std::path::Path) -> crate::model::chat::WorkspaceOffer {
+    crate::model::chat::WorkspaceOffer {
+        name: path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default()
+            .to_string(),
+        parent: path.parent().unwrap().to_path_buf(),
+        path: path.to_path_buf(),
+        exists: path.exists(),
+        parent_exists: path.parent().is_some_and(|parent| parent.is_dir()),
+        inside_project: false,
+    }
+}
+
+#[test]
+fn a_workspace_offer_creates_nothing_until_the_owner_confirms() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let target = dir.path().join("notes");
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+
+    assert_eq!(model.chat_review_workspace_offer(), CommandOutcome::Ok);
+    assert!(model.top_dialog().is_some(), "the exact path is reviewed");
+    assert!(!target.exists(), "reviewing must not create the folder");
+    assert!(!model.has_developer_scope());
+
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    assert!(target.is_dir(), "the reviewed folder now exists");
+    let state = model.developer_scope().expect("a workspace grant");
+    assert_eq!(
+        state.scope.roots(),
+        &[target.canonicalize().unwrap()],
+        "the task root is the canonical new folder"
+    );
+    assert!(model.chat_workspace_offer().is_none(), "the offer is spent");
+    assert!(
+        !model.chat_session.workspace_continue,
+        "no turn was waiting for this test's offer"
+    );
+}
+
+#[test]
+fn declining_a_workspace_offer_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let target = dir.path().join("notes");
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+    model.chat_session.workspace_continue = true;
+
+    model.chat_decline_workspace_offer();
+
+    assert!(!target.exists());
+    assert!(!model.has_developer_scope());
+    assert!(model.chat_workspace_offer().is_none());
+    assert!(!model.chat_session.workspace_continue);
+}
+
+#[test]
+fn an_existing_folder_is_never_adopted_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let target = dir.path().join("notes");
+    std::fs::create_dir(&target).unwrap();
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+
+    let outcome = model.chat_review_workspace_offer();
+
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(_)),
+        "an existing unrelated folder is not silently granted: {outcome:?}"
+    );
+    assert!(!model.has_developer_scope());
+    assert!(target.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_workspace_cannot_be_created_through_a_symlinked_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+    let target = link.join("notes");
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+
+    assert_eq!(model.chat_review_workspace_offer(), CommandOutcome::Ok);
+    let outcome = model.confirm_developer_scope();
+
+    assert!(
+        matches!(outcome, CommandOutcome::Failed(_)),
+        "a symlinked parent is refused, not followed: {outcome:?}"
+    );
+    assert!(!outside.path().join("notes").exists());
+    assert!(!model.has_developer_scope());
 }

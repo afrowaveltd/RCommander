@@ -1,3 +1,30 @@
+## 2026-12-17 — Fresh-chat workspace creation (STAB.15b.1, first slice)
+
+**Goal.** From a chat with no selection, no grant and no manifest, let the agent create a private
+task folder and then work in it, with the owner reviewing the exact destination and no way for the
+agent to grant itself access.
+
+**Delivered.** A read-only built-in `request_workspace` is offered only while no project is granted.
+It validates one portable name, resolves `~/rc/<name>` and returns `approval_required` with path,
+parent and existence; it creates nothing. The result raises a panel with the exact path. **Create and
+work here** reuses the ordinary project review (provider binding, remote-folder disclosure, limits);
+confirm creates the private root only when it is exactly `~/rc`, creates the child non-recursively,
+refuses an existing entry or symlinked parent, canonicalizes the result, grants one task-scoped
+Read/Create/Write scope and audits it. A real turn is continued once through the same pin; decline
+leaves the target untouched. `create_project_text_file` adds guarded create-only text files (no
+overwrite, deny list, 1 MiB bound), so `hello.txt` can be written and read back in the new workspace.
+
+**Tests.** 6 native tool tests, 4 workspace model tests, 1 continuation test, 1 offer-event test, 3
+create-tool tests and 1 broker round creating and reading `hello.txt` without a second question.
+Both locale copies match.
+
+**Not done.** Explicit destination/Choose folder, using an existing folder, nested directories,
+listing/entry information, temp/RAM fallback, opening the folder in a panel, creating inside an
+already granted project, live GUI/model wording. This is a partial STAB.15b.1.
+
+**Evidence.** Linux workspace **3,840 / 0 / 35**, all-targets **3,817 / 0 / 35**, fmt/strict Clippy/
+release/Windows GNU check exit 0. Hosted CI and native Windows run follow the push.
+
 ## 2026-12-17 — Answer, save and run are distinct (STAB.15a, first slice)
 
 **Goal.** Stop the default chat instruction from discouraging a requested script when no action is

@@ -1,5 +1,45 @@
 # Implementation Status
 
+## 2026-12-17 — A fresh chat can ask for and work in a new workspace (STAB.15b.1, first slice)
+
+A chat with no project now offers one read-only built-in, `request_workspace`. Its call creates
+nothing: it validates one portable folder name, resolves the exact path under the current user's
+private root (`~/rc`) and returns `approval_required` with the path, its parent and whether either
+already exists. It is offered only while no project is granted; an approved project keeps its own
+folder tools.
+
+The result becomes a **Create a task workspace?** panel showing that exact path. **Create and work
+here** opens the ordinary project review, so the existing provider binding, remote-folder disclosure
+and limits are reused rather than duplicated. Confirm creates the private root only when it is
+exactly `~/rc`, creates the child with a non-recursive `create_dir`, canonicalizes the parent and
+the result and refuses an existing entry, a symlinked parent, a missing non-private parent or an
+escaped child. The new canonical folder becomes the task root and gets one task-scoped
+Read/Create/Write grant and audit line. Declining creates nothing. When the offer came from a real
+turn, one continuation is sent through the same project pin; it is never sent twice.
+
+`create_project_text_file` joins the developer tools so the new (empty) workspace can actually be
+used: it resolves a not-yet-existing child through `ProjectScope::resolve_new` (the parent must be
+inside the scope and already exist), honours the owner's deny list, uses `create_new` so it can never
+replace a file, writes at most 1 MiB and returns the portable path and byte count. Reading the new
+file with the existing read tool is covered.
+
+**Tests.** Six native-workspace tests cover a proposal without creation, path separators, reserved
+Windows names, an existing entry, a project-root proposal and unknown arguments. The model tests
+cover zero writes before confirmation, decline, an existing folder never adopted, a symlinked parent
+refused, a single pinned continuation, the offer event reaching the surface with no folder created,
+and a real broker round that creates `hello.txt` and reads it back inside the new workspace without a
+second question. The two locale copies were kept identical.
+
+**Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
+--workspace` **3,840 passed, 0 failed, 35 ignored**; all-targets **3,817 / 0 / 35**; release build
+and the Windows GNU check exit 0. Hosted CI follows the push.
+
+**Scope.** This is the first vertical slice, not all of STAB.15b.1. Still open: an explicit
+destination or **Choose folder**, using an already existing folder with an appropriate access
+decision, nested directory creation, directory listing and entry information, the temporary/RAM
+fallback, opening the new folder in a panel, creating a child inside an already granted project, and
+live GUI/model wording. The private root is refused rather than silently rerouted when unavailable.
+
 ## 2026-12-17 — Answer, save and run are distinct requests (STAB.15a, first slice)
 
 The default chat instruction told the model to use only offered tools and, without one, "state the

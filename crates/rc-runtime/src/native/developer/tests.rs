@@ -33,7 +33,7 @@ fn tool(tools: &Arc<DeveloperTools>, name: &str) -> Arc<dyn NativeTool> {
 }
 
 #[test]
-fn the_four_tools_are_offered_with_the_effects_they_have() {
+fn the_five_tools_are_offered_with_the_effects_they_have() {
     let (_dir, tools) = project();
     // The fixture declares no build or test command, so the runner is not offered at all: a tool
     // that could only answer "nothing here" is worse than its absence.
@@ -44,12 +44,15 @@ fn the_four_tools_are_offered_with_the_effects_they_have() {
             "find_project_files",
             "search_project",
             "read_project_lines",
-            "apply_project_patch"
+            "apply_project_patch",
+            "create_project_text_file"
         ]
     );
-    // Only the patch may change something, and only the runner may run something.
+    // Only the patch and the create may change something, and only the runner may run something.
     let patch = tool(&tools, PATCH_TOOL);
     assert_eq!(patch.danger(), Danger::Mutating);
+    let create = tool(&tools, CREATE_TOOL);
+    assert_eq!(create.danger(), Danger::Mutating);
     // Running a project's code is the most consequential of them, and it says so.
     let runner = DeveloperTools::new(
         Arc::new(ProjectScope::new("task", [std::env::temp_dir()]).unwrap()),
@@ -241,6 +244,73 @@ fn arguments_the_schema_does_not_describe_are_refused() {
             .unwrap_err()
             .contains("required")
     );
+}
+
+#[test]
+fn a_new_text_file_is_created_once_and_can_be_read_back() {
+    let (_dir, tools) = project();
+    let create = tool(&tools, CREATE_TOOL);
+    let outcome = create
+        .call(&json!({ "path": "hello.txt", "content": "hello workspace\n" }))
+        .expect("the file is created");
+    assert_eq!(outcome["created"], true);
+    assert_eq!(outcome["bytes"], 16);
+    assert_eq!(outcome["path"], "hello.txt");
+    let read = tool(&tools, READ_TOOL)
+        .call(&json!({ "path": "hello.txt", "first_line": 1, "lines": 5 }))
+        .expect("the new file is readable");
+    assert!(
+        read["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("hello workspace")
+    );
+}
+
+#[test]
+fn an_existing_file_is_not_replaced_by_create() {
+    let (_dir, tools) = project();
+    let before = std::fs::read_to_string(tools.scope().roots()[0].join("README.md")).unwrap();
+    let outcome = tool(&tools, CREATE_TOOL).call(&json!({
+        "path": "README.md",
+        "content": "replaced\n"
+    }));
+    assert!(outcome.is_err(), "a create must never overwrite");
+    let after = std::fs::read_to_string(tools.scope().roots()[0].join("README.md")).unwrap();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_create_cannot_leave_the_project_scope() {
+    let (dir, tools) = project();
+    let create = tool(&tools, CREATE_TOOL);
+    for path in [
+        "../outside.txt",
+        "/tmp/outside.txt",
+        "sub/../../outside.txt",
+    ] {
+        assert!(
+            create
+                .call(&json!({ "path": path, "content": "x" }))
+                .is_err(),
+            "{path} must be refused"
+        );
+    }
+    assert!(!dir.path().join("outside.txt").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_create_cannot_follow_a_symlinked_parent_out_of_the_scope() {
+    let (dir, tools) = project();
+    let outside = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("project").join("link")).unwrap();
+    let outcome = tool(&tools, CREATE_TOOL).call(&json!({
+        "path": "link/escape.txt",
+        "content": "x"
+    }));
+    assert!(outcome.is_err(), "a link out of the scope is refused");
+    assert!(!outside.path().join("escape.txt").exists());
 }
 
 #[test]

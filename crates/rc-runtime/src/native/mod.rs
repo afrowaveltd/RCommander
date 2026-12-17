@@ -19,14 +19,16 @@
 mod developer;
 mod discovery;
 mod system_info;
+mod workspace;
 
 pub use developer::{
-    DeveloperTools, FIND_TOOL as PROJECT_FIND_TOOL, PATCH_TOOL as PROJECT_PATCH_TOOL,
-    READ_TOOL as PROJECT_READ_TOOL, RUN_TOOL as PROJECT_RUN_TOOL,
+    CREATE_TOOL as PROJECT_CREATE_TOOL, DeveloperTools, FIND_TOOL as PROJECT_FIND_TOOL,
+    PATCH_TOOL as PROJECT_PATCH_TOOL, READ_TOOL as PROJECT_READ_TOOL, RUN_TOOL as PROJECT_RUN_TOOL,
     SEARCH_TOOL as PROJECT_SEARCH_TOOL,
 };
 pub use discovery::{DESCRIBE_TOOL, DescribeCapability, SEARCH_TOOL, SearchCapabilities};
 pub use system_info::{SYSTEM_INFO_TOOL, Section, SystemInfoTool};
+pub use workspace::{REQUEST_WORKSPACE_TOOL, WorkspaceRequestContext, WorkspaceRequestTool};
 
 pub use crate::broker::ToolTransport;
 use crate::broker::{DeclaredEffect, PreparedToolCall, ToolCallRequest};
@@ -103,7 +105,20 @@ impl NativeTools {
     /// The two discovery tools are added last, after everything they describe, so the catalogue
     /// they search is the rest of the application's own tools.
     pub fn with_discovery(index: Arc<rc_core::capabilities::CapabilityIndex>) -> Self {
+        NativeTools::with_discovery_and(index, Vec::new())
+    }
+
+    /// The same registry with turn-specific tools before the discovery pair.
+    ///
+    /// A workspace request belongs to the chat turn, not to the project grant, so it is added here
+    /// rather than to the globally shipped list. It is still a [`NativeTool`] behind the same
+    /// broker and audit path as every other built-in.
+    pub fn with_discovery_and(
+        index: Arc<rc_core::capabilities::CapabilityIndex>,
+        extra: Vec<Arc<dyn NativeTool>>,
+    ) -> Self {
         let mut tools = builtin_tools();
+        tools.extend(extra);
         tools.push(Arc::new(SearchCapabilities::new(index.clone())));
         tools.push(Arc::new(DescribeCapability::new(index)));
         NativeTools::new(tools)

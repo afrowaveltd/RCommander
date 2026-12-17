@@ -157,6 +157,26 @@ pub struct MissingTool {
     pub offered: bool,
 }
 
+/// A folder the agent asked the owner to create as this task's workspace (STAB.15b.1).
+///
+/// The tool call that produced it performed no filesystem change. The offer is the exact path the
+/// owner will see; only their approval creates it and grants the task scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceOffer {
+    /// One validated child name.
+    pub name: String,
+    /// The canonical parent the proposal was resolved against.
+    pub parent: std::path::PathBuf,
+    /// The exact folder that would be created.
+    pub path: std::path::PathBuf,
+    /// An entry already exists at that path, so it must not be adopted silently.
+    pub exists: bool,
+    /// The parent itself does not exist yet; the private root may be created on approval.
+    pub parent_exists: bool,
+    /// True when the proposal is a child of an existing project grant.
+    pub inside_project: bool,
+}
+
 /// A document analysis that would spend a conservative stand-in window has to ask its owner first.
 ///
 /// The window is not a provider fact here: neither the catalogue nor the model reported one. The
@@ -231,6 +251,10 @@ pub struct ChatSession {
     /// The question is the stand-in, not the provider: nothing has been sent while this is set, and
     /// the prompt and the selected sources stay in the session until the owner chooses or declines.
     pub(crate) context_choice: Option<ContextChoice>,
+    /// A workspace the agent requested, waiting for the owner's decision.
+    pub workspace_offer: Option<WorkspaceOffer>,
+    /// Set when an offer arrived during a real turn, so an approval can continue it once.
+    pub(super) workspace_continue: bool,
     /// Explicit opt-out of local panel context for ordinary external-tool chat.
     pub context_free: bool,
     /// The system prompt sent before the conversation.
@@ -1358,6 +1382,8 @@ pub(crate) enum ChatEvent {
     /// Nothing has been sent when this arrives: the prompt, the sources and the evidence stay in the
     /// session, and the owner's choice (or a decline) resumes the same turn.
     ContextUnknown(Box<ContextChoice>),
+    /// The agent asked for a new task folder; nothing has been created yet.
+    WorkspaceOffer(Box<WorkspaceOffer>),
     AnalysisError(AnalysisError),
     /// The worker stopped after reporting its own reason and has no further event to send.
     ///
@@ -1832,6 +1858,20 @@ impl Model {
             None,
             TurnSelection::default(),
         )
+    }
+
+    /// Continue the request that asked for a workspace, now that its grant exists.
+    ///
+    /// The original request is already in the transcript; this sends one short follow-up pinned
+    /// to the project's provider, so the model does not repeat the question or choose another
+    /// destination. It is called only when the workspace tool produced the offer during a real turn.
+    pub(crate) fn chat_send_workspace_continuation(&mut self) -> CommandOutcome {
+        let prompt = self.t("workspace.offer.continue");
+        let turn = TurnSelection {
+            pin: self.chat_session.project_pin.clone(),
+            ..Default::default()
+        };
+        self.chat_send_request(None, prompt, None, false, None, turn)
     }
 
     /// True when this run still names the reviewed project root and destination.
@@ -2674,6 +2714,12 @@ impl Model {
         // A new or resumed turn supersedes any earlier context question. The choice itself is
         // already saved by `chat_choose_context`; this only drops a stale panel.
         self.chat_session.context_choice = None;
+        if continuation.is_none() {
+            // A workspace offer belongs to the turn that produced it; a new question must not
+            // approve a folder the owner has already moved past.
+            self.chat_session.workspace_offer = None;
+            self.chat_session.workspace_continue = false;
+        }
         let continuing = continuation.is_some();
         let (mut progressive, analysis_operation) = continuation
             .map_or((None, AnalysisOperation::Read), |(pass, operation)| {
@@ -5531,6 +5577,14 @@ impl Model {
                     self.chat_session.context_choice = Some(*choice);
                     failure = None;
                     finished = true;
+                    changed = true;
+                }
+                Ok(ChatEvent::WorkspaceOffer(offer)) => {
+                    // Nothing is created here. The panel shows the exact path and the owner decides;
+                    // a real turn can be continued once after that decision.
+                    self.chat_session.workspace_continue =
+                        !self.chat_session.turn_input.trim().is_empty();
+                    self.chat_session.workspace_offer = Some(*offer);
                     changed = true;
                 }
                 Ok(ChatEvent::AnalysisVerified {
@@ -12493,10 +12547,10 @@ mod tests {
         use rc_core::generation::*;
         use std::num::NonZeroU64;
         for routed in [false, true] {
-            let (_dir, mut model, provider) = generation_fixture(routed, 170);
+            let (_dir, mut model, provider) = generation_fixture(routed, 2048);
             let binding = model.chat_generation_bindings().remove(0);
             let saved = GenerationPreferences {
-                working_context: NonZeroU64::new(520),
+                working_context: NonZeroU64::new(1536),
                 max_generated: NonZeroU64::new(66),
                 reasoning: Some(ReasoningSetting::Effort("brief".into())),
                 ..GenerationPreferences::default()
@@ -12557,17 +12611,17 @@ mod tests {
                 diagnostics.resolved.reasoning_source,
                 ReasoningSource::Request
             );
-            assert_eq!(diagnostics.resolved.working_context, NonZeroU64::new(520));
+            assert_eq!(diagnostics.resolved.working_context, NonZeroU64::new(1536));
             assert_eq!(diagnostics.requested_output, Some(64));
             let context = model.chat_request_context().expect("projected request");
             assert_eq!(context.model, request.model);
             assert_eq!(context.source, WorkingContextSource::Owner);
             assert_eq!(context.shortfall, None);
-            assert_eq!(context.share.window, 520);
+            assert_eq!(context.share.window, 1536);
             assert_eq!(context.share.reserved_output, 64);
             assert_eq!(
                 context.share.remaining(),
-                520 - 64
+                1536 - 64
                     - rc_runtime::chat_context::framed_prompt_tokens(&request.messages)
                     - context.share.tool_schema
                     - context.share.tool_result_reserve
@@ -12580,7 +12634,8 @@ mod tests {
                     super::estimate_prompt_tokens(&request.messages) + 64
                 );
                 assert_eq!(receipt.charged, Some(62));
-                assert_eq!(booked(&model), 108);
+                // The pool pays for the workspace schema as well; the charge is unchanged.
+                assert_eq!(booked(&model), 1986);
             }
         }
     }
@@ -12887,6 +12942,39 @@ mod tests {
             std::fs::read_dir(dir.path()).unwrap().count(),
             before,
             "a code answer in chat has no file effect"
+        );
+    }
+
+    #[test]
+    fn approving_a_workspace_continues_the_request_once() {
+        let (dir, mut model, seen) = chat_model(vec!["I will work there."], None);
+        let target = dir.path().join("notes");
+        model.chat_session.workspace_offer = Some(crate::model::chat::WorkspaceOffer {
+            name: "notes".into(),
+            parent: dir.path().to_path_buf(),
+            path: target.clone(),
+            exists: false,
+            parent_exists: true,
+            inside_project: false,
+        });
+        model.chat_session.workspace_continue = true;
+        let continuation = model.t("workspace.offer.continue");
+
+        assert_eq!(model.chat_review_workspace_offer(), CommandOutcome::Ok);
+        assert!(!target.exists(), "the review has not created anything");
+        assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+        settle(&mut model);
+
+        assert!(target.is_dir(), "the approved workspace exists");
+        assert!(model.has_developer_scope());
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), 1, "the original request is continued once");
+        assert!(
+            requests[0]
+                .messages
+                .last()
+                .is_some_and(|message| message.content.contains(&continuation)),
+            "the continuation is the follow-up, not a second copy of the request"
         );
     }
 }
