@@ -1067,7 +1067,7 @@ fn declining_a_workspace_offer_creates_nothing() {
 }
 
 #[test]
-fn an_existing_folder_is_never_adopted_by_name() {
+fn an_existing_folder_is_adopted_only_after_the_owner_reviews_it() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());
     let profile = tempfile::tempdir().unwrap();
@@ -1078,12 +1078,35 @@ fn an_existing_folder_is_never_adopted_by_name() {
 
     let outcome = model.chat_review_workspace_offer();
 
-    assert!(
-        matches!(outcome, CommandOutcome::Failed(_)),
-        "an existing unrelated folder is not silently granted: {outcome:?}"
+    assert_eq!(
+        outcome,
+        CommandOutcome::Ok,
+        "the owner sees the exact folder"
     );
-    assert!(!model.has_developer_scope());
+    assert!(!model.has_developer_scope(), "a review is not a grant");
     assert!(target.is_dir());
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    assert!(model.has_developer_scope());
+    let scope = model.developer_scope().unwrap();
+    assert_eq!(scope.scope.roots()[0], target.canonicalize().unwrap());
+    assert!(target.is_dir(), "the existing folder was not replaced");
+}
+
+#[test]
+fn a_workspace_offer_that_names_a_file_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let target = dir.path().join("notes");
+    std::fs::write(&target, "not a folder").unwrap();
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+
+    let outcome = model.chat_review_workspace_offer();
+
+    assert!(matches!(outcome, CommandOutcome::Failed(_)), "{outcome:?}");
+    assert!(!model.has_developer_scope());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "not a folder");
 }
 
 #[cfg(unix)]

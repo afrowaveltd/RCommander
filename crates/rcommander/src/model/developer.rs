@@ -38,6 +38,8 @@ pub struct DeveloperScopeReview {
     destination: std::path::PathBuf,
     /// True when this review creates the destination rather than using an existing panel folder.
     create: bool,
+    /// True when the destination is already the reviewed target, not the focused panel's folder.
+    pinned: bool,
     pin: Pin,
     /// The pin names a model that is not running on this machine.
     remote: bool,
@@ -122,6 +124,7 @@ impl Model {
             scope: Some(scope),
             destination: folder,
             create: false,
+            pinned: false,
             pin,
             remote,
         }));
@@ -149,11 +152,13 @@ impl Model {
             scope: approved_scope,
             destination,
             create,
+            pinned,
             pin,
             remote,
         } = review;
         let folder = destination;
         if !create
+            && !pinned
             && self
                 .active_local_directory()
                 .and_then(|path| path.canonicalize().ok())
@@ -355,14 +360,6 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        if offer.exists {
-            let message = self.tf(
-                "workspace.offer.exists",
-                &[("folder", &offer.path.display().to_string())],
-            );
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
-        }
         if self.has_developer_scope() {
             let message = self.t("dev.scope.exists");
             self.report_error(&message);
@@ -388,10 +385,48 @@ impl Model {
             return self.project_provider_changed();
         }
         let remote = self.project_pin_is_remote(&pin);
+        if offer.exists {
+            let metadata = match std::fs::symlink_metadata(&offer.path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    let message = self.workspace_create_error(&offer.path, &error);
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            };
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                let message = self.tf(
+                    "workspace.offer.error.not_folder",
+                    &[("folder", &offer.path.display().to_string())],
+                );
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+            let task = format!("task-{}", chrono::Local::now().format("%Y%m%d-%H%M%S-%f"));
+            let scope = match ProjectScope::new(task, [offer.path.clone()]) {
+                Ok(scope) => Arc::new(scope),
+                Err(error) => {
+                    let message = error.message();
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            };
+            let folder = scope.roots()[0].clone();
+            self.open_dialog(super::Dialog::DeveloperScopeReview(DeveloperScopeReview {
+                scope: Some(scope),
+                destination: folder,
+                create: false,
+                pinned: true,
+                pin,
+                remote,
+            }));
+            return CommandOutcome::Ok;
+        }
         self.open_dialog(super::Dialog::DeveloperScopeReview(DeveloperScopeReview {
             scope: None,
             destination: offer.path,
             create: true,
+            pinned: true,
             pin,
             remote,
         }));

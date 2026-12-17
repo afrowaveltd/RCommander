@@ -662,13 +662,14 @@ fn workspace_offer_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: boo
             ));
         }
         ui.horizontal_wrapped(|ui| {
-            if !offer.exists
-                && ui
-                    .add_enabled(
-                        !chat_running,
-                        egui::Button::new(model.t("workspace.offer.create")),
-                    )
-                    .clicked()
+            let action = if offer.exists {
+                "workspace.offer.use"
+            } else {
+                "workspace.offer.create"
+            };
+            if ui
+                .add_enabled(!chat_running, egui::Button::new(model.t(action)))
+                .clicked()
             {
                 let _ = model.chat_review_workspace_offer();
             }
