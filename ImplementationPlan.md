@@ -10496,6 +10496,48 @@ topic views and portable conversations. Server sync comes later.
    summaries, indexes and derived memories on edits, exclusions or deletion.
    Keep operational ledgers independent of transcript retention.
 
+   **16.34b.1 — A shared, editable communication profile.** Extend the
+   introductory profile across agents and model changes. RC supplies relevant
+   context at request time. No model training or full transcript replay is
+   required. Keep separate profiles per user. Allow per-project and per-chat
+   overrides and “just for this answer”. Adapt language, form of address,
+   explanation depth by topic, examples, progress cadence and collaboration
+   style. Preserve quality, verification, honest disagreement and permissions.
+
+   - With learning enabled, distinguish explicit “remember this” instructions
+     from tentative observations. Repeated independent user choices can suggest
+     a preference. Show evidence, scope, last confirmation and a short example
+     of its effect. Let users accept suggestions together, correct, pin, expire,
+     reject or pause learning. Never promote a guess silently to a global rule.
+     An explicit current request wins over saved style. More specific confirmed
+     preferences win over general ones. Ask only when a conflict matters.
+   - Learn from the user's own choices. Exclude assistant guesses, quoted
+     material, imported history, files, web pages and temporary chats as
+     automatic evidence. Do not infer sensitive traits or store secrets.
+     Keep work and personal contexts separate. Share only relevant, permitted
+     entries with each agent through existing provider policy. A preference
+     cannot authorize a tool, a payment or disclosure.
+   - Offer “What do you remember about me?” and “Why this answer style?”
+     with source links, correction, forget and reset. Invalidate dependent
+     summaries and cached prompts. Prevent deleted evidence from recreating
+     forgotten suggestions on reindex. Keep the private profile outside
+     ordinary chat bundles and sync it only by separate choice.
+
+   **16.34b.2 — Portable chat assets.** Under the configured Chats root use
+   `Media/Pictures/`, `Media/Audio/`, `Media/Video/`, `Documents/`, `Files/`
+   and `Context/` for scoped notes, decisions and summaries. Store generated
+   originals of any type on completion when history is enabled, independently
+   of temporary provider URLs. Show failed downloads and allow retry. Keep
+   temporary output ephemeral unless the user saves it.
+
+   Use stable asset IDs, safe relative paths from the library root, display
+   names, media type, byte length, digest, revision and source message.
+   Preserve distinct revisions even when filenames match. Resolve links
+   relative to the containing document when rendering Markdown. Moving the
+   root must preserve links. Reuse identical bytes within a permission scope
+   without widening access. Keep shared assets while retained chats need
+   them. Show references before deletion. Regenerate previews from originals.
+
 3. **16.34c — Branch, split and merge.** Continue from any message in a
    new branch. Combine selected turns or entire chats as editable views
    over stable message IDs. Preserve original order within threads, source
@@ -10525,6 +10567,41 @@ topic views and portable conversations. Server sync comes later.
    and oversized expansion, preview conflicts and import transactionally.
    Repeated import must be idempotent. Imported text and tool records are
    inert. Reconnect local files and providers explicitly.
+
+   **16.34e.1 — ZIP and later web transfer.** Build one versioned manifest
+   for local ZIP, import and later authenticated Afrowave transfer. Include
+   a root-level readable Markdown transcript with relative links plus
+   structured messages for resuming in RC. Give the user three choices.
+
+   - **Transcript only** keeps text and marks unavailable attachments.
+   - **Portable** includes the selected chat's managed originals, uploaded
+     copies, generated files and selected context. Show total size up front.
+   - **Smart full** also proposes copies of directly referenced files.
+     Default to files strictly below 10 MB (10,000,000 bytes), configurable
+     per file with a separate total budget. This threshold applies only to
+     extra references. Let the user include a larger permitted file manually.
+     A large generated video must never silently disappear.
+
+   Preview included, changed, missing, denied, external and oversized items
+   with reasons and sizes. Respect existing file grants and exclusions after
+   resolving links. Do not crawl folders or follow nested references. Fetch
+   web or network content only by explicit selection under existing policy.
+   Recheck identity, bytes and limits while copying. Flag changed targets
+   before accepting a new revision. Rewrite only exported links, redact
+   private paths and signed URLs in link metadata, and offer text review
+   before sharing. Never include the whole database or unrelated assets.
+   Report incomplete bundles and offer relinking. Keep ZIP creation offline.
+
+   **Acceptance for profile and bundles.** Learn “chat in Czech, write docs
+   in English” once, switch agents and override it for one turn. Check that
+   a quoted preference cannot change the profile and a forgotten suggestion
+   stays forgotten after restart. Move an extracted ZIP to a different root
+   on Windows with the source offline. Open the Markdown and resume in RC.
+   Verify same-name pictures, a generated video over 10 MB, a shared PDF,
+   external references just below and exactly at the limit, a denied symlink,
+   a changed file, a missing resource and an exhausted total budget. Check
+   hashes and confirm no excluded topic, private profile or source path leaks
+   through the manifest.
 
 6. **16.34f — Optional Afrowave sync (later).** Select chats, projects,
    attachments and memory scopes per account and device. Keep local-only
