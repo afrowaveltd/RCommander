@@ -499,6 +499,51 @@ fn a_created_workspace_can_write_and_read_hello_without_another_question() {
 }
 
 #[test]
+fn a_created_workspace_can_make_a_folder_and_write_inside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let target = dir.path().join("notes");
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+    assert_eq!(model.chat_review_workspace_offer(), CommandOutcome::Ok);
+    assert_eq!(model.confirm_developer_scope(), CommandOutcome::Ok);
+    let mut round = project_round(&model);
+    round.approval_timeout = std::time::Duration::from_millis(50);
+    let mut events = Vec::new();
+
+    drive(
+        &round,
+        vec![
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__create_project_directory",
+                json!({ "path": "scripts" }),
+            )]),
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__create_project_text_file",
+                json!({ "path": "scripts/hello.txt", "content": "hello nested\n" }),
+            )]),
+            reply(vec![ToolCall::new(
+                "rcommander_builtin__list_project_directory",
+                json!({ "path": "scripts" }),
+            )]),
+            reply(Vec::new()),
+        ],
+        &mut events,
+    )
+    .expect("the answer completes");
+
+    assert!(
+        !events.iter().any(|event| event == "question"),
+        "covered work asked again: {events:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target.join("scripts/hello.txt")).unwrap(),
+        "hello nested\n"
+    );
+}
+
+#[test]
 fn outside_the_granted_project_the_scope_refuses_before_any_write() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());

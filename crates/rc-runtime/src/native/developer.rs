@@ -30,6 +30,8 @@ use std::sync::Arc;
 
 /// Find files by name.
 pub const FIND_TOOL: &str = "find_project_files";
+/// List one directory, including empty folders.
+pub const LIST_TOOL: &str = "list_project_directory";
 /// Search the project's text.
 pub const SEARCH_TOOL: &str = "search_project";
 /// Read a bounded range of lines.
@@ -38,6 +40,8 @@ pub const READ_TOOL: &str = "read_project_lines";
 pub const PATCH_TOOL: &str = "apply_project_patch";
 /// Create a new text file, without replacing anything.
 pub const CREATE_TOOL: &str = "create_project_text_file";
+/// Create one new directory, without replacing anything.
+pub const CREATE_DIR_TOOL: &str = "create_project_directory";
 /// Run one of the project's own build or test commands.
 pub const RUN_TOOL: &str = "run_project_command";
 
@@ -115,6 +119,9 @@ impl DeveloperTools {
             Arc::new(FindFiles {
                 tools: shared.clone(),
             }),
+            Arc::new(ListDirectory {
+                tools: shared.clone(),
+            }),
             Arc::new(SearchProject {
                 tools: shared.clone(),
             }),
@@ -125,6 +132,9 @@ impl DeveloperTools {
                 tools: shared.clone(),
             }),
             Arc::new(CreateTextFile {
+                tools: shared.clone(),
+            }),
+            Arc::new(CreateDirectory {
                 tools: shared.clone(),
             }),
         ];
@@ -276,7 +286,204 @@ impl NativeTool for FindFiles {
     }
 }
 
-/// Search the project's text.
+/// List one directory inside the project.
+struct ListDirectory {
+    tools: Arc<DeveloperTools>,
+}
+
+impl NativeTool for ListDirectory {
+    fn name(&self) -> &'static str {
+        LIST_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "List the direct children of one folder inside the project, including empty folders. ",
+            "Each entry gives its name, kind, byte size for files and modification time. Symlinks ",
+            "are reported as “symlink” and are not followed. Paths are relative to the project ",
+            "root; pass an empty path for the root. Read-only."
+        )
+    }
+
+    fn declared_effect(&self, arguments: &Value) -> Option<DeclaredEffect> {
+        let path = arguments.get("path").and_then(Value::as_str).unwrap_or("");
+        let resolved = self.tools.scope.resolve_existing(path).ok()?;
+        Some(DeclaredEffect {
+            operation: Operation::Read,
+            resource: resolved,
+        })
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Folder to list, relative to the project root; empty for the root."
+                    }
+                },
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-list-project-directory-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        const MAX_ENTRIES: usize = 500;
+        let object = reject_unknown(arguments, self.name(), &["path"])?;
+        let path = object.get("path").and_then(Value::as_str).unwrap_or("");
+        let resolved = self.tools.scope.resolve_existing(path).map_err(refused)?;
+        if !resolved.is_dir() {
+            return Err(format!(
+                "“{}” is not a folder; use read_project_lines for a file.",
+                resolved.display()
+            ));
+        }
+        let mut entries = Vec::new();
+        let mut denied = 0_usize;
+        for entry in std::fs::read_dir(&resolved)
+            .map_err(|error| format!("The folder could not be listed: {error}"))?
+        {
+            let entry = entry.map_err(|error| format!("A folder entry failed: {error}"))?;
+            let entry_path = entry.path();
+            if self.tools.denials.denies(&entry_path) {
+                denied += 1;
+                continue;
+            }
+            let metadata = std::fs::symlink_metadata(&entry_path)
+                .map_err(|error| format!("Entry metadata failed: {error}"))?;
+            let file_type = metadata.file_type();
+            let kind = if file_type.is_symlink() {
+                "symlink"
+            } else if file_type.is_dir() {
+                "directory"
+            } else if file_type.is_file() {
+                "file"
+            } else {
+                "other"
+            };
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|time| time.as_secs());
+            entries.push(json!({
+                "name": entry.file_name().to_string_lossy(),
+                "kind": kind,
+                "size": if file_type.is_file() { metadata.len() } else { 0 },
+                "modified": modified,
+            }));
+        }
+        entries.sort_by(|left, right| {
+            left["name"]
+                .as_str()
+                .unwrap_or_default()
+                .cmp(right["name"].as_str().unwrap_or_default())
+        });
+        let truncated = entries.len() > MAX_ENTRIES;
+        entries.truncate(MAX_ENTRIES);
+        Ok(json!({
+            "path": if path.trim().is_empty() { ".".to_string() } else { path.to_string() },
+            "entries": entries,
+            "truncated": truncated,
+            "denied": denied,
+        }))
+    }
+}
+
+/// Create one directory inside the project.
+struct CreateDirectory {
+    tools: Arc<DeveloperTools>,
+}
+
+impl CreateDirectory {
+    fn resolve(&self, path: &str) -> Result<PathBuf, String> {
+        let resolved = self.tools.scope.resolve_new(path).map_err(refused)?;
+        if self.tools.denials.denies(&resolved) {
+            return Err(format!(
+                "“{}” is protected by the owner's deny list.",
+                resolved.display()
+            ));
+        }
+        Ok(resolved)
+    }
+}
+
+impl NativeTool for CreateDirectory {
+    fn name(&self) -> &'static str {
+        CREATE_DIR_TOOL
+    }
+
+    fn description(&self) -> &'static str {
+        concat!(
+            "Create one new folder inside the project. The parent must already exist and the ",
+            "destination must not exist: a create never replaces anything. For a nested path, ",
+            "create each component in turn. Returns the portable path."
+        )
+    }
+
+    fn danger(&self) -> Danger {
+        Danger::Mutating
+    }
+
+    fn declared_effect(&self, arguments: &Value) -> Option<DeclaredEffect> {
+        let path = arguments.get("path")?.as_str()?;
+        if path.trim().is_empty() {
+            return None;
+        }
+        let resolved = self.tools.scope.resolve_new(path).ok()?;
+        Some(DeclaredEffect {
+            operation: Operation::Create,
+            resource: resolved,
+        })
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "New folder, relative to the project root."
+                    }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            })
+            .to_string(),
+            fingerprint: "builtin-create-project-directory-v1".into(),
+        }
+    }
+
+    fn call(&self, arguments: &Value) -> Result<Value, String> {
+        let object = reject_unknown(arguments, self.name(), &["path"])?;
+        let path = object
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or("“path” is required: the new folder to create.")?;
+        let resolved = self.resolve(path)?;
+        std::fs::create_dir(&resolved).map_err(|error| {
+            format!(
+                "The new folder “{}” could not be created: {error}",
+                resolved.display()
+            )
+        })?;
+        let relative = self
+            .tools
+            .scope
+            .roots()
+            .iter()
+            .find_map(|root| resolved.strip_prefix(root).ok())
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_else(|| resolved.display().to_string());
+        Ok(json!({ "path": relative, "created": true }))
+    }
+}
+
 struct SearchProject {
     tools: Arc<DeveloperTools>,
 }
@@ -651,9 +858,13 @@ impl NativeTool for CreateTextFile {
             .find_map(|root| resolved.strip_prefix(root).ok())
             .map(|path| path.to_string_lossy().replace('\\', "/"))
             .unwrap_or_else(|| resolved.display().to_string());
+        let revision = read_lines(&self.tools.scope, &relative, 1, 1)
+            .map(|read| read.revision)
+            .unwrap_or_default();
         Ok(json!({
             "path": relative,
             "bytes": content.len(),
+            "revision": revision,
             "created": true,
         }))
     }
