@@ -21,7 +21,9 @@ flows and STAB.15b–d.
 **Evidence.** Linux workspace **3,823 / 0 / 35**, all-targets **3,800 / 0 / 35**, fmt/strict Clippy/
 release/Windows GNU check exit 0. Hosted CI
 [50134102735](https://github.com/afrowaveltd/RCommander/actions/runs/50134102735) **success**. Native
-Windows library **1,028 / 0 / 4** at `d0492dc`.
+Windows library **1,028 / 0 / 4** at `d0492dc`. Real `deepseek-v4.1-flash:cloud` returned an
+884-character PowerShell answer with zero tool calls for the owner's "read it, do not run it"
+request.
 
 **Next.** STAB.15b.1: a fresh chat can create `XYZ` and make it the task root before any project
 tools exist, with an exact destination decision and no self-granted access.

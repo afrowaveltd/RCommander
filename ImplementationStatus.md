@@ -26,6 +26,13 @@ routed small-window fixture was raised from 1,536 to 1,792 tokens because the in
 carries one more rule; its eight-range count and byte ceiling are unchanged. Strict Clippy on
 `rcommander` exit 0.
 
+**Real model wording check.** The exact default instruction was sent to
+`deepseek-v4.1-flash:cloud` through the local Ollama API (temperature 0) with the owner's request:
+write a PowerShell example to read, not run. The answer was **884 characters**, contained a
+`powershell` code fence and `Get-ChildItem`, made **zero** tool calls and finished in 2.1 s. This is a
+wording check against the real paid model, not the GUI/chat pipeline; the deterministic tests cover
+the protocol and transcript.
+
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,823 passed, 0 failed, 35 ignored**; all-targets **3,800 / 0 / 35**; release build
 and the Windows GNU check exit 0. Hosted CI
