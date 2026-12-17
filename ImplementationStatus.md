@@ -37,10 +37,10 @@ snapshot jobs skipped.
 save and STAB.15b–d remain open. This slice changes instructions and protocol correction only; it
 does not add a file or execution tool.
 
-**Native Windows.** The native library suite on `1c1206e` is **1,028 passed, 0 failed, 4 ignored**
-(35.6 s), including the three new tests. The unused `set_turn_input_for_test` on Windows was gated to
-its Unix-only fixture after that run. The earlier **1,025 / 0 / 4** on `52010f2` remains the previous
-full-suite evidence.
+**Native Windows.** The native library suite at `d4ebbf3` is **1,028 passed, 0 failed, 4 ignored**
+(17.0 s), including the three new tests and with no Windows dead-code warning after the Unix-only
+setter was gated to its fixture. The first run on `1c1206e` was **1,028 / 0 / 4** (35.6 s); the
+earlier **1,025 / 0 / 4** on `52010f2` remains the previous full-suite evidence.
 
 ## 2026-12-17 — Chat agent tools (STAB.15, source review and plan)
 

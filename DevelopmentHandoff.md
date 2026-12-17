@@ -18,6 +18,14 @@ retry that returns code with zero transport calls. The five existing printed-cal
 **Not done.** Five-built-in registry coverage, a real model's wording, missing-runner/refused-save
 flows and STAB.15b–d.
 
+**Evidence.** Linux workspace **3,823 / 0 / 35**, all-targets **3,800 / 0 / 35**, fmt/strict Clippy/
+release/Windows GNU check exit 0. Hosted CI
+[50125541002](https://github.com/afrowaveltd/RCommander/actions/runs/50125541002) **success**. Native
+Windows library **1,028 / 0 / 4** at `d4ebbf3`.
+
+**Next.** STAB.15b.1: a fresh chat can create `XYZ` and make it the task root before any project
+tools exist, with an exact destination decision and no self-granted access.
+
 ## 2026-12-17 — Next agent work in chat (STAB.15, planned)
 
 Start with STAB.15a in ImplementationPlan. At `main` / `1782502`, capture
