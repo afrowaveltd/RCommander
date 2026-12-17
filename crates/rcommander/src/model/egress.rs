@@ -110,7 +110,7 @@ mod tests {
             let handle = std::thread::spawn(move || {
                 let until = Instant::now() + Duration::from_secs(20);
                 while !flag.load(Ordering::Acquire) && Instant::now() < until {
-                    let mut socket = match listener.accept() {
+                    let socket = match listener.accept() {
                         Ok((socket, _)) => socket,
                         Err(_) => {
                             std::thread::sleep(Duration::from_millis(3));
@@ -118,75 +118,9 @@ mod tests {
                         }
                     };
                     counter.fetch_add(1, Ordering::AcqRel);
-                    socket
-                        .set_read_timeout(Some(Duration::from_secs(5)))
-                        .unwrap();
-                    let mut reader = BufReader::new(socket.try_clone().unwrap());
-                    let mut length = 0_usize;
-                    loop {
-                        let mut line = String::new();
-                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
-                            break;
-                        }
-                        if let Some(size) = line.strip_prefix("Content-Length: ") {
-                            length = size.trim().parse().unwrap_or(0);
-                        }
-                    }
-                    let mut body = vec![0_u8; length];
-                    if reader.read_exact(&mut body).is_err() {
-                        continue;
-                    }
-                    let message: Value = match serde_json::from_slice(&body) {
-                        Ok(message) => message,
-                        Err(_) => continue,
-                    };
-                    let method = message["method"].as_str().unwrap_or_default();
-                    let (status, body) = match method {
-                        "initialize" => (
-                            "200 OK",
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": message["id"],
-                                "result": {
-                                    "protocolVersion": "2025-06-18",
-                                    "serverInfo": {"name": "fixture", "version": "1"},
-                                    "capabilities": {}
-                                }
-                            })
-                            .to_string(),
-                        ),
-                        "tools/list" => (
-                            "200 OK",
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": message["id"],
-                                "result": {
-                                    "tools": [{
-                                        "name": "echo",
-                                        "title": "Echo",
-                                        "description": "Echo the argument back.",
-                                        "inputSchema": {"type": "object", "properties": {}}
-                                    }]
-                                }
-                            })
-                            .to_string(),
-                        ),
-                        "tools/call" => (
-                            "200 OK",
-                            json!({
-                                "jsonrpc": "2.0",
-                                "id": message["id"],
-                                "result": {"content": [{"type": "text", "text": "echo reply"}]}
-                            })
-                            .to_string(),
-                        ),
-                        _ => ("202 Accepted", String::new()),
-                    };
-                    let _ = write!(
-                        socket,
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
-                    );
+                    // The MCP client may open more than one connection; serving them in turn
+                    // would leave the second waiting behind the first connection's read timeout.
+                    std::thread::spawn(move || serve_connection(socket));
                 }
             });
             McpFixture {
@@ -204,6 +138,79 @@ mod tests {
         fn connections(&self) -> usize {
             self.connections.load(Ordering::Acquire)
         }
+    }
+
+    /// Answer one complete HTTP request on its own connection.
+    fn serve_connection(mut socket: std::net::TcpStream) {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut length = 0_usize;
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(size) = line.strip_prefix("Content-Length: ") {
+                length = size.trim().parse().unwrap_or(0);
+            }
+        }
+        let mut body = vec![0_u8; length];
+        if reader.read_exact(&mut body).is_err() {
+            return;
+        }
+        let message: Value = match serde_json::from_slice(&body) {
+            Ok(message) => message,
+            Err(_) => return,
+        };
+        let method = message["method"].as_str().unwrap_or_default();
+        let (status, body) = match method {
+            "initialize" => (
+                "200 OK",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "protocolVersion": "2025-06-18",
+                        "serverInfo": {"name": "fixture", "version": "1"},
+                        "capabilities": {}
+                    }
+                })
+                .to_string(),
+            ),
+            "tools/list" => (
+                "200 OK",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {
+                        "tools": [{
+                            "name": "echo",
+                            "title": "Echo",
+                            "description": "Echo the argument back.",
+                            "inputSchema": {"type": "object", "properties": {}}
+                        }]
+                    }
+                })
+                .to_string(),
+            ),
+            "tools/call" => (
+                "200 OK",
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": message["id"],
+                    "result": {"content": [{"type": "text", "text": "echo reply"}]}
+                })
+                .to_string(),
+            ),
+            _ => ("202 Accepted", String::new()),
+        };
+        let _ = write!(
+            socket,
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
     }
 
     impl Drop for McpFixture {
