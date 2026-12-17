@@ -30,6 +30,20 @@ refused, a single pinned continuation, the offer event reaching the surface with
 and a real broker round that creates `hello.txt` and reads it back inside the new workspace without a
 second question. The two locale copies were kept identical.
 
+**Native check.** The first native Windows library run failed all 16 existing-folder reviews with
+`dev.scope.folder_changed`: the review stored the panel path while the scope root is canonical, so
+the canonical comparison failed on Windows. The review now stores the canonical root; the full
+native library then passed **1,034 / 0 / 4** (`5123660`). Under parallel load, two pre-existing test
+fixtures exposed timing assumptions: the stopped-dispatch wait now has a finite 30 s bound, and each
+loopback MCP fixture connection is served on its own thread instead of behind the previous
+connection's read timeout.
+
+**Live wording.** Against `deepseek-v4.1-flash:cloud` (the owner's paid Ollama Cloud account), the
+real system instruction and the real `request_workspace` schema, “Create a working folder named
+STAB-15B-Live for this task and keep the work there.” returned exactly one structured call with
+`{"name":"STAB-15B-Live"}` and no prose. The same model, with no tools, answered a PowerShell code
+request with a code block and no printed call. No folder or file was created by these probes.
+
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
 --workspace` **3,840 passed, 0 failed, 35 ignored**; all-targets **3,817 / 0 / 35**; release build
 and the Windows GNU check exit 0. Hosted CI follows the push.

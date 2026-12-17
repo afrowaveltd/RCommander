@@ -23,7 +23,12 @@ listing/entry information, temp/RAM fallback, opening the folder in a panel, cre
 already granted project, live GUI/model wording. This is a partial STAB.15b.1.
 
 **Evidence.** Linux workspace **3,840 / 0 / 35**, all-targets **3,817 / 0 / 35**, fmt/strict Clippy/
-release/Windows GNU check exit 0. Hosted CI and native Windows run follow the push.
+release/Windows GNU check exit 0. Native Windows full library **1,034 / 0 / 4** on `5123660` after
+fixing the non-canonical existing-folder review; the parallel run also exposed and fixed two test
+timing assumptions (30 s stopped-dispatch bound, one thread per loopback MCP connection). A live
+`deepseek-v4.1-flash:cloud` probe called `request_workspace` with the exact name and no prose, and a
+no-tool code request returned a code block without a printed call; neither probe created anything.
+Hosted CI follows the push.
 
 ## 2026-12-17 — Answer, save and run are distinct (STAB.15a, first slice)
 
