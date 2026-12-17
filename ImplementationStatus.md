@@ -26,6 +26,11 @@ replace a file, writes at most 1 MiB and returns the portable path, byte count a
 kind, size for files and modification time; symlinks are marked and not followed, and denied entries
 are omitted. Reading the new file with the existing read tool is covered.
 
+If the proposed folder already exists, the panel offers **Use this folder** instead. That opens the
+same ordinary project review with the proposed folder as the reviewed target, independent of which
+panel currently has focus; a file or a symlink at that path is refused. Nothing is adopted merely
+because the name matched: the owner still approves the existing folder and its access.
+
 **Tests.** Six native-workspace tests cover a proposal without creation, path separators, reserved
 Windows names, an existing entry, a project-root proposal and unknown arguments. The model tests
 cover zero writes before confirmation, decline, an existing folder never adopted, a symlinked parent
@@ -34,16 +39,17 @@ and a real broker round that creates `hello.txt` and reads it back inside the ne
 second question. The developer tool tests cover empty-folder listing and entry information, a
 create-once folder, a create-once text file with a revision equal to the read revision, and a broker
 round that creates `scripts`, writes `scripts/hello.txt` and lists the folder without a repeat
-question. The two locale copies were kept identical.
+question. An existing folder is granted only after the review, with the active panel still on the
+project root; a file at the proposed path is refused and left untouched. The two locale copies were
+kept identical.
 
 **Native check.** The first native Windows library run failed all 16 existing-folder reviews with
 `dev.scope.folder_changed`: the review stored the panel path while the scope root is canonical, so
 the canonical comparison failed on Windows. The review now stores the canonical root; the full
-native library then passed **1,035 / 0 / 4** (`f9cb192`). Under parallel load, two pre-existing test
-fixtures exposed timing assumptions: the stopped-dispatch wait and its backend stage gate now share
-one finite 30 s bound (the gate previously gave up after five seconds and panicked), and each loopback
-MCP fixture connection is served on its own thread instead of behind the previous connection's read
-timeout.
+native library then passed **1,036 / 0 / 4** (`e579ab2`). Under parallel load, pre-existing test
+fixtures exposed timing assumptions: the stopped-dispatch fixture now waits for its explicit release
+instead of timing out inside the gate, the MCP denial fixture shares the 30 s bound, and each
+loopback MCP fixture connection is served on its own thread.
 
 **Live wording.** Against `deepseek-v4.1-flash:cloud` (the owner's paid Ollama Cloud account), the
 real system instruction and the real `request_workspace` schema, “Create a working folder named
@@ -52,17 +58,16 @@ STAB-15B-Live for this task and keep the work there.” returned exactly one str
 request with a code block and no printed call. No folder or file was created by these probes.
 
 **Gates.** fmt and `git diff --check` clean; strict workspace Clippy exit 0; `cargo test --locked
---workspace` **3,843 passed, 0 failed, 35 ignored**; all-targets **3,820 / 0 / 35**; release build
+--workspace` **3,844 passed, 0 failed, 35 ignored**; all-targets **3,821 / 0 / 35**; release build
 and the Windows GNU check exit 0. Hosted [CI 50157297775](https://github.com/afrowaveltd/RCommander/actions/runs/50157297775)
 passed on `f9cb192` (Linux workspace, Windows test build, Windows authentication guard; opt-in SFTP
 and snapshots skipped).
 
 **Scope.** This is the first vertical slice, not all of STAB.15b.1. Still open: an explicit
-destination or **Choose folder**, using an already existing folder with an appropriate access
-decision, creating a multi-level path in one call (each component can be created in turn), the
-temporary/RAM fallback, opening or refreshing the new folder in a panel, creating a child inside an
-already granted project, and live GUI wording. The private root is refused rather than silently
-rerouted when unavailable.
+destination or **Choose folder**, creating a multi-level path in one call (each component can be
+created in turn), the temporary/RAM fallback, opening or refreshing the new folder in a panel,
+creating a child inside an already granted project, and live GUI wording. The private root is
+refused rather than silently rerouted when unavailable.
 
 ## 2026-12-17 — Answer, save and run are distinct requests (STAB.15a, first slice)
 
