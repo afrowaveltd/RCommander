@@ -44,7 +44,7 @@ impl rc_runtime::Backend for LifecycleBackend {
             let gate = self.stage_gate.lock().unwrap().take();
             if let Some(gate) = gate {
                 gate.entered.send(()).unwrap();
-                gate.resume.recv_timeout(Duration::from_secs(30)).unwrap();
+                gate.resume.recv().unwrap();
             }
         }
         let payload = &request.messages.last().unwrap().content;
