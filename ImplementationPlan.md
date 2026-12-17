@@ -10491,8 +10491,8 @@ topic views and portable conversations. Server sync comes later.
 
    - Draw only visible blocks plus small overscan. Separately cache nearby
      layouts and prefetch in the scroll direction. Start by testing a budget
-     of 20 viewport heights total, reserving the latest three within those
-     20 even when reading far back. Merge overlapping ranges. Bound bytes
+     of 20 viewport heights total, reserving three for the return point
+     described below. Merge overlapping ranges. Bound bytes
      and decoded media separately, keeping a lightweight tail index under
      pressure. Evict cached work only. Never discard messages, alter model
      context or force temporary transcripts onto disk.
@@ -10510,9 +10510,17 @@ topic views and portable conversations. Server sync comes later.
      Refine estimates lazily. Preserve a stable message ID, text offset and
      viewport position through measurement, resize, detachment and late
      media loads. Bookmarks and search hits refer to content, never pages.
-   - Follow streaming only at the bottom. While reading history show new
-     activity without pulling the reader away. Keep “Jump to latest” always
-     reachable, with a return to the previous reading position. Preserve
+   - Before the first user scroll back from live output, capture the exact
+     departure position per chat (message ID, text offset and screen position).
+     Pin the three viewport heights ending at that original visible bottom,
+     or all available if shorter. Keep this range fixed even as the same
+     reply grows. Further scrolling, paging and incoming tokens must never
+     advance the bookmark. Retain the logical anchor even under eviction.
+   - Show new activity without moving the reader. “Resume where I left off”
+     restores the original passage with follow paused so the reader can read
+     new text in order. “Jump to latest” explicitly follows the live end.
+     Re-arm capture when the reader reaches the live end and resumes following.
+     Keep back navigation after a jump separate from the departure point. Preserve
      selection across eviction. Full search, copy and export operate on the
      underlying transcript, regardless of cached or visible pages.
 
@@ -10520,9 +10528,11 @@ topic views and portable conversations. Server sync comes later.
    identical geometry with one huge response, mixed RTL, code and images.
    Instrument visited blocks, layout calls, storage reads, cache bytes,
    frame times and jump latency. Assert bounded steady-state work and
-   direct seeks without walking intervening pages. Scroll back while a
-   reply streams, resize, switch windows, jump to latest and return to the
-   same passage. Verify page estimates settle, no missing or doubled text,
+   direct seeks without walking intervening pages. Leave at page 100 while a reply
+   streams, scroll to 40 and let that reply grow to page 130. Verify pages
+   98–100 stay reserved. Resize and switch windows. Resume at the original
+   text offset, append more tokens and verify no snap to the bottom. Test
+   jumping to latest, navigating back and capturing a new departure point. Verify page estimates settle, no missing or doubled text,
    exact cross-page copy and complete export after repeated eviction.
    Record Linux and Windows measurements before tuning the example budgets.
 
