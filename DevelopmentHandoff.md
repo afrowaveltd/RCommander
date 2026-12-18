@@ -25,9 +25,9 @@ failure blocks the send), at turn admission, every two seconds when the state
 changed, and on exit. A clipboard draft keeps its provenance flag; withheld
 lines make a restored conversation private conservatively.
 
-**Tests.** Store 12, wiring 9 (including a real gated provider turn saved while
-running and closed after completion, and a first-save failure blocking the
-send).
+**Tests.** Store 14, wiring 10 (including a partial answer named as cut off, a
+real gated provider turn saved while running and closed after completion, and a
+first-save failure blocking the send).
 
 **Hosted.** Quality gates 50387581739 success on `36e1a27` (Linux 12m33s,
 Windows 25m25s); UI regressions 50387581896 success. The first Windows attempt

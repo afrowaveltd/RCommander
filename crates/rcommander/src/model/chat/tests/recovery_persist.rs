@@ -289,3 +289,52 @@ fn a_finished_conversation_is_not_reopened_on_every_start() {
     assert!(restarted.chat_session.lines.is_empty());
     assert!(restarted.chat_session.input.is_empty());
 }
+
+#[test]
+fn a_restored_partial_answer_is_named_as_unfinished() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
+    let state = ChatRecoveryState {
+        conversation: "chat-partial".into(),
+        lines: vec![
+            RecoveredLine {
+                speaker: "user".into(),
+                text: "the question".into(),
+                ..RecoveredLine::default()
+            },
+            RecoveredLine {
+                speaker: "model".into(),
+                text: "half an answer".into(),
+                streaming: true,
+                ..RecoveredLine::default()
+            },
+        ],
+        turn: Some(RecoveredTurn {
+            question: "the question".into(),
+            ..RecoveredTurn::default()
+        }),
+        ..ChatRecoveryState::default()
+    };
+    store.save(state).unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    let partial = restarted
+        .chat_session
+        .lines
+        .iter()
+        .find(|line| line.speaker == Speaker::Model)
+        .expect("the partial answer is kept");
+    assert_eq!(partial.text, "half an answer");
+    assert!(
+        !partial.streaming,
+        "nothing is still streaming after a restart"
+    );
+    assert_eq!(
+        restarted.chat_session.lines.last().unwrap().text,
+        "ai.chat.recovery.restored_partial",
+        "the cut-off answer is named, not presented as complete"
+    );
+}

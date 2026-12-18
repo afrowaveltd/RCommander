@@ -19,6 +19,17 @@ use std::time::Instant;
 /// The shortest interval between two automatic recovery saves.
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 
+/// What a restored record actually held, so the notice can name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RestoreOutcome {
+    /// Only a draft was waiting.
+    Draft,
+    /// A turn was admitted but no answer text had arrived.
+    Unfinished,
+    /// Part of an answer had arrived; it is not a finished answer.
+    Partial,
+}
+
 fn privacy_code(evidence: PrivateEvidence) -> &'static str {
     match evidence {
         PrivateEvidence::LocalFile => "local_file",
@@ -133,12 +144,16 @@ impl ChatSession {
     /// The transcript is restored as accepted history. A trailing empty answer placeholder is
     /// dropped, and the unanswered question is put back into the composer rather than re-sent.
     /// Nothing here dispatches a request or re-grants a destination.
-    pub(crate) fn restore_recovery(&mut self, state: ChatRecoveryState) -> bool {
+    pub(crate) fn restore_recovery(&mut self, state: ChatRecoveryState) -> RestoreOutcome {
         self.conversation_id = state.conversation;
         let had_empty_placeholder = state
             .lines
             .last()
             .is_some_and(|line| line.streaming && line.text.is_empty());
+        let had_partial_answer = state
+            .lines
+            .last()
+            .is_some_and(|line| line.streaming && !line.text.trim().is_empty());
         self.lines.clear();
         for (index, line) in state.lines.into_iter().enumerate() {
             self.lines.push(ChatLine {
@@ -166,7 +181,11 @@ impl ChatSession {
             self.privacy.note(PrivateEvidence::LocalFile);
         }
         let Some(turn) = state.turn else {
-            return false;
+            return if had_partial_answer {
+                RestoreOutcome::Partial
+            } else {
+                RestoreOutcome::Draft
+            };
         };
         if had_empty_placeholder {
             self.lines.pop();
@@ -176,7 +195,11 @@ impl ChatSession {
         if self.input.trim().is_empty() {
             self.input = turn.question;
         }
-        true
+        if had_partial_answer {
+            RestoreOutcome::Partial
+        } else {
+            RestoreOutcome::Unfinished
+        }
     }
 }
 
@@ -196,13 +219,15 @@ impl Model {
                 // finished transcript with an empty composer is left on disk rather than reopened
                 // on every start, which keeps a restart predictable and the record available for
                 // a later named-history feature.
-                let resumable = state.turn.is_some() || !state.draft.trim().is_empty();
+                let resumable = state.turn.is_some()
+                    || !state.draft.trim().is_empty()
+                    || state.lines.last().is_some_and(|line| line.streaming);
                 if resumable {
-                    let unfinished = self.chat_session.restore_recovery(state);
-                    let key = if unfinished {
-                        "ai.chat.recovery.restored_unfinished"
-                    } else {
-                        "ai.chat.recovery.restored"
+                    let outcome = self.chat_session.restore_recovery(state);
+                    let key = match outcome {
+                        RestoreOutcome::Draft => "ai.chat.recovery.restored",
+                        RestoreOutcome::Unfinished => "ai.chat.recovery.restored_unfinished",
+                        RestoreOutcome::Partial => "ai.chat.recovery.restored_partial",
                     };
                     let note = self.t(key);
                     self.chat_session.push(Speaker::System, note);

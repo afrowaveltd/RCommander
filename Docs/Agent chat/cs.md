@@ -447,7 +447,9 @@ nikdy neobsahuje přihlašovací údaje ani soukromé uvažování poskytovatele
 
 Po restartu se nedokončená práce vrátí ke kontrole: koncept, nebo otázka, na
 kterou se ještě odpovídalo. Přepis i pole pro vstup se obnoví s krátkou
-poznámkou a nic se neodešle automaticky. Otázka, která mířila ke vzdálenému
+poznámkou a nic se neodešle automaticky. Pokud už část odpovědi dorazila,
+zůstane zachovaná a je výslovně označená jako přerušená, nevydává se za
+dokončenou. Otázka, která mířila ke vzdálenému
 poskytovateli, projde znovu obvyklou kontrolou, protože dřívější souhlas se
 znovu nepoužívá. Konverzace, která skončila čistě s prázdným vstupem, se při
 každém startu znovu neotevírá. Obnovená konverzace s místními důkazy zůstává

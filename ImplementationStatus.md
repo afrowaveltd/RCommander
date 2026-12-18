@@ -73,12 +73,13 @@ It now waits for the expected answer within a bounded 10-second budget (still
 failing if the fallback never answers); the focused suite is 13 passed, 1
 ignored.
 
-**Tests (wiring).** Nine model tests cover a first record and restart, an
-unfinished turn returning as a draft without starting, privacy and clipboard
-provenance across a restart, a real gated turn saved while running and closed
-after completion, a first-save failure blocking the send, throttle versus
-forced save, identity, and a finished conversation not reopening. Workspace
-3,892 passed, 0 failed, 35 ignored; fmt and all-targets Clippy clean.
+**Tests (wiring).** Ten model tests cover a first record and restart, an
+unfinished turn returning as a draft without starting, a partial answer kept
+and named as cut off, privacy and clipboard provenance across a restart, a real
+gated turn saved while running and closed after completion, a first-save
+failure blocking the send, throttle versus forced save, identity, and a
+finished conversation not reopening. Workspace
+3,893 passed, 0 failed, 35 ignored; fmt and all-targets Clippy clean.
 
 **Hosted evidence.** [Quality gates 50387581739](https://github.com/afrowaveltd/RCommander/actions/runs/50387581739)
 is **success** on `36e1a27`: Linux 12m33s, Windows authentication guard 25m25s,

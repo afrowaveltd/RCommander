@@ -1114,6 +1114,7 @@ authors = ["RCommander contributors"]
 "ai.chat.busy" = "لا تزال الإجابة تتدفق؛ اضغط إيقاف أولاً"
 "ai.chat.recovery.restored" = "تمت استعادة المحادثة الأخيرة بعد انقطاع. راجعها قبل الإرسال."
 "ai.chat.recovery.restored_unfinished" = "تمت إعادة دور غير مكتمل إلى مربع الكتابة. تحقق منه وأرسله مرة أخرى."
+"ai.chat.recovery.restored_partial" = "الإجابة المستعادة مقطوعة وليست مكتملة. راجعها قبل استخدامها أو إرسالها."
 "ai.chat.recovery.blocked" = "تعذّر حفظ المحادثة للاستعادة، لذلك لم يُرسل شيء. {reason}"
 "ai.chat.recovery.failed" = "تعذّر تحديث نقطة الاستعادة؛ تبقى آخر نقطة محفوظة. {reason}"
 "ai.chat.recovery.unreadable" = "تعذّرت قراءة المحادثة المحفوظة، لذلك لم تُستعد: {reason}"
