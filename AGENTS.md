@@ -172,6 +172,16 @@ These rules are mandatory, and the same rules are the requirement recorded in
   that the remote contains the commit; a local-only commit is not a completed
   handoff. Do not equate push with merge or release. Never publish secrets,
   private user data, transient build outputs or unrelated changes.
+- **Main is the owner's branch (owner direction, 2026-12-18).** Merge verified
+  work into `main` as soon as the slice's gates are green; do not let a
+  development branch live on as the place where work actually happens.
+  Development, review and planning branches are per-task and short-lived:
+  create one for a coherent slice, verify it, merge it into `main`, then delete
+  it (locally and on the remote). Before deleting, confirm every commit is
+  merged or its content is provably recovered elsewhere; never delete a branch
+  holding unmerged or unverified work without the owner's decision. Keep
+  `main` buildable and honest, and report anything that could not be merged or
+  cleaned up. The owner should never have to guess which branch is current.
 - **Resume from evidence, not conversation memory.** At the start of every
   session inspect the active branch, HEAD, `git status --short --branch`,
   staged/unstaged diffs, untracked work and the remote divergence (fetch

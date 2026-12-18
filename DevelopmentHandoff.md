@@ -63,9 +63,10 @@ carry a status comment; the backlog (#1, #2, #27, #28, #31, #32, #34–#36, #39,
 source; cancelled copy). `cargo clippy --locked -p rcommander --test
 native_workflow -- -D warnings` clean.
 
-**Not done.** The `AGENTS.md` sentence recording main-first policy is pending
-owner approval (protected file; the write was blocked), so the direction lives
-in `ImplementationStatus.md` and here until approved. #62 stays open for native
+**AGENTS.md.** The owner approved the main-first rule on 2026-12-18; it is now
+recorded under "Git safety and recoverable work" (per-task branches, merge to
+`main`, delete after verification, never discard unmerged work, never guess the
+current branch). #62 stays open for native
 Windows acceptance even though its code is complete; #63's progressive streaming
 and #59's remaining OEM pages stay open. No release was published.
 

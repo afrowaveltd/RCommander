@@ -48,8 +48,8 @@ and adds a restore offer.
 **Owner direction (2026-12-18).** Main is the branch the owner uses.
 Development, review and planning branches are per-task and must be merged into
 `main` after verification and then deleted, so nobody has to guess which branch
-is current. This entry records the direction; the matching `AGENTS.md` sentence
-still needs the owner's explicit approval because that file is protected.
+is current. The owner approved the matching `AGENTS.md` rule on 2026-12-18; it
+now sits under Git safety and recoverable work.
 
 **Audit and cleanup.** At the start there were 61 remote heads, 3 worktrees and
 20 local branches. Now there is one branch (`main`) and one worktree. Every
