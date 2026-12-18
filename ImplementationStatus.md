@@ -83,14 +83,23 @@ It now waits for the expected answer within a bounded 10-second budget (still
 failing if the fallback never answers); the focused suite is 13 passed, 1
 ignored.
 
-**Tests (wiring).** Thirteen model tests cover a first record and restart, an
+**Startup honesty and recovery from damage.** A startup scan now returns both
+the newest readable record and the conversations that exist but cannot be read;
+the window reports the unreadable ones instead of treating them as absent. If
+the current conversation's record becomes unreadable during a run, `prepare_send`
+keeps the broken files for inspection, starts a fresh conversation record under
+a new id, reports why, and still allows the draft to be sent. Ids use the
+nanosecond clock plus a process counter, so a rotation within the same second is
+a genuinely different record.
+
+**Tests (wiring).** Fifteen model tests cover a first record and restart, an
 unfinished turn returning as a draft without starting, a partial answer kept
 and named as cut off, privacy and clipboard provenance across a restart, the
 last receipt surviving a restart, a waiting draft's reason and next action, a
 pending decision named as not restored, a real gated turn saved while running
 and closed after completion, a first-save failure blocking the send, throttle
 versus forced save, identity, and a finished conversation not reopening. Workspace
-3,896 passed, 0 failed, 35 ignored; fmt and all-targets Clippy clean.
+3,899 passed, 0 failed, 35 ignored; fmt and all-targets Clippy clean.
 
 **Hosted evidence.** [Quality gates 50387581739](https://github.com/afrowaveltd/RCommander/actions/runs/50387581739)
 is **success** on `36e1a27`: Linux 12m33s, Windows authentication guard 25m25s,

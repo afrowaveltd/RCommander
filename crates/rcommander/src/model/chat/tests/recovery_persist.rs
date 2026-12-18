@@ -12,6 +12,7 @@ use rc_core::chat_recovery::{
 };
 use rc_core::config::Settings;
 use rc_core::location::Location;
+use std::fs;
 use std::path::PathBuf;
 
 fn fixture() -> (tempfile::TempDir, Model) {
@@ -410,5 +411,66 @@ fn a_pending_decision_is_named_as_not_restored() {
     assert_eq!(
         restarted.chat_session.lines.last().unwrap().text,
         "ai.chat.recovery.restored_decision"
+    );
+}
+
+#[test]
+fn an_unreadable_current_record_starts_a_new_one_instead_of_blocking() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "first".into();
+    model.chat_recovery_prepare_send().unwrap();
+    let old = model.chat_session.conversation_id.clone();
+    let conversation = root(&dir).join(&old);
+    for entry in fs::read_dir(&conversation).unwrap().flatten() {
+        let path = entry.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "json")
+        {
+            fs::write(path, b"{}").unwrap();
+        }
+    }
+
+    model.chat_session.input = "second".into();
+    model
+        .chat_recovery_prepare_send()
+        .expect("a fresh record is written");
+    assert_ne!(model.chat_session.conversation_id, old);
+    assert!(
+        model
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ai.chat.recovery.unreadable_started"),
+        "{:?}",
+        model.last_error
+    );
+    let saved = ChatRecoveryStore::for_profile(root(&dir))
+        .load(&model.chat_session.conversation_id)
+        .unwrap()
+        .expect("the new record");
+    assert_eq!(saved.draft, "second");
+    assert!(
+        conversation.exists(),
+        "the unreadable files are left for inspection"
+    );
+}
+
+#[test]
+fn a_broken_record_is_reported_at_startup_not_silently_ignored() {
+    let (dir, mut model) = fixture();
+    let broken = root(&dir).join("broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join("generation-0.json"), b"{}").unwrap();
+    model.attach_chat_recovery_at(root(&dir));
+    assert!(
+        model
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ai.chat.recovery.unreadable"),
+        "{:?}",
+        model.last_error
     );
 }

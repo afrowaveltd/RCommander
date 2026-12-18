@@ -164,6 +164,15 @@ pub enum RecoveryError {
     Invalid(String),
 }
 
+/// What a startup scan found: the newest readable record and conversations that could not be read.
+#[derive(Clone, Debug, Default)]
+pub struct LatestRecovery {
+    pub newest: Option<ChatRecoveryState>,
+    /// Conversation ids whose record exists but could not be read. They are left on disk for
+    /// inspection and are never silently treated as absent.
+    pub unreadable: Vec<String>,
+}
+
 /// The readable generations in one conversation directory.
 struct Generations {
     active: Option<usize>,
@@ -220,13 +229,15 @@ impl ChatRecoveryStore {
     /// Corrupt conversations are skipped: one unreadable record must not prevent the app from
     /// opening. An I/O failure reading the root is reported because it means the store itself is
     /// unavailable, not that a conversation happens to be damaged.
-    pub fn latest(&self) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+    pub fn latest(&self) -> Result<LatestRecovery, RecoveryError> {
         let entries = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(LatestRecovery::default());
+            }
             Err(error) => return Err(RecoveryError::Io(error.to_string())),
         };
-        let mut newest: Option<ChatRecoveryState> = None;
+        let mut latest = LatestRecovery::default();
         for entry in entries.flatten() {
             if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 continue;
@@ -237,17 +248,24 @@ impl ChatRecoveryStore {
             if check_name(&conversation).is_err() {
                 continue;
             }
-            let Ok(Some(state)) = self.load(&conversation) else {
-                continue;
-            };
-            if newest
-                .as_ref()
-                .is_none_or(|current| state.saved_at > current.saved_at)
-            {
-                newest = Some(state);
+            match self.load(&conversation) {
+                Ok(Some(state)) => {
+                    if latest
+                        .newest
+                        .as_ref()
+                        .is_none_or(|current| state.saved_at > current.saved_at)
+                    {
+                        latest.newest = Some(state);
+                    }
+                }
+                Ok(None) => {}
+                // A record that belongs to another profile is not a corrupt one and is not this
+                // profile's business. Every other failure is evidence the owner should see.
+                Err(RecoveryError::Foreign) => {}
+                Err(_) => latest.unreadable.push(conversation),
             }
         }
-        Ok(newest)
+        Ok(latest)
     }
 
     /// Load the newest valid generation and reconcile a leftover candidate.

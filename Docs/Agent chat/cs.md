@@ -456,7 +456,8 @@ vydalo a kolik se naúčtovalo — zůstává u záznamu a čekající rozhodnut
 vzdálená kontrola nebo volba zdrojů) se ohlásí jako neobnovené, místo aby se
 potichu znovu schválilo. Konverzace, která skončila čistě s prázdným vstupem, se při
 každém startu znovu neotevírá. Obnovená konverzace s místními důkazy zůstává
-soukromá.
+soukromá. Pokud uložený záznam nelze přečíst, aplikace to ohlásí, ponechá soubor
+k prohlédnutí a začne nový záznam, místo aby zablokovala každé odeslání.
 
 ## Známá omezení
 

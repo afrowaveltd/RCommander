@@ -459,7 +459,9 @@ short note saying they were restored, and nothing is sent automatically. A
 question that was going to a remote provider goes through its usual review
 again, because the earlier approval is not reused. A conversation that finished
 cleanly with an empty composer is not reopened on every start. A restored
-conversation that contains local evidence stays private.
+conversation that contains local evidence stays private. If a saved record cannot
+be read, the application says so, leaves the file in place for inspection and
+starts a fresh record instead of blocking every send.
 
 ## Known limits
 

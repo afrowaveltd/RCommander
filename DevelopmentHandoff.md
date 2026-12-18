@@ -25,7 +25,12 @@ failure blocks the send), at turn admission, every two seconds when the state
 changed, and on exit. A clipboard draft keeps its provenance flag; withheld
 lines make a restored conversation private conservatively.
 
-**Tests.** Store 14, wiring 13 (including a partial answer named as cut off,
+**Startup and damage.** `latest` reports unreadable conversations alongside the
+newest readable record; startup names them. An unreadable current record is kept
+on disk, a fresh id is started and the draft can still be sent. Ids include
+nanoseconds and a process counter.
+
+**Tests.** Store 15, wiring 15 (including a partial answer named as cut off,
 the last receipt surviving a restart, the wait reason and next action, a
 pending decision named as not restored, a real gated provider turn saved while
 running and closed after completion, and a first-save failure blocking the

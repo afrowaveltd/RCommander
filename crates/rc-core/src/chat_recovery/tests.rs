@@ -279,7 +279,7 @@ fn the_newest_conversation_is_offered_after_a_restart() {
     std::thread::sleep(std::time::Duration::from_millis(1100));
     store.save(state("newer", "new")).unwrap();
     let reopened = ChatRecoveryStore::new(dir.path());
-    let latest = reopened.latest().unwrap().expect("a record");
+    let latest = reopened.latest().unwrap().newest.expect("a record");
     assert_eq!(latest.conversation, "newer");
     assert_eq!(latest.draft, "new");
 }
@@ -322,4 +322,19 @@ fn the_profile_owner_is_stable_and_separates_profiles() {
     assert_ne!(stored.owner, b.save(state("chat-2", "y")).unwrap().owner);
     assert!(stored.owner.starts_with("profile-"));
     assert_eq!(stored.owner.len(), "profile-".len() + 16);
+}
+
+#[test]
+fn an_unreadable_conversation_is_reported_not_silently_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("good", "kept")).unwrap();
+    let broken = dir.path().join("broken");
+    fs::create_dir_all(&broken).unwrap();
+    for slot in SLOTS {
+        fs::write(broken.join(slot), b"{}").unwrap();
+    }
+    let report = store.latest().unwrap();
+    assert_eq!(report.newest.unwrap().draft, "kept");
+    assert_eq!(report.unreadable, ["broken"]);
 }

@@ -13,7 +13,7 @@ use super::*;
 use crate::model::privacy::PrivateEvidence;
 use rc_core::chat_recovery::{
     ChatRecoveryState, ChatRecoveryStore, RecoveredLine, RecoveredReceipt, RecoveredTurn,
-    RecoveredWait,
+    RecoveredWait, RecoveryError,
 };
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -98,11 +98,22 @@ impl ChatSession {
         if !self.conversation_id.is_empty() {
             return;
         }
-        let seconds = std::time::SystemTime::now()
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
+            .map(|elapsed| elapsed.as_nanos())
             .unwrap_or_default();
-        self.conversation_id = format!("chat-{seconds}-{}", std::process::id());
+        let counter = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.conversation_id = format!("chat-{nanos}-{}-{counter}", std::process::id());
+    }
+
+    /// Start a new record identity after an old one became unreadable.
+    ///
+    /// The unreadable files stay on disk for inspection; nothing pretends the old transcript was
+    /// recovered. The next save writes a fresh conversation under a new id.
+    pub(crate) fn rotate_conversation_id(&mut self) {
+        self.conversation_id.clear();
+        self.ensure_conversation_id();
     }
 
     /// The application-owned part of the conversation, ready for the store.
@@ -267,15 +278,25 @@ impl Model {
     pub fn attach_chat_recovery_at(&mut self, root: PathBuf) {
         let store = ChatRecoveryStore::for_profile(root);
         match store.latest() {
-            Ok(Some(state)) => {
+            Ok(report) => {
+                if !report.unreadable.is_empty() {
+                    // A record that exists but cannot be read is evidence, not an empty slot.
+                    let note = self.tf(
+                        "ai.chat.recovery.unreadable",
+                        &[("reason", &report.unreadable.join(", "))],
+                    );
+                    self.report_error(&note);
+                }
                 // Recovery restores *unfinished* work: an admitted turn or a draft. A cleanly
                 // finished transcript with an empty composer is left on disk rather than reopened
                 // on every start, which keeps a restart predictable and the record available for
                 // a later named-history feature.
-                let resumable = state.turn.is_some()
-                    || !state.draft.trim().is_empty()
-                    || state.lines.last().is_some_and(|line| line.streaming);
-                if resumable {
+                let resumable = report.newest.as_ref().is_some_and(|state| {
+                    state.turn.is_some()
+                        || !state.draft.trim().is_empty()
+                        || state.lines.last().is_some_and(|line| line.streaming)
+                });
+                if resumable && let Some(state) = report.newest {
                     let pending_decision = state.wait.as_ref().is_some_and(|wait| {
                         matches!(
                             wait.next_action.as_str(),
@@ -294,7 +315,6 @@ impl Model {
                     self.chat_recovery_hash = recovery_hash(&self.chat_session.recovery_state());
                 }
             }
-            Ok(None) => {}
             Err(error) => {
                 let note = self.tf(
                     "ai.chat.recovery.unreadable",
@@ -360,18 +380,42 @@ impl Model {
             return Ok(());
         }
         self.chat_session.ensure_conversation_id();
-        let state = self.chat_session.recovery_state();
-        let store = self
+        let conversation = self.chat_session.conversation_id.clone();
+        let loaded = self
             .chat_recovery_store
             .as_ref()
-            .expect("the store was checked above");
-        let existing = store
-            .load(&state.conversation)
-            .map_err(|error| error.to_string())?;
-        if existing.is_none() {
-            store.save(state).map_err(|error| error.to_string())?;
+            .expect("the store was checked above")
+            .load(&conversation);
+        match loaded {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => {
+                let state = self.chat_session.recovery_state();
+                self.chat_recovery_store
+                    .as_ref()
+                    .expect("the store was checked above")
+                    .save(state)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
+            Err(RecoveryError::Unrecoverable(reason)) => {
+                // The transcript is gone, but the draft in memory is not: keep the broken files
+                // for inspection and start a fresh record rather than blocking every send.
+                self.chat_session.rotate_conversation_id();
+                let note = self.tf(
+                    "ai.chat.recovery.unreadable_started",
+                    &[("reason", &reason)],
+                );
+                self.report_error(&note);
+                let state = self.chat_session.recovery_state();
+                self.chat_recovery_store
+                    .as_ref()
+                    .expect("the store was checked above")
+                    .save(state)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            }
+            Err(error) => Err(error.to_string()),
         }
-        Ok(())
     }
 }
 
