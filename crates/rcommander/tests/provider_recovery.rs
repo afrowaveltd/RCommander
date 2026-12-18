@@ -417,6 +417,33 @@ impl Fixture {
         }
     }
 
+    /// Poll until an answer is recorded, within a budget.
+    ///
+    /// A fallback can begin on a later frame than the failure was handled: for one frame the old
+    /// job is gone and no service poll is active, so the ordinary settle loop is allowed to stop.
+    /// That is correct for a finished turn, but a test that expects an automatic fallback answer
+    /// must keep polling rather than declaring the turn over.
+    fn settle_answer(&mut self, budget: std::time::Duration) {
+        let deadline = std::time::Instant::now() + budget;
+        while self.answered().is_empty() && std::time::Instant::now() < deadline {
+            self.model.poll_chat();
+            self.model.poll_local_service();
+            if self.answered().is_empty() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        self.model.poll_chat();
+        assert!(
+            !self.answered().is_empty(),
+            "the fallback answered within {budget:?}: stage={:?} last_error={:?} \
+             running={} service={:?}",
+            self.model.chat_recovery().map(|recovery| recovery.stage),
+            self.model.last_error,
+            self.model.chat_is_running(),
+            self.model.service_phase()
+        );
+    }
+
     fn user_lines(&self) -> Vec<String> {
         self.model
             .chat_session
@@ -639,7 +666,7 @@ fn a_draft_typed_during_recovery_does_not_replace_the_question() {
     assert_eq!(outcome, CommandOutcome::Ok);
     // The owner starts typing something else while the engine is being dealt with.
     fixing.model.chat_session.input = "a completely different draft".to_string();
-    fixing.settle();
+    fixing.settle_answer(std::time::Duration::from_secs(10));
     assert_eq!(
         fixing.user_lines(),
         ["the original question"],
