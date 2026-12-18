@@ -41,6 +41,12 @@ pub struct Requirement {
     /// A local model ignores it; a remote one is refused without it. Defaulting this to `true`
     /// anywhere would turn a privacy decision into an assumption.
     pub allow_remote: bool,
+    /// The window this request was actually assembled for, when the caller resolved one.
+    ///
+    /// It is fresher than a recorded provider measurement for the same binding and already carries
+    /// the owner's own ceiling, so admission checks the same number the projection used. `None`
+    /// means the catalogue's evidence is the best statement available.
+    pub context_tokens: Option<u64>,
 }
 
 impl Requirement {
@@ -53,6 +59,7 @@ impl Requirement {
             max_output_tokens,
             requires: [Capability::Text].into_iter().collect(),
             allow_remote: false,
+            context_tokens: None,
         }
     }
 
@@ -249,7 +256,10 @@ pub fn admit(
     if requires_remote_authorization(catalog, model) && !requirement.allow_remote {
         return Admission::Refused(Refusal::RemoteNotAuthorized);
     }
-    if let Some(context) = model.effective_context_tokens() {
+    if let Some(context) = requirement
+        .context_tokens
+        .or_else(|| model.effective_context_tokens())
+    {
         let needed = requirement.reservation_tokens();
         if needed > context {
             return Admission::Refused(Refusal::ContextTooSmall {

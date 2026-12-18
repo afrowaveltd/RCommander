@@ -775,13 +775,17 @@ fn context_choice_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool
     };
     ui.group(|ui| {
         ui.label(egui::RichText::new(model.t("ai.chat.context_choice.title")).strong());
-        ui.add(
-            egui::Label::new(model.tf(
+        let body = match (choice.task, choice.fallback) {
+            (rc_core::generation::GenerationTask::Chat, _) => {
+                model.t("ai.chat.context_choice.body_chat")
+            }
+            (_, Some(fallback)) => model.tf(
                 "ai.chat.context_choice.body",
-                &[("fallback", &choice.fallback.to_string())],
-            ))
-            .wrap(),
-        );
+                &[("fallback", &fallback.to_string())],
+            ),
+            (_, None) => model.t("ai.chat.context_choice.body_chat"),
+        };
+        ui.add(egui::Label::new(body).wrap());
         if let Some(recommended) = choice.recommendation {
             ui.label(model.tf(
                 "ai.chat.context_choice.recommended",

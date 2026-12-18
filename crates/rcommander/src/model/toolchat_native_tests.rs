@@ -116,6 +116,11 @@ impl Provider for ToolProvider {
             local_weights: true,
         }))
     }
+    /// The fixture states its window, so an ordinary turn is not paused by a question these tests
+    /// are not about.
+    fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
+        Ok(Some(8_192))
+    }
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
         Ok(ChatReply {
             content: "unused".into(),

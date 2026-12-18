@@ -448,6 +448,7 @@ fn candidate_requirement(model: &ModelProfile, workload: &Workload) -> Requireme
         max_output_tokens: ceiling,
         requires: workload.requires.clone(),
         allow_remote: workload.allow_remote,
+        context_tokens: None,
     }
 }
 

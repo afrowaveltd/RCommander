@@ -1,5 +1,47 @@
 # Implementation Status
 
+## 2026-12-18 — CHAT.1: an ordinary chat turn fits and reports its real window
+
+[CHAT.1](ImplementationPlan.md#chat-continuity-and-remote-access) · #86. The
+reported shape — an Ollama Cloud alias that stopped during reasoning without a
+visible answer — had three separable gaps, now closed for an ordinary chat turn
+on both the direct and the routed path.
+
+- **A known window is used even with no generation profile.** Resolution no
+  longer short-circuits an ordinary chat when nothing is configured. The
+  catalogue's owner ceiling and a recorded provider capacity are separate facts:
+  a fresh live report supersedes an older recorded value, and admission checks
+  the window the projection actually used instead of the catalogue alone.
+- **A genuinely unknown window is a question, not a blind send.** Nothing is
+  dispatched; the provisional turn is withdrawn and its text stays in the
+  composer. The answer is saved as the `Chat` task preference for that exact
+  binding; *Not now* sends nothing and keeps the draft, so the next Send asks
+  again. A reviewed remote turn asks the same question without probing, because
+  a review covers one request to one destination.
+- **Failures name their category.** Quota (429/402, with an announced retry
+  delay), credentials (401/403), malformed request (400/413/422), transport
+  (including a policy denial) and the provider's unexplained message are
+  distinguishable. A stopped turn appends the provider's own finish reason to
+  RC's sentence.
+
+**Tests.** A recording-provider matrix (`model::chat::tests::chat_window`,
+9 tests) drives the same requests as a direct local model and as a reviewed
+hosted alias over the loopback wire: reported window without a profile, stale
+recorded vs fresh, unknown-window pause, choose/resume exactly once,
+decline/retry, explicit profile, reasoning-only stop (one send, provider reason
+shown), no-visible-answer, and a schema refusal that never reaches the provider.
+The native tool, blocked-provider, clipboard, provider-recovery and UI smoke
+fixtures now state a window, so the new question pauses only the tests about it.
+
+**Evidence.** `cargo test --locked -p rcommander --lib` **1,104 passed, 0 failed,
+14 ignored**. Workspace and gate counts are in the handoff. No live provider
+call, paid request or desktop run; the reviewed wire is a local fixture.
+
+**Not verified.** A real hosted alias (the question was exercised with recorded
+and loopback providers), native Windows UI, and a provider-side context
+rejection as opposed to RC's preflight refusal — the former is reported as
+`provider.request` today rather than parsed out of provider prose.
+
 ## 2026-12-18 — Provider policy and maximum-quality benchmark planned
 
 Reviewed main at `c6e9087`, open issues #86–89, #91 and existing context,

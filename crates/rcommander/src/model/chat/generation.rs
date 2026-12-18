@@ -43,14 +43,31 @@ pub(crate) struct GenerationDiagnostics {
     pub recommendation: Option<rc_core::generation::ContextRecommendation>,
 }
 
+/// What the catalogue states about one binding's window, in two different kinds of statement.
+///
+/// The owner's own `context_tokens` is a ceiling they chose. A provider's recorded capacity is
+/// evidence from an earlier observation, which a fresher live report may supersede. Keeping them
+/// apart is what stops an old provider measurement from permanently capping a model.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CatalogueContext {
+    pub owner: Option<NonZeroU64>,
+    pub recorded: Option<NonZeroU64>,
+}
+
 pub(super) struct GenerationPlan {
     binding: GenerationBinding,
     task: GenerationTask,
     model: Option<GenerationPreferences>,
     model_task: Option<GenerationPreferences>,
     next: Option<GenerationPreferences>,
+    /// The owner's own working window for this binding, when they stated one: a ceiling.
     configured_context: Option<NonZeroU64>,
     configured_context_source: Option<WorkingContextSource>,
+    /// A window a provider reported earlier for this binding.
+    ///
+    /// Evidence, not a ceiling: a fresh report from the live binding supersedes it, which is what
+    /// stops an old 4,096-token measurement from keeping a model in it forever.
+    recorded_context: Option<NonZeroU64>,
     hard_output: Option<NonZeroU64>,
     /// The model's own file size, when the catalogue was told it: what a recommendation spends on
     /// weights before it spends anything on cache.
@@ -64,7 +81,7 @@ impl GenerationPlan {
         app: &Model,
         binding: GenerationBinding,
         task: GenerationTask,
-        context: Option<(u64, WorkingContextSource)>,
+        context: Option<CatalogueContext>,
         hard_output: Option<u64>,
     ) -> Self {
         // The catalogue is the one place that knows what a model's files occupy; a direct provider
@@ -78,14 +95,19 @@ impl GenerationPlan {
             .chat_generation_override()
             .filter(|next| next.task == task && next.binding == binding)
             .map(|next| next.preferences.clone());
+        // A recorded provider capacity is evidence about the binding, not an owner decision:
+        // resolve() may use it when no live report exists, but never as a hard ceiling.
+        let configured_context = context.and_then(|context| context.owner);
+        let recorded_context = context.and_then(|context| context.recorded);
         Self {
             binding,
             task,
             model,
             model_task,
             next,
-            configured_context: context.and_then(|(tokens, _)| NonZeroU64::new(tokens)),
-            configured_context_source: context.map(|(_, source)| source),
+            configured_context,
+            configured_context_source: configured_context.map(|_| WorkingContextSource::Owner),
+            recorded_context,
             hard_output: hard_output.and_then(NonZeroU64::new),
             weights_bytes,
             data_bytes: None,
@@ -111,18 +133,38 @@ impl GenerationPlan {
     }
 
     /// Budget that can be used without querying the provider or changing its runtime.
+    ///
+    /// This is what a reviewed send uses: a review covers exactly one destination and its request,
+    /// so discovery must not add an unreviewed exchange. The answer may therefore rest on the
+    /// owner's own window, the catalogue's recorded provider capacity, or neither — never on a
+    /// fresh probe. The owner's explicit number wins; otherwise the recorded evidence is the best
+    /// statement available.
     pub fn working_context_limit(&self) -> Option<(u64, WorkingContextSource)> {
-        GenerationLimits {
-            max_working_context: self.configured_context,
-            max_working_context_source: self.configured_context_source,
-            ..GenerationLimits::default()
+        let requested = self
+            .requested_working_context()
+            .and_then(NonZeroU64::new)
+            .map(|tokens| (tokens.get(), WorkingContextSource::Owner));
+        let stated = self
+            .configured_context
+            .map(|tokens| {
+                (
+                    tokens.get(),
+                    self.configured_context_source
+                        .unwrap_or(WorkingContextSource::Owner),
+                )
+            })
+            .or_else(|| {
+                self.recorded_context
+                    .map(|tokens| (tokens.get(), WorkingContextSource::Provider))
+            });
+        match (requested, stated) {
+            // An owner's own number is their statement; a stated ceiling still caps it.
+            (Some((requested, _)), Some((ceiling, source))) if requested > ceiling => {
+                Some((ceiling, source))
+            }
+            (Some(requested), _) => Some(requested),
+            (None, stated) => stated,
         }
-        .working_context_with_source(
-            &GenerationCapabilities::default(),
-            self.requested_working_context().and_then(NonZeroU64::new),
-            None,
-        )
-        .map(|(tokens, source)| (tokens.get(), source))
     }
 
     fn preferred_number(
@@ -143,16 +185,26 @@ impl GenerationPlan {
         legacy_hint: bool,
     ) -> Result<Option<GenerationDiagnostics>, GenerationError> {
         let original = self.task == GenerationTask::Original;
-        if !original && self.model.is_none() && self.model_task.is_none() && self.next.is_none() {
+        // An ordinary chat has no preferences to apply only when the catalogue already states the
+        // window it runs in; otherwise the plan is resolved so a live report can supply it, or so
+        // the owner can be asked. A routed binding with a stated window keeps the cheaper path and
+        // gets its projection from `working_context_limit`.
+        if !original
+            && self.model.is_none()
+            && self.model_task.is_none()
+            && self.next.is_none()
+            && self.configured_context.is_some()
+        {
             return Ok(None);
         }
         let requested_output_cap = self.requested_output();
         let mut capabilities = discover().unwrap_or_default();
         // One recommendation per turn, from the model's own cost, this machine's memory in both
         // tiers and the source the turn expects to read. It is only ever used when the owner stated
-        // no window, and it is bounded by the architecture inside the resolver.
-        let recommendation = original.then(|| {
-            rc_core::generation::recommend_window(rc_core::generation::RecommendationInput {
+        // no window, and it is bounded by the architecture inside the resolver. An ordinary chat
+        // uses it to make the unknown-window question informed.
+        let recommendation = Some(rc_core::generation::recommend_window(
+            rc_core::generation::RecommendationInput {
                 architecture: capabilities.architecture_context,
                 memory: rc_core::generation::ModelMemory {
                     weights_bytes: self.weights_bytes.or(capabilities.memory.weights_bytes),
@@ -162,14 +214,22 @@ impl GenerationPlan {
                 device: &rc_core::hardware::DeviceMemoryFacts::now(),
                 data_bytes: self.data_bytes,
                 can_request: matches!(capabilities.runtime_context, Support::Available(_)),
-            })
-        });
+            },
+        ));
         if capabilities.effective_context.is_none() {
             capabilities.effective_context = measured()
                 .and_then(NonZeroU64::new)
                 .map(|tokens| ContextCapacity {
                     tokens,
                     source: ContextSource::ProviderReported,
+                })
+                // A recorded provider measurement is the best evidence left when the live binding
+                // reports nothing. It is not a ceiling: a fresh report above it wins.
+                .or_else(|| {
+                    self.recorded_context.map(|tokens| ContextCapacity {
+                        tokens,
+                        source: ContextSource::ProviderReported,
+                    })
                 })
                 .or_else(|| {
                     self.configured_context.map(|tokens| ContextCapacity {
@@ -242,6 +302,29 @@ impl GenerationPlan {
 }
 
 impl GenerationDiagnostics {
+    /// The window question an ordinary chat must ask before it spends an unknown one.
+    ///
+    /// A resolved window is a fact about this binding — reported live, stated by the owner or
+    /// recorded earlier — and needs no question. Only a genuine absence of all three produces this,
+    /// and the choice names the exact binding so the answer is saved where the next turn will find
+    /// it.
+    pub(super) fn unknown_chat_window(&self) -> Option<super::ContextChoice> {
+        if self.resolved.working_context.is_some() {
+            return None;
+        }
+        Some(super::ContextChoice {
+            binding: self.binding.clone(),
+            task: GenerationTask::Chat,
+            fallback: None,
+            recommendation: self
+                .recommendation
+                .as_ref()
+                .map(|advice| advice.tokens.get()),
+            architecture: self.capabilities.architecture_context.map(NonZeroU64::get),
+            source_bytes: None,
+        })
+    }
+
     pub(super) fn projection_budget(&self) -> Option<ProjectionBudget> {
         let window = self.resolved.working_context?.get();
         let source = self.resolved.working_context_source?;
@@ -304,14 +387,10 @@ impl GenerationDiagnostics {
 
 pub(super) fn catalogue_context(
     entry: &rc_core::model_catalog::ModelProfile,
-) -> Option<(u64, WorkingContextSource)> {
-    let tokens = entry.effective_context_tokens()?;
-    let source = if entry.reported_context_tokens() == Some(tokens) {
-        WorkingContextSource::Provider
-    } else {
-        WorkingContextSource::Owner
-    };
-    Some((tokens, source))
+) -> Option<CatalogueContext> {
+    let owner = entry.context_tokens.and_then(NonZeroU64::new);
+    let recorded = entry.reported_context_tokens().and_then(NonZeroU64::new);
+    (owner.is_some() || recorded.is_some()).then_some(CatalogueContext { owner, recorded })
 }
 
 /// Numeric evidence from the most recent request projection. It carries no prompt text.

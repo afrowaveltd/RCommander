@@ -92,6 +92,11 @@ impl Provider for Advisor {
     ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
         use rc_core::generation::*;
         Ok(GenerationCapabilities {
+            // A stated window keeps the fixture about generation controls, not the window question.
+            effective_context: Some(ContextCapacity {
+                tokens: std::num::NonZeroU64::new(8_192).unwrap(),
+                source: ContextSource::ProviderReported,
+            }),
             reasoning: Support::Available(ReasoningOptions {
                 efforts: vec!["brief".into(), "extended".into()],
                 lowest_effort: Some("brief".into()),

@@ -31,6 +31,14 @@ Keep the four acceptance questions separate.
 | [#87](https://github.com/afrowaveltd/RCommander/issues/87) | A sample stays in chat. An authorized save returns a receipt and verified path. Saving never implies execution. |
 | [#89](https://github.com/afrowaveltd/RCommander/issues/89) | Show exactly which history, reviewed files and tools are available on a remote turn. Keep unsupported actions unavailable until scoped disclosure and tool execution are verified together. |
 
+An ordinary chat turn follows the same window rule as a document analysis: a
+known window (reported live, recorded by the catalogue or stated by the owner)
+is used without asking, a fresh report supersedes an older recorded measurement,
+and a genuinely unknown window pauses before dispatch with the draft preserved.
+The choice is saved for the `Chat` task of that exact binding; declining sends
+nothing and keeps the draft. A reviewed remote turn asks the same question
+without probing, because a review covers one request to one destination.
+
 Test a long design conversation on local Ollama and a distinct hosted route
 using recorded responses. Switch provider mid-discussion, revisit an early
 decision and recover the original attachment by reference. Preserve the full

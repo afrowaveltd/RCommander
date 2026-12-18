@@ -1,3 +1,65 @@
+## 2026-12-18 — CHAT.1: an ordinary chat turn fits and reports its real window
+
+**Goal.** Close the first uncovered [#86](https://github.com/afrowaveltd/RCommander/issues/86)
+case: a coding question through a hosted Ollama alias stopped during reasoning
+with a small-context message and no visible answer, and the turn could not say
+which binding, which window or which stop reason was involved.
+
+**Delivered.**
+
+- `GenerationPlan` now separates the owner's `context_tokens` (a ceiling) from
+  a catalogue-recorded provider capacity (evidence). An ordinary chat resolves
+  whenever no owner ceiling is stated, so a live report can supply the window;
+  a fresh report supersedes the older record rather than being capped by it.
+  A routed binding whose catalogue states the window keeps the cheap path.
+- `admission::Requirement` carries the window the request was assembled for,
+  and `Dispatcher::admit` fills it from the resolved generation. Admission and
+  the projection now agree even when the catalogue holds an older measurement.
+- A chat with no evidence of a window pauses before dispatch: nothing is sent,
+  the provisional turn is withdrawn and its text returns to the composer.
+  `ContextChoice` carries the task, so choosing saves the value under `Chat`
+  (or `Original`) for that exact binding; the preserved message is then sent
+  exactly once. *Not now* sends nothing and keeps the draft, so the next Send
+  asks again instead of turning a deferral into a silent setting. A reviewed
+  remote turn asks the same question without any probe.
+- `provider_failure_context` names quota (429/402 plus an announced retry
+  delay), credentials (401/403), malformed request (400/413/422), transport
+  (including a policy denial) and an unexplained provider message. A stopped
+  turn appends the provider's own finish reason to RC's sentence.
+
+**Tests.** New recording-provider matrix
+`model::chat::tests::chat_window` (9 tests): direct model with a reported
+window and no profile; stale recorded vs fresh live; reviewed hosted alias over
+the loopback wire with an unknown window (pause, zero sends, draft kept);
+choose/save/resume once; decline/retry; explicit Chat profile; reasoning-only
+stop (one send, provider reason shown); reasoning-only stop without a limit;
+window too small for the offered schemas (no send, named component). Fixtures
+that only needed a stateable window were taught it — `GatedProvider`,
+`ToolProvider`, the clipboard `Advisor`, the blocked-provider catalogue,
+`provider_recovery`'s two models and `ui_smoke`'s `ChatStub` — rather than
+weakening the new behaviour for every fixture.
+
+**Evidence.** Linux, stable toolchain, temporary `RCOMMANDER_CONFIG_DIR`.
+
+- `cargo fmt --all --check` exit 0
+- `cargo test --locked --workspace` **3,865 passed, 0 failed, 35 ignored**
+  (68 binaries; baseline 3,855 + 10 new)
+- `cargo test --locked --workspace --all-targets` **3,842 passed, 0 failed,
+  35 ignored** (55 binaries)
+- `cargo test --locked -p rcommander --lib` **1,104 passed, 0 failed, 14 ignored**
+- `/tmp/rc-workspace-tests3.log`, `/tmp/rc-alltargets.log`
+
+**Not done / unverified.** No live hosted alias, paid request or desktop run;
+the reviewed path was exercised through a loopback wire. Native Windows UI is
+unverified. A provider-side context rejection is reported as `provider.request`
+rather than parsed out of provider prose, so a provider that refuses for
+context-specific reasons is distinguishable from quota, credentials and
+transport but not yet from another malformed request. #87's full receipt path,
+#88's copy/export half and #89's project-only remote contract remain open.
+
+**Next.** CHAT.2: one rolling automatic recovery point per conversation or task,
+built on the existing session store and checkpoint references.
+
 ## 2026-12-18 — Evening start for chat reliability and context policy
 
 [Delivery order](ImplementationPlan.md#chat-continuity-and-remote-access) ·

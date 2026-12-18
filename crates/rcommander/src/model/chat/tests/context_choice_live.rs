@@ -137,7 +137,7 @@ fn a_real_hosted_alias_asks_for_its_window_before_a_reviewed_analysis_spends_the
         .expect("the hosted alias reports no window, so the analysis asks")
         .clone();
     println!(
-        "question: model={} binding_model={} fallback={} recommendation={:?} architecture={:?}",
+        "question: model={} binding_model={} fallback={:?} recommendation={:?} architecture={:?}",
         model_name,
         choice.binding.name(),
         choice.fallback,
@@ -147,7 +147,7 @@ fn a_real_hosted_alias_asks_for_its_window_before_a_reviewed_analysis_spends_the
     assert_eq!(choice.binding.name(), model_name);
     assert_eq!(
         choice.fallback,
-        rc_runtime::original_analysis::FALLBACK_CONTEXT
+        Some(rc_runtime::original_analysis::FALLBACK_CONTEXT)
     );
     assert!(
         model.chat_analysis_context().is_none(),

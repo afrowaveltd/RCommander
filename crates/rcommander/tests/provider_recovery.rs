@@ -309,6 +309,8 @@ fn catalogue(preferred: ProviderKind, automatic: bool) -> ModelCatalog {
                 model_id: "qwen3:8b".into(),
                 enabled: true,
                 local: true,
+                // A stated window keeps these fixtures about recovery, not the window question.
+                context_tokens: Some(8_192),
                 capabilities: [Capability::Text].into_iter().collect(),
                 ..ModelProfile::default()
             },
@@ -318,6 +320,7 @@ fn catalogue(preferred: ProviderKind, automatic: bool) -> ModelCatalog {
                 model_id: "llama3:8b".into(),
                 enabled: true,
                 local: true,
+                context_tokens: Some(8_192),
                 capabilities: [Capability::Text].into_iter().collect(),
                 ..ModelProfile::default()
             },

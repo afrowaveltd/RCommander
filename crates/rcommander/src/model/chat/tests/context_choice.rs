@@ -49,7 +49,7 @@ fn an_unreported_window_is_a_question_before_anything_is_sent() {
         .clone();
     assert_eq!(
         choice.fallback,
-        rc_runtime::original_analysis::FALLBACK_CONTEXT
+        Some(rc_runtime::original_analysis::FALLBACK_CONTEXT)
     );
     assert_eq!(choice.binding, fixture_binding(&model));
     assert_eq!(choice.architecture, None, "the fixture reports no ceiling");

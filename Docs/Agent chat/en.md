@@ -327,6 +327,15 @@ provider maximum; the same analysis then continues. **Not now** keeps the task
 and runs it in the conservative allowance the panel named, without saving a
 setting.
 
+An ordinary chat turn follows the same rule when there is genuinely no window:
+the message is not sent, the draft stays in the composer, and you choose a
+working window (or **Not now**, which sends nothing and keeps the draft). A
+window the model reports, the catalogue records or you configured is used
+without asking, even with no generation profile. A fresh report supersedes an
+older recorded one. If the provider stops a turn, the note names its own finish
+reason as well as RC's category, so a quota, context, transport or reasoning
+limit is distinguishable.
+
 Open **Generation settings** after a chat request to inspect its context budget when
 RCommander used a known or configured window. The details name the model, the
 source of the limit, the estimated tokens for instructions, the current turn,

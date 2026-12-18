@@ -680,6 +680,13 @@ impl<B: Backend> Dispatcher<B> {
             max_output_tokens: output_limit,
             requires: request.requires.clone(),
             allow_remote: request.allow_remote,
+            // The window the projection actually used, when this turn resolved one. Admission
+            // otherwise reads the catalogue, which may hold an older provider measurement.
+            context_tokens: request
+                .generation
+                .as_ref()
+                .and_then(|generation| generation.working_context)
+                .map(|tokens| tokens.get()),
         };
         let grant = match admission::admit(catalog, ledger, &requirement, now) {
             Admission::Admitted(grant) => grant,

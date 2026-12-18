@@ -186,10 +186,15 @@ pub struct WorkspaceOffer {
 /// preferences and is never presented as a provider maximum.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContextChoice {
-    /// The exact connection and model the choice is saved for and the analysis runs against.
+    /// The exact connection and model the choice is saved for and the request runs against.
     pub binding: GenerationBinding,
-    /// The conservative window the analysis would otherwise use.
-    pub fallback: u64,
+    /// Which task the choice belongs to: a document analysis or an ordinary chat turn.
+    pub task: rc_core::generation::GenerationTask,
+    /// The conservative window an analysis would otherwise use, when it has one.
+    ///
+    /// A chat has no stand-in: sending unmetered is the situation the question exists to prevent,
+    /// so it is `None` there and the panel says so instead of naming a number.
+    pub fallback: Option<u64>,
     /// What the application recommended from this machine's memory and this source, when it could.
     pub recommendation: Option<u64>,
     /// What the model's own metadata states as a ceiling, when it states one.
@@ -742,21 +747,43 @@ impl std::fmt::Debug for ChatSession {
 fn provider_failure_context(
     message: &str,
     transport: Option<&rc_llm::http::HttpErrorKind>,
+    notice: Option<&rc_llm::ProviderNotice>,
     provider: &str,
     model: &str,
     base_url: &str,
 ) -> String {
     use rc_llm::http::HttpErrorKind;
+    // The category a person can act on. A transport fact is the most specific; otherwise the
+    // provider's own status distinguishes a quota or credential refusal from a malformed request
+    // and from an unexplained failure. Nothing here interprets provider prose.
     let code = match transport {
-        Some(HttpErrorKind::Connection) => "net.connection",
-        Some(HttpErrorKind::ProxyConnection) => "net.proxy_connection",
-        Some(HttpErrorKind::ProxyConfiguration(_)) => "net.proxy_configuration",
-        Some(HttpErrorKind::ProxyAuthentication { .. }) => "net.proxy_authentication",
-        Some(HttpErrorKind::Dns) => "net.dns",
-        Some(HttpErrorKind::TimedOut) => "net.timeout",
-        Some(HttpErrorKind::Tls) => "net.tls",
-        _ => return message.to_owned(),
+        Some(HttpErrorKind::Connection) => "net.connection".to_owned(),
+        Some(HttpErrorKind::ProxyConnection) => "net.proxy_connection".to_owned(),
+        Some(HttpErrorKind::ProxyConfiguration(_)) => "net.proxy_configuration".to_owned(),
+        Some(HttpErrorKind::ProxyAuthentication { .. }) => "net.proxy_authentication".to_owned(),
+        Some(HttpErrorKind::Dns) => "net.dns".to_owned(),
+        Some(HttpErrorKind::TimedOut) => "net.timeout".to_owned(),
+        Some(HttpErrorKind::Tls) => "net.tls".to_owned(),
+        Some(HttpErrorKind::Denied) => "net.denied".to_owned(),
+        _ => match notice {
+            Some(notice) if notice.is_rate_limited() || notice.status == 402 => {
+                "provider.quota".to_owned()
+            }
+            Some(notice) if notice.status == 401 || notice.status == 403 => {
+                "provider.credentials".to_owned()
+            }
+            Some(notice) if matches!(notice.status, 400 | 413 | 422) => {
+                "provider.request".to_owned()
+            }
+            Some(notice) => format!("provider.http_{}", notice.status),
+            None => return message.to_owned(),
+        },
     };
+    let quota_wait = notice
+        .filter(|notice| notice.is_rate_limited())
+        .and_then(|notice| notice.retry_after_seconds)
+        .map(|seconds| format!(" | retry after {seconds}s"))
+        .unwrap_or_default();
     let endpoint = rc_llm::http::Target::parse(base_url).map_or_else(
         |_| "[invalid endpoint]".to_string(),
         |target| {
@@ -778,7 +805,7 @@ fn provider_failure_context(
         }
         _ => "",
     };
-    format!("{message}\n[{provider} / {model} | {endpoint} | {code}{route}]")
+    format!("{message}\n[{provider} / {model} | {endpoint} | {code}{route}{quota_wait}]")
 }
 
 /// True when this failure is a local engine that is simply not running.
@@ -857,6 +884,7 @@ fn report_dispatch_outcome(
         }
         DispatchOutcome::Failed {
             error,
+            notice,
             transport,
             receipt,
             ..
@@ -884,6 +912,7 @@ fn report_dispatch_outcome(
                     provider_failure_context(
                         error,
                         transport.as_ref(),
+                        notice.as_ref(),
                         &connection.kind.to_string(),
                         &receipt.provider_model,
                         &connection.base_url,
@@ -1941,13 +1970,13 @@ impl Model {
         self.chat_session.context_choice.as_ref()
     }
 
-    /// Answer the context question with a working window and resume the same analysis.
+    /// Answer the context question with a working window and resume the paused request.
     ///
-    /// The choice is saved as this binding's `Original` generation preference, so rediscovery,
-    /// restart and the next document all see the same statement and the question is not repeated.
-    /// It is an owner assumption, not a provider maximum: the resolver still applies the
-    /// architecture ceiling and every other limit, and no provider runtime is reconfigured by
-    /// saving it.
+    /// The choice is saved as this binding's preference for the task that asked — `Original` for a
+    /// document analysis, `Chat` for an ordinary turn — so rediscovery, restart and the next request
+    /// all see the same statement and the question is not repeated. It is an owner assumption, not
+    /// a provider maximum: the resolver still applies the architecture ceiling and every other
+    /// limit, and no provider runtime is reconfigured by saving it.
     pub fn chat_choose_context(&mut self, tokens: u64) -> CommandOutcome {
         let Some(choice) = self.chat_session.context_choice.take() else {
             return CommandOutcome::None;
@@ -1960,31 +1989,57 @@ impl Model {
             .settings
             .agent
             .generation_profiles
-            .get(
-                &choice.binding,
-                Some(rc_core::generation::GenerationTask::Original),
-            )
+            .get(&choice.binding, Some(choice.task))
             .cloned()
             .unwrap_or_default();
         preferences.working_context = Some(tokens);
-        self.chat_save_generation_preferences(
-            choice.binding,
-            Some(rc_core::generation::GenerationTask::Original),
-            preferences,
-        );
-        self.chat_continue_original()
+        self.chat_save_generation_preferences(choice.binding, Some(choice.task), preferences);
+        match choice.task {
+            rc_core::generation::GenerationTask::Original => self.chat_continue_original(),
+            rc_core::generation::GenerationTask::Chat => self.chat_resume_paused_turn(),
+        }
     }
 
-    /// Keep the paused analysis but stop asking for a window in this task.
+    /// Send the ordinary turn that paused for a working window, once.
     ///
-    /// The analysis then runs within the conservative stand-in the panel named, which is honest but
-    /// small. Nothing is saved, so a later task asks again instead of turning a deferral into a
-    /// silent setting.
+    /// The turn was withdrawn when it paused, so the transcript shows exactly one question and one
+    /// answer. A newer draft typed while the question was open is parked rather than discarded.
+    fn chat_resume_paused_turn(&mut self) -> CommandOutcome {
+        let prompt = self.chat_session.turn_input.clone();
+        if prompt.trim().is_empty() {
+            return CommandOutcome::None;
+        }
+        let current = self.chat_session.input.clone();
+        if !current.trim().is_empty() && current != prompt {
+            self.chat_session.parked_draft = Some(current);
+            self.chat_session.parked_is_failed = false;
+        }
+        self.chat_session.input = prompt;
+        let placement = self.chat_session.turn_placement;
+        self.chat_send_from(placement)
+    }
+
+    /// Keep the paused request but stop asking for a window in this task.
+    ///
+    /// A document analysis then runs within the conservative stand-in the panel named, which is
+    /// honest but small. A chat is not sent at all: there is no stand-in that could make an unknown
+    /// window safe, so the draft stays in the composer and nothing is spent. Nothing is saved, so a
+    /// later Send asks again instead of turning a deferral into a silent setting.
     pub fn chat_decline_context(&mut self) {
+        let task = self
+            .chat_session
+            .context_choice
+            .take()
+            .map(|choice| choice.task);
+        if task == Some(rc_core::generation::GenerationTask::Chat) {
+            self.restore_turn_draft();
+            let note = self.t("ai.chat.context_choice.not_sent");
+            self.chat_session.push(Speaker::System, note);
+            return;
+        }
         if let Some(pass) = &mut self.chat_session.progressive {
             pass.ask_unknown_context = false;
         }
-        self.chat_session.context_choice = None;
     }
 
     pub(crate) fn chat_can_continue_analysis(&self) -> bool {
@@ -3622,6 +3677,37 @@ impl Model {
                         return;
                     }
                 }
+                // An ordinary chat with no evidence of the window asks instead of sending blind:
+                // the owner's reported stop happened in exactly this gap. A pass has its own
+                // analysis question above, and a known window needs no question.
+                if pass.is_none()
+                    && remote.is_none()
+                    && let Some(choice) = generation
+                        .as_ref()
+                        .and_then(generation::GenerationDiagnostics::unknown_chat_window)
+                {
+                    let _ = sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
+                    return;
+                }
+                // The same reviewed rule as the routed path: no discovery on a review, and no
+                // request without a window. The choice is saved for this exact binding.
+                if remote.is_some()
+                    && pass.is_none()
+                    && reviewed_context.is_none()
+                    && let Some(binding) =
+                        generation::direct_binding(provider.as_ref(), &request_model)
+                {
+                    let choice = ContextChoice {
+                        binding,
+                        task: rc_core::generation::GenerationTask::Chat,
+                        fallback: None,
+                        recommendation: None,
+                        architecture: None,
+                        source_bytes: None,
+                    };
+                    let _ = sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
+                    return;
+                }
                 let progressive = pass.is_some();
                 let projection_budget = if progressive {
                     None
@@ -3736,6 +3822,7 @@ impl Model {
                                 super::toolchat::RoundError::Message(provider_failure_context(
                                     &error.to_string(),
                                     error.transport.as_ref(),
+                                    error.notice.as_ref(),
                                     provider.kind(),
                                     &request_model,
                                     provider.base_url(),
@@ -4457,6 +4544,7 @@ impl Model {
                     let message = provider_failure_context(
                         &error.message,
                         error.transport.as_ref(),
+                        error.notice.as_ref(),
                         connection.kind.label(),
                         &resolved.provider_model,
                         &connection.base_url,
@@ -4612,6 +4700,36 @@ impl Model {
                     let _ = worker_sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
                     return;
                 }
+            }
+            // An ordinary routed chat with no evidence of a window asks instead of spending an
+            // unknown one. The pass above owns the analysis question; a reviewed run has its own
+            // approved limits and no generation diagnostics.
+            if pass.is_none()
+                && reviewed.is_none()
+                && let Some(choice) = generation
+                    .as_ref()
+                    .and_then(generation::GenerationDiagnostics::unknown_chat_window)
+            {
+                let _ = worker_sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
+                return;
+            }
+            // A reviewed chat must not discover anything: the review covers one request to one
+            // destination. When neither the owner nor the catalogue states a window, the choice is
+            // asked before the reviewed request is sent, and the answer is saved for this binding.
+            if reviewed.is_some() && pass.is_none() && planned_context.is_none() {
+                let choice = ContextChoice {
+                    binding: GenerationBinding::routed(&resolved),
+                    task: rc_core::generation::GenerationTask::Chat,
+                    fallback: None,
+                    recommendation: None,
+                    architecture: entry
+                        .probed
+                        .as_ref()
+                        .and_then(|probed| probed.architecture_context),
+                    source_bytes: None,
+                };
+                let _ = worker_sender.send(ChatEvent::ContextUnknown(Box::new(choice)));
+                return;
             }
             let progressive = pass.is_some();
             let projection_budget = match &generation {
@@ -5572,6 +5690,22 @@ impl Model {
                     // A question, not a failure: the prompt and the sources stay in the session, and
                     // the channel closing after this event is exactly what an answered question
                     // expects. Nothing was sent, so no answer text can be lost here.
+                    if choice.task == rc_core::generation::GenerationTask::Chat {
+                        // An ordinary turn that never left the machine is withdrawn rather than left
+                        // as a question without an answer: the same message is sent once after the
+                        // owner chooses, and the transcript never shows it twice.
+                        let question = self.chat_session.lines[job.turn_lines..]
+                            .iter()
+                            .find(|line| line.speaker == Speaker::User)
+                            .map(|line| line.text.clone());
+                        self.chat_session.lines.truncate(job.turn_lines);
+                        self.chat_session.latest_response = None;
+                        if let Some(question) = question
+                            && self.chat_session.input.trim().is_empty()
+                        {
+                            self.chat_session.input = question;
+                        }
+                    }
                     self.chat_session.context_choice = Some(*choice);
                     failure = None;
                     finished = true;
@@ -5740,16 +5874,27 @@ impl Model {
                     let reasoning = self.chat_session.has_reasoning()
                         || !returned.trim().is_empty()
                         || measured.is_some_and(|tokens| tokens > 0);
+                    // The provider's own finish reason is the fact the owner's report lacked: a
+                    // note that names the limit but not why the turn stopped is still a guess.
+                    let stop = reply
+                        .done_reason
+                        .as_deref()
+                        .filter(|reason| !reason.trim().is_empty())
+                        .map(|reason| self.tf("ai.chat.stop_reason", &[("reason", reason)]));
+                    let with_stop = |base: String| match &stop {
+                        Some(stop) => format!("{base}\n{stop}"),
+                        None => base,
+                    };
                     if incomplete {
                         failure = Some(self.t("ai.chat.continuation_incomplete"));
                     } else if ordinary && empty && reasoning {
-                        failure = Some(self.t(if limited {
+                        failure = Some(with_stop(self.t(if limited {
                             "ai.chat.reasoning_limit"
                         } else {
                             "ai.chat.no_visible_answer"
-                        }));
+                        })));
                     } else if limited {
-                        failure = Some(self.t("ai.chat.output_limit"));
+                        failure = Some(with_stop(self.t("ai.chat.output_limit")));
                     } else {
                         done = true;
                     }
@@ -6381,6 +6526,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     mod analysis_budget;
+    mod chat_window;
     mod context_choice;
     mod context_choice_live;
     mod document_pages;
@@ -6488,6 +6634,7 @@ mod tests {
         let message = super::provider_failure_context(
             "cannot reach the approved destination",
             Some(&HttpErrorKind::Connection),
+            None,
             "ollama",
             "fixture:1b",
             "http://127.0.0.1:11434/private-path",
@@ -6500,6 +6647,7 @@ mod tests {
         let malformed = super::provider_failure_context(
             "proxy failed",
             Some(&HttpErrorKind::ProxyConnection),
+            None,
             "strata",
             "fixture",
             "http://user:secret@example.invalid/?key=secret",
@@ -6511,11 +6659,64 @@ mod tests {
         let refusal = super::provider_failure_context(
             "denied",
             Some(&HttpErrorKind::Denied),
+            None,
             "ollama",
             "fixture",
             "http://127.0.0.1:11434",
         );
-        assert_eq!(refusal, "denied");
+        // A policy denial is a transport fact too, so it is named as one beside the endpoint.
+        assert!(refusal.contains("denied"));
+        assert!(refusal.contains("net.denied"));
+        assert!(refusal.contains("ollama / fixture"));
+    }
+
+    #[test]
+    fn a_provider_status_is_named_as_quota_credentials_or_a_malformed_request() {
+        use rc_llm::ProviderNotice;
+
+        let quota = super::provider_failure_context(
+            "the server answered 429 for /api/chat",
+            None,
+            Some(&ProviderNotice::new(429, Some(60), "{}")),
+            "deepseek",
+            "deepseek-chat",
+            "https://api.deepseek.com",
+        );
+        assert!(quota.contains("provider.quota"), "{quota}");
+        assert!(quota.contains("retry after 60s"), "{quota}");
+        let credentials = super::provider_failure_context(
+            "the server answered 401 for /api/chat",
+            None,
+            Some(&ProviderNotice::new(401, None, "{}")),
+            "ollama-cloud",
+            "alias:cloud",
+            "https://ollama.com",
+        );
+        assert!(
+            credentials.contains("provider.credentials"),
+            "{credentials}"
+        );
+        let request = super::provider_failure_context(
+            "the server answered 400 for /api/chat",
+            None,
+            Some(&ProviderNotice::new(400, None, "{}")),
+            "ollama",
+            "tiny:1b",
+            "http://127.0.0.1:11434",
+        );
+        assert!(request.contains("provider.request"), "{request}");
+        // An unexplained failure stays exactly as the provider reported it.
+        assert_eq!(
+            super::provider_failure_context(
+                "something odd",
+                None,
+                None,
+                "ollama",
+                "tiny",
+                "http://x"
+            ),
+            "something odd"
+        );
     }
 
     /// A provider that streams a fixed answer in pieces.
@@ -6639,6 +6840,10 @@ mod tests {
                 capabilities: vec!["completion".into()],
                 local_weights: true,
             }))
+        }
+        /// A window that does not need a choice: these tests are about stopping a live turn.
+        fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
+            Ok(Some(4_096))
         }
         fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
             Ok(ChatReply {
@@ -12702,10 +12907,11 @@ mod tests {
     }
 
     #[test]
-    fn routed_chat_reports_a_recorded_provider_limit_without_generation_preferences() {
+    fn an_owner_window_is_used_without_generation_preferences() {
         let (_dir, mut model, provider) = generation_fixture(true, 20_000);
         let entry = &mut model.settings.agent.model_catalog.models[0];
         entry.context_tokens = Some(8_192);
+        // An older provider measurement must not cap the owner's own ceiling.
         entry.provider_context_tokens = Some(4_096);
         model.chat().input = "Current question.".into();
         assert_eq!(model.chat_send(), CommandOutcome::Ok);
@@ -12717,9 +12923,9 @@ mod tests {
         assert_eq!(context.model, "tiny:1b");
         assert_eq!(
             context.source,
-            rc_core::generation::WorkingContextSource::Provider
+            rc_core::generation::WorkingContextSource::Owner
         );
-        assert_eq!(context.share.window, 4_096);
+        assert_eq!(context.share.window, 8_192);
         assert_eq!(context.share.reserved_output, 256);
         assert_eq!(context.shortfall, None);
     }

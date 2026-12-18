@@ -2493,6 +2493,11 @@ impl rc_llm::Provider for ChatStub {
             local_weights: true,
         }))
     }
+    /// A stated window: this smoke test is about the chat window streaming, not the window question.
+    fn model_context_tokens(&self, model: &str) -> Result<Option<u64>, rc_llm::LlmError> {
+        assert_eq!(model, "chat:3b");
+        Ok(Some(8_192))
+    }
     fn chat(&self, request: &rc_llm::ChatRequest) -> Result<rc_llm::ChatReply, rc_llm::LlmError> {
         Ok(rc_llm::ChatReply {
             content: self.pieces.join(""),

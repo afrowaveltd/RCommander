@@ -705,7 +705,8 @@ impl ProgressivePass {
         };
         Some(super::ContextChoice {
             binding,
-            fallback,
+            task: rc_core::generation::GenerationTask::Original,
+            fallback: Some(fallback),
             recommendation: self
                 .recommendation
                 .as_ref()

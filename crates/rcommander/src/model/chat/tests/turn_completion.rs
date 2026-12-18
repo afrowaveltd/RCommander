@@ -142,7 +142,14 @@ fn reasoning_token_counts_are_evidence_even_without_a_reasoning_stream() {
     })];
     let model = finish(events, "   ", "length");
     let expected = model.t("ai.chat.reasoning_limit");
-    assert_eq!(model.last_error.as_deref(), Some(expected.as_str()));
+    assert!(
+        model
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.starts_with(&expected)),
+        "the generation limit is named: {:?}",
+        model.last_error
+    );
     let events = vec![ChatEvent::ReasoningChunk("fixture".into())];
     let complete = finish(events, "Here it is.", "stop");
     assert!(complete.last_error.is_none());

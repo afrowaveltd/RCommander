@@ -318,6 +318,15 @@ a model jako váš pracovní předpoklad, nikoli jako potvrzené maximum
 poskytovatele; stejná analýza pak pokračuje. **Teď ne** úlohu zachová a spustí
 ji v konzervativním rozpočtu, který panel uvedl, bez uložení nastavení.
 
+Běžná chatová zpráva se řídí stejným pravidlem, když okno skutečně není známé:
+zpráva se neodešle, koncept zůstane v poli pro vstup a vy zvolíte pracovní okno
+(nebo **Teď ne**, což nic neodešle a koncept zachová). Okno, které model hlásí,
+eviduje katalog nebo jste nastavili, se použije bez dotazu i bez profilu
+generování. Novější hlášení nahradí starší zaznamenanou hodnotu. Když
+poskytovatel tah zastaví, poznámka uvede jeho vlastní důvod ukončení vedle
+kategorie RCommanderu, takže kvótu, kontext, přenos i limit uvažování lze
+rozlišit.
+
 Pokud RCommander použil známý nebo nastavený limit kontextu, najdete po pokusu
 o odeslání chatového požadavku jeho rozpočet v okně **Nastavení generování**.
 Zobrazí se model, zdroj limitu, odhady pro instrukce, aktuální výměnu,

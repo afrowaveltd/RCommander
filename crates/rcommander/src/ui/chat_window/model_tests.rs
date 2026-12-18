@@ -406,7 +406,8 @@ fn the_context_question_offers_sizes_and_saves_the_clicked_one() {
             .expect("the fixture model");
         model.chat_session.context_choice = Some(crate::model::chat::ContextChoice {
             binding: binding.clone(),
-            fallback: 4_096,
+            task: rc_core::generation::GenerationTask::Original,
+            fallback: Some(4_096),
             recommendation: Some(65_536),
             architecture: None,
             source_bytes: Some(1_024),
@@ -455,7 +456,8 @@ fn the_context_question_can_be_deferred_without_saving_a_window() {
         .expect("the fixture model");
     model.chat_session.context_choice = Some(crate::model::chat::ContextChoice {
         binding: binding.clone(),
-        fallback: 4_096,
+        task: rc_core::generation::GenerationTask::Original,
+        fallback: Some(4_096),
         recommendation: None,
         architecture: None,
         source_bytes: None,
