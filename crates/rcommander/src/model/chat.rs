@@ -6348,6 +6348,7 @@ mod tests {
     mod live_editing;
     mod remote_workspace;
     mod selection;
+    mod turn_completion;
     mod workspace_editing;
 
     use std::time::Duration;

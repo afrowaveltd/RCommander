@@ -207,6 +207,30 @@ mod tests {
     }
 
     #[test]
+    fn a_code_continuation_must_finish_the_original_block() {
+        let start = "```powershell\n$na";
+        for (next, expected, reason) in [
+            ("me = 1\n```", "```powershell\n$name = 1\n```", "stop"),
+            ("```powershell\n$name = 1\n```", start, "length"),
+            ("me = 1", "```powershell\n$name = 1", "length"),
+            ("", start, "length"),
+        ] {
+            let mut script = Script::new(vec![(next, "stop")]);
+            let (joined, count) = continue_answer(
+                &mut |m, t, a| script.round(m, t, a),
+                &conversation(),
+                Some(128),
+                first(start, "length"),
+                false,
+            )
+            .unwrap();
+            assert_eq!(count, 1);
+            assert_eq!(joined.reply.content, expected);
+            assert_eq!(joined.reply.done_reason.as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
     fn a_normal_finish_is_returned_untouched_and_asks_nothing_more() {
         let mut script = Script::new(Vec::new());
         let joined = continue_answer(
