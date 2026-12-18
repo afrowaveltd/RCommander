@@ -1,0 +1,297 @@
+//! The desktop's rolling chat recovery point (CHAT.2, first wiring slice).
+//!
+//! The durable store lives in `rc_core::chat_recovery`. This module decides *what* is safe to save
+//! and *when*: the draft, the admitted turn, the transcript, the model and the privacy evidence.
+//! It deliberately does not persist credentials, provider reasoning, sources or grants — a restored
+//! remote turn is never re-sent automatically; it goes back through the ordinary review.
+//!
+//! A first record is written before an ordinary send is allowed to do anything. Later records are
+//! written on a short interval from the UI thread and once more on exit. A failure after the first
+//! record is reported once but never blocks a turn whose work is already recoverable.
+
+use super::*;
+use crate::model::privacy::PrivateEvidence;
+use rc_core::chat_recovery::{ChatRecoveryState, ChatRecoveryStore, RecoveredLine, RecoveredTurn};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::time::Instant;
+
+/// The shortest interval between two automatic recovery saves.
+const SAVE_INTERVAL: Duration = Duration::from_secs(2);
+
+fn privacy_code(evidence: PrivateEvidence) -> &'static str {
+    match evidence {
+        PrivateEvidence::LocalFile => "local_file",
+        PrivateEvidence::ProjectFolder => "project_folder",
+        PrivateEvidence::Clipboard => "clipboard",
+    }
+}
+
+fn privacy_from_code(code: &str) -> Option<PrivateEvidence> {
+    match code {
+        "local_file" => Some(PrivateEvidence::LocalFile),
+        "project_folder" => Some(PrivateEvidence::ProjectFolder),
+        "clipboard" => Some(PrivateEvidence::Clipboard),
+        _ => None,
+    }
+}
+
+fn speaker_code(speaker: Speaker) -> &'static str {
+    match speaker {
+        Speaker::User => "user",
+        Speaker::Model => "model",
+        Speaker::System => "system",
+    }
+}
+
+fn speaker_from_code(code: &str) -> Speaker {
+    match code {
+        "user" => Speaker::User,
+        "model" => Speaker::Model,
+        _ => Speaker::System,
+    }
+}
+
+fn placement_code(side: Side) -> &'static str {
+    match side {
+        Side::Left => "left",
+        Side::Right => "right",
+    }
+}
+
+fn side_from_code(code: &str) -> Option<Side> {
+    match code {
+        "left" => Some(Side::Left),
+        "right" => Some(Side::Right),
+        _ => None,
+    }
+}
+
+impl ChatSession {
+    /// Give the conversation a stable record identity, once.
+    ///
+    /// The id is only a file-name-safe label; the record itself is what makes the conversation
+    /// recoverable. A restored conversation keeps the id it was saved under.
+    pub(crate) fn ensure_conversation_id(&mut self) {
+        if !self.conversation_id.is_empty() {
+            return;
+        }
+        let seconds = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_secs())
+            .unwrap_or_default();
+        self.conversation_id = format!("chat-{seconds}-{}", std::process::id());
+    }
+
+    /// The application-owned part of the conversation, ready for the store.
+    pub(crate) fn recovery_state(&self) -> ChatRecoveryState {
+        let running = self.job.is_some();
+        let turn = running.then(|| RecoveredTurn {
+            question: self.turn_input.clone(),
+            placement: self.turn_placement.map(placement_code).map(str::to_string),
+            local_only: self.job.as_ref().is_some_and(|job| job.local_only),
+            binding: None,
+            settings: Default::default(),
+        });
+        let lines: Vec<RecoveredLine> = self
+            .lines
+            .iter()
+            .map(|line| RecoveredLine {
+                speaker: speaker_code(line.speaker).into(),
+                text: line.text.clone(),
+                local_context: line.local_context,
+                streaming: line.streaming,
+            })
+            .collect();
+        let confirmed_lines = lines.iter().take_while(|line| !line.streaming).count();
+        ChatRecoveryState {
+            version: rc_core::chat_recovery::RECOVERY_VERSION,
+            conversation: self.conversation_id.clone(),
+            saved_at: 0,
+            sequence: 0,
+            draft: self.input.clone(),
+            draft_private: self.clipboard_draft,
+            turn,
+            lines,
+            confirmed_lines,
+            privacy: self
+                .privacy
+                .evidence()
+                .map(privacy_code)
+                .map(str::to_string)
+                .collect(),
+            model: self.model.clone(),
+            binding: None,
+            settings: Default::default(),
+            wait: None,
+        }
+    }
+
+    /// Restore a saved conversation. Returns true when the record held an unfinished turn.
+    ///
+    /// The transcript is restored as accepted history. A trailing empty answer placeholder is
+    /// dropped, and the unanswered question is put back into the composer rather than re-sent.
+    /// Nothing here dispatches a request or re-grants a destination.
+    pub(crate) fn restore_recovery(&mut self, state: ChatRecoveryState) -> bool {
+        self.conversation_id = state.conversation;
+        let had_empty_placeholder = state
+            .lines
+            .last()
+            .is_some_and(|line| line.streaming && line.text.is_empty());
+        self.lines.clear();
+        for (index, line) in state.lines.into_iter().enumerate() {
+            self.lines.push(ChatLine {
+                seq: index as u64,
+                speaker: speaker_from_code(&line.speaker),
+                text: line.text,
+                streaming: false,
+                response_id: None,
+                local_context: line.local_context,
+            });
+        }
+        self.next_seq = self.lines.len() as u64;
+        self.model = state.model;
+        self.input = state.draft;
+        self.clipboard_draft = state.draft_private;
+        self.privacy.make_public();
+        for code in state.privacy {
+            if let Some(evidence) = privacy_from_code(&code) {
+                self.privacy.note(evidence);
+            }
+        }
+        // Older records may carry withheld lines without a privacy code. Conservatively keep the
+        // conversation private: a missing code must never make local evidence shareable.
+        if self.lines.iter().any(|line| line.local_context) && !self.privacy.is_private() {
+            self.privacy.note(PrivateEvidence::LocalFile);
+        }
+        let Some(turn) = state.turn else {
+            return false;
+        };
+        if had_empty_placeholder {
+            self.lines.pop();
+        }
+        self.turn_input = turn.question.clone();
+        self.turn_placement = turn.placement.as_deref().and_then(side_from_code);
+        if self.input.trim().is_empty() {
+            self.input = turn.question;
+        }
+        true
+    }
+}
+
+impl Model {
+    /// Attach the recovery store under the active profile's configuration directory.
+    pub fn attach_chat_recovery(&mut self) {
+        self.attach_chat_recovery_at(self.config_dir().join("chat-recovery"));
+    }
+
+    /// Attach a store at an explicit root. Tests use a temporary directory; the window uses the
+    /// profile directory through [`Self::attach_chat_recovery`].
+    pub fn attach_chat_recovery_at(&mut self, root: PathBuf) {
+        let store = ChatRecoveryStore::new(root);
+        match store.latest() {
+            Ok(Some(state)) => {
+                // Recovery restores *unfinished* work: an admitted turn or a draft. A cleanly
+                // finished transcript with an empty composer is left on disk rather than reopened
+                // on every start, which keeps a restart predictable and the record available for
+                // a later named-history feature.
+                let resumable = state.turn.is_some() || !state.draft.trim().is_empty();
+                if resumable {
+                    let unfinished = self.chat_session.restore_recovery(state);
+                    let key = if unfinished {
+                        "ai.chat.recovery.restored_unfinished"
+                    } else {
+                        "ai.chat.recovery.restored"
+                    };
+                    let note = self.t(key);
+                    self.chat_session.push(Speaker::System, note);
+                    self.chat_recovery_hash = recovery_hash(&self.chat_session.recovery_state());
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let note = self.tf(
+                    "ai.chat.recovery.unreadable",
+                    &[("reason", &error.to_string())],
+                );
+                self.report_error(&note);
+            }
+        }
+        self.chat_recovery_store = Some(store);
+    }
+
+    /// Write a recovery point when enough has changed, or unconditionally when asked.
+    ///
+    /// The store assigns the sequence and time, so a caller cannot publish an older state over a
+    /// newer one by mistake. Errors are reported once per distinct message.
+    pub fn persist_chat_recovery(&mut self, now: Instant, force: bool) {
+        if self.chat_recovery_store.is_none() {
+            return;
+        }
+        if !force
+            && self
+                .chat_recovery_saved
+                .is_some_and(|last| now.duration_since(last) < SAVE_INTERVAL)
+        {
+            return;
+        }
+        self.chat_session.ensure_conversation_id();
+        let state = self.chat_session.recovery_state();
+        let hash = recovery_hash(&state);
+        if !force && hash == self.chat_recovery_hash {
+            return;
+        }
+        let result = self
+            .chat_recovery_store
+            .as_ref()
+            .expect("the store was checked above")
+            .save(state);
+        match result {
+            Ok(_) => {
+                self.chat_recovery_saved = Some(now);
+                self.chat_recovery_hash = hash;
+                self.chat_recovery_error = None;
+            }
+            Err(error) => {
+                // Retry at the same interval as a success; a failing disk must not be hammered
+                // once per frame.
+                self.chat_recovery_saved = Some(now);
+                let note = self.tf("ai.chat.recovery.failed", &[("reason", &error.to_string())]);
+                if self.chat_recovery_error.as_deref() != Some(&note) {
+                    self.chat_recovery_error = Some(note.clone());
+                    self.report_error(&note);
+                }
+            }
+        }
+    }
+
+    /// Ensure a first record exists before an ordinary send can do anything.
+    ///
+    /// Only the first save is a gate. Once the conversation has a readable generation, a later
+    /// failed save does not block a turn whose work is already recoverable.
+    pub(crate) fn chat_recovery_prepare_send(&mut self) -> Result<(), String> {
+        if self.chat_recovery_store.is_none() {
+            return Ok(());
+        }
+        self.chat_session.ensure_conversation_id();
+        let state = self.chat_session.recovery_state();
+        let store = self
+            .chat_recovery_store
+            .as_ref()
+            .expect("the store was checked above");
+        let existing = store
+            .load(&state.conversation)
+            .map_err(|error| error.to_string())?;
+        if existing.is_none() {
+            store.save(state).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    }
+}
+
+fn recovery_hash(state: &ChatRecoveryState) -> u64 {
+    let body = serde_json::to_vec(state).unwrap_or_default();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    body.hash(&mut hasher);
+    hasher.finish()
+}

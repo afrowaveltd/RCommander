@@ -185,6 +185,9 @@ impl RCommanderApp {
         let left = left.unwrap_or_else(|| home.clone());
         let right = right.unwrap_or(home);
         let mut model = Model::boot(settings, strings, left, right);
+        // One rolling recovery point per conversation (CHAT.2). A record from the previous run is
+        // restored for review, never re-sent: a remote turn goes back through its ordinary review.
+        model.attach_chat_recovery();
         // A manifest that does not parse is reported on the status line and skipped; the rest of
         // the application does not depend on any plugin being there.
         let summary = model.load_plugins();
@@ -1635,6 +1638,8 @@ fn modifiers_are_plain(ctx: &Context) -> bool {
 
 impl eframe::App for RCommanderApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.model
+            .persist_chat_recovery(std::time::Instant::now(), true);
         self.persist_settings(true);
     }
 
@@ -1642,6 +1647,8 @@ impl eframe::App for RCommanderApp {
         let ctx = root_ui.ctx().clone();
         let ctx = &ctx;
         self.apply_theme(ctx);
+        self.model
+            .persist_chat_recovery(std::time::Instant::now(), false);
         self.pending_command = None;
         let close_requested = ctx.input(|input| input.viewport().close_requested());
         let may_close = close_requested

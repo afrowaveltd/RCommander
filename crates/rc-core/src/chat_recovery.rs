@@ -110,10 +110,17 @@ pub struct ChatRecoveryState {
     /// Monotonic per conversation, derived from the readable generations.
     pub sequence: u64,
     pub draft: String,
+    /// The draft carries imported local evidence and must stay private through edits. Provenance
+    /// cannot be inferred from the text after a restart, so the flag is part of the record.
+    pub draft_private: bool,
     pub turn: Option<RecoveredTurn>,
     pub lines: Vec<RecoveredLine>,
     /// How many leading lines of `lines` are accepted output. Later lines may be provisional.
     pub confirmed_lines: usize,
+    /// Stable codes for the local evidence in this conversation (`local_file`,
+    /// `project_folder`, `clipboard`). Restoring the transcript without them could turn a private
+    /// conversation public, so they are part of the record.
+    pub privacy: Vec<String>,
     pub model: String,
     pub binding: Option<RecoveredBinding>,
     pub settings: RecoveredSettings,
@@ -166,6 +173,41 @@ impl ChatRecoveryStore {
 
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// The newest readable record across every conversation, for offering a restore at startup.
+    ///
+    /// Corrupt conversations are skipped: one unreadable record must not prevent the app from
+    /// opening. An I/O failure reading the root is reported because it means the store itself is
+    /// unavailable, not that a conversation happens to be damaged.
+    pub fn latest(&self) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(RecoveryError::Io(error.to_string())),
+        };
+        let mut newest: Option<ChatRecoveryState> = None;
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Some(conversation) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if check_name(&conversation).is_err() {
+                continue;
+            }
+            let Ok(Some(state)) = self.load(&conversation) else {
+                continue;
+            };
+            if newest
+                .as_ref()
+                .is_none_or(|current| state.saved_at > current.saved_at)
+            {
+                newest = Some(state);
+            }
+        }
+        Ok(newest)
     }
 
     /// Load the newest valid generation and reconcile a leftover candidate.

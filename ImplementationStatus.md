@@ -36,12 +36,40 @@ foreign record ignored; and path-name validation. Focused
 ignored**; `--all-targets` **3,856 / 0 / 35**; `cargo clippy --locked --workspace
 --all-targets -- -D warnings` exit 0; `cargo fmt --all --check` clean.
 
-**Not done.** The store is not yet wired into `Model`/`ChatSession`; no turn is
-currently saved or restored by the application, and the complete field list from
-CHAT.2 (tool intents, receipts, workspace revision, attachment references,
-outstanding approvals) is not yet serialized. Cross-process writer locking is
-not implemented. The next slice wires the save boundaries into the chat worker
-and adds a restore offer.
+**Wiring (same day).** `RCommanderApp::boot` attaches the store under the
+profile's `chat-recovery` directory and restores unfinished work for review: an
+admitted turn or a non-empty draft. A restored transcript, draft, model and
+privacy evidence come back, plus a visible application note; nothing is
+re-sent, and a restored remote turn goes back through the ordinary review.
+A cleanly finished conversation with an empty composer is left on disk rather
+than reopened on every start. The clipboard provenance of a draft is stored as
+a flag, because it cannot be inferred from the text after a restart; a
+withheld line without a privacy code makes the restored conversation private
+conservatively.
+
+Saves happen at four boundaries: the first record before an ordinary send is
+allowed to do anything (a failure there blocks the send), the admitted turn at
+the end of `chat_send_request`, an automatic save every two seconds from the
+window when the state changed, and a forced save on exit. Later failures are
+reported once and retried at the same interval, never once per frame. The
+record is a plain local file and deliberately contains neither credentials nor
+provider reasoning.
+
+**Tests (wiring).** Nine model tests cover a first record and restart, an
+unfinished turn returning as a draft without starting, privacy and clipboard
+provenance across a restart, a real gated turn saved while running and closed
+after completion, a first-save failure blocking the send, throttle versus
+forced save, identity, and a finished conversation not reopening. Workspace
+3,890 passed, 0 failed, 35 ignored; all-targets 3,867 / 0 / 35; fmt,
+all-targets Clippy and release build clean.
+
+**Not done.** The complete CHAT.2 field list (tool intents, receipts, workspace
+revision, attachment references, outstanding approvals, wait reason and next
+safe action) is not yet serialized; a stable owner id and cross-process writer
+locking are also open, and the named-snapshot surface is not built. The record
+is stored in plaintext under the profile directory, like the rest of the
+profile; there is no separate opt-out or encryption yet. The restore offer is
+automatic rather than a reviewed prompt.
 
 ## 2026-12-18 — One branch: main, with the stale work either merged or verified as superseded
 

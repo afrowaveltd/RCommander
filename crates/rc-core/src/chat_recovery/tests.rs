@@ -256,3 +256,30 @@ fn a_tampered_snapshot_is_refused_rather_than_treated_as_missing() {
         Err(RecoveryError::Invalid(_))
     ));
 }
+
+#[test]
+fn the_privacy_codes_travel_with_the_transcript() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let mut record = state("chat-1", "");
+    record.lines[0].local_context = true;
+    record.privacy = vec!["local_file".into(), "clipboard".into()];
+    let stored = store.save(record).unwrap();
+    assert_eq!(
+        store.load("chat-1").unwrap().unwrap().privacy,
+        stored.privacy
+    );
+}
+
+#[test]
+fn the_newest_conversation_is_offered_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("older", "old")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    store.save(state("newer", "new")).unwrap();
+    let reopened = ChatRecoveryStore::new(dir.path());
+    let latest = reopened.latest().unwrap().expect("a record");
+    assert_eq!(latest.conversation, "newer");
+    assert_eq!(latest.draft, "new");
+}

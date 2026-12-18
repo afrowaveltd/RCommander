@@ -439,6 +439,20 @@ u rozhodnutí a výsledků nástrojů uvádí použitý model a připojení k po
 Tlačítko *Zastavit* ponechá dosud přijatý text a zablokuje přijímání dalších
 volání k odeslání. Dříve přijaté volání může ještě doběhnout a provést změny.
 
+## Pokračování po přerušení
+
+RCommander drží jeden průběžný obnovovací bod pro aktuální konverzaci. Obsahuje
+koncept, přijatý přepis, model, který odpovídal, a označení místních důkazů;
+nikdy neobsahuje přihlašovací údaje ani soukromé uvažování poskytovatele.
+
+Po restartu se nedokončená práce vrátí ke kontrole: koncept, nebo otázka, na
+kterou se ještě odpovídalo. Přepis i pole pro vstup se obnoví s krátkou
+poznámkou a nic se neodešle automaticky. Otázka, která mířila ke vzdálenému
+poskytovateli, projde znovu obvyklou kontrolou, protože dřívější souhlas se
+znovu nepoužívá. Konverzace, která skončila čistě s prázdným vstupem, se při
+každém startu znovu neotevírá. Obnovená konverzace s místními důkazy zůstává
+soukromá.
+
 ## Známá omezení
 
 - Odpovědi se vykreslují jako Markdown — nadpisy, seznamy, tabulky, citace,

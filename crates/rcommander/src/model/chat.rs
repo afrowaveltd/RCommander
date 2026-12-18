@@ -12,6 +12,7 @@ pub(crate) mod directory;
 mod edits;
 pub(crate) mod generation;
 mod progressive;
+mod recovery_persist;
 mod remote;
 mod selection;
 mod workspace;
@@ -273,6 +274,8 @@ pub struct ChatSession {
     /// Captured when the turn begins, so a recovery re-sends the question that was asked rather than
     /// reading a draft the owner may have replaced in the meantime.
     turn_input: String,
+    /// Stable identity of this conversation's rolling recovery record; empty until first saved.
+    pub(crate) conversation_id: String,
     turn_placement: Option<Side>,
     /// The routed turn that is being started: which provider it goes to and how big it is.
     ///
@@ -1809,6 +1812,15 @@ impl Model {
         }
         if self.chat_session.pending_remote.is_some() {
             return CommandOutcome::None;
+        }
+        // The first recovery record is a safety gate: a turn whose work cannot be recovered must
+        // not start, especially when it would disclose anything to a remote provider. Later saves
+        // are best effort; once one readable generation exists, a failed update is reported but
+        // does not stop ordinary sending.
+        if let Err(error) = self.chat_recovery_prepare_send() {
+            let message = self.tf("ai.chat.recovery.blocked", &[("reason", &error)]);
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
         }
         match self.composer_selection(&input) {
             Ok(selection) => self.chat_send_request(placement, input, None, false, None, selection),
@@ -3915,6 +3927,10 @@ impl Model {
             workspace: active_workspace.then(WorkspaceProcessing::default),
             routed_worker,
         });
+        // The admitted turn is the first safe handoff: the question, the answer placeholder and
+        // the binding are now known. This is best effort — the pre-send record already exists, so
+        // a full disk here is reported but does not abort a turn that can be recovered.
+        self.persist_chat_recovery(Instant::now(), true);
         CommandOutcome::Ok
     }
 
@@ -6531,6 +6547,7 @@ mod tests {
     mod context_choice_live;
     mod document_pages;
     mod live_editing;
+    mod recovery_persist;
     mod remote_workspace;
     mod selection;
     mod turn_completion;

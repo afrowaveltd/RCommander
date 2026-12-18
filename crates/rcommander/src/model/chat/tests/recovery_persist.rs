@@ -1,0 +1,291 @@
+//! The desktop wiring of the rolling recovery point (CHAT.2, first wiring slice).
+//!
+//! These tests drive the model, not the store: a first send must leave a readable record, a restart
+//! must restore the draft and transcript without re-sending anything, privacy must survive, and a
+//! first save that cannot be written must block the send.
+
+use super::super::*;
+use crate::model::Model;
+use crate::model::privacy::PrivateEvidence;
+use rc_core::chat_recovery::{
+    ChatRecoveryState, ChatRecoveryStore, RECOVERY_VERSION, RecoveredLine, RecoveredTurn,
+};
+use rc_core::config::Settings;
+use rc_core::location::Location;
+use std::path::PathBuf;
+
+fn fixture() -> (tempfile::TempDir, Model) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = Model::for_test(
+        Settings::default(),
+        Location::local(dir.path()),
+        Location::local(dir.path()),
+    );
+    model.config_dir_override = Some(dir.path().to_path_buf());
+    (dir, model)
+}
+
+fn root(dir: &tempfile::TempDir) -> PathBuf {
+    dir.path().join("chat-recovery")
+}
+
+#[test]
+fn a_first_send_leaves_a_record_and_a_restart_restores_the_draft_and_transcript() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model
+        .chat_session
+        .push(Speaker::User, "an earlier question");
+    model.chat_session.push(Speaker::Model, "an earlier answer");
+    model.chat_session.input = "the draft that must survive".into();
+
+    model
+        .chat_recovery_prepare_send()
+        .expect("the first record is written");
+
+    let store = ChatRecoveryStore::new(root(&dir));
+    let state = store
+        .load(&model.chat_session.conversation_id)
+        .expect("a readable store")
+        .expect("a record");
+    assert_eq!(state.draft, "the draft that must survive");
+    assert_eq!(state.lines.len(), 2);
+
+    // A restart is a new model over the same profile.
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert_eq!(restarted.chat_session.input, "the draft that must survive");
+    assert_eq!(
+        restarted.chat_session.lines.len(),
+        3,
+        "two lines and a notice"
+    );
+    assert_eq!(restarted.chat_session.lines[0].text, "an earlier question");
+    assert_eq!(
+        restarted.chat_session.lines[2].speaker,
+        Speaker::System,
+        "the restore is stated, not silent"
+    );
+    assert_eq!(
+        restarted.chat_session.lines[2].text,
+        "ai.chat.recovery.restored"
+    );
+}
+
+#[test]
+fn an_unfinished_turn_comes_back_as_a_draft_and_is_never_re_sent() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    let store = ChatRecoveryStore::new(root(&dir));
+    let state = ChatRecoveryState {
+        conversation: "chat-unfinished".into(),
+        lines: vec![
+            RecoveredLine {
+                speaker: "user".into(),
+                text: "the question".into(),
+                ..RecoveredLine::default()
+            },
+            RecoveredLine {
+                speaker: "model".into(),
+                text: String::new(),
+                streaming: true,
+                ..RecoveredLine::default()
+            },
+        ],
+        turn: Some(RecoveredTurn {
+            question: "the question".into(),
+            ..RecoveredTurn::default()
+        }),
+        ..ChatRecoveryState::default()
+    };
+    store.save(state).unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert_eq!(restarted.chat_session.input, "the question");
+    assert!(
+        !restarted.chat_is_running(),
+        "restoring never starts a turn"
+    );
+    assert_eq!(
+        restarted.chat_session.lines.last().unwrap().text,
+        "ai.chat.recovery.restored_unfinished"
+    );
+    assert_eq!(
+        restarted.chat_session.lines.len(),
+        2,
+        "the empty answer is dropped"
+    );
+}
+
+#[test]
+fn a_private_conversation_stays_private_after_a_restart() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "private draft".into();
+    model.chat_session.push(Speaker::User, "pasted text");
+    let last = model.chat_session.lines.len() - 1;
+    model.chat_session.lines[last].local_context = true;
+    model.chat_session.privacy.note(PrivateEvidence::Clipboard);
+    model.chat_recovery_prepare_send().unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert!(restarted.chat_is_private());
+    assert!(
+        restarted
+            .chat_privacy()
+            .evidence()
+            .any(|evidence| evidence == PrivateEvidence::Clipboard)
+    );
+    assert!(restarted.chat_session.lines[0].is_withheld());
+}
+
+#[test]
+fn a_first_record_that_cannot_be_written_blocks_the_send() {
+    let (dir, mut model) = fixture();
+    // A file where the store needs a directory makes the first save impossible.
+    let broken = dir.path().join("not-a-directory");
+    std::fs::write(&broken, b"occupied").unwrap();
+    model.attach_chat_recovery_at(broken);
+    model.chat_session.input = "must not be sent".into();
+    assert!(matches!(
+        model.chat_send_from(None),
+        CommandOutcome::Failed(_)
+    ));
+    assert!(
+        model
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("ai.chat.recovery.blocked"),
+        "{:?}",
+        model.last_error
+    );
+}
+
+#[test]
+fn the_periodic_save_is_throttled_but_a_forced_save_is_not() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "draft one".into();
+    let start = std::time::Instant::now();
+    model.persist_chat_recovery(start, false);
+    let store = ChatRecoveryStore::new(root(&dir));
+    let first = store
+        .load(&model.chat_session.conversation_id)
+        .unwrap()
+        .expect("the first record");
+    model.chat_session.input = "draft two".into();
+    // Too soon: the save is skipped.
+    model.persist_chat_recovery(start + std::time::Duration::from_millis(100), false);
+    let unchanged = store
+        .load(&model.chat_session.conversation_id)
+        .unwrap()
+        .expect("the record");
+    assert_eq!(unchanged.sequence, first.sequence);
+    // Forced (exit) always writes.
+    model.persist_chat_recovery(start + std::time::Duration::from_millis(200), true);
+    let forced = store
+        .load(&model.chat_session.conversation_id)
+        .unwrap()
+        .expect("the record");
+    assert_eq!(forced.draft, "draft two");
+    assert!(forced.sequence > first.sequence);
+}
+
+#[test]
+fn a_restored_record_keeps_its_conversation_identity() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "identity".into();
+    model.chat_recovery_prepare_send().unwrap();
+    let id = model.chat_session.conversation_id.clone();
+    assert!(!id.is_empty());
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert_eq!(restarted.chat_session.conversation_id, id);
+    assert_eq!(RECOVERY_VERSION, 1);
+}
+
+#[test]
+fn a_real_turn_is_saved_while_running_and_closed_after_it_completes() {
+    let (dir, mut model, entered, gate) = super::gated_model();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "the real question".into();
+    assert!(matches!(model.chat_send_from(None), CommandOutcome::Ok));
+    entered
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("the provider was reached");
+
+    let store = ChatRecoveryStore::new(root(&dir));
+    let running = store
+        .load(&model.chat_session.conversation_id)
+        .expect("a readable store")
+        .expect("a record while the turn runs");
+    assert_eq!(
+        running.turn.as_ref().map(|turn| turn.question.as_str()),
+        Some("the real question"),
+        "the admitted question is in the record"
+    );
+    assert_eq!(running.draft, "", "the composer was cleared after sending");
+
+    super::release(&gate);
+    super::settle(&mut model);
+    model.persist_chat_recovery(std::time::Instant::now(), true);
+    let finished = store
+        .load(&model.chat_session.conversation_id)
+        .expect("a readable store")
+        .expect("the finished record");
+    assert!(
+        finished.turn.is_none(),
+        "a completed turn is not offered as unfinished"
+    );
+    assert!(
+        finished
+            .lines
+            .iter()
+            .any(|line| line.text.contains("stopped answer")),
+        "the accepted answer is in the record: {:?}",
+        finished.lines
+    );
+}
+
+#[test]
+fn a_clipboard_draft_keeps_its_provenance_across_a_restart() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "imported text".into();
+    model.chat_session.clipboard_draft = true;
+    model.chat_recovery_prepare_send().unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert_eq!(restarted.chat_session.input, "imported text");
+    assert!(
+        restarted.chat_session.has_clipboard_draft(),
+        "a restored draft that came from the clipboard stays private through edits"
+    );
+}
+
+#[test]
+fn a_finished_conversation_is_not_reopened_on_every_start() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model
+        .chat_session
+        .push(Speaker::User, "a finished question");
+    model.chat_session.push(Speaker::Model, "a finished answer");
+    model.chat_recovery_prepare_send().unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert!(restarted.chat_session.lines.is_empty());
+    assert!(restarted.chat_session.input.is_empty());
+}

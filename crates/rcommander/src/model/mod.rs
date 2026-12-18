@@ -762,6 +762,16 @@ pub struct Model {
     pub themes_dir_override: Option<std::path::PathBuf>,
     /// The agent chat (Phase 16.1).
     pub chat_session: chat::ChatSession,
+    /// The rolling chat recovery store, attached by the window at boot.
+    ///
+    /// `None` in headless models and tests: only the desktop composition root turns persistence on,
+    /// so a test that builds a model never writes to the owner's profile.
+    pub chat_recovery_store: Option<rc_core::chat_recovery::ChatRecoveryStore>,
+    /// When the last automatic recovery save happened, and what it contained.
+    pub(crate) chat_recovery_saved: Option<std::time::Instant>,
+    pub(crate) chat_recovery_hash: u64,
+    /// The last recovery error already reported, so a failing disk does not fill the status line.
+    pub(crate) chat_recovery_error: Option<String>,
     /// Requests from a running `rcommander mcp` client waiting for this window's answer.
     pub bridge_requests: std::collections::HashMap<u64, rc_agent::bridge::IncomingRequest>,
     /// Requests that arrived while another dialog was open.
@@ -1028,6 +1038,10 @@ impl Model {
             theme_set: rc_core::theme::ThemeSet::with_builtins(),
             themes_dir_override: None,
             chat_session: chat::ChatSession::default(),
+            chat_recovery_store: None,
+            chat_recovery_saved: None,
+            chat_recovery_hash: 0,
+            chat_recovery_error: None,
             bridge_requests: std::collections::HashMap::new(),
             bridge_backlog: std::collections::VecDeque::new(),
             next_bridge_id: 1,

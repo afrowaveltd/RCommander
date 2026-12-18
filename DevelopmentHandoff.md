@@ -19,10 +19,21 @@ exactly one generation and two restorable snapshots, stage/crash/reconcile,
 injected write failure, tampering, foreign record and name validation. Focused
 Clippy clean.
 
-**Not done.** No application wiring yet: nothing is saved or restored by a real
-turn, the remaining CHAT.2 fields (tool intents, receipts, workspace revision,
-attachments, approvals) and cross-process locking are still open. This is a
-partial CHAT.2, not a completed recovery feature.
+**Wiring.** Attached in `RCommanderApp::boot`; restored unfinished work (turn or
+draft) with a visible note and no automatic re-send. Saves at first send (a
+failure blocks the send), at turn admission, every two seconds when the state
+changed, and on exit. A clipboard draft keeps its provenance flag; withheld
+lines make a restored conversation private conservatively.
+
+**Tests.** Store 12, wiring 9 (including a real gated provider turn saved while
+running and closed after completion, and a first-save failure blocking the
+send).
+
+**Not done.** The remaining CHAT.2 fields (tool intents, receipts, workspace
+revision, attachments, approvals, wait reason, next action), a stable owner id,
+cross-process locking and the named-snapshot surface are still open. Plaintext
+local storage has no separate opt-out or encryption yet. This is a partial
+CHAT.2, not a completed recovery feature.
 
 **Evidence.** `cargo test -p rc-core --lib chat_recovery` 10/0/0; workspace
 3,878/0/35; all-targets 3,856/0/35; `cargo clippy --workspace --all-targets -- -D

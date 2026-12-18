@@ -447,6 +447,20 @@ provider connection in the audit log.
 *Stop* keeps the text already received and blocks further tool admission. A
 tool call admitted before *Stop* may still complete and produce effects.
 
+## Continuing after an interruption
+
+RCommander keeps one rolling recovery point for the current conversation. It
+holds the draft, the accepted transcript, the answering model and the local
+evidence marks; it never holds credentials or the provider's private reasoning.
+
+After a restart, unfinished work is put back for review: a draft, or a question
+that was still being answered. The transcript and the composer come back with a
+short note saying they were restored, and nothing is sent automatically. A
+question that was going to a remote provider goes through its usual review
+again, because the earlier approval is not reused. A conversation that finished
+cleanly with an empty composer is not reopened on every start. A restored
+conversation that contains local evidence stays private.
+
 ## Known limits
 
 - Answers are rendered as Markdown — headings, lists, tables, quotes, inline code
