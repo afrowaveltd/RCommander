@@ -391,3 +391,92 @@ fn the_recovery_in_progress_is_visible_where_the_question_is() {
         "the recovery sentence is on the chat surface: {line}"
     );
 }
+
+/// The context question (STAB.1a) is a real panel with real buttons, not a diagnostic string.
+///
+/// A model that never reported a window pauses the analysis and asks. These tests click the actual
+/// sizes in the three languages and prove the choice (or the deferral) reaches the model.
+#[test]
+fn the_context_question_offers_sizes_and_saves_the_clicked_one() {
+    for language in ["en", "cs", "ar"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = routed(dir.path());
+        let binding = rc_core::providers::resolve(&model.effective_catalogue(), "strata-model")
+            .map(|resolved| rc_core::generation::GenerationBinding::routed(&resolved))
+            .expect("the fixture model");
+        model.chat_session.context_choice = Some(crate::model::chat::ContextChoice {
+            binding: binding.clone(),
+            fallback: 4_096,
+            recommendation: Some(65_536),
+            architecture: None,
+            source_bytes: Some(1_024),
+        });
+        let mut ui = harness_with(model, language, false);
+        ui.run();
+        let title = ui.state().0.t("ai.chat.context_choice.title");
+        ui.get_by_label(&title);
+        // Every prominent size the owner asked for is offered, and the exact count is in the hint.
+        for label in ["16K", "32K", "64K", "128K", "256K", "512K", "1M"] {
+            assert!(
+                ui.query_all_by_label(label).next().is_some(),
+                "{language}: {label} is offered"
+            );
+        }
+        ui.get_by_label("128K").click();
+        ui.run();
+        let model = &ui.state().0;
+        assert!(
+            model.chat_context_choice().is_none(),
+            "{language}: the question is answered"
+        );
+        let saved = model
+            .settings
+            .agent
+            .generation_profiles
+            .get(
+                &binding,
+                Some(rc_core::generation::GenerationTask::Original),
+            )
+            .and_then(|preferences| preferences.working_context);
+        assert_eq!(
+            saved,
+            std::num::NonZeroU64::new(131_072),
+            "{language}: the clicked size is the saved assumption"
+        );
+    }
+}
+
+#[test]
+fn the_context_question_can_be_deferred_without_saving_a_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = routed(dir.path());
+    let binding = rc_core::providers::resolve(&model.effective_catalogue(), "strata-model")
+        .map(|resolved| rc_core::generation::GenerationBinding::routed(&resolved))
+        .expect("the fixture model");
+    model.chat_session.context_choice = Some(crate::model::chat::ContextChoice {
+        binding: binding.clone(),
+        fallback: 4_096,
+        recommendation: None,
+        architecture: None,
+        source_bytes: None,
+    });
+    let mut ui = harness_with(model, "en", false);
+    ui.run();
+    let not_now = ui.state().0.t("ai.chat.context_choice.not_now");
+    ui.get_by_label(&not_now).click();
+    ui.run();
+    let model = &ui.state().0;
+    assert!(model.chat_context_choice().is_none(), "the panel is gone");
+    assert!(
+        model
+            .settings
+            .agent
+            .generation_profiles
+            .get(
+                &binding,
+                Some(rc_core::generation::GenerationTask::Original)
+            )
+            .is_none(),
+        "a deferral is not saved as a window"
+    );
+}

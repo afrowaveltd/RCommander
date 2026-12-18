@@ -44,6 +44,11 @@ impl Provider for ReportingProvider {
         }))
     }
 
+    /// The fixture reports a window, so STAB.1a has no question to ask.
+    fn model_context_tokens(&self, _: &str) -> Result<Option<u64>, LlmError> {
+        Ok(Some(8_192))
+    }
+
     fn chat(&self, _: &ChatRequest) -> Result<ChatReply, LlmError> {
         let mut calls = self.calls.lock().unwrap();
         *calls += 1;
@@ -1231,8 +1236,8 @@ fn generation_dialog_shows_the_progressive_request_budget() {
             "ai.generation.request_context",
             &[
                 ("model", "selected:1b"),
-                ("window", "4096"),
-                ("source", &model.t("ai.generation.context_fallback")),
+                ("window", "8192"),
+                ("source", &model.t("ai.generation.task_default")),
             ],
         ));
         let range = model.chat_analysis_context().unwrap().range.unwrap();

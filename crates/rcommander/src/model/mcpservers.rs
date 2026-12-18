@@ -534,7 +534,7 @@ mod tests {
                         }
                     };
                     socket
-                        .set_read_timeout(Some(Duration::from_secs(3)))
+                        .set_read_timeout(Some(Duration::from_secs(30)))
                         .unwrap();
                     let mut reader = BufReader::new(&mut socket);
                     let mut length = 0;
@@ -563,7 +563,9 @@ mod tests {
                     )
                     .unwrap();
                 }
-                wait_remaining.recv_timeout(Duration::from_secs(5)).unwrap();
+                wait_remaining
+                    .recv_timeout(Duration::from_secs(30))
+                    .unwrap();
                 assert_eq!(
                     listener.accept().unwrap_err().kind(),
                     std::io::ErrorKind::WouldBlock

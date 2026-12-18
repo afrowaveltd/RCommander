@@ -134,11 +134,11 @@ fn failed_history_navigation_does_not_consume_the_target() {
 #[test]
 fn boot_survives_a_missing_directory() {
     let settings = Settings::default();
-    let model = Model::for_test(
-        settings,
-        Location::local("/definitely/not/here"),
-        Location::local("/tmp"),
-    );
+    let dir = tempfile::tempdir().unwrap();
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"not a directory").unwrap();
+    let missing = Location::local(blocker.join("missing"));
+    let model = Model::for_test(settings, missing, Location::local(dir.path()));
     assert!(
         model.left.entries().iter().all(|entry| entry.name == ".."),
         "a directory that cannot be read offers nothing but the way back out: {:?}",
@@ -156,8 +156,11 @@ fn boot_survives_a_missing_directory() {
 fn window_title_shows_both_paths() {
     let (left, right, model) = fixture();
     let title = model.window_title();
-    assert!(title.contains(&left.path().to_string_lossy().to_string()));
-    assert!(title.contains(&right.path().to_string_lossy().to_string()));
+    // The title uses the panel's display form, which is `/`-separated on every platform.
+    assert!(title.contains(&model.left.location().display()));
+    assert!(title.contains(&model.right.location().display()));
+    assert!(title.contains(&left.path().to_string_lossy().replace('\\', "/")));
+    assert!(title.contains(&right.path().to_string_lossy().replace('\\', "/")));
     assert!(title.starts_with("RCommander"));
 }
 
@@ -999,7 +1002,8 @@ fn tree_dialog_collects_nested_directories() {
     };
     assert!(state.entries.iter().any(|p| p.ends_with("sub")));
     assert!(state.entries.iter().any(|p| p.ends_with("deeper")));
-    assert_eq!(state.root, left.path().to_string_lossy());
+    // The tree stores the same `/`-separated display form the path bar uses.
+    assert_eq!(state.root, left.path().to_string_lossy().replace('\\', "/"));
 }
 
 /// Write `content` to `path` and pin its modification time to `seconds`.
@@ -2215,7 +2219,7 @@ fn numbered_command_families_work() {
 
 #[test]
 fn clipboard_commands_queue_text_for_the_view_layer() {
-    let (_l, _r, mut model) = fixture();
+    let (left, _r, mut model) = fixture();
     model.left.selection.set(["alpha.txt", "beta.log"]);
     assert!(model.execute("cm_CopyNamesToClip").is_ok());
     assert_eq!(model.clipboard.len(), 1);
@@ -2227,7 +2231,7 @@ fn clipboard_commands_queue_text_for_the_view_layer() {
     model.clipboard.clear();
     assert!(model.execute("cm_CopyFullNamesToClip").is_ok());
     assert!(
-        model.clipboard[0].contains('/'),
+        model.clipboard[0].contains(&left.path().to_string_lossy().to_string()),
         "full paths are copied: {}",
         model.clipboard[0]
     );

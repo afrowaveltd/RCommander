@@ -1129,8 +1129,19 @@ impl Model {
         project: Option<&super::developer::DeveloperScopeState>,
     ) -> rc_runtime::native::NativeTools {
         let Some(injected) = &self.native_tools else {
-            let mut registry = rc_runtime::native::NativeTools::with_discovery(
+            let mut extra: Vec<std::sync::Arc<dyn rc_runtime::native::NativeTool>> = Vec::new();
+            // The request is available before any project exists, so a fresh chat can ask for a
+            // folder; once a project is granted, its own tools are the way to work inside it.
+            if project.is_none()
+                && let Some(context) = rc_runtime::native::WorkspaceRequestContext::for_host(None)
+            {
+                extra.push(std::sync::Arc::new(
+                    rc_runtime::native::WorkspaceRequestTool::new(context),
+                ));
+            }
+            let mut registry = rc_runtime::native::NativeTools::with_discovery_and(
                 std::sync::Arc::new(self.capability_index()),
+                extra,
             );
             // The developer tools exist only inside a project the owner granted, so they join the
             // registry only then. Each call they carry is still checked by the same broker.
@@ -1615,6 +1626,24 @@ pub fn tool_message(offered: &OfferedTool, result: &Value) -> Message {
     ))
 }
 
+/// Read the proposal a workspace request returned.
+///
+/// The event is only raised for the exact tool above and only when every field is present; a
+/// malformed result stays a plain tool result instead of inventing a folder to show.
+fn workspace_offer_from(result: &Value) -> Option<super::chat::WorkspaceOffer> {
+    if result.get("status")?.as_str()? != "approval_required" {
+        return None;
+    }
+    Some(super::chat::WorkspaceOffer {
+        name: result.get("name")?.as_str()?.to_string(),
+        parent: std::path::PathBuf::from(result.get("parent")?.as_str()?),
+        path: std::path::PathBuf::from(result.get("path")?.as_str()?),
+        exists: result.get("exists")?.as_bool()?,
+        parent_exists: result.get("parent_exists")?.as_bool()?,
+        inside_project: result.get("inside_project")?.as_bool()?,
+    })
+}
+
 /// A stale snapshot must not authorize another tool dispatch.
 fn check_chat_authorization(
     round: &ToolRound,
@@ -1748,12 +1777,8 @@ where
             }
             // Never parse or execute text as arguments: only a provider's structured call
             // may reach the broker. One corrective round is allowed, with the same schemas.
-            if specs.is_empty() {
-                return Err(RoundError::Message(
-                    "The model printed a tool call, but no callable tools are available. No tool was executed."
-                        .into(),
-                ));
-            }
+            // A model with no tools can still satisfy a request for code; the retry must say so
+            // instead of treating the printed call as the end of the turn.
             if retried_printed_call {
                 return Err(RoundError::Message(
                     "The model printed another tool call instead of using the structured protocol. No printed call was executed."
@@ -1767,7 +1792,7 @@ where
             }));
             messages.push(Message::assistant(reply.content));
             messages.push(Message::user(
-                "No tool was executed. Use the offered structured tool-call interface, not XML or text. If no appropriate tool exists, explain the limitation.",
+                "No tool was executed. Printed calls are text, not authorization. If the user asked for code, provide the complete code as a Markdown code block. If they asked for an action, explain that the needed tool is unavailable and still provide any useful permitted part.",
             ));
             continue;
         }
@@ -1919,6 +1944,14 @@ where
             }
             match outcome {
                 ToolOutcome::Ran { result, .. } => {
+                    if called.server == rc_runtime::native::BUILTIN_SERVER
+                        && called.tool == rc_runtime::native::REQUEST_WORKSPACE_TOOL
+                        && let Some(offer) = workspace_offer_from(&result)
+                    {
+                        // The tool only proposes a path. The owner's decision happens on the
+                        // surface; this event carries the exact folder it would create.
+                        emit(ChatEvent::WorkspaceOffer(Box::new(offer)));
+                    }
                     let note = ToolNote::Ran {
                         label: called.label(),
                         text: result.to_string(),
@@ -2992,6 +3025,7 @@ mod tests {
             built_in,
             [
                 "get_system_info",
+                "request_workspace",
                 "find_capabilities",
                 "describe_capability"
             ]
@@ -3202,15 +3236,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let model = model_with_tool(dir.path(), ToolTrust::Ask);
         let built_in = built_in_tools(&model);
-        // One server with one tool fits comfortably, so nothing is hidden and the discovery pair is
-        // not offered: an installation that needs no search pays nothing for one.
-        assert_eq!(built_in.len(), 1, "{built_in:?}");
+        // A server with one tool fits comfortably, so nothing is hidden and the discovery pair is
+        // not offered: an installation that needs no search pays nothing for one. The workspace
+        // request is offered in every ordinary chat so a fresh conversation can ask for a folder.
+        assert_eq!(built_in.len(), 2, "{built_in:?}");
         assert_eq!(built_in[0].tool, "get_system_info");
         assert_eq!(built_in[0].server, rc_runtime::native::BUILTIN_SERVER);
         assert_eq!(built_in[0].trust, ToolTrust::Allow);
         assert!(!built_in[0].reaches_network);
         assert_eq!(
             built_in[0].danger,
+            Some(rc_core::mcptools::Danger::ReadOnly)
+        );
+        assert_eq!(built_in[1].tool, "request_workspace");
+        assert_eq!(built_in[1].server, rc_runtime::native::BUILTIN_SERVER);
+        assert_eq!(built_in[1].trust, ToolTrust::Allow);
+        assert!(!built_in[1].reaches_network);
+        assert_eq!(
+            built_in[1].danger,
             Some(rc_core::mcptools::Danger::ReadOnly)
         );
         // It leads the catalogue so the offer limit can never drop it.
@@ -3619,6 +3662,117 @@ mod tests {
         assert_eq!(reply.content, "done");
         assert_eq!(rounds, 3);
         assert_eq!(transport.call_count(), 1);
+    }
+
+    #[test]
+    fn a_workspace_proposal_reaches_the_surface_without_creating_anything() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Allow);
+        let target = dir.path().join("notes");
+        let transport = RecordingTransport::answering(json!({
+            "status": "approval_required",
+            "name": "notes",
+            "path": target.display().to_string(),
+            "parent": dir.path().display().to_string(),
+            "parent_exists": true,
+            "exists": false,
+            "inside_project": false,
+            "note": "nothing created"
+        }));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::user("Create a folder named notes and work in it")];
+        let mut offers = Vec::new();
+        let mut rounds = 0;
+        let reply = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |event: ChatEvent| {
+                if let ChatEvent::WorkspaceOffer(offer) = event {
+                    offers.push(*offer);
+                }
+            },
+            &mut |_: &[Message], specs: &[ToolSpec]| {
+                rounds += 1;
+                if rounds == 1 {
+                    assert!(
+                        specs.iter().any(|spec| spec.name
+                            == format!(
+                                "{}__{}",
+                                rc_runtime::native::BUILTIN_SERVER,
+                                rc_runtime::native::REQUEST_WORKSPACE_TOOL
+                            )),
+                        "the workspace request is offered before any project exists"
+                    );
+                    Ok(ask_with(
+                        &format!(
+                            "{}__{}",
+                            rc_runtime::native::BUILTIN_SERVER,
+                            rc_runtime::native::REQUEST_WORKSPACE_TOOL
+                        ),
+                        json!({ "name": "notes" }),
+                    ))
+                } else {
+                    Ok(answer())
+                }
+            },
+        )
+        .expect("a proposal and a final answer");
+        assert_eq!(reply.content, "done");
+        assert_eq!(rounds, 2);
+        assert_eq!(transport.call_count(), 1, "the proposal tool ran once");
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].path, target);
+        assert_eq!(offers[0].name, "notes");
+        assert!(
+            !dir.path().join("notes").exists(),
+            "the tool result is a proposal, not a creation"
+        );
+    }
+
+    #[test]
+    fn a_printed_call_with_no_tools_is_retried_once_as_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = model_with_tool(dir.path(), ToolTrust::Deny);
+        let transport = RecordingTransport::answering(json!({}));
+        let round = round(&model, transport.clone());
+        let mut messages = vec![Message::user(
+            "Write a PowerShell example that lists the files",
+        )];
+        let mut rounds = 0;
+        let reply = run_tool_loop(
+            &round,
+            &mut messages,
+            &StreamControl::default(),
+            &mut |_: ChatEvent| {},
+            &mut |history: &[Message], specs: &[ToolSpec]| {
+                rounds += 1;
+                assert!(
+                    mcp_tool_specs(specs).is_empty(),
+                    "this fixture has no callable tools"
+                );
+                let mut reply = answer();
+                reply.content = match rounds {
+                    1 => "<tool_call><function=list_files></function></tool_call>".into(),
+                    2 => {
+                        assert!(
+                            history
+                                .last()
+                                .unwrap()
+                                .content
+                                .contains("Printed calls are text, not authorization")
+                        );
+                        "```powershell\nGet-ChildItem -Path .\n```".into()
+                    }
+                    _ => panic!("only one corrective round is allowed"),
+                };
+                Ok(reply)
+            },
+        )
+        .expect("code after one corrective round");
+        assert_eq!(rounds, 2);
+        assert_eq!(transport.call_count(), 0, "no printed call was executed");
+        assert!(reply.content.contains("Get-ChildItem"));
     }
 
     #[test]

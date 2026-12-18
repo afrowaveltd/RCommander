@@ -684,11 +684,16 @@ mod tests {
     use rc_core::location::Location;
 
     fn model(fixture: &std::path::Path) -> Model {
-        let other = std::env::temp_dir().join(format!(
-            "rc-workloadpane-{}-{}",
-            std::process::id(),
-            fixture.display()
-        ));
+        // A fixture path is absolute, and joining it into a single name would contain `:`
+        // and `\` on Windows. Use its file name under the same parent instead.
+        let parent = fixture
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        let name = fixture
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        let other = parent.join(format!("rc-workloadpane-{}-{}", std::process::id(), name));
         std::fs::create_dir_all(&other).unwrap();
         Model::for_test(
             Settings::default(),

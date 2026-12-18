@@ -499,6 +499,11 @@ pub(super) struct ProgressiveSession {
     pub synthesis_partial: Option<String>,
     /// Full saved versions to recheck before a continued workspace pass.
     pub resume_fingerprints: Option<Vec<String>>,
+    /// True while an unreported window must be asked about instead of spent (STAB.1a).
+    ///
+    /// It is cleared only by an explicit *Not now* for this task; a confirmed owner window needs no
+    /// flag because it resolves to a decided source.
+    pub ask_unknown_context: bool,
 }
 
 impl ProgressiveSession {
@@ -582,6 +587,7 @@ impl ProgressiveSession {
             synthesis_floor: None,
             synthesis_partial: None,
             resume_fingerprints: None,
+            ask_unknown_context: true,
         })
     }
 
@@ -671,6 +677,46 @@ impl ProgressivePass {
         {
             self.context_limit = Some(runtime);
         }
+    }
+
+    /// The window question this analysis must ask before it spends the conservative stand-in.
+    ///
+    /// Only a fresh range-reading pass of ordinary original analysis asks. A synthesis pass already
+    /// works within the window its ranges used, and a workspace pass has its own reviewed limits.
+    /// The question is about an assumption, not a provider fact, so the panel names the stand-in and
+    /// the recommendation instead of pretending a maximum is known. A reviewed remote run has no
+    /// generation diagnostics (it does not probe), so `context_limit` is `None` there and the same
+    /// question applies with the shared stand-in.
+    pub fn unknown_context_question(
+        &self,
+        binding: super::GenerationBinding,
+        architecture: Option<u64>,
+    ) -> Option<super::ContextChoice> {
+        if !self.session.ask_unknown_context
+            || self.operation != AnalysisOperation::Read
+            || self.session.workspace.is_some()
+        {
+            return None;
+        }
+        let fallback = match self.context_limit {
+            Some((tokens, WorkingContextSource::Fallback)) => tokens,
+            None => rc_runtime::original_analysis::FALLBACK_CONTEXT,
+            Some(_) => return None,
+        };
+        Some(super::ContextChoice {
+            binding,
+            fallback,
+            recommendation: self
+                .recommendation
+                .as_ref()
+                .map(|advice| advice.tokens.get())
+                .filter(|tokens| *tokens != fallback),
+            architecture,
+            source_bytes: self
+                .recommendation
+                .as_ref()
+                .and_then(|advice| advice.source_bytes),
+        })
     }
 
     fn report_budget(

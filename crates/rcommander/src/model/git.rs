@@ -1812,7 +1812,15 @@ mod clone_tests {
         let signature = git2::Signature::now("Test", "t@example.com").unwrap();
         repo.commit(Some("HEAD"), &signature, &signature, "first", &tree, &[])
             .unwrap();
-        (format!("file://{}", source.display()), source)
+        // A file URL needs forward slashes; Windows also needs the third slash after `file://`.
+        // Do not canonicalise here: Windows returns a `\\?\` verbatim path, which is not a valid
+        // local file URI when turned into a URL.
+        let path = source.to_string_lossy().replace('\\', "/");
+        #[cfg(windows)]
+        let url = format!("file:///{path}");
+        #[cfg(not(windows))]
+        let url = format!("file://{path}");
+        (url, source)
     }
 
     fn model_in(dir: &std::path::Path) -> Model {
@@ -1863,7 +1871,11 @@ mod clone_tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         assert!(!model.is_pushing(), "the clone finished");
-        assert!(target.join(".git").is_dir(), "the repository is on disk");
+        assert!(
+            target.join(".git").is_dir(),
+            "the repository is on disk: {:?}",
+            model.last_error
+        );
         assert_eq!(
             model.panel(crate::Side::Left).location().as_path(),
             Some(target.as_path()),

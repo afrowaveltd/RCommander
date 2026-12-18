@@ -311,6 +311,13 @@ výstup. Při analýze souboru se řídí známým pracovním limitem. Při nezn
 kapacitě používá konzervativní rozpočet. Požadavek na přidělený kontext může
 vyvolat nové načtení modelu a vyžádat více paměti.
 
+Když velikost okna nezná model ani vaše nastavení, analýza dokumentu se jednou
+zastaví a nabídne výběr (16K až 1M, s menší volbou, pokud vlastní metadata
+modelu uvádějí nižší strop). Zvolená hodnota se uloží pro přesně toto připojení
+a model jako váš pracovní předpoklad, nikoli jako potvrzené maximum
+poskytovatele; stejná analýza pak pokračuje. **Teď ne** úlohu zachová a spustí
+ji v konzervativním rozpočtu, který panel uvedl, bez uložení nastavení.
+
 Pokud RCommander použil známý nebo nastavený limit kontextu, najdete po pokusu
 o odeslání chatového požadavku jeho rozpočet v okně **Nastavení generování**.
 Zobrazí se model, zdroj limitu, odhady pro instrukce, aktuální výměnu,

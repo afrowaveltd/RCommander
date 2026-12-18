@@ -341,10 +341,16 @@ pub struct FileIdentity {
 }
 
 impl FileIdentity {
-    /// Identity from filesystem metadata, when the platform reports one.
-    pub fn of(metadata: &std::fs::Metadata) -> Option<Self> {
+    /// Identity of the file at `path`, when the platform reports one.
+    ///
+    /// Unix reads the device and inode from the metadata it already has. Windows has no stable
+    /// `MetadataExt` accessor for this, so it opens the file once and asks
+    /// `GetFileInformationByHandle` for the volume serial number and file index. The identity is
+    /// what makes "same path, different object" distinguishable from a legitimate replacement.
+    pub fn of(path: &Path, metadata: &std::fs::Metadata) -> Option<Self> {
         #[cfg(unix)]
         {
+            let _ = path;
             use std::os::unix::fs::MetadataExt;
             Some(Self {
                 primary: metadata.dev(),
@@ -353,23 +359,25 @@ impl FileIdentity {
         }
         #[cfg(windows)]
         {
-            // `MetadataExt::file_index` and `volume_serial_number` are still unstable in
-            // std, and this crate does not depend on unstable library features. Windows
-            // therefore reports *no* identity rather than a guess: `same_file` returns
-            // `None`, the identity check is skipped, and content equality still applies.
-            //
-            // Reporting a weaker composite (timestamps plus size) would be worse than
-            // reporting nothing, because a false "different file" would refuse a
-            // legitimate replacement. Closing this gap needs `GetFileInformationByHandle`
-            // through an explicit binding, and a native Windows session to verify it —
-            // neither of which exists on this branch. See
-            // Docs/DestinationRestrictions-2026-12-04.md.
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::{
+                BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+            };
             let _ = metadata;
-            None
+            let file = std::fs::File::open(path).ok()?;
+            let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+            let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+            if ok == 0 {
+                return None;
+            }
+            Some(Self {
+                primary: u64::from(info.dwVolumeSerialNumber),
+                secondary: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+            })
         }
         #[cfg(not(any(unix, windows)))]
         {
-            let _ = metadata;
+            let _ = (path, metadata);
             None
         }
     }
@@ -400,7 +408,7 @@ impl OriginalSnapshot {
     pub fn capture(path: &Path) -> CoreResult<Self> {
         let metadata = std::fs::metadata(path).map_err(|error| CoreError::io(path, error))?;
         let bytes = std::fs::read(path).map_err(|error| CoreError::io(path, error))?;
-        Ok(Self::of_file(&bytes, &metadata))
+        Ok(Self::of_file(path, &bytes, &metadata))
     }
 
     /// Fingerprint a byte slice with no filesystem identity.
@@ -414,7 +422,7 @@ impl OriginalSnapshot {
         }
     }
 
-    fn of_file(bytes: &[u8], metadata: &std::fs::Metadata) -> Self {
+    fn of_file(path: &Path, bytes: &[u8], metadata: &std::fs::Metadata) -> Self {
         #[cfg(unix)]
         let mode = {
             use std::os::unix::fs::PermissionsExt;
@@ -425,7 +433,7 @@ impl OriginalSnapshot {
         Self {
             length: bytes.len() as u64,
             digest: crate::checksum::hash_bytes(bytes, crate::checksum::Algorithm::Sha256),
-            identity: FileIdentity::of(metadata),
+            identity: FileIdentity::of(path, metadata),
             mode,
             modified: metadata
                 .modified()
@@ -635,7 +643,7 @@ pub fn replace_with_hook(
         )));
     }
     let current = std::fs::read(&target).map_err(|error| CoreError::io(&target, error))?;
-    let seen = OriginalSnapshot::of_file(&current, &metadata);
+    let seen = OriginalSnapshot::of_file(&target, &current, &metadata);
     if !reviewed.same_content(&seen) {
         return Err(CoreError::Invalid(format!(
             "{}: artifact.replace.changed",
@@ -676,6 +684,7 @@ pub fn replace_with_hook(
     let before =
         std::fs::symlink_metadata(&target).map_err(|error| CoreError::io(&target, error))?;
     let now = OriginalSnapshot::of_file(
+        &target,
         &std::fs::read(&target).map_err(|error| CoreError::io(&target, error))?,
         &before,
     );
@@ -769,6 +778,26 @@ mod tests {
 
     fn touch(path: &Path) {
         std::fs::write(path, b"existing").unwrap();
+    }
+
+    #[test]
+    fn an_original_snapshot_reports_the_files_platform_identity() {
+        let dir = private_dir();
+        let file = dir.path().join("identity.txt");
+        std::fs::write(&file, b"identity").unwrap();
+        let snapshot = OriginalSnapshot::capture(&file).unwrap();
+        #[cfg(any(unix, windows))]
+        assert!(
+            snapshot.identity().is_some(),
+            "the platform reports a file object identity for an existing file"
+        );
+        let same = OriginalSnapshot::capture(&file).unwrap();
+        #[cfg(any(unix, windows))]
+        assert_eq!(
+            snapshot.same_file(&same),
+            Some(true),
+            "two captures of the same untouched file are the same object"
+        );
     }
 
     #[test]
@@ -1184,9 +1213,14 @@ mod tests {
         std::fs::write(&target, b"kept").unwrap();
         let reviewed = OriginalSnapshot::capture(&target).unwrap();
         // The store is pinned while it exists, then becomes unavailable — the shape of a
-        // volume or folder that disappears mid-operation.
+        // volume or folder that disappears mid-operation. Windows cannot remove a directory
+        // whose guard deliberately denies delete sharing, so there the slot itself is made
+        // unusable instead; the copy failure and the rollback it must trigger are the same.
         let pinned = std::sync::Arc::new(directory(store.path()));
+        #[cfg(not(windows))]
         std::fs::remove_dir_all(store.path()).unwrap();
+        #[cfg(windows)]
+        std::fs::create_dir(store.path().join("copy.bin")).unwrap();
         let backup = BackupTarget::Store {
             directory: pinned,
             name: "copy.bin".into(),

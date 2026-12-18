@@ -644,14 +644,26 @@ impl Model {
         Ok((draft, fully_verified))
     }
 
-    fn document_context_budget(&self) -> u64 {
+    /// The window a composed document may use.
+    ///
+    /// A reviewed remote analysis carries no generation diagnostics, but its measured budget is
+    /// still in the session and is the window the reports were actually read in. Prefer that
+    /// measured fact; only fall back to the resolved diagnostics and the conservative stand-in when
+    /// no analysis has reported a window (for example an older session or a directory composition
+    /// with no analysed original).
+    pub(super) fn document_context_budget(&self) -> u64 {
         self.chat_session
-            .generation_diagnostics
+            .analysis_context
             .as_ref()
-            .and_then(|diagnostics| diagnostics.resolved.working_context)
-            .map_or(rc_runtime::original_analysis::FALLBACK_CONTEXT, |tokens| {
-                tokens.get()
+            .map(|context| context.budget.context)
+            .or_else(|| {
+                self.chat_session
+                    .generation_diagnostics
+                    .as_ref()
+                    .and_then(|diagnostics| diagnostics.resolved.working_context)
+                    .map(std::num::NonZeroU64::get)
             })
+            .unwrap_or(rc_runtime::original_analysis::FALLBACK_CONTEXT)
     }
 
     pub(super) fn draft_refusal_message(&self, refusal: &DraftRefusal) -> String {

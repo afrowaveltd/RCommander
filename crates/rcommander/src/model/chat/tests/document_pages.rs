@@ -807,6 +807,46 @@ fn creating_a_document_refuses_a_text_source_that_changed_after_its_analysis() {
     );
 }
 
+/// The document budget follows the window the analysis actually measured.
+///
+/// A reviewed remote analysis has no generation diagnostics, so the old composition path fell
+/// back to 4,096 tokens even after the owner chose a larger window and the reports were read in
+/// it. The measured budget is the fact the composition needs.
+#[test]
+fn a_composed_document_uses_the_window_the_analysis_actually_measured() {
+    use crate::model::chat::generation::AnalysisContextDiagnostics;
+    use rc_core::generation::WorkingContextSource;
+    use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
+
+    let (mut model, _calls, _dir) = page_model();
+    assert!(model.chat_analysis_context().is_none());
+    model.chat_session.analysis_context = Some(AnalysisContextDiagnostics {
+        model: "tiny".into(),
+        source: WorkingContextSource::Owner,
+        budget: AnalysisBudget::new(AnalysisBudgetRequest {
+            context: Some(65_536),
+            ..AnalysisBudgetRequest::default()
+        }),
+        recommendation: None,
+        range: None,
+        refusal: None,
+        stage: None,
+        stop: None,
+    });
+    assert_eq!(
+        model.document_context_budget(),
+        65_536,
+        "a reviewed remote analysis has no generation diagnostics, but its measured window is \
+         the one the reports were read in"
+    );
+    model.chat_session.analysis_context = None;
+    assert_eq!(
+        model.document_context_budget(),
+        rc_runtime::original_analysis::FALLBACK_CONTEXT,
+        "with no analysis at all the conservative stand-in remains the last resort"
+    );
+}
+
 /// A range is named in the unit of the document it came from.
 ///
 /// The sentence a finding is attributed with is the one the owner can find the place by: a PDF says
@@ -1120,6 +1160,104 @@ fn a_section_far_larger_than_the_window_is_read_in_fragments() {
     assert!(
         !transcript.contains("page 1") && !transcript.contains("pages 1"),
         "a Word document has no pages: {transcript}"
+    );
+}
+
+#[test]
+fn a_reviewed_remote_analysis_reads_an_oversized_docx_section_in_fragments() {
+    let wire = super::ReviewedWire::start_for_model(std::time::Duration::ZERO, "tiny:cloud");
+    let (mut model, workspace) = super::reviewed_model(&wire);
+    model.settings.agent.model = "tiny:cloud".into();
+    std::fs::write(
+        workspace.path().join("large.docx"),
+        crate::model::toolchat::synthetic_docx_sections(&[(
+            "Quarterly report",
+            &oversized_section(),
+        )]),
+    )
+    .unwrap();
+    mark(&mut model, workspace.path(), "large.docx");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the section".into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(
+        model.chat_send(),
+        CommandOutcome::Ok,
+        "{:?}",
+        model.last_error
+    );
+    assert!(
+        model.chat_remote_review().is_some(),
+        "a reviewed send names what it discloses"
+    );
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(
+        model.chat_context_choice().is_some(),
+        "the reviewed fixture reports no window"
+    );
+    assert_eq!(model.chat_choose_context(16_384), CommandOutcome::Ok);
+    settle(&mut model);
+    let mut passes = 0;
+    while model.chat_can_continue_analysis() && passes < 40 {
+        assert_eq!(
+            model.chat_continue_original(),
+            CommandOutcome::Ok,
+            "{:?}",
+            model.last_error
+        );
+        settle(&mut model);
+        passes += 1;
+    }
+    assert!(
+        !model.chat_can_continue_analysis(),
+        "the section was never read to its end"
+    );
+
+    let requests = wire.requests.lock().unwrap();
+    assert!(
+        requests.len() >= 3,
+        "a 92 KB section cannot fit three 16K-window requests: {}",
+        requests.len()
+    );
+    for (_, body) in requests.iter() {
+        assert!(
+            body.len() < 32_768,
+            "one reviewed request carried {} bytes, more than its window allows",
+            body.len()
+        );
+        assert!(
+            !body.contains("more than one read may return"),
+            "the reviewed path must continue, not refuse: {body}"
+        );
+        assert!(
+            !body.contains("word/document.xml") && !body.contains("<w:p"),
+            "the container must never leave this machine"
+        );
+    }
+    let all = requests
+        .iter()
+        .map(|(_, body)| body.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all.contains("Úvodní odstavec"),
+        "the opening was never read"
+    );
+    assert!(
+        all.contains("THE-END-OF-THE-SECTION"),
+        "the end was never read"
+    );
+    assert!(
+        requests
+            .iter()
+            .all(|(_, body)| !(body.contains("Úvodní odstavec")
+                && body.contains("THE-END-OF-THE-SECTION"))),
+        "no single reviewed request may carry the whole section"
+    );
+    assert!(
+        model.chat_analysis_coverage().unwrap().complete,
+        "every byte was carried under the reviewed grant"
     );
 }
 

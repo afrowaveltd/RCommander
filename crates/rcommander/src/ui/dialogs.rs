@@ -6656,13 +6656,21 @@ fn developer_scope_review(
                 .color(ui.visuals().warn_fg_color),
         );
     }
+    if review.creates() {
+        ui.label(model.t("dev.scope.create_note"));
+    }
     ui.label(model.t("dev.scope.limits"));
     let mut result = DialogAction::None;
     ui.horizontal_wrapped(|ui| {
         if ui.button(model.t("dialog.cancel")).clicked() {
             result = DialogAction::Close;
         }
-        if ui.button(model.t("dev.scope.approve")).clicked() {
+        let approve = if review.creates() {
+            model.t("dev.scope.create_approve")
+        } else {
+            model.t("dev.scope.approve")
+        };
+        if ui.button(approve).clicked() {
             result = DialogAction::ConfirmDeveloperScope;
         }
     });

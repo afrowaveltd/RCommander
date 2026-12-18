@@ -1,3 +1,75 @@
+## 2026-12-17 — Fresh-chat workspace creation (STAB.15b.1, first slice)
+
+**Goal.** From a chat with no selection, no grant and no manifest, let the agent create a private
+task folder and then work in it, with the owner reviewing the exact destination and no way for the
+agent to grant itself access.
+
+**Delivered.** A read-only built-in `request_workspace` is offered only while no project is granted.
+It validates one portable name, resolves `~/rc/<name>` and returns `approval_required` with path,
+parent and existence; it creates nothing. The result raises a panel with the exact path. **Create and
+work here** reuses the ordinary project review (provider binding, remote-folder disclosure, limits);
+confirm creates the private root only when it is exactly `~/rc`, creates the child non-recursively,
+refuses an existing entry or symlinked parent, canonicalizes the result, grants one task-scoped
+Read/Create/Write scope and audits it. A real turn is continued once through the same pin; decline
+leaves the target untouched. `create_project_text_file` adds guarded create-only text files (no
+overwrite, deny list, 1 MiB bound, revision returned), `create_project_directory` adds a create-once
+folder, and `list_project_directory` returns entries including empty folders with kind, size and
+time. `hello.txt` can be written and read back in the new workspace, and `scripts/hello.txt` can be
+created and listed without a second question. If the folder already exists, **Use this folder** opens
+the same review with that exact target, independent of the focused panel; a file or symlink at the
+path is refused.
+
+**Tests.** 8 native tool tests, 4 workspace model tests, 1 continuation test, 1 offer-event test, 3
+create/listing tests and 2 broker rounds creating and reading `hello.txt`, then creating `scripts`,
+writing `scripts/hello.txt` and listing it, without a second question. One test reviews and then
+grants an existing folder while the active panel stays on the project root; another refuses a file
+at the proposed path. Both locale copies match.
+
+**Not done.** Explicit destination/Choose folder, creating a multi-level path in one call (components
+can be created in turn), temp/RAM fallback, opening or refreshing the folder in a panel, creating
+inside an already granted project, live GUI wording. This is a partial STAB.15b.1.
+
+**Evidence.** Linux workspace **3,844 / 0 / 35**, all-targets **3,821 / 0 / 35**, fmt/strict Clippy/
+release/Windows GNU check exit 0. Native Windows full library **1,036 / 0 / 4** on `e579ab2` after
+fixing the non-canonical existing-folder review; the parallel run also exposed and fixed test timing
+assumptions (the stage gate waits for its explicit release, the MCP denial fixture uses the 30 s
+bound, one thread per loopback MCP connection). A live
+`deepseek-v4.1-flash:cloud` probe called `request_workspace` with the exact name and no prose, and a
+no-tool code request returned a code block without a printed call; neither probe created anything.
+Hosted [CI 50169351611](https://github.com/afrowaveltd/RCommander/actions/runs/50169351611) passed on
+`a33bb44`; an earlier run hit three timing-sensitive workload tests on the Windows guard runner, which
+passed natively in 0.52 s and in the final run.
+
+## 2026-12-17 — Answer, save and run are distinct (STAB.15a, first slice)
+
+**Goal.** Stop the default chat instruction from discouraging a requested script when no action is
+available, and make the printed-call correction distinguish code from authorization.
+
+**Delivered.** The default instruction now says to answer and write requested code directly in chat,
+use structured tools only for actions, never print a call as a substitute, and report only
+result-confirmed actions; an unavailable action must be explained while the useful part is still
+provided. The printed-call retry now runs once even with **zero tools** and asks for a complete code
+block or an honest limitation; a second printed call still ends the turn and nothing printed is
+executed. Custom prompts stay verbatim; reviewed-source and workspace-copy restrictions are
+untouched.
+
+**Tests.** Default wording, preserved custom prompt and workspace restriction; a real ordinary chat
+with no tools checking the outgoing system message, the code answer and no file effect; a zero-tool
+retry that returns code with zero transport calls. The five existing printed-call tests pass.
+
+**Not done.** Five-built-in registry coverage, a real model's wording, missing-runner/refused-save
+flows and STAB.15b–d.
+
+**Evidence.** Linux workspace **3,823 / 0 / 35**, all-targets **3,800 / 0 / 35**, fmt/strict Clippy/
+release/Windows GNU check exit 0. Hosted CI
+[50134102735](https://github.com/afrowaveltd/RCommander/actions/runs/50134102735) **success**. Native
+Windows library **1,028 / 0 / 4** at `d0492dc`. Real `deepseek-v4.1-flash:cloud` returned an
+884-character PowerShell answer with zero tool calls for the owner's "read it, do not run it"
+request.
+
+**Next.** STAB.15b.1: a fresh chat can create `XYZ` and make it the task root before any project
+tools exist, with an exact destination decision and no self-granted access.
+
 ## 2026-12-17 — Next agent work in chat (STAB.15, planned)
 
 Start with STAB.15a in ImplementationPlan. At `main` / `1782502`, capture
@@ -53,6 +125,128 @@ work may proceed independently; complete the existing STAB.8a reviewed tool
 install/resume flow, not a second installer. Keep existing issue acceptance
 and permissions unchanged. No owner workstation installation or external
 inference is authorized by this planning note.
+## 2026-12-16 — Native Windows acceptance caught a real identity defect (STAB.1a/STAB.8)
+
+**Goal.** Use the running Windows test VM for native evidence on the current branch, not a
+cross-compile.
+
+**Native evidence.** At `54f02aa` with rustc 1.100.1 MSVC, `build-windows.bat` finished the
+`rcommander` release build in 3m 21s; the context suite passed 23/0/3. The document suite found a
+real failure: `a_reviewed_overwrite_is_indexed_for_recovery` reported `original_identity = None`
+because Windows never implemented `FileIdentity`. The fix opens the path and calls
+`GetFileInformationByHandle` through the existing `windows-sys` dependency; the native document
+suite is now **82 passed, 0 failed, 9 ignored**. A second native-only failure in
+`a_failed_copy_stops_the_replacement_and_keeps_the_original` came from removing a directory the
+Windows guard deliberately pins without delete sharing; the test now makes the reserved slot
+unusable on Windows and the artifacts suite is **23 passed, 0 failed**.
+
+**Changed.** `FileIdentity::of(path, metadata)` with a Win32 implementation and a platform-identity
+test; `OriginalSnapshot::of_file` carries the path; the rollback test is portable. A full native
+library run then went from **1009 passed / 16 failed** to **1023 passed / 2 failed / 4 ignored**
+after fixing eight Unix-shaped fixtures (workload-pane path, title/tree display form, clipboard
+native path, developer canonical root, settings/boot paths, clone file URL).
+
+**Remaining native failures — resolved.** The clone fixture canonicalised its source on Windows,
+which produced a verbatim `\\?\` path inside the file URL; libgit2 rejected it. Using the already
+absolute plain path with forward slashes makes the native clone test pass. The clipboard lifecycle
+test passed in the final full native run; its earlier deadline failure on the loaded VM is a
+timing sensitivity, not a product change. Full native library suite: **1025 passed, 0 failed,
+4 ignored**.
+
+**Unverified.** The GUI panel, live cloud model and Windows clipboard flow itself. SSH key auth is
+now installed for the test VM; RDP/NLA still rejects the account.
+
+## 2026-12-16 — Revised the stale oversized-DOCX gap; covered the reviewed remote path (STAB.8)
+
+**Goal.** Take the often-named 92 KiB DOCX failure as the next slice and verify the current tree
+rather than the status claim.
+
+**Finding.** The mechanism is already delivered on this branch: `48f360c` and `25a7237`
+(2026-12-14) added bounded sub-fragments, a continuation cursor, part labels and coverage to the
+selected-document reader and the application scheduler. The status note that called the section
+open was stale. No production fix was invented.
+
+**Evidence.** The individual guards pass with Poppler: the 92,472-byte synthetic DOCX section at a
+4K window (≥10 requests, opening and end markers, no whole-section request, coverage complete), an
+oversized PDF page, and oversized workbook/deck/ODF units. The missing reviewed-remote half is now
+covered by `a_reviewed_remote_analysis_reads_an_oversized_docx_section_in_fragments`: a real
+reviewed send over the loopback wire at a 16K window, consent first, ≥3 bounded requests, no
+container bytes and complete coverage. `document_pages`: 31 passed / 0 failed; strict Clippy 0.
+
+**Unverified.** The owner's own DOCX, a native Windows run, rejected transfer and provider-failure
+branches.
+
+## 2026-12-16 — Document composition follows the measured analysis window (STAB.1a)
+
+**Goal.** Close the composition half named as unaudited: *Create document* must use the window the
+reports were read in, including after a reviewed remote analysis that carries no generation
+diagnostics.
+
+**Delivered.** `document_context_budget` now prefers the session's measured
+`analysis_context.budget.context`, falls back to the resolved generation diagnostics, and only then
+to the 4,096 stand-in. The new test
+`a_composed_document_uses_the_window_the_analysis_actually_measured` failed against the old helper
+with `4096` instead of `65536`; it now passes and also pins the stand-in as the last resort.
+Focused `document_pages`: 30 passed / 0 failed; strict Clippy exit 0.
+
+**Unverified.** No live composition call in this slice; the hosted live analysis already produced
+the measured budget this path now reads. The draft remains owner-reviewed before writing.
+
+## 2026-12-16 — Live hosted and local acceptance of the window question (STAB.1a)
+
+**Goal.** Test the unknown-window question on the real machine, including the owner's paid Ollama
+Cloud DeepSeek alias, and prove the local model is not asked.
+
+**Delivered.** The question now also applies to a reviewed remote analysis, which has no generation
+diagnostics: the helper takes the binding and architecture from the caller and treats an unresolved
+`None` like `Fallback`. Two opt-in live tests drive the production app model against
+`127.0.0.1:11434`:
+`deepseek-v4.1-flash:cloud` through the real remote review pauses with fallback 4,096, accepts
+65,536, resumes and returns a real 1,261-character finding over 3,726/3,726 bytes with budget
+65,536 (first run 6.7 s); `granite4.1:8b`, loaded at 4,096, is **not** asked and completes in the
+documented local `RuntimeAllocation` budget of 32,768.
+
+**Evidence.** `/api/show` reports format `""` and architecture 1,048,576 for the cloud alias, no
+runtime capacity; `/api/ps` is empty for it. Synthetic source only; no owner file or credential.
+Live switches: `RCOMMANDER_LIVE_CONTEXT=1`, `RCOMMANDER_LIVE_CONTEXT_MODEL`,
+`RCOMMANDER_LIVE_CONTEXT_LOCAL_MODEL`.
+
+**Gates.** Focused: 4 question tests passed / 2 live ignored; 12 remote-review tests passed;
+strict Clippy on `rcommander` exit 0. Full workspace gates and hosted CI are recorded in status
+for this revision.
+
+**Scope.** Still partial for the exact 92 KiB DOCX section, Edit with AI/document composition and
+a native Windows run. Direct DeepSeek API and Codex were not used; the Ollama Cloud alias is the
+owner's reported path and was paid for under the owner's authorization.
+
+## 2026-12-16 — An unreported context is asked about, not spent (STAB.1a, first slice)
+
+**Goal.** Stop an ordinary document analysis from silently spending the 4,096-token stand-in when
+neither the provider nor the owner states a window, and ask once for the working window instead.
+
+**Delivered.** The worker detects a resolved `Fallback` working context on an ordinary original
+analysis, on both direct and routed paths, and stops before building any request with
+`ChatEvent::ContextUnknown`. The prompt, sources and checkpoint stay in the session. The chat
+surface shows a panel with 16K–1M sizes (4K/8K only under a lower architecture ceiling), the
+application's recommendation and the architecture ceiling, and exact token counts in the button
+hints. A choice is saved for the exact binding and `Original` task through the existing generation
+profiles and resumes the same analysis once; **Not now** runs it in the named stand-in and saves
+nothing. No provider runtime, spend or disclosure is changed by saving the assumption.
+
+**Tests and evidence.** Four model tests cover the question, the saved choice and resume, no repeat
+after a restart-like reset, and decline; disabling the routed detection failed all four. Two widget
+tests click the real panel in EN/CS/AR and check the saved value and deferral. Direct-path and
+clipboard fixtures now state a window (4,096/8,192) because those tests are not about the question.
+
+**Gates.** fmt clean; strict workspace Clippy exit 0; workspace **3,817 passed, 0 failed, 33
+ignored**; all-targets **3,794 / 0 / 33**; release and Windows GNU check exit 0. Hosted
+[quality gates run
+49876977184](https://github.com/afrowaveltd/RCommander/actions/runs/49876977184) at `3b369be`:
+success; optional live SFTP and snapshot jobs skipped.
+
+**Scope.** STAB.1a is still partial: the owner's live Ollama/Cloud DeepSeek endpoint and exact
+92 KiB DOCX were not exercised, and Edit with AI/document composition were not audited for the same
+stand-in. No native Windows run of this panel yet.
 
 ## 2026-12-15 — Open issue triage and a single delivery map
 
