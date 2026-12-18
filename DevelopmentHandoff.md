@@ -24,9 +24,9 @@ turn, the remaining CHAT.2 fields (tool intents, receipts, workspace revision,
 attachments, approvals) and cross-process locking are still open. This is a
 partial CHAT.2, not a completed recovery feature.
 
-**Evidence.** `cargo test -p rc-core --lib chat_recovery` 9/0/0;
-`cargo clippy -p rc-core --lib -- -D warnings` exit 0. Workspace gates recorded
-with the push.
+**Evidence.** `cargo test -p rc-core --lib chat_recovery` 10/0/0; workspace
+3,878/0/35; all-targets 3,856/0/35; `cargo clippy --workspace --all-targets -- -D
+warnings` and `cargo fmt --check` exit 0. Hosted CI is recorded with the push.
 
 **Next.** Wire the safe boundaries (turn admission, streaming cursor, effect
 dispatch, verification, completion) into `ChatSession`, plus a restore offer.

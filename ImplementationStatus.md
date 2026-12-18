@@ -30,6 +30,10 @@ checksum; a tampered named snapshot refused rather than treated as missing; a
 foreign record ignored; and path-name validation. Focused
 `cargo clippy -p rc-core --lib -- -D warnings` is clean.
 
+**Evidence.** `cargo test --locked --workspace` **3,878 passed, 0 failed, 35
+ignored**; `--all-targets` **3,856 / 0 / 35**; `cargo clippy --locked --workspace
+--all-targets -- -D warnings` exit 0; `cargo fmt --all --check` clean.
+
 **Not done.** The store is not yet wired into `Model`/`ChatSession`; no turn is
 currently saved or restored by the application, and the complete field list from
 CHAT.2 (tool intents, receipts, workspace revision, attachment references,
