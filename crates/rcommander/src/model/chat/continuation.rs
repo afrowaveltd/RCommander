@@ -102,11 +102,17 @@ where
         if next.reply.wants_tools()
             || next.reply.content.trim().is_empty()
             || guard.repeats(&next.reply.content)
-            || restarts_block(&boundary, &next.reply.content)
         {
             break true;
         }
+        // Remove proven overlap first. Repeating the exact prefix plus a suffix is safe.
+        // A second opener left in the new text would become part of the unfinished line.
+        let accepted = answer.len();
         let joined = append(&mut answer, &next.reply.content);
+        if restarts_block(&boundary, &answer[accepted..]) {
+            answer.truncate(accepted);
+            break true;
+        }
         match classify(
             next.reply.done_reason.as_deref(),
             next.reply.answer_tokens,
@@ -215,9 +221,11 @@ mod tests {
     #[test]
     fn a_code_continuation_must_finish_the_original_block() {
         let start = "```powershell\n$na";
+        let complete = "```powershell\n$name = 1\n```";
         for (next, expected, reason) in [
-            ("me = 1\n```", "```powershell\n$name = 1\n```", "stop"),
-            ("```powershell\n$name = 1\n```", start, "length"),
+            ("me = 1\n```", complete, "stop"),
+            (complete, complete, "stop"),
+            ("```powershell\n$value = 1\n```", start, "length"),
             ("me = 1", "```powershell\n$name = 1", "length"),
             ("", start, "length"),
         ] {

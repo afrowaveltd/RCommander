@@ -146,7 +146,10 @@ fn reasoning_token_counts_are_evidence_even_without_a_reasoning_stream() {
     let events = vec![ChatEvent::ReasoningChunk("fixture".into())];
     let complete = finish(events, "Here it is.", "stop");
     assert!(complete.last_error.is_none());
-    assert_eq!(complete.chat_session.lines.last().unwrap().text, "Here it is.");
+    assert_eq!(
+        complete.chat_session.lines.last().unwrap().text,
+        "Here it is."
+    );
 }
 
 #[test]
