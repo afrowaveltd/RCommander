@@ -1,5 +1,47 @@
 # Implementation Status
 
+## 2026-12-18 — One branch: main, with the stale work either merged or verified as superseded
+
+**Owner direction (2026-12-18).** Main is the branch the owner uses.
+Development, review and planning branches are per-task and must be merged into
+`main` after verification and then deleted, so nobody has to guess which branch
+is current. This entry records the direction; the matching `AGENTS.md` sentence
+still needs the owner's explicit approval because that file is protected.
+
+**Audit and cleanup.** At the start there were 61 remote heads, 3 worktrees and
+20 local branches. Now there is one branch (`main`) and one worktree. Every
+deletion was classified before it was made:
+
+- **49 fully merged** branches (0 commits ahead of `main`) were deleted,
+  including `development/saturday-workspace-followup` after its two CHAT.1
+  commits were pushed to `main`.
+- **11 branches whose content was already on `main` under later work** were
+  deleted after checking the distinctive code or documentation, not just the
+  commit subject: the four planning/doc branches (POL.0, interactive help,
+  constructive feedback, native-AI toolbox → Phase 42), the responsive-Markdown
+  fix, the reviewed-remote identity work (superseded by `reviewed_stream` and
+  `reviewed_reply`), the PR46 adversarial test (`DERIVED-FROM-REPORT` is in
+  `chat.rs`), the Windows original-reader workflow steps (covered by
+  `quality-gates.yml`), and the three planning branches whose patches `git
+  cherry` reports as already applied.
+- **One unmerged branch was recovered rather than dropped.**
+  `integration/native-workflow-polish` held the only end-to-end two-pane test
+  (find → preview → edit → copy with collision → verify, a Unicode name, a
+  vanished source, a cancelled copy). It compiles and passes unchanged on
+  current `main`; it is in `main` as `47dc87d`, with its walkthrough and manual
+  acceptance documents. This is Stage A's no-AI exit evidence, not a new
+  mechanism.
+- The local WIP branches `recovery/phase-43-6` and `review/pr46-adversarial`
+  were historical reproductions whose fixes and tests are already on `main`;
+  their evidence remains in the status history. The two extra worktrees were
+  clean and their branches were merged or recovered.
+
+**Not done.** The `AGENTS.md` policy sentence is pending owner approval. The
+issue tracker was triaged separately (see the handoff): delivered issues are
+closed with evidence, and the P1 chat issues stay open with their remaining
+scope. No code behavior changed in the cleanup beyond restoring the already
+passing two-pane test.
+
 ## 2026-12-18 — CHAT.1: an ordinary chat turn fits and reports its real window
 
 [CHAT.1](ImplementationPlan.md#chat-continuity-and-remote-access) · #86. The

@@ -1,3 +1,44 @@
+## 2026-12-18 — Main is the only branch; stale work recovered or verified
+
+**Owner direction.** Main is the branch the owner uses. Development, review and
+planning branches are per-task: create one, verify, merge into `main`, delete it.
+The owner asked for the resulting debt to be cleaned up and for unfinished work
+to be made visible.
+
+**Branches.** 61 remote heads → 1 (`main`); 3 worktrees → 1; 20 local branches →
+1. Classified before deleting: 49 fully merged; 11 whose content was already on
+`main` under later work (POL.0/interactive help/constructive feedback/native-AI
+toolbox docs, responsive-Markdown fix, reviewed-remote identity, PR46 test,
+Windows original-reader workflow steps, three planning branches with
+patch-equivalent commits); one unmerged branch **recovered** —
+`integration/native-workflow-polish` carried the only end-to-end two-pane test
+and is now `47dc87d` on `main` with its walkthrough and manual acceptance docs.
+Local WIP `recovery/phase-43-6` and `review/pr46-adversarial` were historical
+reproductions whose fixes/tests are already on `main`.
+
+**Issues.** Closed as delivered, with evidence comments: #30 (panel context and
+read-only originals), #33 (`get_system_info`), #52 (Strata), #57 (multi-file
+source set), #58 (document creation) and #64 (authorized remote analysis).
+Open issues were left open with their remaining scope: #86–#89 (P1 chat) and
+#91 (main-first governance and the remaining registry/template milestones) now
+carry a status comment; the backlog (#1, #2, #27, #28, #31, #32, #34–#36, #39,
+#59, #62, #63) was not closed for a reason.
+
+**Tests.** The recovered fixture passes unchanged on current `main`:
+`cargo test --locked -p rcommander --test native_workflow` **4 passed, 0 failed**
+(find → preview → edit → copy with collision → verify; Unicode name; vanished
+source; cancelled copy). `cargo clippy --locked -p rcommander --test
+native_workflow -- -D warnings` clean.
+
+**Not done.** The `AGENTS.md` sentence recording main-first policy is pending
+owner approval (protected file; the write was blocked), so the direction lives
+in `ImplementationStatus.md` and here until approved. #62 stays open for native
+Windows acceptance even though its code is complete; #63's progressive streaming
+and #59's remaining OEM pages stay open. No release was published.
+
+**Next.** Continue on `main`: CHAT.2's rolling recovery point is the next plan
+item.
+
 ## 2026-12-18 — CHAT.1: an ordinary chat turn fits and reports its real window
 
 **Goal.** Close the first uncovered [#86](https://github.com/afrowaveltd/RCommander/issues/86)
