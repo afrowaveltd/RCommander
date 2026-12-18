@@ -1,0 +1,258 @@
+//! The recovery store's crash boundaries, exercised without a desktop or a provider.
+
+use super::*;
+use std::fs;
+
+fn state(conversation: &str, draft: &str) -> ChatRecoveryState {
+    ChatRecoveryState {
+        conversation: conversation.into(),
+        draft: draft.into(),
+        model: "fixture:1b".into(),
+        lines: vec![
+            RecoveredLine {
+                speaker: "user".into(),
+                text: "the question".into(),
+                ..RecoveredLine::default()
+            },
+            RecoveredLine {
+                speaker: "model".into(),
+                text: "the accepted answer".into(),
+                ..RecoveredLine::default()
+            },
+        ],
+        confirmed_lines: 2,
+        ..ChatRecoveryState::default()
+    }
+}
+
+/// The slot holding the generation whose draft is `draft`.
+fn slot_with_draft(dir: &Path, draft: &str) -> PathBuf {
+    slots(dir)
+        .into_iter()
+        .find(|path| {
+            let value: serde_json::Value =
+                serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+            value["state"]["draft"] == draft
+        })
+        .unwrap_or_else(|| panic!("no generation with draft {draft:?}"))
+}
+
+fn slots(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .expect("the conversation directory")
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("generation-"))
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn a_save_is_read_back_with_a_monotonic_sequence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let stored = store.save(state("chat-1", "draft")).unwrap();
+    assert_eq!(stored.sequence, 1);
+    assert_eq!(stored.version, RECOVERY_VERSION);
+    assert!(stored.saved_at > 0);
+    let loaded = store.load("chat-1").unwrap().expect("a record");
+    assert_eq!(loaded, stored);
+}
+
+#[test]
+fn fifty_saves_leave_one_generation_and_two_named_snapshots() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let first = store.save(state("chat-1", "before")).unwrap();
+    store
+        .save_named("before", first.clone())
+        .expect("the first snapshot");
+    let mut last = first;
+    for index in 1..=50 {
+        last = store
+            .save(state("chat-1", &format!("draft {index}")))
+            .unwrap();
+    }
+    store
+        .save_named("after", last.clone())
+        .expect("the snapshot");
+    assert_eq!(last.sequence, 51, "snapshots do not advance the sequence");
+    let conversation = dir.path().join("chat-1");
+    assert_eq!(slots(&conversation).len(), 1, "exactly one generation");
+    assert_eq!(store.list_named("chat-1").unwrap(), ["after", "before"]);
+    assert_eq!(
+        store.load_named("chat-1", "before").unwrap().unwrap().draft,
+        "before"
+    );
+    assert_eq!(
+        store.load_named("chat-1", "after").unwrap().unwrap().draft,
+        "draft 50"
+    );
+    // A restart is a new store over the same directory.
+    let reopened = ChatRecoveryStore::new(dir.path());
+    let restored = reopened
+        .load("chat-1")
+        .unwrap()
+        .expect("the last generation");
+    assert_eq!(restored.sequence, 51);
+    assert_eq!(restored.draft, "draft 50");
+    assert!(reopened.delete_named("chat-1", "before").unwrap());
+    assert_eq!(reopened.list_named("chat-1").unwrap(), ["after"]);
+    assert!(
+        reopened.load_named("chat-1", "after").unwrap().is_some(),
+        "the rolling save never collected an independent snapshot"
+    );
+}
+
+#[test]
+fn a_crash_between_stage_and_reclaim_keeps_the_newer_generation_and_reconciles_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("chat-1", "first")).unwrap();
+    let staged = store.stage_without_reclaim("chat-1", state("chat-1", "second"));
+    assert_eq!(staged.sequence, 2);
+    assert_eq!(
+        slots(&dir.path().join("chat-1")).len(),
+        2,
+        "a crash leaves both"
+    );
+    let loaded = store.load("chat-1").unwrap().expect("the newer generation");
+    assert_eq!(loaded.draft, "second");
+    assert_eq!(
+        slots(&dir.path().join("chat-1")).len(),
+        1,
+        "load reconciles"
+    );
+}
+
+#[test]
+fn an_unreadable_candidate_never_replaces_the_readable_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("chat-1", "first")).unwrap();
+    store.stage_without_reclaim("chat-1", state("chat-1", "second"));
+    let conversation = dir.path().join("chat-1");
+    let target = slot_with_draft(&conversation, "second");
+    fs::write(&target, b"not a recovery record").unwrap();
+    let loaded = store
+        .load("chat-1")
+        .unwrap()
+        .expect("the readable generation");
+    assert_eq!(loaded.draft, "first");
+    // The invalid candidate is gone; the next save can use either slot.
+    assert_eq!(store.save(state("chat-1", "third")).unwrap().sequence, 2);
+}
+
+#[test]
+fn two_unreadable_generations_are_reported_not_guessed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("chat-1", "first")).unwrap();
+    store.stage_without_reclaim("chat-1", state("chat-1", "second"));
+    let conversation = dir.path().join("chat-1");
+    for slot in slots(&conversation) {
+        fs::write(slot, b"{}").unwrap();
+    }
+    assert!(matches!(
+        store.load("chat-1"),
+        Err(RecoveryError::Unrecoverable(_))
+    ));
+}
+
+#[test]
+fn a_failed_write_leaves_the_previous_generation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let first = store.save(state("chat-1", "first")).unwrap();
+    store.fail_next_write();
+    let error = store.save(state("chat-1", "second")).unwrap_err();
+    assert!(matches!(error, RecoveryError::Io(_)), "{error}");
+    assert_eq!(store.load("chat-1").unwrap().unwrap(), first);
+    // The injected failure is one-shot, so the next real save works.
+    assert_eq!(store.save(state("chat-1", "third")).unwrap().sequence, 2);
+}
+
+#[test]
+fn a_tampered_field_is_rejected_and_the_older_generation_is_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("chat-1", "first")).unwrap();
+    store.stage_without_reclaim("chat-1", state("chat-1", "second"));
+    let conversation = dir.path().join("chat-1");
+    let target = slot_with_draft(&conversation, "second");
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&target).unwrap()).unwrap();
+    value["state"]["draft"] = serde_json::json!("tampered");
+    fs::write(&target, serde_json::to_vec(&value).unwrap()).unwrap();
+    let loaded = store.load("chat-1").unwrap().expect("the older generation");
+    assert_eq!(
+        loaded.draft, "first",
+        "a changed field fails the checksum, so the valid generation wins"
+    );
+}
+
+#[test]
+fn a_foreign_record_in_one_slot_is_ignored_when_the_other_is_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("chat-1", "mine")).unwrap();
+    let other = ChatRecoveryStore::new(dir.path().join("other"));
+    other.save(state("chat-2", "theirs")).unwrap();
+    let foreign = fs::read(dir.path().join("other/chat-2").join(SLOTS[0])).unwrap();
+    let conversation = dir.path().join("chat-1");
+    let active = slots(&conversation)[0].clone();
+    let target = if active.ends_with(SLOTS[0]) {
+        conversation.join(SLOTS[1])
+    } else {
+        conversation.join(SLOTS[0])
+    };
+    fs::write(target, foreign).unwrap();
+    let loaded = store.load("chat-1").unwrap().expect("the own record");
+    assert_eq!(loaded.draft, "mine");
+}
+
+#[test]
+fn invalid_names_are_refused_before_any_path_is_joined() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    for name in [
+        "",
+        "../escape",
+        "a/b",
+        "a b",
+        &"x".repeat(MAX_NAME_BYTES + 1),
+    ] {
+        assert!(
+            matches!(store.load(name), Err(RecoveryError::InvalidName(_))),
+            "{name:?}"
+        );
+        let mut invalid = state("chat-1", "x");
+        invalid.conversation = name.into();
+        assert!(
+            matches!(store.save(invalid), Err(RecoveryError::InvalidName(_))),
+            "{name:?}"
+        );
+    }
+}
+
+#[test]
+fn a_tampered_snapshot_is_refused_rather_than_treated_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let point = store.save(state("chat-1", "kept")).unwrap();
+    store.save_named("before", point).unwrap();
+    let path = dir.path().join("chat-1/snapshots/before.json");
+    let mut value: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    value["state"]["draft"] = serde_json::json!("changed");
+    fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+    assert!(matches!(
+        store.load_named("chat-1", "before"),
+        Err(RecoveryError::Invalid(_))
+    ));
+}

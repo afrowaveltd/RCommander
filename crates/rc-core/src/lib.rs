@@ -17,6 +17,7 @@ pub mod auth_guard;
 pub mod backups;
 pub mod branch;
 pub mod capabilities;
+pub mod chat_recovery;
 pub mod checksum;
 pub mod command;
 pub mod comment;

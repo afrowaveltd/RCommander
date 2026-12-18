@@ -1,3 +1,36 @@
+## 2026-12-18 — CHAT.2 first slice: a recovery store with two validated generations
+
+**Goal.** Make an interrupted conversation recoverable without inventing a second
+checkpoint engine, starting with the durable half: one automatic record per
+conversation, written so that a crash cannot leave a half-published state.
+
+**Delivered.** `rc_core::chat_recovery` (headless, not yet wired). Two slots per
+conversation; save writes the inactive slot to a temp file, syncs, publishes
+atomically, reads back through the load path and validates a SHA-256 checksum,
+then reclaims the older generation. `load` picks the highest valid sequence and
+reconciles a leftover candidate. Invalid candidates never win over a readable
+one; two unreadable generations are reported; a foreign record in one slot is
+ignored while the other is readable. Sequence and time are store-assigned.
+Named snapshots are independent of the rolling pair. The record has no field for
+credentials or provider reasoning.
+
+**Tests.** 9 tests in `chat_recovery::tests`, including 50 saves + restart with
+exactly one generation and two restorable snapshots, stage/crash/reconcile,
+injected write failure, tampering, foreign record and name validation. Focused
+Clippy clean.
+
+**Not done.** No application wiring yet: nothing is saved or restored by a real
+turn, the remaining CHAT.2 fields (tool intents, receipts, workspace revision,
+attachments, approvals) and cross-process locking are still open. This is a
+partial CHAT.2, not a completed recovery feature.
+
+**Evidence.** `cargo test -p rc-core --lib chat_recovery` 9/0/0;
+`cargo clippy -p rc-core --lib -- -D warnings` exit 0. Workspace gates recorded
+with the push.
+
+**Next.** Wire the safe boundaries (turn admission, streaming cursor, effect
+dispatch, verification, completion) into `ChatSession`, plus a restore offer.
+
 ## 2026-12-18 — Main is the only branch; stale work recovered or verified
 
 **Owner direction.** Main is the branch the owner uses. Development, review and

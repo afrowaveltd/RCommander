@@ -1,0 +1,527 @@
+//! One rolling automatic recovery point per chat conversation (CHAT.2).
+//!
+//! A turn that is interrupted — by a closed window, a provider limit or a crash — has to be
+//! recoverable without guessing. This module stores the small, application-owned part of that
+//! state: the draft, the admitted turn, the accepted transcript, the answering binding and the
+//! requested settings. It deliberately has no field for credentials or provider reasoning, so they
+//! cannot be written by accident.
+//!
+//! # Two generations, one readable answer
+//!
+//! Each conversation directory holds two slots. A save writes the slot that is *not* the current
+//! one, reads it back and validates its checksum, and only then removes the older slot. A crash
+//! therefore leaves either the previous generation or both generations, never a half-written one:
+//! [`ChatRecoveryStore::load`] chooses the highest valid sequence and reconciles the leftover. A
+//! stale writer cannot publish over a newer generation because every save derives its sequence
+//! from the valid slots it can read, not from the caller's state.
+//!
+//! Writers are serialized in this process, which is the desktop's shape: one application writes a
+//! profile. A second OS process writing the same profile is not coordinated here and is recorded as
+//! a remaining limit rather than claimed as safe.
+//!
+//! Named snapshots live beside the rolling pair and are never collected by the rolling save. They
+//! are the owner's deliberate restore points, not a part of the automatic pointer.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+/// Version of the on-disk record. A record with another version is refused rather than guessed.
+pub const RECOVERY_VERSION: u32 = 1;
+
+/// Longest accepted conversation or snapshot name, in bytes.
+const MAX_NAME_BYTES: usize = 96;
+
+const SLOTS: [&str; 2] = ["generation-0.json", "generation-1.json"];
+
+/// One line of the accepted transcript. Reasoning is not a line and has no field here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredLine {
+    /// Stable role name: `user`, `model` or `system`.
+    pub speaker: String,
+    pub text: String,
+    /// True when this line carries local evidence and must not be offered to a remote provider.
+    pub local_context: bool,
+    /// True while the line is still being produced.
+    pub streaming: bool,
+}
+
+/// The binding that answered, or was about to answer, the admitted turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredBinding {
+    pub connection: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub local: bool,
+}
+
+/// Generation choices this turn requested. Absent values mean "not stated", never zero.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredSettings {
+    pub working_context: Option<u64>,
+    pub max_generated: Option<u64>,
+    pub answer_reserve: Option<u64>,
+    pub reasoning: Option<String>,
+}
+
+/// A turn that was admitted (the user pressed Send) and has not been finally resolved.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredTurn {
+    pub question: String,
+    /// `left` or `right` when the chat was shown in a panel.
+    pub placement: Option<String>,
+    pub local_only: bool,
+    pub binding: Option<RecoveredBinding>,
+    pub settings: RecoveredSettings,
+}
+
+/// Why the turn is waiting, and what the application can safely do next.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredWait {
+    /// Stable reason code, e.g. `quota`, `provider`, `approval`, `user`.
+    pub reason: String,
+    /// Unix seconds of a known reset, when the provider announced one.
+    pub retry_at: Option<i64>,
+    /// Stable code for the next safe action, e.g. `resume_turn`, `await_user`.
+    pub next_action: String,
+}
+
+/// The application-owned recovery state of one conversation.
+///
+/// The sequence and save time are assigned by [`ChatRecoveryStore::save`]; a caller-supplied value
+/// is replaced rather than trusted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatRecoveryState {
+    pub version: u32,
+    pub conversation: String,
+    /// Unix seconds the record was written.
+    pub saved_at: i64,
+    /// Monotonic per conversation, derived from the readable generations.
+    pub sequence: u64,
+    pub draft: String,
+    pub turn: Option<RecoveredTurn>,
+    pub lines: Vec<RecoveredLine>,
+    /// How many leading lines of `lines` are accepted output. Later lines may be provisional.
+    pub confirmed_lines: usize,
+    pub model: String,
+    pub binding: Option<RecoveredBinding>,
+    pub settings: RecoveredSettings,
+    pub wait: Option<RecoveredWait>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RecoveryError {
+    #[error("the conversation or snapshot name is not usable: {0}")]
+    InvalidName(String),
+    #[error("the recovery record could not be written: {0}")]
+    Io(String),
+    #[error("the recovery record belongs to another conversation or version")]
+    Foreign,
+    #[error("no readable recovery generation remains: {0}")]
+    Unrecoverable(String),
+    #[error("the recovery record is invalid: {0}")]
+    Invalid(String),
+}
+
+/// The readable generations in one conversation directory.
+struct Generations {
+    active: Option<usize>,
+    valid: Vec<(usize, ChatRecoveryState)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Envelope {
+    checksum: String,
+    state: ChatRecoveryState,
+}
+
+/// The store is a directory root; one directory per conversation is created on first save.
+pub struct ChatRecoveryStore {
+    root: PathBuf,
+    writer: Mutex<()>,
+    #[cfg(test)]
+    fail_persist: std::sync::atomic::AtomicBool,
+}
+
+impl ChatRecoveryStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            writer: Mutex::new(()),
+            #[cfg(test)]
+            fail_persist: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Load the newest valid generation and reconcile a leftover candidate.
+    ///
+    /// A lower but valid generation is removed only after the higher one has been validated, so a
+    /// crash during reconciliation still leaves one readable record. An invalid file is removed when
+    /// another generation is readable; two unreadable generations are reported, never guessed.
+    pub fn load(&self, conversation: &str) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+        check_name(conversation)?;
+        let _guard = self.lock();
+        let dir = self.root.join(conversation);
+        self.load_in(&dir, conversation)
+    }
+
+    /// Write a new generation and return the state as stored (sequence and time assigned).
+    ///
+    /// The target slot is the one that is not currently readable. A failed write leaves the previous
+    /// generation untouched.
+    pub fn save(&self, mut state: ChatRecoveryState) -> Result<ChatRecoveryState, RecoveryError> {
+        check_name(&state.conversation)?;
+        let _guard = self.lock();
+        let dir = self.root.join(&state.conversation);
+        self.stage_new_generation(&dir, &mut state)?;
+        self.reclaim_older(&dir, state.sequence)?;
+        Ok(state)
+    }
+
+    /// Persist an independent named snapshot. It is never collected by a rolling save.
+    pub fn save_named(
+        &self,
+        name: &str,
+        mut state: ChatRecoveryState,
+    ) -> Result<(), RecoveryError> {
+        check_name(name)?;
+        check_name(&state.conversation)?;
+        let _guard = self.lock();
+        let dir = self.root.join(&state.conversation).join("snapshots");
+        create_dir(&dir)?;
+        // A snapshot keeps the caller's sequence: it is a copy of one point, not a new generation.
+        state.version = RECOVERY_VERSION;
+        if state.saved_at <= 0 {
+            state.saved_at = chrono::Utc::now().timestamp();
+        }
+        let target = dir.join(format!("{name}.json"));
+        self.write_envelope(&target, &state)?;
+        Ok(())
+    }
+
+    pub fn load_named(
+        &self,
+        conversation: &str,
+        name: &str,
+    ) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+        check_name(conversation)?;
+        check_name(name)?;
+        let path = self
+            .root
+            .join(conversation)
+            .join("snapshots")
+            .join(format!("{name}.json"));
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(RecoveryError::Io(error.to_string())),
+        };
+        // A named snapshot is deliberate evidence, not a candidate generation: a malformed or
+        // tampered file is reported instead of disappearing as "not found".
+        let envelope: Envelope = serde_json::from_slice(&bytes).map_err(|error| {
+            RecoveryError::Invalid(format!("the snapshot is not readable: {error}"))
+        })?;
+        if checksum(&envelope.state)? != envelope.checksum {
+            return Err(RecoveryError::Invalid(
+                "the snapshot checksum does not match".into(),
+            ));
+        }
+        if envelope.state.version != RECOVERY_VERSION || envelope.state.conversation != conversation
+        {
+            return Err(RecoveryError::Foreign);
+        }
+        Ok(Some(envelope.state))
+    }
+
+    pub fn list_named(&self, conversation: &str) -> Result<Vec<String>, RecoveryError> {
+        check_name(conversation)?;
+        let dir = self.root.join(conversation).join("snapshots");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => return Err(RecoveryError::Io(error.to_string())),
+        };
+        let mut names = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+                && let Some(stem) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                names.push(stem.to_string());
+            }
+        }
+        names.sort();
+        Ok(names)
+    }
+
+    pub fn delete_named(&self, conversation: &str, name: &str) -> Result<bool, RecoveryError> {
+        check_name(conversation)?;
+        check_name(name)?;
+        let path = self
+            .root
+            .join(conversation)
+            .join("snapshots")
+            .join(format!("{name}.json"));
+        match std::fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(RecoveryError::Io(error.to_string())),
+        }
+    }
+
+    /// Write a new generation into the inactive slot, without removing the older one.
+    fn stage_new_generation(
+        &self,
+        dir: &Path,
+        state: &mut ChatRecoveryState,
+    ) -> Result<(), RecoveryError> {
+        let conversation = state.conversation.clone();
+        let scan = self.scan(dir, &conversation)?;
+        let sequence = scan
+            .valid
+            .iter()
+            .map(|(_, state)| state.sequence)
+            .max()
+            .unwrap_or(0)
+            + 1;
+        state.version = RECOVERY_VERSION;
+        state.sequence = sequence;
+        state.saved_at = chrono::Utc::now().timestamp();
+        // Prefer an invalid leftover over the readable slot: replacing it keeps both slots usable.
+        let target = match scan.active {
+            Some(index) => (index + 1) % SLOTS.len(),
+            None => 0,
+        };
+        create_dir(dir)?;
+        self.write_envelope(&dir.join(SLOTS[target]), state)?;
+        Ok(())
+    }
+
+    /// Remove the generation older than `sequence`, after the new one has been read back.
+    fn reclaim_older(&self, dir: &Path, sequence: u64) -> Result<(), RecoveryError> {
+        let conversation = dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        let scan = self.scan(dir, conversation)?;
+        for (index, state) in scan.valid {
+            if state.sequence < sequence {
+                // A failed cleanup is not a lost record: load() reconciles it next time. The caller
+                // still learns that the operation did not leave exactly one generation.
+                if let Err(error) = std::fs::remove_file(dir.join(SLOTS[index])) {
+                    return Err(RecoveryError::Io(format!(
+                        "the older generation could not be removed: {error}"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn load_in(
+        &self,
+        dir: &Path,
+        conversation: &str,
+    ) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+        let scan = self.scan(dir, conversation)?;
+        let Some((active, newest)) = scan
+            .valid
+            .iter()
+            .max_by_key(|(_, state)| state.sequence)
+            .cloned()
+        else {
+            // No readable state. A directory with slot files is an inconsistency; an absent one is
+            // simply a conversation that has no recovery point yet.
+            let any = SLOTS.iter().any(|slot| dir.join(slot).exists());
+            if any {
+                let mut unreadable = Vec::new();
+                for slot in SLOTS {
+                    let path = dir.join(slot);
+                    if path.exists() {
+                        unreadable.push(slot);
+                    }
+                }
+                return Err(RecoveryError::Unrecoverable(format!(
+                    "{} contains no valid generation ({})",
+                    conversation,
+                    unreadable.join(", ")
+                )));
+            }
+            return Ok(None);
+        };
+        // Drop every other generation and invalid candidate now that the newest is proven readable.
+        for (index, slot) in SLOTS.iter().enumerate() {
+            if index == active {
+                continue;
+            }
+            let path = dir.join(slot);
+            if path.exists() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        Ok(Some(newest))
+    }
+
+    /// Every readable generation in this directory, with its slot index.
+    fn scan(&self, dir: &Path, conversation: &str) -> Result<Generations, RecoveryError> {
+        let mut valid = Vec::new();
+        for (index, slot) in SLOTS.iter().enumerate() {
+            match self.read_envelope(&dir.join(slot), conversation) {
+                Ok(Some(state)) => valid.push((index, state)),
+                Ok(None) | Err(RecoveryError::Foreign) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let active = valid
+            .iter()
+            .max_by_key(|(_, state)| state.sequence)
+            .map(|(index, _)| *index);
+        Ok(Generations { active, valid })
+    }
+
+    fn read_envelope(
+        &self,
+        path: &Path,
+        conversation: &str,
+    ) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+        let bytes = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(RecoveryError::Io(error.to_string())),
+        };
+        let envelope: Envelope = match serde_json::from_slice(&bytes) {
+            Ok(envelope) => envelope,
+            Err(_) => return Ok(None),
+        };
+        let checksum = checksum(&envelope.state)?;
+        if checksum != envelope.checksum {
+            return Ok(None);
+        }
+        if envelope.state.version != RECOVERY_VERSION {
+            return Err(RecoveryError::Foreign);
+        }
+        if envelope.state.conversation != conversation {
+            return Err(RecoveryError::Foreign);
+        }
+        Ok(Some(envelope.state))
+    }
+
+    fn write_envelope(
+        &self,
+        target: &Path,
+        state: &ChatRecoveryState,
+    ) -> Result<(), RecoveryError> {
+        #[cfg(test)]
+        if self
+            .fail_persist
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(RecoveryError::Io("injected write failure".into()));
+        }
+        let envelope = Envelope {
+            checksum: checksum(state)?,
+            state: state.clone(),
+        };
+        let body = serde_json::to_vec_pretty(&envelope)
+            .map_err(|error| RecoveryError::Invalid(error.to_string()))?;
+        let tmp = tempfile::NamedTempFile::new_in(
+            target
+                .parent()
+                .ok_or_else(|| RecoveryError::Io("the record has no directory".into()))?,
+        )
+        .map_err(|error| RecoveryError::Io(error.to_string()))?;
+        {
+            use std::io::Write;
+            let mut file = tmp.as_file();
+            file.write_all(&body)
+                .map_err(|error| RecoveryError::Io(error.to_string()))?;
+        }
+        tmp.as_file()
+            .sync_all()
+            .map_err(|error| RecoveryError::Io(error.to_string()))?;
+        tmp.persist(target)
+            .map_err(|error| RecoveryError::Io(error.to_string()))?;
+        // Read back through the same path a later load uses, so a checksum or identity mistake is
+        // caught while the caller still has the previous generation.
+        let read_back = self
+            .read_envelope(target, &state.conversation)?
+            .ok_or_else(|| {
+                RecoveryError::Invalid("the written generation is not readable".into())
+            })?;
+        if read_back.sequence != state.sequence {
+            return Err(RecoveryError::Invalid(
+                "the written generation has another sequence".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.writer
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    #[cfg(test)]
+    fn fail_next_write(&self) {
+        self.fail_persist
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Stage a new generation without reclaiming the old one, modelling a crash between the two
+    /// boundaries. Test-only: production commit always calls [`Self::save`].
+    #[cfg(test)]
+    fn stage_without_reclaim(
+        &self,
+        conversation: &str,
+        mut state: ChatRecoveryState,
+    ) -> ChatRecoveryState {
+        let dir = self.root.join(conversation);
+        self.stage_new_generation(&dir, &mut state)
+            .expect("the test staging write succeeds");
+        state
+    }
+}
+
+fn checksum(state: &ChatRecoveryState) -> Result<String, RecoveryError> {
+    let body =
+        serde_json::to_vec(state).map_err(|error| RecoveryError::Invalid(error.to_string()))?;
+    let mut hasher = Sha256::new();
+    hasher.update(b"rcommander-chat-recovery-v1\0");
+    hasher.update(&body);
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn check_name(name: &str) -> Result<(), RecoveryError> {
+    if name.is_empty() || name.len() > MAX_NAME_BYTES {
+        return Err(RecoveryError::InvalidName(name.to_string()));
+    }
+    if !name
+        .chars()
+        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    {
+        return Err(RecoveryError::InvalidName(name.to_string()));
+    }
+    Ok(())
+}
+
+fn create_dir(path: &Path) -> Result<(), RecoveryError> {
+    std::fs::create_dir_all(path).map_err(|error| RecoveryError::Io(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests;

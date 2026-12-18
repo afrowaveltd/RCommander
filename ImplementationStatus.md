@@ -1,5 +1,42 @@
 # Implementation Status
 
+## 2026-12-18 — CHAT.2, first slice: one recovery point in two validated generations
+
+The headless half of [CHAT.2](Docs/ChatContinuity-2026-12-18.md#chat2--one-automatic-recovery-point-per-conversation-or-task)
+is in `rc_core::chat_recovery`. Each conversation directory holds two
+generations; a save writes the inactive slot to a temporary file, syncs it,
+publishes it atomically, reads it back through the same path a load uses and
+validates its SHA-256 checksum, and only then removes the older generation. A
+crash after staging leaves both, and `load` chooses the highest valid sequence
+and reconciles the leftover. An invalid candidate never replaces a readable
+generation, a foreign record in one slot is ignored while the other is readable,
+and two unreadable generations are reported as unrecoverable rather than guessed.
+Sequence and save time are assigned by the store, so a stale caller cannot
+publish over a newer generation in this process.
+
+The record contains the draft, admitted turn, accepted transcript with a
+confirmed-line cursor, answering binding, requested settings and wait reason. It
+has no field for credentials or provider reasoning. Named snapshots live beside
+the rolling pair and are never collected by a rolling save. Writers are
+serialized in this process only; a second OS process writing the same profile is
+a recorded limit, not a claimed safety property.
+
+**Tests.** Ten tests in `chat_recovery::tests`: monotonic save/load; the
+fifty-save-then-restart acceptance with exactly one remaining generation and two
+restorable named snapshots; a crash between staging and reclaim; an unreadable
+candidate beside a readable one; two unreadable generations; an injected write
+failure that leaves the previous generation; a tampered field rejected by the
+checksum; a tampered named snapshot refused rather than treated as missing; a
+foreign record ignored; and path-name validation. Focused
+`cargo clippy -p rc-core --lib -- -D warnings` is clean.
+
+**Not done.** The store is not yet wired into `Model`/`ChatSession`; no turn is
+currently saved or restored by the application, and the complete field list from
+CHAT.2 (tool intents, receipts, workspace revision, attachment references,
+outstanding approvals) is not yet serialized. Cross-process writer locking is
+not implemented. The next slice wires the save boundaries into the chat worker
+and adds a restore offer.
+
 ## 2026-12-18 — One branch: main, with the stale work either merged or verified as superseded
 
 **Owner direction (2026-12-18).** Main is the branch the owner uses.
