@@ -341,6 +341,20 @@ Odmítnutý pokus nic neodešle.
 
 ## Práce v projektu
 
+V povolené složce si zkuste vyžádat soubor `Hello.ps1` s jediným řádkem
+`Write-Output 'Ahoj'` a jeho zpětné přečtení bez spuštění. Po vytvoření souboru
+vestavěným nástrojem vypíše RC **Soubor vytvořen**, relativní cestu a počet
+bajtů. Samotná ukázka kódu v chatu složku nijak nezmění. Po přerušení před
+dalším pokusem složku zkontrolujte. Zápis mohl proběhnout úspěšně, i když
+následující odpověď modelu selhala.
+
+U vzdáleného požadavku schváleného v dialogu pro sdílení dat nemá model
+k dispozici souborové nástroje. Nastavená velikost kontextu pro chat omezuje
+množství odesílaného textu. Paměť na serveru tím nezměníte. Vyčerpá-li model
+výstup už při uvažování, zkontrolujte nastavení generování. Když model
+v pokračování znovu otevře stejný blok kódu, RC ponechá dosavadní část
+a upozorní na neúplnou odpověď.
+
 Volba **Nechat asistenta pracovat v této složce** v nabídce agenta u panelu
 soubory předá aktuálnímu úkolu jednu složku. Je to jedno rozhodnutí: uvnitř té
 složky smí asistent číst, hledat a měnit soubory, a to bez dalšího dotazu u

@@ -30,6 +30,20 @@ pub(super) const MAX_CONTINUATIONS: u32 = 2;
 /// of the last sentence to finish it, and no more of the prompt than a small window can afford.
 pub(super) const CONTINUATION_TAIL_BYTES: usize = 2 * 1024;
 
+/// A repeated language fence inside an interrupted line would corrupt the code. A bare
+/// closing fence and a different inner fence (such as an example in Markdown) are valid.
+fn restarts_block(boundary: &Boundary, segment: &str) -> bool {
+    let Some(open) = &boundary.open_fence else {
+        return false;
+    };
+    if open.info.is_empty() {
+        return false;
+    }
+    let first = segment.trim_start().lines().next().unwrap_or_default();
+    let marker = first.chars().take_while(|ch| *ch == open.marker).count();
+    marker == open.length && first[marker..].trim().eq_ignore_ascii_case(&open.info)
+}
+
 /// Continue an answer that stopped at its allowance, or return it unchanged.
 ///
 /// `round` performs one provider round exactly as the first one was performed, so `conversation` is
@@ -68,9 +82,8 @@ where
     let mut answer = std::mem::take(&mut first.reply.content);
     let mut receipt = first.receipt.take();
     let mut guard = Continuation::new(MAX_CONTINUATIONS);
-    let mut incomplete = false;
     let mut continuations = 0u32;
-    loop {
+    let incomplete = loop {
         let boundary = Boundary::of(&answer);
         let mut carried = conversation.to_vec();
         carried.push(Message::assistant(
@@ -84,39 +97,32 @@ where
                 None => receipt = Some(one.clone()),
             }
         }
-        if guard.repeats(&next.reply.content) {
-            // The model started again instead of continuing. The repeat is not joined: the owner
-            // must not read the same sentence twice, and the answer is reported as short.
-            incomplete = true;
-            break;
+        // Count a rejected round too. Its text must never win over the accepted prefix.
+        continuations += 1;
+        if next.reply.wants_tools()
+            || next.reply.content.trim().is_empty()
+            || guard.repeats(&next.reply.content)
+            || restarts_block(&boundary, &next.reply.content)
+        {
+            break true;
         }
         let joined = append(&mut answer, &next.reply.content);
-        continuations += 1;
-        let continuing = matches!(
-            classify(
-                next.reply.done_reason.as_deref(),
-                next.reply.answer_tokens,
-                limit
-            ),
-            Completion::AtAllowance { .. }
-        );
-        if !continuing {
-            // The provider finished the answer: whatever the guard would have allowed, the answer
-            // is whole.
-            break;
-        }
-        if next.reply.wants_tools() {
-            incomplete = true;
-            break;
-        }
-        match guard.observe(joined, &next.reply.content) {
-            Ok(()) => {}
-            Err(_stop) => {
-                incomplete = true;
-                break;
+        match classify(
+            next.reply.done_reason.as_deref(),
+            next.reply.answer_tokens,
+            limit,
+        ) {
+            // A short final suffix can be legitimate, even just the closing delimiter.
+            Completion::Complete => {
+                break joined.appended == 0 || Boundary::of(&answer).open_fence.is_some();
             }
+            Completion::Stopped { .. } => break true,
+            Completion::AtAllowance { .. } => {}
         }
-    }
+        if guard.observe(joined, &next.reply.content).is_err() {
+            break true;
+        }
+    };
     first.receipt = receipt;
     first.reply.content = answer;
     // The finish reason now describes the answer, not the last generation: an answer that ended at
@@ -227,6 +233,34 @@ mod tests {
             assert_eq!(count, 1);
             assert_eq!(joined.reply.content, expected);
             assert_eq!(joined.reply.done_reason.as_deref(), Some(reason));
+        }
+    }
+
+    #[test]
+    fn text_continuations_cannot_turn_into_tool_calls_or_mask_a_non_normal_stop() {
+        for reason in ["stop", "cancelled"] {
+            let (joined, count) = continue_answer(
+                &mut |_, tools, _| {
+                    assert!(tools.is_empty());
+                    let mut next = first(" more", reason);
+                    if reason == "stop" {
+                        let call = rc_llm::ToolCall::new("write", serde_json::json!({}));
+                        next.reply.tool_calls.push(call);
+                    }
+                    Ok(next)
+                },
+                &conversation(),
+                Some(128),
+                first("Prefix", "length"),
+                false,
+            )
+            .unwrap();
+            assert_eq!(count, 1);
+            assert!(!joined.reply.wants_tools());
+            assert_eq!(joined.reply.done_reason.as_deref(), Some("length"));
+            if reason == "stop" {
+                assert_eq!(joined.reply.content, "Prefix");
+            }
         }
     }
 

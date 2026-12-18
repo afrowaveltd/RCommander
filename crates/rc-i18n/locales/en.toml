@@ -1145,6 +1145,7 @@ authors = ["RCommander contributors"]
 "ai.route.unmapped" = " · unrecognised features: {names}"
 "ai.route.discovered_off" = " · new models are switched off until you enable them"
 "ai.route.summary" = "{connections} connections · {models} models ({enabled} enabled, {local} local) · {unmapped} unrecognised features"
+"ai.tool.created" = "File created"
 "ai.tool.ran" = "tool {label} answered"
 "ai.tool.refused" = "tool {label} was not run: {reason}"
 "ai.tool.unknown" = "the model asked for “{name}”, which is not offered"
@@ -1377,6 +1378,9 @@ authors = ["RCommander contributors"]
 "session.auth_guard_storage" = "Authentication protection storage is unavailable. Connection refused."
 
 "ai.chat.incomplete" = "Answer incomplete. Any received text has been preserved."
+"ai.chat.reasoning_limit" = "The model reached its generation limit during reasoning. Check the output limit and reasoning settings for this chat."
+"ai.chat.no_visible_answer" = "The model returned reasoning without an answer. Check the reasoning settings for this chat."
+"ai.chat.continuation_incomplete" = "The continuation was incomplete or could not be joined safely. Review any code before using it."
 "ai.chat.output_limit" = "The provider reached its output limit"
 "ai.chat.context_too_small" = "The model cannot fit this question and its current tool results. Try a shorter question or a model with a larger context."
 "ai.chat.context_turn_too_large" = "The question and its instructions are larger than the model can hold, so nothing was sent. Try a shorter question or a model with a larger context."

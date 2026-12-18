@@ -1093,6 +1093,7 @@ authors = ["RCommander contributors"]
 "ai.route.unmapped" = " · قدرات غير معروفة: {names}"
 "ai.route.discovered_off" = " · النماذج الجديدة معطلة حتى تفعّلها"
 "ai.route.summary" = "عدد الاتصالات {connections} · النماذج {models} (المفعّلة {enabled}، المحلية {local}) · القدرات غير المعروفة {unmapped}"
+"ai.tool.created" = "تم إنشاء الملف"
 "ai.tool.ran" = "أجاب الأداة {label}"
 "ai.tool.refused" = "لم تُشغّل الأداة {label}: {reason}"
 "ai.tool.unknown" = "طلب النموذج “{name}” وهي غير معروضة"
@@ -1320,6 +1321,9 @@ authors = ["RCommander contributors"]
 "session.auth_guard_storage" = "مخزن حماية المصادقة غير متاح. رُفض الاتصال."
 
 "ai.chat.incomplete" = "الإجابة غير مكتملة. تم الاحتفاظ بالنص المستلم."
+"ai.chat.reasoning_limit" = "بلغ النموذج حد التوليد أثناء الاستدلال. تحقّق من حد الإخراج وإعدادات الاستدلال لهذه المحادثة."
+"ai.chat.no_visible_answer" = "أرسل النموذج استدلالًا دون إجابة. تحقّق من إعدادات الاستدلال لهذه المحادثة."
+"ai.chat.continuation_incomplete" = "لم يكتمل الجزء التالي من الإجابة أو تعذّر دمجه بأمان. راجع أي شيفرة قبل استخدامها."
 "ai.chat.output_limit" = "بلغ المزوّد حدّ طول الإجابة"
 "ai.chat.context_too_small" = "لا تتسع نافذة سياق النموذج لهذا السؤال ونتائج أدواته الحالية. جرّب سؤالًا أقصر أو نموذجًا بسياق أكبر."
 "ai.chat.context_turn_too_large" = "السؤال وتعليماته أكبر مما تستوعبه النافذة، لذلك لم يُرسل شيء. جرّب سؤالًا أقصر أو نموذجًا بسياق أكبر."

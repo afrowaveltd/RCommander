@@ -458,6 +458,55 @@ fn inside_the_granted_project_a_patch_needs_no_second_question() {
 }
 
 #[test]
+fn a_project_example_never_writes_and_a_real_create_survives_a_failed_follow_up() {
+    use crate::model::toolchat::run_tool_loop;
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut model = model_in(&root, dir.path());
+    assert_eq!(grant_project(&mut model), CommandOutcome::Ok);
+    let mut round = project_round(&model);
+    round.approval_timeout = std::time::Duration::from_millis(50);
+    let path = root.join("Hello.ps1");
+    let content = "Write-Output 'Ahoj'\n";
+    let name = "rcommander_builtin__create_project_text_file";
+    let mut events = Vec::new();
+    let mut example = reply(Vec::new());
+    example.content = format!("```powershell\n{content}```");
+    drive(&round, vec![example], &mut events).unwrap();
+    assert!(events.is_empty());
+    assert!(!path.exists());
+
+    let mut calls = 0;
+    let mut receipts = Vec::new();
+    let result = run_tool_loop(
+        &round,
+        &mut vec![rc_llm::Message::user("Create Hello.ps1")],
+        &StreamControl::default(),
+        &mut |event| {
+            if let ChatEvent::Tool(note) = event {
+                receipts.extend(note.created_file());
+            }
+        },
+        |_, tools| {
+            calls += 1;
+            if calls > 1 {
+                return Err(RoundError::Message("fixture disconnected".into()));
+            }
+            let create = tools.iter().find(|spec| spec.name == name).unwrap();
+            assert!(create.description.contains("before replying"));
+            Ok(reply(vec![ToolCall::new(
+                name,
+                json!({ "path": "Hello.ps1", "content": content }),
+            )]))
+        },
+    );
+    assert!(matches!(result, Err(RoundError::Message(_))));
+    assert_eq!(calls, 2);
+    assert_eq!(receipts, [("Hello.ps1".to_string(), content.len() as u64)]);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), content);
+}
+
+#[test]
 fn a_created_workspace_can_write_and_read_hello_without_another_question() {
     let dir = tempfile::tempdir().unwrap();
     let root = project(dir.path());

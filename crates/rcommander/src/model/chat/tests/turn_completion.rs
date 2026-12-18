@@ -55,6 +55,27 @@ fn finish(events: Vec<ChatEvent>, text: &str, reason: &str) -> Model {
 }
 
 #[test]
+fn an_unprofiled_first_round_schema_refusal_returns_the_draft_before_dispatch() {
+    use rc_core::model_catalog::Capability;
+    use rc_runtime::chat_context::WindowShortfall;
+    let (_profile, mut model, provider) = super::generation_fixture(true, 20_000);
+    let entry = &mut model.settings.agent.model_catalog.models[0];
+    entry.context_tokens = Some(320);
+    entry.capabilities.insert(Capability::ToolCalling);
+    model.chat_session.context_free = true;
+    model.chat_session.system = "Assist.".into();
+    let question = "Create Hello.ps1";
+    model.chat_session.input = question.into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    super::settle(&mut model);
+    assert!(provider.calls.lock().unwrap().is_empty());
+    assert_eq!(model.chat_session.input, question);
+    let context = model.chat_request_context().expect("refused before send");
+    assert_eq!(context.shortfall, Some(WindowShortfall::ToolSchema));
+    assert_eq!(context.share.window, 320);
+}
+
+#[test]
 fn the_joined_answer_wins_over_raw_chunks_and_a_missing_stream() {
     for chunk in ["", "Hello Hello world"] {
         let model = finish(
@@ -72,7 +93,28 @@ fn the_joined_answer_wins_over_raw_chunks_and_a_missing_stream() {
         assert!(!answer.streaming);
         let note = model.t("workspace.continuation.continued");
         assert_eq!(answer.text, format!("Hello world\n\n{note}"));
+        let copied: String = model.chat_session.response_fragments().collect();
+        assert_eq!(copied, answer.text);
     }
+}
+
+#[test]
+fn rejected_code_stays_out_of_the_answer_and_copy() {
+    let events = vec![
+        ChatEvent::Chunk("```powershell\n$na```powershell\ninvalid".into()),
+        ChatEvent::AnswerContinued {
+            continuations: 1,
+            incomplete: true,
+        },
+    ];
+    let prefix = "```powershell\n$na";
+    let model = finish(events, prefix, "length");
+    let copied: String = model.chat_session.response_fragments().collect();
+    assert_eq!(copied, prefix);
+    let note = model.chat_session.lines.last().unwrap();
+    assert_eq!(note.speaker, Speaker::System);
+    let message = model.t("ai.chat.continuation_incomplete");
+    assert!(note.text.contains(&message));
 }
 
 #[test]
@@ -93,6 +135,21 @@ fn reasoning_without_visible_text_does_not_finish_as_an_answer() {
 }
 
 #[test]
+fn reasoning_token_counts_are_evidence_even_without_a_reasoning_stream() {
+    let events = vec![ChatEvent::ProviderMetrics(rc_llm::GenerationMetrics {
+        reasoning_tokens: Some(12),
+        ..Default::default()
+    })];
+    let model = finish(events, "   ", "length");
+    let expected = model.t("ai.chat.reasoning_limit");
+    assert_eq!(model.last_error.as_deref(), Some(expected.as_str()));
+    let events = vec![ChatEvent::ReasoningChunk("fixture".into())];
+    let complete = finish(events, "Here it is.", "stop");
+    assert!(complete.last_error.is_none());
+    assert_eq!(complete.chat_session.lines.last().unwrap().text, "Here it is.");
+}
+
+#[test]
 fn create_receipt_uses_the_native_result_and_not_an_external_namesake() {
     use crate::model::toolchat::ToolNote;
     let (_profile, model, _) = chat_model(vec![], None);
@@ -105,4 +162,16 @@ fn create_receipt_uses_the_native_result_and_not_an_external_namesake() {
     assert!(receipt.contains("42"), "{receipt}");
     let other = model.tool_note_message(&note("external"));
     assert!(!other.contains("hello.txt"));
+    for text in [
+        r#"{"created":false,"path":"hello.txt","bytes":42}"#,
+        r#"{"created":true,"path":"hello.txt"}"#,
+        r#"{"created":true,"path":"new\nline","bytes":42}"#,
+        "not a receipt",
+    ] {
+        let invalid = ToolNote::Ran {
+            label: "rcommander_builtin/create_project_text_file".into(),
+            text: text.into(),
+        };
+        assert_eq!(invalid.created_file(), None);
+    }
 }
