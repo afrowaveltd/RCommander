@@ -172,24 +172,31 @@ impl Model {
         if self.project_pin_is_remote(&pin) != remote {
             return self.project_provider_changed();
         }
-        let folder = if create {
-            match self.create_workspace_folder(&folder) {
-                Ok(folder) => folder,
-                Err(message) => {
-                    self.report_error(&message);
-                    return CommandOutcome::Failed(message);
-                }
-            }
+        let checked = if create {
+            self.create_workspace_folder(&folder)
+        } else if pinned {
+            self.verify_workspace_folder(&folder)
         } else {
-            folder
+            Ok(folder)
+        };
+        let folder = match checked {
+            Ok(folder) => folder,
+            Err(message) => {
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
         };
         let scope = if create {
             let task = format!("task-{}", chrono::Local::now().format("%Y%m%d-%H%M%S-%f"));
             match ProjectScope::new(task, [folder.clone()]) {
-                Ok(scope) => Arc::new(scope),
+                Ok(scope) if scope.roots().first() == Some(&folder) => Arc::new(scope),
+                Ok(_) => {
+                    let message = self.t("dev.scope.folder_changed");
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
                 Err(error) => {
                     let message = error.message();
-                    let _ = std::fs::remove_dir(&folder);
                     self.report_error(&message);
                     return CommandOutcome::Failed(message);
                 }
@@ -508,15 +515,24 @@ impl Model {
         if let Err(error) = std::fs::create_dir(&path) {
             return Err(self.workspace_create_error(&path, &error));
         }
-        let canonical = match path.canonicalize() {
-            Ok(canonical) => canonical,
-            Err(error) => {
-                let _ = std::fs::remove_dir(&path);
-                return Err(self.workspace_create_error(&path, &error));
-            }
-        };
-        if canonical.parent() != Some(canonical_parent.as_path()) {
-            let _ = std::fs::remove_dir(&canonical);
+        self.verify_workspace_folder(&path)
+    }
+
+    /// The expected path already has a canonical parent. If it changed, the resolved
+    /// directory may belong to somebody else. Never clean up an unverified path.
+    fn verify_workspace_folder(
+        &self,
+        expected: &std::path::Path,
+    ) -> Result<std::path::PathBuf, String> {
+        let metadata = std::fs::symlink_metadata(expected)
+            .map_err(|error| self.workspace_create_error(expected, &error))?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(self.t("dev.scope.folder_changed"));
+        }
+        let canonical = expected
+            .canonicalize()
+            .map_err(|error| self.workspace_create_error(expected, &error))?;
+        if canonical != expected {
             return Err(self.t("workspace.offer.error.escape"));
         }
         Ok(canonical)

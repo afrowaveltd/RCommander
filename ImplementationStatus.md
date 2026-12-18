@@ -1,5 +1,22 @@
 # Implementation Status
 
+## 2026-12-18 — Integration review of PR #85
+
+The development branch contains the STAB.1a context choice for reviewed remote
+analysis missing from main at ca5d9dc. Its Windows build from a33bb44 is in
+[run 50169351611](https://github.com/afrowaveltd/RCommander/actions/runs/50169351611).
+The installed revision and local model settings on the work PC are unknown.
+
+During review of workspace confirmation, source inspection found cleanup of
+an unverified canonical target after a parent mismatch and no confirmation
+recheck for a pinned existing folder. Reject changed paths and non-directories,
+avoid deleting unverified targets, and check that a new scope still resolves
+to the reviewed root. A failed verification can leave an empty folder for the
+owner to inspect. This is path validation, not an atomic filesystem transaction.
+Added isolated regression cases for a changed target and an unrelated empty
+directory. See [PR #85](https://github.com/afrowaveltd/RCommander/pull/85)
+for hosted checks. No new live provider call or workstation GUI test.
+
 ## 2026-12-17 — A fresh chat can ask for and work in a new workspace (STAB.15b.1, first slice)
 
 A chat with no project now offers one read-only built-in, `request_workspace`. Its call creates

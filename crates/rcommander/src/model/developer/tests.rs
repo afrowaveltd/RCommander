@@ -1132,3 +1132,39 @@ fn a_workspace_cannot_be_created_through_a_symlinked_parent() {
     assert!(!outside.path().join("notes").exists());
     assert!(!model.has_developer_scope());
 }
+
+#[test]
+fn a_pinned_workspace_must_still_be_a_directory_at_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let target = dir.path().join("notes");
+    std::fs::create_dir(&target).unwrap();
+    let mut model = model_in(&root, profile.path());
+    model.chat_session.workspace_offer = Some(workspace_offer(&target));
+    assert_eq!(model.chat_review_workspace_offer(), CommandOutcome::Ok);
+
+    std::fs::rename(&target, dir.path().join("moved")).unwrap();
+    std::fs::write(&target, "keep").unwrap();
+    let outcome = model.confirm_developer_scope();
+    assert!(matches!(outcome, CommandOutcome::Failed(_)), "{outcome:?}");
+    assert!(!model.has_developer_scope());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_redirected_workspace_must_leave_the_unrelated_empty_directory_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let profile = tempfile::tempdir().unwrap();
+    let model = model_in(&root, profile.path());
+    let expected = root.canonicalize().unwrap().join("notes");
+    let other = dir.path().join("unrelated");
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, &expected).unwrap();
+
+    assert!(model.verify_workspace_folder(&expected).is_err());
+    assert!(other.is_dir());
+    assert!(expected.is_symlink());
+}
