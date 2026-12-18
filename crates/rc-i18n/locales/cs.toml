@@ -1163,6 +1163,7 @@ authors = ["RCommander contributors"]
 "ai.chat.recovery.restored" = "Poslední konverzace byla obnovena po přerušení. Než ji odešleš, zkontroluj ji."
 "ai.chat.recovery.restored_unfinished" = "Nedokončený tah byl vrácen do pole pro vstup. Zkontroluj ho a případně odešli znovu."
 "ai.chat.recovery.restored_partial" = "Obnovená odpověď je přerušená, není dokončená. Než ji použiješ nebo odešleš dál, zkontroluj ji."
+"ai.chat.recovery.restored_decision" = "Čekající rozhodnutí se automaticky neobnovilo. Otázka je zpět ve vstupu; odešli ji znovu, aby prošla kontrolou."
 "ai.chat.recovery.blocked" = "Konverzaci se nepodařilo uložit pro obnovu, takže se nic neodeslalo. {reason}"
 "ai.chat.recovery.failed" = "Obnovovací bod se nepodařilo aktualizovat; poslední uložený bod zůstává. {reason}"
 "ai.chat.recovery.unreadable" = "Uloženou konverzaci nelze přečíst, takže se neobnovila: {reason}"

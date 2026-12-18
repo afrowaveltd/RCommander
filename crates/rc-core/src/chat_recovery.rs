@@ -84,6 +84,25 @@ pub struct RecoveredTurn {
     pub settings: RecoveredSettings,
 }
 
+/// The evidence of what the last answered turn cost and which connection produced it.
+///
+/// This is the actual receipt, not a re-derived guess: restoring it lets the chat details show
+/// who answered and what was booked after a restart.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredReceipt {
+    pub request_id: String,
+    pub model_id: String,
+    pub connection_id: String,
+    pub provider_model: String,
+    pub remote: bool,
+    pub reserved: u64,
+    pub charged: Option<u64>,
+    pub usage_missing: bool,
+    pub reported_tokens: Option<u64>,
+    pub save_error: Option<String>,
+}
+
 /// Why the turn is waiting, and what the application can safely do next.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -128,6 +147,7 @@ pub struct ChatRecoveryState {
     pub binding: Option<RecoveredBinding>,
     pub settings: RecoveredSettings,
     pub wait: Option<RecoveredWait>,
+    pub receipt: Option<RecoveredReceipt>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

@@ -11,7 +11,10 @@
 
 use super::*;
 use crate::model::privacy::PrivateEvidence;
-use rc_core::chat_recovery::{ChatRecoveryState, ChatRecoveryStore, RecoveredLine, RecoveredTurn};
+use rc_core::chat_recovery::{
+    ChatRecoveryState, ChatRecoveryStore, RecoveredLine, RecoveredReceipt, RecoveredTurn,
+    RecoveredWait,
+};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -60,6 +63,14 @@ fn speaker_from_code(code: &str) -> Speaker {
         "user" => Speaker::User,
         "model" => Speaker::Model,
         _ => Speaker::System,
+    }
+}
+
+fn wait_state(reason: &str, next_action: &str) -> RecoveredWait {
+    RecoveredWait {
+        reason: reason.into(),
+        retry_at: None,
+        next_action: next_action.into(),
     }
 }
 
@@ -115,6 +126,35 @@ impl ChatSession {
             })
             .collect();
         let confirmed_lines = lines.iter().take_while(|line| !line.streaming).count();
+        // Why the application stopped at this point and what a person can safely do next. These
+        // are advisory: no pending approval or grant is restored by reading them.
+        let wait = if self.context_choice.is_some() {
+            Some(wait_state("context_window", "choose_window"))
+        } else if self.pending_remote.is_some() {
+            Some(wait_state("remote_review", "review"))
+        } else if self.pending_consent.is_some() {
+            Some(wait_state("sources_changed", "choose_sources"))
+        } else if self.workspace_offer.is_some() {
+            Some(wait_state("workspace_offer", "decide_workspace"))
+        } else if running {
+            Some(wait_state("turn_running", "resume_or_review"))
+        } else if !self.input.trim().is_empty() {
+            Some(wait_state("draft", "review_draft"))
+        } else {
+            None
+        };
+        let receipt = self.last_receipt.as_ref().map(|receipt| RecoveredReceipt {
+            request_id: receipt.request_id.clone(),
+            model_id: receipt.model_id.clone(),
+            connection_id: receipt.connection_id.clone(),
+            provider_model: receipt.provider_model.clone(),
+            remote: receipt.remote,
+            reserved: receipt.reserved,
+            charged: receipt.charged,
+            usage_missing: receipt.usage_missing,
+            reported_tokens: receipt.reported_tokens,
+            save_error: receipt.save_error.clone(),
+        });
         ChatRecoveryState {
             version: rc_core::chat_recovery::RECOVERY_VERSION,
             owner: String::new(),
@@ -135,7 +175,8 @@ impl ChatSession {
             model: self.model.clone(),
             binding: None,
             settings: Default::default(),
-            wait: None,
+            wait,
+            receipt,
         }
     }
 
@@ -169,6 +210,18 @@ impl ChatSession {
         self.model = state.model;
         self.input = state.draft;
         self.clipboard_draft = state.draft_private;
+        self.last_receipt = state.receipt.map(|receipt| Receipt {
+            request_id: receipt.request_id,
+            model_id: receipt.model_id,
+            connection_id: receipt.connection_id,
+            provider_model: receipt.provider_model,
+            remote: receipt.remote,
+            reserved: receipt.reserved,
+            charged: receipt.charged,
+            usage_missing: receipt.usage_missing,
+            reported_tokens: receipt.reported_tokens,
+            save_error: receipt.save_error,
+        });
         self.privacy.make_public();
         for code in state.privacy {
             if let Some(evidence) = privacy_from_code(&code) {
@@ -223,11 +276,18 @@ impl Model {
                     || !state.draft.trim().is_empty()
                     || state.lines.last().is_some_and(|line| line.streaming);
                 if resumable {
+                    let pending_decision = state.wait.as_ref().is_some_and(|wait| {
+                        matches!(
+                            wait.next_action.as_str(),
+                            "choose_window" | "review" | "choose_sources" | "decide_workspace"
+                        )
+                    });
                     let outcome = self.chat_session.restore_recovery(state);
                     let key = match outcome {
+                        RestoreOutcome::Partial => "ai.chat.recovery.restored_partial",
+                        _ if pending_decision => "ai.chat.recovery.restored_decision",
                         RestoreOutcome::Draft => "ai.chat.recovery.restored",
                         RestoreOutcome::Unfinished => "ai.chat.recovery.restored_unfinished",
-                        RestoreOutcome::Partial => "ai.chat.recovery.restored_partial",
                     };
                     let note = self.t(key);
                     self.chat_session.push(Speaker::System, note);

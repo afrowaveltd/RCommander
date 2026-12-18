@@ -451,7 +451,10 @@ poznámkou a nic se neodešle automaticky. Pokud už část odpovědi dorazila,
 zůstane zachovaná a je výslovně označená jako přerušená, nevydává se za
 dokončenou. Otázka, která mířila ke vzdálenému
 poskytovateli, projde znovu obvyklou kontrolou, protože dřívější souhlas se
-znovu nepoužívá. Konverzace, která skončila čistě s prázdným vstupem, se při
+znovu nepoužívá. Účtenka posledního odpovězeného tahu — které připojení ji
+vydalo a kolik se naúčtovalo — zůstává u záznamu a čekající rozhodnutí (okno,
+vzdálená kontrola nebo volba zdrojů) se ohlásí jako neobnovené, místo aby se
+potichu znovu schválilo. Konverzace, která skončila čistě s prázdným vstupem, se při
 každém startu znovu neotevírá. Obnovená konverzace s místními důkazy zůstává
 soukromá.
 

@@ -25,9 +25,11 @@ failure blocks the send), at turn admission, every two seconds when the state
 changed, and on exit. A clipboard draft keeps its provenance flag; withheld
 lines make a restored conversation private conservatively.
 
-**Tests.** Store 14, wiring 10 (including a partial answer named as cut off, a
-real gated provider turn saved while running and closed after completion, and a
-first-save failure blocking the send).
+**Tests.** Store 14, wiring 13 (including a partial answer named as cut off,
+the last receipt surviving a restart, the wait reason and next action, a
+pending decision named as not restored, a real gated provider turn saved while
+running and closed after completion, and a first-save failure blocking the
+send).
 
 **Hosted.** Quality gates 50387581739 success on `36e1a27` (Linux 12m33s,
 Windows 25m25s); UI regressions 50387581896 success. The first Windows attempt
@@ -45,9 +47,10 @@ profile path (truncated SHA-256, no user name); a record from another profile is
 refused. `provider_recovery`'s draft-during-recovery test now waits up to 10s for
 its expected fallback answer instead of stopping on a quiet frame.
 
-**Not done.** The remaining CHAT.2 fields (tool intents, receipts, workspace
-revision, attachments, approvals, wait reason, next action), cross-process
-locking and the named-snapshot surface are still open. Plaintext
+**Not done.** Tool intents, the workspace revision, attachments and the
+outstanding approval objects themselves (only their reason and next safe action
+are recorded), cross-process locking and the named-snapshot surface are still
+open. Plaintext
 local storage has no separate opt-out or encryption yet. This is a partial
 CHAT.2, not a completed recovery feature.
 

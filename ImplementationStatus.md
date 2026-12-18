@@ -78,13 +78,14 @@ It now waits for the expected answer within a bounded 10-second budget (still
 failing if the fallback never answers); the focused suite is 13 passed, 1
 ignored.
 
-**Tests (wiring).** Ten model tests cover a first record and restart, an
+**Tests (wiring).** Thirteen model tests cover a first record and restart, an
 unfinished turn returning as a draft without starting, a partial answer kept
-and named as cut off, privacy and clipboard provenance across a restart, a real
-gated turn saved while running and closed after completion, a first-save
-failure blocking the send, throttle versus forced save, identity, and a
-finished conversation not reopening. Workspace
-3,893 passed, 0 failed, 35 ignored; fmt and all-targets Clippy clean.
+and named as cut off, privacy and clipboard provenance across a restart, the
+last receipt surviving a restart, a waiting draft's reason and next action, a
+pending decision named as not restored, a real gated turn saved while running
+and closed after completion, a first-save failure blocking the send, throttle
+versus forced save, identity, and a finished conversation not reopening. Workspace
+3,896 passed, 0 failed, 35 ignored; fmt and all-targets Clippy clean.
 
 **Hosted evidence.** [Quality gates 50387581739](https://github.com/afrowaveltd/RCommander/actions/runs/50387581739)
 is **success** on `36e1a27`: Linux 12m33s, Windows authentication guard 25m25s,
@@ -95,9 +96,9 @@ is also success. The first Windows attempt failed the pre-existing timing test
 provider recovery, not this store, so it is recorded as a timing flake rather
 than a regression, but it is still a flaky gate worth hardening separately.
 
-**Not done.** The complete CHAT.2 field list (tool intents, receipts, workspace
-revision, attachment references, outstanding approvals, wait reason and next
-safe action) is not yet serialized; cross-process writer locking is also open,
+**Not done.** Tool intents, the workspace revision, attachment references and
+the outstanding approval objects themselves are not serialized (their reason
+and next safe action are); cross-process writer locking is also open,
 and the named-snapshot surface is not built. The record
 is stored in plaintext under the profile directory, like the rest of the
 profile; there is no separate opt-out or encryption yet. The restore offer is

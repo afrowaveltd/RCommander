@@ -338,3 +338,77 @@ fn a_restored_partial_answer_is_named_as_unfinished() {
         "the cut-off answer is named, not presented as complete"
     );
 }
+
+#[test]
+fn the_last_receipt_survives_a_restart() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "receipt".into();
+    model.chat_session.last_receipt = Some(rc_runtime::Receipt {
+        request_id: "req-7".into(),
+        model_id: "fixture-model".into(),
+        connection_id: "local".into(),
+        provider_model: "fixture:1b".into(),
+        remote: false,
+        reserved: 120,
+        charged: Some(80),
+        usage_missing: false,
+        reported_tokens: Some(80),
+        save_error: None,
+    });
+    model.chat_recovery_prepare_send().unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    let receipt = restarted
+        .chat_session
+        .last_receipt
+        .as_ref()
+        .expect("the receipt is restored");
+    assert_eq!(receipt.request_id, "req-7");
+    assert_eq!(receipt.charged, Some(80));
+    assert!(!receipt.remote);
+}
+
+#[test]
+fn a_waiting_draft_names_its_reason_and_next_action() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.input = "kept draft".into();
+    model.chat_recovery_prepare_send().unwrap();
+    let state = ChatRecoveryStore::for_profile(root(&dir))
+        .load(&model.chat_session.conversation_id)
+        .unwrap()
+        .expect("a record");
+    let wait = state.wait.expect("a wait reason");
+    assert_eq!(wait.reason, "draft");
+    assert_eq!(wait.next_action, "review_draft");
+}
+
+#[test]
+fn a_pending_decision_is_named_as_not_restored() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
+    let state = ChatRecoveryState {
+        conversation: "chat-review".into(),
+        draft: "the question".into(),
+        wait: Some(rc_core::chat_recovery::RecoveredWait {
+            reason: "remote_review".into(),
+            next_action: "review".into(),
+            ..Default::default()
+        }),
+        ..ChatRecoveryState::default()
+    };
+    store.save(state).unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert_eq!(restarted.chat_session.input, "the question");
+    assert_eq!(
+        restarted.chat_session.lines.last().unwrap().text,
+        "ai.chat.recovery.restored_decision"
+    );
+}

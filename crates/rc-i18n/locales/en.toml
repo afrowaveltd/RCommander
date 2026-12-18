@@ -1167,6 +1167,7 @@ authors = ["RCommander contributors"]
 "ai.chat.recovery.restored" = "The last conversation was restored after an interruption. Review it before sending."
 "ai.chat.recovery.restored_unfinished" = "An unfinished turn was put back into the composer. Check it and send it again."
 "ai.chat.recovery.restored_partial" = "The restored answer was cut off; it is not complete. Check it before using or sending it again."
+"ai.chat.recovery.restored_decision" = "A pending decision was not restored automatically. The question is back in the composer; send it again to review it."
 "ai.chat.recovery.blocked" = "The conversation could not be saved for recovery, so nothing was sent. {reason}"
 "ai.chat.recovery.failed" = "The recovery point could not be updated; the last saved point remains. {reason}"
 "ai.chat.recovery.unreadable" = "The saved conversation could not be read, so it was not restored: {reason}"
