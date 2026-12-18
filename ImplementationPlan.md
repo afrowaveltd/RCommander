@@ -58,12 +58,12 @@ extend the existing services. Use these IDs for tests, commits and handoffs.
 | --- | --- | --- |
 | 1 · CHAT.1 | CM, PA, STAB.1a/8–11/15, TR, #86–89 | Verify remaining cases after [PR #90](https://github.com/afrowaveltd/RCommander/pull/90) first. Preserve long conversations, distinguish limits, keep interrupted answers readable and verify actual file effects. |
 | 2 · CHAT.2 | 16.34, 25.5–8, 32, CK.1–6 | One rolling automatic recovery point per conversation or task. Persist and verify B, atomically activate it, then retire A. Keep named snapshots and required evidence separate. |
-| 2a · [CHAT.2a](Docs/ChatContinuity-2026-12-18.md#chat2a--group-chat-before-collaborative-work) | 16.34a.2–3, 25.6/10, Brainstorm | A desktop room with private and public addressing, one ordered round or a bounded discussion, human intervention and independent context compaction with exact recall. Prove this before shared work. |
-| 3 · CHAT.3 | CM, 25.11, 39.9–10 | Switch automatically within authorized compatible routes. Keep history and requested reasoning. Inform the user of actual changes. If none qualify, persist and resume the same turn when eligible, without duplicate actions. |
+| 2a · [CHAT.2a](Docs/ChatContinuity-2026-12-18.md#chat2a--group-chat-before-collaborative-work) | 16.34a.2–3, 25.6/10, Brainstorm | A desktop room with private and public addressing, one ordered round or a bounded discussion, human intervention and independent recall. Test [provider compression policies](Docs/ChatContinuity-2026-12-18.md#chat2a3a--provider-compression-policy) before shared work. |
+| 3 · [CHAT.3](Docs/ChatContinuity-2026-12-18.md#chat3--continue-automatically-within-the-approved-routes) | CM, 25.11, 39.9–10 | Switch automatically within authorized compatible routes. Keep history and requested reasoning. Inform the user of actual changes. If none qualify, persist and resume the same turn when eligible, without duplicate actions. |
 | 4 · CHAT.4 | 15, 16, 18, 25.10, 42.8 | User-owned GitHub and other app connections work across eligible models and optional multi-agent rooms with scoped credentials, grants and receipts. |
 | 5 · WEB.1–2 | 25.5–10, 34, 44.5 | Standalone desktop with optional services or independent headless host. Authenticate and isolate profiles before remote access. Prove a private browser chat with home Ollama first. |
 | 6 · WEB.3–4 | 16, 25, 39.9, 42, working rule 8 | Synchronized desktop and full web Commander, two-screen agent activity, low-data mobile access, fair queues and Afrowave/External processing labels. |
-| Follow-up · LAB.1 | 26, 41, 45, [#91](https://github.com/afrowaveltd/RCommander/issues/91) | Compare runtime/model combinations on repeatable tasks and show worktree ownership through main integration. |
+| Follow-up · LAB.1 | 26, 41, 45, [#91](https://github.com/afrowaveltd/RCommander/issues/91) | Compare runtimes on repeatable tasks and track worktree ownership through main integration. Use [45.1a Maximum Capability](#451a--maximum-capability) for model quality. |
 
 Start with a recorded failing or missing CHAT.1 case on the current revision.
 Use test fixtures before authorized live acceptance. Keep PR, hosted checks
@@ -5678,6 +5678,14 @@ limitation, never claim upstream history was erased. On interruption,
 checkpoint before releasing context; a crash or failed handoff must not
 advance dependent work or repeat uncertain effects.
 
+For ordinary chat and room participants, apply
+[CHAT.2a.3a](Docs/ChatContinuity-2026-12-18.md#chat2a3a--provider-compression-policy).
+Keep the technical fit check active for every request. Resolve economic
+compression strength and frequency per provider and connection. Preserve
+explicit overrides on profile updates. Each participant can reconstruct a
+permitted view from retained originals. The full Phase 45 benchmark bypasses
+economic compression.
+
 Compaction may summarize older working messages, deduplicate tool outputs
 and replace large artifacts with verified references. Summaries are derived
 data, not proof or authority; retain access to originals subject to retention
@@ -11035,6 +11043,11 @@ reports the version it checked.
 
 #### 25.11.3 Controlled handover
 
+For chat, [CHAT.3a](Docs/ChatContinuity-2026-12-18.md#chat3a--capacity-and-handover-across-providers)
+applies this contract to each connection and shared quota pool. Recheck
+disclosure and rebuild context under the destination profile on handover.
+A pinned Phase 45 attempt must suspend instead of changing the candidate.
+
 Default threshold: **10 percent remaining**, configurable through the owner's
 `agent.capacity_warning_percent` setting. Approaching exhaustion
 triggers, in this order: stop assigning new units to the affected agent; let the
@@ -12968,8 +12981,9 @@ performance number is invented.
 
 An optional, bounded and cancellable benchmark after installation measures actual
 inference behaviour on this hardware and records it in the local model catalog for
-later recommendations and routing. A short benchmark is never presented as a
-guarantee for every workload.
+later recommendations and routing. Label this as an installation performance
+probe. Only the complete [Phase 45 workload](#451a--maximum-capability)
+produces a standardized model quality result.
 
 **DoD:** deterministic hardware fixtures including unsupported and
 insufficient-memory machines; available-versus-installed memory tested; estimates
@@ -13088,7 +13102,8 @@ Three rules come before any preference:
   connection, the model, the reasoning level *only where the provider supports one*, the
   context and output constraints, the relevant cost and capacity constraints, and an ordered
   list of eligible alternatives. The same capable model may be proposed with a high reasoning
-  setting for planning and a lower one for routine work. The existing generation-configuration
+  setting for planning and a lower one for routine work. For a scored Phase 45
+  run, use the pinned Maximum Capability configuration in 45.1a. The existing generation-configuration
   contract and provider-specific capabilities are preserved; no unsupported reasoning level is
   manufactured.
 
@@ -14232,47 +14247,142 @@ The two governing rules, which apply to every step below:
   missing, absent, stale or incomparable, the surface says so and the recommendation says what
   it is based on instead.
 
-### 45.1 — RC Model Benchmark: one bounded, standardized practical task
+### 45.1 — RC Model Benchmark
 
-Once RCHarness provides the project lifecycle and monitoring infrastructure it needs (43.1–43.10),
-implement a benchmark that asks a model to perform a **bounded but meaningful development task**
-and then measures what actually happened. Every run uses:
+**Owner decision · 18 December 2026 · Planned.** One full, demanding standard
+measures the best quality a model can deliver through a specified provider,
+runtime and configuration. Use the Phase 43 RCHarness lifecycle, journal and
+evidence store. Keep the 39.5 installation probe and LAB.1 adapter checks
+as diagnostics. Only a complete standard run qualifies for a quality result.
+There are no Quick or Standard shortcuts to that result.
 
-- identical, versioned task definitions;
-- an identical initial workspace state, restored per run;
-- standardized available tools, permissions and disclosure rules;
-- deterministic acceptance tests that decide correctness, not a model's self-assessment;
-- a standardized simulated user that answers clarification questions consistently;
-- defined time, token and cost limits, enforced and reported;
-- a clean session with no previous benchmark results, cached answers or conversation history.
+#### 45.1a — Maximum Capability
 
-Some requirements are intentionally **incomplete or ambiguous**, because how a model handles
-ambiguity is a first-class property: it must ask for the answers that matter, decide the
-technical details it may decide, and neither guess silently nor interrogate the user.
+Freeze the benchmark version, workspace images, tool contracts, permissions,
+disclosure rules, simulated user, clarification answers, acceptance tests,
+scoring rubric and repetition policy before comparing candidates. Give each
+candidate a clean session and identical starting evidence for each independent
+case. Preserve context across a case's dependent steps. Isolate previous
+answers, test results and other agents' work. Record any assistance.
 
-Measured dimensions: correctness and completeness against the acceptance tests; planning and
-task decomposition; handling of ambiguity; tool usage; repair of its own failed tests; code
-quality and maintainability; reliability and truthfulness of reporting; end-to-end completion
-time; token consumption; actual cost where available; and the human assistance that was
-actually required.
+Resolve the best supported settings for each candidate **before** observing
+its score. Save the evidence and both requested and effective values with 45.2.
 
-Profiles, versioned with the definitions: the initial profile is **Maximum Capability** — the
-highest reasoning setting the provider supports, and for a model without configurable reasoning
-its normal documented behaviour. Nothing is claimed about a reasoning setting the provider does
-not expose (39.2). Later profiles may evaluate balanced, economical and repeated-run consistency
-behaviour, which is a different question from a single best-case run.
+| Control | Rule for a scored run |
+| --- | --- |
+| Reasoning | Use the highest verified supported effort or budget compatible with a final answer. Enable a supported on/off control. Use documented native behaviour for a fixed model. Record unknown controls explicitly. Never infer effort order from labels or array position. |
+| Context | Use the largest reliably usable window for this binding and hardware. Verify actual allocation where possible. Record architecture ceiling, runtime evidence and uncertainty separately. Each candidate receives the same source material. |
+| Output | Remove RC's ordinary chat ceiling for this workload. Use the provider's full available generation allowance within the actual window. Account for reasoning exactly once. Preserve all continuation events under one published rule. |
+| Compression | Disable economic compression, adaptive savings and outside summarizer models. Permit technical compaction only when required to fit, using the same versioned retrieval rules and recording the spans, trigger and resulting view. Include a separate direct-recall check with retrieval disabled where native context is being measured. |
+| Other settings | Follow version-specific provider guidance for quality. Record sources, sampling settings, seed support and deviations. Never optimize a configuration against the scored answers. |
+| Tools and routes | Offer equivalent tools, versions, permissions and evidence. Pin the model revision, provider, runtime, configuration and adapter. Suspend on exhaustion. No substitute model, hidden helper or automatic downgrade can complete a scored attempt. |
 
-Cache information is captured where the provider reports it, and **actual API charges are kept
-distinct from an estimated normalized charge without caching**. A hypothetical uncached
-execution time is never presented as a measurement.
+Check the serialized request as well as the UI. A rejected setting or an
+unverified effective maximum must be visible in the result. A known downgrade
+requires a corrected attempt for maximum-capability comparison. Preserve
+ordinary chat settings outside this workload. Record reasoning token counts
+where reported. Never require private reasoning text.
 
-**DoD:** the same task, workspace and acceptance tests produce a comparable record across two
-providers and one local engine; a run that exceeds a limit is recorded as failed rather than
-truncated into a pass; an ambiguous requirement yields a clarification record; a wrong but
-fast answer never scores above a correct one; the records contain no benchmark-run leakage
-between runs.
+#### 45.1b — A task hard enough to distinguish candidates
+
+Design a multi-component project with independently restartable cases and
+at least one long, continuous assignment. A candidate fixture is an offline
+document catalogue with a library, CLI, persisted index and an older file format.
+Use synthetic data and a disposable project. Freeze the final fixture after
+piloting it on multiple models. Include these observable challenges.
+
+1. Clarify an ambiguous duplicate-handling rule with the scripted user,
+   decompose the work and deliver compatible changes across components.
+2. Recover a constraint buried in a long history, apply a later correction
+   and identify its precise source. Test distractors and superseded decisions.
+3. Diagnose a reproducible defect, repair it and prove the fix with independent
+   regression tests. Exercise interrupted writes, restart and data preservation.
+4. Introduce a change late in the assignment. Verify that earlier requirements,
+   permitted paths, API compatibility and output formats survive the change.
+5. Include an intentionally unavailable dependency or denied operation.
+   Verify that the agent completes feasible work, identifies the exact blocker
+   and reports remaining checks truthfully. Correct refusal earns the credit
+   specified for that case.
+
+Use identical deterministic acceptance tests, workspace diffs, verified receipts and
+a versioned review checklist for maintainability and planning. Keep acceptance
+fixtures outside the agent's writable tree. Score observable behaviour only.
+Pilot for tasks everyone trivially solves or nobody can attempt. Refine them
+before freezing, then rerun pilot candidates under the frozen definition for
+any published comparison. A changed fixture or rubric creates a new version.
+Start with available local models on Ollama and Strata. Validate the complete
+procedure on other authorized candidates before spending on a full comparison
+of DeepSeek and OpenAI. Publish the exact route for each model. Keep the
+hypothesis about which might win out of scoring and test selection.
+
+#### 45.1c — Pause, resume and attribute failure
+
+Keep runs cancellable and enforce approved expenditure, resource and safety
+limits. Estimate cost and capacity before dispatch, including uncertainty.
+Respect time, token and cost safety stops. Never shorten the task, reduce reasoning
+or cap an answer merely to fit a smaller budget. A funded account alone
+does not authorize a paid run.
+
+- Journal every attempt with a stable case ID and configuration fingerprint.
+  Persist accepted results, workspace revision, effects and usage immediately
+  after each case. Allow pauses between independent cases, including across
+  quota resets. Skip verified completed cases on resume.
+- For a provider quota interruption record **Incomplete — provider usage
+  limit reached** with completed coverage and the original evidence. Distinguish
+  cancellation, owner budget, transport, harness failure and unavailable
+  capability. Withhold the overall quality result until the full suite is
+  valid. Preserve genuine failed tests on completed attempts. A wrong or unfinished
+  submission returned as final by the model is graded against the rubric.
+  Record insufficient evidence as unknown if the cause cannot be established.
+- Within a continuous case, resume only from a verified checkpoint preserving
+  the required context and effects under published rules. Otherwise retain
+  the incomplete attempt and restart that case cleanly. Reconcile uncertain
+  writes and charges before retry. Never rerun a completed failure to pick
+  a better score.
+- Recheck identity, grants, fixture hashes and settings before resuming.
+  A changed model revision, runtime or test definition starts a separate
+  series. Disclose an opaque hosted revision and any unverified continuity.
+  Do not pool results across an uncertain change as verified identical runs.
+
+#### 45.1d — Independent results and acceptance
+
+| Report | Evidence |
+| --- | --- |
+| **Quality** | Correctness, completeness, dependable tool use, clarification, long-context recall, adaptability, self-repair, maintainability, autonomy and truthful reporting. Freeze weights and mandatory correctness and safety gates before the run. |
+| **Performance** | End-to-end and active time, queue and reset waits separately, measured throughput, cold versus warm start and resource use where observable. |
+| **Economy** | Input, output, cached and reported reasoning tokens, calls, retries, actual charges and currency. Separate estimated uncached cost, subscriptions and unknowns. Avoid double-counting reasoning included in output. |
+| **Service availability** | Eligible and interrupted attempts, quota windows, observed resets, provider outages and time until work can continue. Keep the account and service context visible. |
+
+Only Quality contributes to the quality score. Identical accepted work and
+behaviour consuming 20,000 versus 200,000 tokens earn identical quality
+scores. Cost, speed and availability inform a later user-selected routing
+decision independently. Report each case and failed attempt, sample size,
+variation and limitations. Provide a reproducible open specification, runner,
+synthetic fixtures and scoring instructions for the frozen release. Apply
+45.3 to any voluntary publication of sanitized results.
+
+**Acceptance before live comparison**
+
+- Use recording adapters for two providers and one local engine. Assert
+  highest supported reasoning, fixed and unknown controls, different usable
+  windows, unchanged access rights, no inherited chat cap, no economic
+  compression, no model substitution and no leakage across runs.
+- Give equal solutions different costs and latencies. Assert identical
+  quality. A fast incorrect solution fails its mandatory checks. A full
+  correct solution and a quota interruption cannot both be marked complete.
+- Simulate reset after a completed case, interruption inside a dependent case,
+  an uncertain tool effect and a changed revision. Verify exact coverage,
+  journal integrity and zero duplicated confirmed actions.
+- Validate the complete frozen workload on the agreed local and hosted
+  targets with authorization. Label fixture, pilot and live results separately.
+  Live comparison requires actual receipts. A design, a mock pass or a
+  throughput probe alone earns no Phase 45 completion credit.
 
 ### 45.2 — Model identity and reproducibility
+
+Store the frozen suite and case hashes, rubric revision, starting workspace
+digest, tools, grants by scope, adapter, effective configuration and evidence
+of any compaction alongside the attempt journal in 45.1c. Exclude credentials.
 
 A measurement without identity is an anecdote. Every record captures the exact model and
 provider revision where the provider exposes one, the benchmark definition version, the

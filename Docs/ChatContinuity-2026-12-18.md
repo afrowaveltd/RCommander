@@ -181,6 +181,102 @@ anchor, each agent's reading position and the processed event cursor separate.
    on edits, deletion, revocation or a change of binding. Never transfer an
    agent's private digest to another agent as room history.
 
+#### CHAT.2a.3a — Provider compression policy
+
+**Planned for ordinary chat and rooms, 18 December 2026.** RC selects the
+economic preference by provider and connection. The model and runtime
+determine what fits. Each participant owns a separate working view. Changing
+one view leaves the other participants and the source history intact.
+
+**Two independent decisions before dispatch**
+
+1. Always check technical fit for the actual binding. Apply current disclosure
+   rules first. Reuse `GenerationPlan`, `WindowShare` and `chat_context::project`
+   to account for framing, instructions, active turn, tool schemas, tool result
+   headroom, response and applicable reasoning reserve. Count a shared output
+   budget once. If necessary, reduce eligible older context only as far as
+   required. If mandatory material alone cannot fit, report the component and
+   preserve the draft or checkpoint. An unknown runtime window follows CHAT.1.
+   Never substitute a quota percentage or the architecture ceiling.
+2. In ordinary use, optionally reduce the cost of *future* requests even
+   when everything fits. Apply the profile below to eligible older material,
+   remeasure the final request and retain exact references. Economic compression
+   cannot lower requested reasoning, reduce answer space or remove evidence
+   required for the task. The [45.1 benchmark](../ImplementationPlan.md#451a--maximum-capability)
+   always bypasses economic compression.
+
+**Editable factory profiles**
+
+| Effective service | Economic mode | Technical fit check |
+| --- | --- | --- |
+| Ollama with verified local weights | Disabled | Every request |
+| Ollama Cloud, including a hosted model behind a local bridge | Light | Every request |
+| Strata with verified local weights | Disabled | Every request |
+| DeepSeek API | Light | Every request |
+| OpenAI | Aggressive | Every request |
+| Other or unclassified, including Anthropic until configured | Light | Every request |
+
+These are initial preferences, independent of price, capability rankings and
+guaranteed quotas. Resolve the service from the connection and the established
+locality evidence in 39.9. A DeepSeek model served through Ollama Cloud uses
+the Ollama Cloud profile. A loopback URL alone cannot establish local inference.
+Unknown locality still follows the disclosure policy.
+
+Load versioned, validated profile data through existing settings. Resolve
+each field from **connection override → user's provider settings → factory
+profile → generic fallback**. Use stable connection IDs, so two accounts with
+different tariffs can share a provider. Preserve explicit values including
+Disabled, even if they once equalled a factory default. Allow inspection of
+the effective value and source, reset to inherited settings per field and
+rollback to the last valid profile. Updating defaults requires no new RC
+binary, cannot overwrite overrides and cannot grant network or billing rights.
+
+**How much and how often**
+
+- **Disabled** skips economic work. **Light** removes redundant material and
+  substitutes verified references for repeated outputs. **Balanced** can
+  summarize older completed exchanges. **Aggressive** can retain a shorter
+  evidence map with decisions, corrections, unresolved work and citations.
+  Preserve the exact material in CHAT.2a.3 at every level. Prefer an extract
+  when it conveys the same facts without a model call.
+- Expose the trigger as projected window occupancy, every N newly committed
+  messages, or either. Let the user set a target occupancy below the trigger
+  and how many recent messages to keep verbatim. Count authorized messages
+  once per participant. Draft chunks, retries and replayed events never
+  advance the counter. Reaching a trigger requests an evaluation, not an
+  unconditional summary. Skip unchanged spans. If the protected tail blocks
+  the economic target, leave it intact and show the actual result.
+- **Adaptive Economy** is optional. Vary strength and frequency within the
+  user's bounds using fresh quota windows, observed usage and applicable
+  prices. Require a sustained change before switching back. Relax after
+  confirmed recovery. Fall back to the configured mode on stale or unknown
+  data. Never assume a reset of one window replenished another. The existing
+  25.11 drain threshold still takes precedence.
+- Offer automatic indexed extraction, self-summary or a named authorized
+  helper, including a local model. Verify the helper's actual locality, scope,
+  audience and budget separately. Denial or failure leaves the last verified
+  view usable. Never silently send history to another destination.
+- Estimate the benefit over expected reuse, including retrieval, summary
+  input and output, cache hits and invalidating a cached prefix. Skip optional
+  paid work without evidence of a net benefit. Show estimated prompt sizes
+  before and after, measured provider usage, helper charges and uncertainty
+  separately. Rebuild on demand from retained originals, using the current
+  access policy and window. A rebuild may require paging.
+
+**Acceptance fixtures**
+
+| Scenario | Required observation |
+| --- | --- |
+| One model via local Ollama, an Ollama Cloud alias and the direct API | Independent bindings, correct defaults and unchanged originals |
+| Two accounts, a factory update, restart and per-field reset | Only inherited fields change. An invalid update leaves the last valid data active |
+| Synthetic trigger at 70%, target 50%, cadence 10, recent tail 4 | Test just below, exactly at and above each boundary, including duplicate events, an oversized tail and no eligible messages |
+| Disabled with an overflowing request | Technical fit still runs. Mandatory overflow preserves the request without dispatch |
+| Cached prefix, expensive helper, stale quota, partial reset | No unsupported savings claim, redundant paid summary or oscillation |
+| Private aside, denied helper, correction, user rebuild and route switch | No private marker in any unauthorized payload. Exact corrected evidence remains retrievable |
+
+The numerical fixture values exercise boundaries. Users can change them and
+they do not define vendor limits or mandatory factory defaults.
+
 ### CHAT.2a.4 — Acceptance before enabling shared work
 
 - Script three different routes and two roles on one model. Verify the exact
@@ -234,6 +330,36 @@ write. Test both a permitted replacement and no replacement across restart.
 Race two reconnecting clients against cancellation. Assert one conversation,
 one accepted continuation, no duplicate write or chargeable replay and zero
 data sent to a prohibited route. Test an unknown write outcome independently.
+
+### CHAT.3a — Capacity and handover across providers
+
+Apply [the compression policy](#chat2a3a--provider-compression-policy) to
+each destination of a normal chat. Use the existing 25.11 capacity readers,
+quota ledger, recovery boundary and 39.10 eligibility rules. Keep one
+accounting record per actual request, including helper calls. Shared quota
+pools apply across all agents on the account. Do not infer that two accounts
+share capacity from a common provider name.
+
+- Show usage by participant, connection and task, plus the governing account
+  window, reset time and reading age when available. Preserve the units and
+  distinguish measured, estimated, stale and unknown. Never convert a
+  percentage into tokens or hours of work.
+- Let the user prefer local processing, a particular route or the least
+  costly eligible model meeting the task's quality requirements. Check
+  authorization, available memory, capability, context, task evidence and
+  reliability first. Explain the decision using quality, measured throughput,
+  availability and cost separately. Keep unknown prices visible.
+- On a switch, preserve the participant ID, objective, room slot, human
+  corrections, unresolved work and verified receipts. Resolve the destination
+  profile anew and rebuild from authorized sources. Never forward the old
+  prompt or a private digest wholesale. Disclose the effective model and any
+  changed support. If an indispensable source cannot be shared, pause with a
+  useful reason. Keep the preferred route for future turns.
+- Test two agents sharing a quota pool, two independent accounts at one
+  provider and a hosted-to-local transfer after a confirmed write. Assert
+  one effect, the new profile, no cross-audience data, no silent increase in
+  spending and a recoverable wait when no route qualifies. A scored Phase 45
+  attempt stays pinned to its original configuration.
 
 ## CHAT.4 — User connections and agent rooms
 
@@ -367,6 +493,11 @@ inference or repeated full download on ordinary reconnect.
 
 Track [#91](https://github.com/afrowaveltd/RCommander/issues/91) with phases
 26, 41 and 45 and the shared [AISettings roadmap](https://github.com/afrowaveltd/AISettings/blob/main/standards/AGENT-LAB-ROADMAP.md).
+Use [45.1a Maximum Capability](../ImplementationPlan.md#451a--maximum-capability)
+for a formal quality comparison. Record the runtime and adapter as part of the
+tested configuration. Keep a worker qualification or installation probe
+separate from a complete model benchmark.
+
 Compare RC, Goose, Hermes and Codex where compatible. Hold the Ollama model
 revision and task fixed across runtimes, then vary the model within one runtime.
 Repeat isolated fixtures including interrupted work. Record tool availability,

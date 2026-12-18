@@ -1,3 +1,63 @@
+## 2026-12-18 — Evening start for chat reliability and context policy
+
+[Delivery order](ImplementationPlan.md#chat-continuity-and-remote-access) ·
+[Provider profiles](Docs/ChatContinuity-2026-12-18.md#chat2a3a--provider-compression-policy) ·
+[Handover](Docs/ChatContinuity-2026-12-18.md#chat3a--capacity-and-handover-across-providers) ·
+[Quality benchmark](ImplementationPlan.md#451a--maximum-capability)
+
+**Start here.** Fetch current main and inspect the working tree, active PRs
+and uncommitted changes. This planning pass reviewed `c6e9087`, which includes
+PR #90. Preserve its tested behaviour. Use an isolated profile, disposable
+project and recording providers. No paid calls, installations or publication
+are needed for these first tests.
+
+1. **CHAT.1 first.** Find the first uncovered case in
+   [#86](https://github.com/afrowaveltd/RCommander/issues/86).
+   Compare the same ordinary chat request on a local model and an Ollama
+   hosted alias through a loopback fixture. Vary missing, stale and explicit
+   working windows with and without a Chat profile. Capture route, effective
+   window source, input, schema and answer reserves, stop reason, visible
+   character count and number of actual sends. Keep private content out of
+   logs. Assert zero sends and a retained draft on a preflight refusal, and
+   no duplicate dispatch on a reasoning-only stop. Check the existing
+   `model/chat/tests/turn_completion.rs` tests before adding cases. Keep
+   [#88](https://github.com/afrowaveltd/RCommander/issues/88) continuation,
+   [#87](https://github.com/afrowaveltd/RCommander/issues/87) local write
+   verification and [#89](https://github.com/afrowaveltd/RCommander/issues/89)
+   remote disclosure separate. Never run the generated script.
+2. **CHAT.2 → CHAT.2a.** Reuse the rolling recovery point for room turns.
+   Test a three-agent roster with one private message followed by one
+   public round. Assert three ordered slots and no private text in the
+   public requests. For
+   CHAT.2a.3a start with a headless, table-driven profile resolver. Test
+   two accounts on the same service, a hosted alias, an explicit Disabled
+   override after a defaults update and mandatory overflow. Reuse
+   `rc-core::generation`, `rc-runtime::chat_context` and
+   `model/chat/generation.rs`. Keep source data independent of projections.
+3. **CHAT.3.** Reuse `rc-core::provider_capacity`, `rc-runtime::capacity`
+   and `workload_exec` for fresh observations and coordinated handover.
+   Exercise a partial reset and a route switch after one confirmed write.
+   Verify the destination policy, audience, usage and exactly one effect.
+4. **LAB.1 / 45.1–2 follow-up.** Keep the RCHarness dependencies. Start
+   with a recording adapter that detects inherited chat limits and an
+   unordered list of reasoning efforts. Prove that equal work at different
+   prices receives equal quality and an interrupted suite has no final score.
+   Freeze the suite after pilots. Defer funded runs to explicit authorization.
+
+**Focused checks for the first slice** (run from the workspace root with a
+temporary `RCOMMANDER_CONFIG_DIR` following CI)
+
+```sh
+cargo test --locked -p rcommander --lib model::chat::tests::turn_completion
+cargo test --locked -p rc-runtime --lib chat_context
+cargo test --locked -p rcommander --lib model::chat::tests
+```
+
+Check test selection and record the actual red case, fix, final counts and
+platform. Run applicable workspace gates from AGENTS.md. Keep fixture evidence
+separate from live results. Update status and handoff for each verified slice.
+These instructions describe future work. This commit changes documentation only.
+
 ## 2026-12-18 — Group discussion before collaborative work
 
 [PR #90](https://github.com/afrowaveltd/RCommander/pull/90) merged at `a15546c`.
