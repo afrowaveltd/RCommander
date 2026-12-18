@@ -34,8 +34,14 @@ The native tool, blocked-provider, clipboard, provider-recovery and UI smoke
 fixtures now state a window, so the new question pauses only the tests about it.
 
 **Evidence.** `cargo test --locked -p rcommander --lib` **1,104 passed, 0 failed,
-14 ignored**. Workspace and gate counts are in the handoff. No live provider
-call, paid request or desktop run; the reviewed wire is a local fixture.
+14 ignored**, workspace **3,865 / 0 / 35**, all-targets **3,842 / 0 / 35**,
+fmt, strict Clippy and release build exit 0 on Linux. Hosted
+[CI 50368049550](https://github.com/afrowaveltd/RCommander/actions/runs/50368049550)
+is **success** on `3ac7bc0`: Linux workspace, the Windows authentication guard
+job (including its isolated chat and mock inference steps) and the downloadable
+Windows build. The optional SFTP and snapshot jobs were skipped. No live
+provider call, paid request or interactive desktop run; the reviewed wire is a
+local fixture.
 
 **Not verified.** A real hosted alias (the question was exercised with recorded
 and loopback providers), native Windows UI, and a provider-side context

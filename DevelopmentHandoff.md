@@ -47,15 +47,25 @@ weakening the new behaviour for every fixture.
 - `cargo test --locked --workspace --all-targets` **3,842 passed, 0 failed,
   35 ignored** (55 binaries)
 - `cargo test --locked -p rcommander --lib` **1,104 passed, 0 failed, 14 ignored**
-- `/tmp/rc-workspace-tests3.log`, `/tmp/rc-alltargets.log`
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` and
+  `cargo build --locked --workspace --release` exit 0
+- Hosted [CI 50368049550](https://github.com/afrowaveltd/RCommander/actions/runs/50368049550)
+  **success** on `3ac7bc0` (Linux workspace, Windows authentication guard with
+  its isolated chat steps, downloadable Windows build). Optional SFTP and
+  snapshot jobs skipped.
+- `/tmp/rc-workspace-tests3.log`, `/tmp/rc-alltargets.log`, `/tmp/rc-clippy2.log`
 
 **Not done / unverified.** No live hosted alias, paid request or desktop run;
 the reviewed path was exercised through a loopback wire. Native Windows UI is
 unverified. A provider-side context rejection is reported as `provider.request`
 rather than parsed out of provider prose, so a provider that refuses for
 context-specific reasons is distinguishable from quota, credentials and
-transport but not yet from another malformed request. #87's full receipt path,
-#88's copy/export half and #89's project-only remote contract remain open.
+transport but not yet from another malformed request. A reviewed turn that
+pauses asks for its window after the disclosure review; the unused approval is
+not retained, so the resumed message is reviewed again. Moving that question
+before the review (or retaining the reviewed run) is a UX follow-up, not a
+safety gap. #87's full receipt path, #88's copy/export half and #89's
+project-only remote contract remain open.
 
 **Next.** CHAT.2: one rolling automatic recovery point per conversation or task,
 built on the existing session store and checkpoint references.
