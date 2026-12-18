@@ -1,5 +1,38 @@
 # Implementation Status
 
+## 2026-12-18 — Ordinary chat completion and workspace receipts (PR #90)
+
+Two owner observations need separate reproduction. A hosted Ollama request
+stopped during reasoning. A local run continued a script in chat without
+producing the requested file. The specific hosted error, the installed build
+and the tool catalogue on the workstation remain unknown.
+
+- Apply a reviewed Chat binding's numeric working window to request projection
+  on both paths without sending runtime controls or offering extra tools.
+  Restore the draft when the first routed projection fails before dispatch,
+  including when no generation profile is active. Preserve prior rounds.
+- A reasoning-only reply now reports whether the provider declared an output
+  limit. A stream that already showed reasoning must not trigger automatic
+  provider recovery. No new generation allowance or retry was introduced.
+- Finalize a continued ordinary reply from the accepted text. Preserve a safe
+  prefix on a repeated language fence, reject tool calls during a text
+  continuation and mark broken joins incomplete outside the code block.
+- Separate examples from explicit creation in the default instruction and
+  the native tool description. Correct printed calls against the tools actually
+  offered. Show a native creation receipt with its path and byte count. This
+  records the tool result, without executing the file or guaranteeing its
+  later contents. A model may still decline or omit the required call.
+
+Linux regression baseline [870d9bd](https://github.com/afrowaveltd/RCommander/actions/runs/50259123407)
+passed formatting and failed all four new tests in the rcommander library
+(1,085 passed, 4 failed, 14 ignored) during `cargo test --locked --workspace`.
+See [PR #90](https://github.com/afrowaveltd/RCommander/pull/90) for revision-specific
+checks. Coverage uses temporary projects, scripted replies and loopback HTTP.
+No live cloud, direct DeepSeek, local model or interactive desktop was used.
+Continue with #86 for binding-specific diagnostics, #87 for explicit save and
+read-back, #88 for interruption and export, and #89 for reviewed remote
+capabilities. Keep remote disclosure and project authorization independent.
+
 ## 2026-12-18 — Integration review of PR #85
 
 The development branch contains the STAB.1a context choice for reviewed remote

@@ -1597,6 +1597,29 @@ pub enum ToolNote {
 }
 
 impl ToolNote {
+    /// Only a completed native create can supply a file receipt. Never interpret a model
+    /// message, an approval or a similarly named external tool as evidence of a write.
+    pub(super) fn created_file(&self) -> Option<(String, u64)> {
+        let Self::Ran { label, text } = self else {
+            return None;
+        };
+        let (server, tool) = label.split_once('/')?;
+        if server != rc_runtime::native::BUILTIN_SERVER
+            || tool != rc_runtime::native::PROJECT_CREATE_TOOL
+        {
+            return None;
+        }
+        let result: Value = serde_json::from_str(text).ok()?;
+        let path = result.get("path")?.as_str()?;
+        if !result.get("created")?.as_bool()?
+            || path.trim().is_empty()
+            || path.chars().any(char::is_control)
+        {
+            return None;
+        }
+        Some((path.to_owned(), result.get("bytes")?.as_u64()?))
+    }
+
     /// The line the transcript shows.
     pub fn summary(&self) -> String {
         match self {
@@ -1791,9 +1814,15 @@ where
                 error: "Printed call ignored; retrying with the structured protocol.".into(),
             }));
             messages.push(Message::assistant(reply.content));
-            messages.push(Message::user(
-                "No tool was executed. Printed calls are text, not authorization. If the user asked for code, provide the complete code as a Markdown code block. If they asked for an action, explain that the needed tool is unavailable and still provide any useful permitted part.",
-            ));
+            let correction = if specs.is_empty() {
+                "No tool was executed. Printed calls are text, not authorization. No tools are \
+                 available. Explain any missing action and give requested examples in chat."
+            } else {
+                "No tool was executed. Printed calls are text, not authorization. For an explicit \
+                 action use the matching offered structured tool. If none matches, say what is \
+                 unavailable. For examples only, give the code in chat without taking action."
+            };
+            messages.push(Message::user(correction));
             continue;
         }
         if rounds >= MAX_TOOL_ROUNDS {
@@ -3645,13 +3674,9 @@ mod tests {
                     }
                     2 => {
                         assert_eq!(transport.call_count(), 0);
-                        assert!(
-                            history
-                                .last()
-                                .unwrap()
-                                .content
-                                .contains("No tool was executed")
-                        );
+                        let correction = &history.last().unwrap().content;
+                        assert!(correction.contains("No tool was executed"));
+                        assert!(correction.contains("matching offered structured tool"));
                         ask("notes__create_note")
                     }
                     _ => answer(),

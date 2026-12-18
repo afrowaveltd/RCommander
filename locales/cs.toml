@@ -1141,6 +1141,7 @@ authors = ["RCommander contributors"]
 "ai.route.unmapped" = " · neznámé vlastnosti: {names}"
 "ai.route.discovered_off" = " · nové modely jsou vypnuté, dokud je nezapnete"
 "ai.route.summary" = "{connections} spojení · {models} modelů ({enabled} zapnuto, {local} místních) · {unmapped} neznámých vlastností"
+"ai.tool.created" = "Soubor vytvořen"
 "ai.tool.ran" = "nástroj {label} odpověděl"
 "ai.tool.refused" = "nástroj {label} nebyl spuštěn: {reason}"
 "ai.tool.unknown" = "model požádal o „{name}“, což se nenabízí"
@@ -1373,6 +1374,9 @@ authors = ["RCommander contributors"]
 "session.auth_guard_storage" = "Úložiště ochrany přihlášení není dostupné. Připojení bylo odmítnuto."
 
 "ai.chat.incomplete" = "Odpověď není dokončená. Dosud přijatý text zůstal zachován."
+"ai.chat.reasoning_limit" = "Model vyčerpal limit generování během uvažování. Zkontrolujte limit výstupu a nastavení uvažování pro tento chat."
+"ai.chat.no_visible_answer" = "Model odeslal uvažování bez textu odpovědi. Zkontrolujte nastavení uvažování pro tento chat."
+"ai.chat.continuation_incomplete" = "Pokračování odpovědi je neúplné nebo se je nepodařilo bezpečně připojit. Před použitím kódu ho zkontrolujte."
 "ai.chat.output_limit" = "Poskytovatel dosáhl limitu délky odpovědi"
 "ai.chat.context_too_small" = "Otázka a aktuální výsledky nástrojů se do kontextu modelu nevejdou. Zkuste kratší otázku nebo model s větším kontextem."
 "ai.chat.context_turn_too_large" = "Otázka a její instrukce jsou větší, než model pojme, takže se nic neodeslalo. Zkuste kratší otázku nebo model s větším kontextem."

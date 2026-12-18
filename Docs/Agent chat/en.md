@@ -352,6 +352,19 @@ transport room when one applies. A refusal sends nothing.
 
 ## Working in a project
 
+To test file creation in an approved folder, ask the assistant to create
+`Hello.ps1` containing only `Write-Output 'Hello'` and read it back without
+running it. Look for **File created** with the relative path and byte count.
+This line comes from the built-in create tool. A code example in chat leaves
+the folder unchanged. Check the folder before retrying after an interruption.
+A write can succeed even if the model's next reply fails.
+
+Reviewed remote requests have no file tools. The Chat window you configured
+for that model can still limit the text RC sends. It does not allocate memory
+on the provider. If reasoning consumes the output limit before an answer
+arrives, check the generation settings. If a continuation restarts a code
+block, RC keeps the accepted prefix and warns you that the answer is incomplete.
+
 **Let the assistant work in this folder** in the file panel's agent menu gives
 one folder to the current task. Review the folder, model and provider endpoint,
 then grant access once. The approved local provider can read, search and

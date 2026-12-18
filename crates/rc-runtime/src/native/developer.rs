@@ -764,10 +764,10 @@ impl NativeTool for CreateTextFile {
 
     fn description(&self) -> &'static str {
         concat!(
-            "Create one new UTF-8 text file inside the project. The parent folder must already ",
-            "exist and the path must not exist: a create never replaces a file. Use ",
-            "read_project_lines and apply_project_patch for an existing file. Returns the ",
-            "portable path and the byte count."
+            "When asked to create a new project file, call this tool with the full UTF-8 ",
+            "content before replying. Code in chat does not save a file. The parent must ",
+            "exist. Never replaces a file. For edits use read_project_lines and ",
+            "apply_project_patch. Returns the relative path and byte count."
         )
     }
 
