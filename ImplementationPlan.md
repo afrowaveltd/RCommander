@@ -44,7 +44,7 @@ using fixtures from earlier configuration formats.
 ### Chat continuity and remote access
 
 **Owner priority · 2026-12-18 · Planned.** For the next development cycle,
-stabilize everyday chat first, then deliver recovery and connected tools,
+stabilize everyday chat first, then deliver recovery, group discussion and connected tools,
 then the headless HTTP service and browser client. This order takes precedence
 over older next-work labels below, including STAB.15 and the later placement
 of optional hosting in 44.5. TUI scheduling is unchanged. Preserve existing
@@ -56,8 +56,9 @@ extend the existing services. Use these IDs for tests, commits and handoffs.
 
 | Order | Work and existing owners | Observable exit |
 | --- | --- | --- |
-| 1 · CHAT.1 | CM, PA, STAB.1a/8–11/15, TR, #86–89 | Reconcile [PR #90](https://github.com/afrowaveltd/RCommander/pull/90) first. Preserve long conversations, distinguish limits, keep interrupted answers readable and verify actual file effects. |
+| 1 · CHAT.1 | CM, PA, STAB.1a/8–11/15, TR, #86–89 | Verify remaining cases after [PR #90](https://github.com/afrowaveltd/RCommander/pull/90) first. Preserve long conversations, distinguish limits, keep interrupted answers readable and verify actual file effects. |
 | 2 · CHAT.2 | 16.34, 25.5–8, 32, CK.1–6 | One rolling automatic recovery point per conversation or task. Persist and verify B, atomically activate it, then retire A. Keep named snapshots and required evidence separate. |
+| 2a · [CHAT.2a](Docs/ChatContinuity-2026-12-18.md#chat2a--group-chat-before-collaborative-work) | 16.34a.2–3, 25.6/10, Brainstorm | A desktop room with private and public addressing, one ordered round or a bounded discussion, human intervention and independent context compaction with exact recall. Prove this before shared work. |
 | 3 · CHAT.3 | CM, 25.11, 39.9–10 | Switch automatically within authorized compatible routes. Keep history and requested reasoning. Inform the user of actual changes. If none qualify, persist and resume the same turn when eligible, without duplicate actions. |
 | 4 · CHAT.4 | 15, 16, 18, 25.10, 42.8 | User-owned GitHub and other app connections work across eligible models and optional multi-agent rooms with scoped credentials, grants and receipts. |
 | 5 · WEB.1–2 | 25.5–10, 34, 44.5 | Standalone desktop with optional services or independent headless host. Authenticate and isolate profiles before remote access. Prove a private browser chat with home Ollama first. |
@@ -7478,6 +7479,13 @@ No live collective experiment or results are claimed by this specification.
 
 #### Collective collaboration and group chat (owner decision, 2026-11-27)
 
+**Near-term delivery · 2026-12-18.** [CHAT.2a](Docs/ChatContinuity-2026-12-18.md#chat2a--group-chat-before-collaborative-work)
+follows rolling recovery and precedes collaborative execution. Start with a
+participant roster and public or private recipients, then ordered rounds,
+user intervention and per-participant memory with indexed rereading.
+Use one shared authorized history and independent compacted views. Keep
+the first discussion free of external tools. CHAT.4 adds connected actions.
+
 **Owner extension (2026-12-10):** [Brainstorm, room memory and explicit user delegation](Docs/Brainstorm-RoomMemory-Delegation-2026-12-10.md) defines the early tool-free room vertical, SQLite board/references, role prompts, knowledge extraction, session consent and later RED/GOD/wallet contracts. Its explicit room/session grants refine the confirmation cadence below; stronger authority modes require a separately reviewed implementation. Preserve the existing broker and delivery dependencies.
 
 Expose the existing team coordinator and durable Meeting Rooms (25.6/25.10)
@@ -10603,6 +10611,7 @@ topic views and portable conversations. Server sync comes later.
    Record Linux and Windows measurements before tuning the example budgets.
 
    **16.34a.2 — Independent agent reading positions (group chat, planned).**
+   Use CHAT.2a.3 for per-participant compaction and exact recall.
    Invite a participant into an ongoing conversation without interrupting
    the current speaker. Give each participant a private reading position,
    return bookmark and separate last-seen event cursor. Reading older text

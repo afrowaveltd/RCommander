@@ -1,3 +1,12 @@
+## 2026-12-18 — Group discussion before collaborative work
+
+[PR #90](https://github.com/afrowaveltd/RCommander/pull/90) merged at `a15546c`.
+Check remaining #86–89 cases under CHAT.1. Start deterministic CHAT.2a tests
+alongside CHAT.2 and deliver [the room](Docs/ChatContinuity-2026-12-18.md#chat2a--group-chat-before-collaborative-work)
+before CHAT.3 and connected work. Begin with the roster, recipient and single
+round tests. Then add discussion, interruption and per-agent recall. Keep
+discussion tool-free. The following entries are historical handoffs.
+
 ## 2026-12-18 — Next work on chat continuity
 
 Start with [CHAT.1](ImplementationPlan.md#chat-continuity-and-remote-access)

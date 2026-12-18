@@ -1,5 +1,16 @@
 # Implementation Status
 
+## 2026-12-18 — CHAT.2a planned and PR #90 integrated
+
+[CHAT.2a](Docs/ChatContinuity-2026-12-18.md#chat2a--group-chat-before-collaborative-work)
+adds planned room acceptance immediately after CHAT.2. No room implementation
+or completion credit. [PR #90 checks](https://github.com/afrowaveltd/RCommander/actions/runs/50261425885)
+on `290b180` passed Linux formatting, workspace tests (3,855 passed, 0 failed,
+35 ignored), Clippy, release build and the Windows guard job. The optional
+SFTP, snapshot and downloadable Windows build jobs were skipped. The merge
+at `a15546c` also includes the intervening planning documents. Live provider
+and desktop checks remain open under #86–89.
+
 ## 2026-12-18 — Ordinary chat completion and workspace receipts (PR #90)
 
 Two owner observations need separate reproduction. A hosted Ollama request

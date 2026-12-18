@@ -69,6 +69,139 @@ After 50 saves and restart, exactly one automatic generation remains per key
 and two named snapshots still restore. Verify platform durability separately
 from simulated crashes. Stop and explain any unrecoverable inconsistency.
 
+## CHAT.2a — Group chat before collaborative work
+
+**Planned near-term desktop milestone, 18 December 2026.** Start the headless
+turn tests alongside CHAT.2. Use its recovery boundary before enabling unattended
+discussion. Deliver this room before shared file work, without waiting for
+CHAT.3, connectors or web hosting. Extend [Brainstorm and room memory](Brainstorm-RoomMemory-Delegation-2026-12-10.md),
+Meeting Rooms 25.6/25.10 and 16.34a.2–3. One coordinator, event log and
+permission model serve both ordinary chat and a room. Keep one-agent chat simple.
+
+### CHAT.2a.1 — Who can see a message and who should answer
+
+The owner can turn a conversation into a room, invite, rename, reorder, mute or
+remove agents and choose how many to invite. Preview the history each new
+participant and provider may receive. Show resource limits and costs before a
+round. Queue participants when models must share memory. Avoid a fixed team
+size or a requirement to load all models together.
+
+Show the user and agents in a roster beside the transcript. Each has a stable
+participant ID, short name, configurable colour and text label. Expand the name
+to see role, actual model, provider, locality and instance. Show who's speaking,
+who's next, who's reading older messages and who's paused or unavailable.
+Two instances of one model can have different roles, instructions, memory,
+cursors and budgets. Label shared model identity for evidence review.
+
+Store the audience and requested respondent separately on every message.
+Resolve the composer selection to IDs before sending and show a recipient
+preview. Quoted mentions in code or documents cannot schedule a reply.
+
+| Composer choice | Readers | Who gets the floor |
+| --- | --- | --- |
+| Public question to one agent | Authorized room participants | Only the named agent |
+| Ask everyone | Authorized room participants | One turn per eligible agent, then the user |
+| Private message | Sender and selected recipient only | Recipient, replying privately by default |
+| Discuss together | Authorized room participants | Ordered rounds until finished or paused |
+
+Support human-to-agent, agent-to-human and agent-to-agent exchanges.
+A question to a human waits for input. Agent requests enter the coordinator's
+queue and cannot start recursive calls. Preserve reply links, audience and a
+clear private composer indicator. Sharing a private excerpt requires an
+explicitly reviewed new public message. Keep private prompts, summaries,
+attachments, search hits, notifications, exports and caches within that audience.
+Build public replies from public material only, even after a private exchange
+with the same model. Isolate provider session state too.
+
+Let the user follow, collapse or hide **public** agent exchanges and reopen
+them by round with unread counts. A view filter never changes access rights.
+Keep decisions, open questions, costs, requests for the user and Stop in view.
+Never include a private exchange in a public digest. Room visibility alone
+does not authorize disclosure to a different provider.
+
+### CHAT.2a.2 — One floor, two ways to ask
+
+For example, seat local DeepSeek via Ollama, Gemma via Strata and a hosted
+DeepSeek in that order. On **Ask everyone**, capture the eligible roster,
+order and question revision. Only the current speaker streams. Each sees
+the authorized, committed replies before it and can add a point, challenge
+a claim or pass. A pass consumes the slot. A follow-up question inside an
+answer cannot extend this round. Return control to the user after the last
+slot, with the choice to reply privately, publicly to one or to everyone.
+Independent review remains a separate mode with sealed first assessments.
+
+On **Discuss together**, collect an explicit readiness signal per participant
+against the same version of the goal, proposals and objections. A material
+change invalidates stale signals. Finish when everyone confirms there is
+nothing further to add on that version. Distinguish being finished from agreeing
+on a solution. Preserve minority views, evidence and unresolved questions.
+Silence, pass, timeout and failed calls never count as assent. Pause on stalled
+progress, a blocker or the first round, time, token or cost limit. Show why,
+what remains and the cost of continuing. No extra moderator call is required.
+
+The user may read silently or intervene at any time. Record an intervention
+immediately. By default give it priority at the next turn boundary. Offer
+**Interrupt now** to cancel the stream and label its partial text. Let the
+user redirect, reorder, skip, pause, resume or stop. Apply roster changes at
+a visible boundary and start a fresh round for a changed question. A private
+aside never silently changes the public goal. Persist the round, revision,
+roster, pending interventions, slot IDs, accepted events and usage with CHAT.2.
+Only one final reply may commit per slot. Reject late chunks and duplicate
+completions. On restart present unfinished work for review before resuming.
+
+### CHAT.2a.3 — Each participant remembers differently
+
+Keep the full authorized conversation in the indexed SessionStore under the
+owner's retention policy. The board helps navigation. Each participant builds
+its own working context per room, audience, role and provider binding. A smaller
+window must never shrink another participant's memory. Keep the human's scroll
+anchor, each agent's reading position and the processed event cursor separate.
+
+1. Before each turn, measure this binding's usable window. Reserve instructions,
+   current question, response space, reasoning where applicable and a safety
+   margin. Count overlapping provider limits once. Explain an unknown window
+   or impossible fit before sending. Show per-agent usage and compaction state.
+2. Keep exact current instructions, pinned facts, recent exchanges, corrections
+   and unresolved objections. When space runs low, compact older eligible spans
+   for this participant only. Use indexed extracts first or the participant's
+   own bounded summary. A helper needs its own disclosure and cost approval.
+   Charge compaction and retrieval to the same budget. Never request hidden
+   reasoning. If summarization fails, retain the previous valid memory and
+   originals, fetch smaller excerpts or pause.
+3. Save a versioned digest with covered event ranges, gaps, source IDs and
+   revisions. Preserve names, numbers, constraints, alternatives, decisions,
+   dissent, commitments and unanswered questions. Verify references before
+   atomically replacing the prior digest. Replay newer events exactly once.
+   Rebuild from original messages to limit drift across repeated compression.
+4. Let the agent page back by speaker, topic, time, message ID or citation,
+   retrieve bounded adjacent passages and cite an exact revision the user can
+   open. Fetch original wording before relying on an uncertain number, code
+   fragment or disputed conclusion. Report missing evidence. Recheck access
+   before every retrieval or send. Invalidate affected summaries and indexes
+   on edits, deletion, revocation or a change of binding. Never transfer an
+   agent's private digest to another agent as room history.
+
+### CHAT.2a.4 — Acceptance before enabling shared work
+
+- Script three different routes and two roles on one model. Verify the exact
+  speaker order, one reply per slot, no overlapping streams and no extra calls
+  after return to the user. Test adding a late reader, a pass, reordering,
+  targeted replies, hidden public exchanges and a question for the human.
+- Inject an intervention mid-stream, a stale completion, a disconnect, restart,
+  disagreement, unanimous readiness and exhausted budgets. Verify stable
+  receipts and that an absent member cannot produce false consensus.
+- Use unequal windows and force three compactions on the smallest participant.
+  Correct an early number and retain an old dissenting vote. All agents must
+  recover the corrected value and cite the original objection after restart.
+  The larger windows, transcript and human bookmark remain intact.
+- Seed a private marker, switch the recipient back to public and inspect actual
+  outbound payloads, retrieval, caches, exports and notifications. Require zero
+  unauthorized disclosures, including after failover or revocation.
+- Demonstrate a desktop room in both chat surfaces with accessible EN/CS/AR
+  controls. The first deliverable is a reviewable proposal with source links.
+  Only a later explicit task grant can turn selected decisions into shared
+  editing, execution or publication. A vote cannot grant permissions.
+
 ## CHAT.3 — Continue automatically within the approved routes
 
 For automatic routing or allowed fallback, choose a compatible, available
@@ -117,7 +250,7 @@ model, offer another approved route or retain the task. Recheck disclosure
 before returning results to a different provider. Expose revocation, actual
 effects, provenance and visible third-party credits.
 
-Extend [Meeting Rooms](Brainstorm-RoomMemory-Delegation-2026-12-10.md).
+Build on CHAT.2a and extend [Meeting Rooms](Brainstorm-RoomMemory-Delegation-2026-12-10.md).
 Allow several models in one conversation, each with a role, private context
 and separate authority. A user may redirect one participant during work.
 Discussion remains tool-free unless execution is authorized separately.
