@@ -35,6 +35,9 @@ failed only the pre-existing `provider_recovery` timing test
 `a_draft_typed_during_recovery_does_not_replace_the_question`; the rerun passed.
 It is a flaky gate, not a store regression (the test attaches no store).
 
+**Hosted.** Quality gates 50397547889 success on `4ffaa6a` (Linux 16m14s,
+Windows 25m12s), including the provider-recovery test that flaked before.
+
 **Owner.** Every generation and snapshot carries an owner id derived from the
 profile path (truncated SHA-256, no user name); a record from another profile is
 refused. `provider_recovery`'s draft-during-recovery test now waits up to 10s for

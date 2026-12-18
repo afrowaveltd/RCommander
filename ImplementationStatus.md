@@ -62,6 +62,10 @@ profile is refused instead of restored under the wrong owner, and a record with
 a valid sibling in one slot still yields the sibling rather than the foreign
 one.
 
+**Hosted evidence (owner slice).** [Quality gates 50397547889](https://github.com/afrowaveltd/RCommander/actions/runs/50397547889)
+is **success** on `4ffaa6a`: Linux 16m14s and the Windows authentication guard
+25m12s, including the previously flaky provider-recovery test.
+
 **Flaky gate.** `tests/provider_recovery.rs`'s
 `a_draft_typed_during_recovery_does_not_replace_the_question` could stop polling
 on a frame where the failed job was gone but the fallback had not started yet.
