@@ -37,7 +37,9 @@ failed only the pre-existing `provider_recovery` timing test
 `a_draft_typed_during_recovery_does_not_replace_the_question`; the rerun passed.
 It is a flaky gate, not a store regression (the test attaches no store).
 
-**Hosted.** Quality gates 50397547889 success on `4ffaa6a` (Linux 16m14s,
+**Hosted.** Quality gates 50407091965 and UI regressions 50407091913 success on
+`ce6fbba` (Linux 13m57s, Windows 25m23s). Earlier: quality gates 50397547889 on
+`4ffaa6a` (Linux 16m14s,
 Windows 25m12s), including the provider-recovery test that flaked before; the
 partial-answer slice is green at quality gates 50402354345 and UI regressions
 50402354417 on `2ac995c` (Linux 14m37s, Windows 18m0s).
