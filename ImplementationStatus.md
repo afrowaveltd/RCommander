@@ -55,13 +55,26 @@ reported once and retried at the same interval, never once per frame. The
 record is a plain local file and deliberately contains neither credentials nor
 provider reasoning.
 
+**Owner identity.** The store stamps every rolling generation and named snapshot
+with an owner id derived from the profile directory (a truncated SHA-256 of the
+root path, 16 hex characters, no user name). A record copied into another
+profile is refused instead of restored under the wrong owner, and a record with
+a valid sibling in one slot still yields the sibling rather than the foreign
+one.
+
+**Flaky gate.** `tests/provider_recovery.rs`'s
+`a_draft_typed_during_recovery_does_not_replace_the_question` could stop polling
+on a frame where the failed job was gone but the fallback had not started yet.
+It now waits for the expected answer within a bounded 10-second budget (still
+failing if the fallback never answers); the focused suite is 13 passed, 1
+ignored.
+
 **Tests (wiring).** Nine model tests cover a first record and restart, an
 unfinished turn returning as a draft without starting, privacy and clipboard
 provenance across a restart, a real gated turn saved while running and closed
 after completion, a first-save failure blocking the send, throttle versus
 forced save, identity, and a finished conversation not reopening. Workspace
-3,890 passed, 0 failed, 35 ignored; all-targets 3,867 / 0 / 35; fmt,
-all-targets Clippy and release build clean.
+3,892 passed, 0 failed, 35 ignored; fmt and all-targets Clippy clean.
 
 **Hosted evidence.** [Quality gates 50387581739](https://github.com/afrowaveltd/RCommander/actions/runs/50387581739)
 is **success** on `36e1a27`: Linux 12m33s, Windows authentication guard 25m25s,
@@ -74,8 +87,8 @@ than a regression, but it is still a flaky gate worth hardening separately.
 
 **Not done.** The complete CHAT.2 field list (tool intents, receipts, workspace
 revision, attachment references, outstanding approvals, wait reason and next
-safe action) is not yet serialized; a stable owner id and cross-process writer
-locking are also open, and the named-snapshot surface is not built. The record
+safe action) is not yet serialized; cross-process writer locking is also open,
+and the named-snapshot surface is not built. The record
 is stored in plaintext under the profile directory, like the rest of the
 profile; there is no separate opt-out or encryption yet. The restore offer is
 automatic rather than a reviewed prompt.

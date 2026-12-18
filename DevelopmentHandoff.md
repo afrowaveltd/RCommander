@@ -35,9 +35,14 @@ failed only the pre-existing `provider_recovery` timing test
 `a_draft_typed_during_recovery_does_not_replace_the_question`; the rerun passed.
 It is a flaky gate, not a store regression (the test attaches no store).
 
+**Owner.** Every generation and snapshot carries an owner id derived from the
+profile path (truncated SHA-256, no user name); a record from another profile is
+refused. `provider_recovery`'s draft-during-recovery test now waits up to 10s for
+its expected fallback answer instead of stopping on a quiet frame.
+
 **Not done.** The remaining CHAT.2 fields (tool intents, receipts, workspace
-revision, attachments, approvals, wait reason, next action), a stable owner id,
-cross-process locking and the named-snapshot surface are still open. Plaintext
+revision, attachments, approvals, wait reason, next action), cross-process
+locking and the named-snapshot surface are still open. Plaintext
 local storage has no separate opt-out or encryption yet. This is a partial
 CHAT.2, not a completed recovery feature.
 
