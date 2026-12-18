@@ -106,6 +106,7 @@ impl ChatSession {
         let confirmed_lines = lines.iter().take_while(|line| !line.streaming).count();
         ChatRecoveryState {
             version: rc_core::chat_recovery::RECOVERY_VERSION,
+            owner: String::new(),
             conversation: self.conversation_id.clone(),
             saved_at: 0,
             sequence: 0,
@@ -188,7 +189,7 @@ impl Model {
     /// Attach a store at an explicit root. Tests use a temporary directory; the window uses the
     /// profile directory through [`Self::attach_chat_recovery`].
     pub fn attach_chat_recovery_at(&mut self, root: PathBuf) {
-        let store = ChatRecoveryStore::new(root);
+        let store = ChatRecoveryStore::for_profile(root);
         match store.latest() {
             Ok(Some(state)) => {
                 // Recovery restores *unfinished* work: an admitted turn or a draft. A cleanly

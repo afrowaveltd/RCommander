@@ -104,6 +104,9 @@ pub struct RecoveredWait {
 #[serde(default)]
 pub struct ChatRecoveryState {
     pub version: u32,
+    /// Stable identity of the profile that wrote the record. A record moved between profiles is
+    /// refused rather than restored under the wrong owner.
+    pub owner: String,
     pub conversation: String,
     /// Unix seconds the record was written.
     pub saved_at: i64,
@@ -156,6 +159,7 @@ struct Envelope {
 /// The store is a directory root; one directory per conversation is created on first save.
 pub struct ChatRecoveryStore {
     root: PathBuf,
+    owner: String,
     writer: Mutex<()>,
     #[cfg(test)]
     fail_persist: std::sync::atomic::AtomicBool,
@@ -163,8 +167,24 @@ pub struct ChatRecoveryStore {
 
 impl ChatRecoveryStore {
     pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self::with_owner(root, "local")
+    }
+
+    /// A store whose owner is derived from the profile directory itself.
+    ///
+    /// The profile root is the owner boundary: two profiles get different ids without storing a
+    /// user name, and a record copied into another profile is refused instead of being restored
+    /// as if it belonged there.
+    pub fn for_profile(root: impl Into<PathBuf>) -> Self {
+        let root = root.into();
+        let owner = profile_owner(&root);
+        Self::with_owner(root, owner)
+    }
+
+    pub fn with_owner(root: impl Into<PathBuf>, owner: impl Into<String>) -> Self {
         Self {
             root: root.into(),
+            owner: owner.into(),
             writer: Mutex::new(()),
             #[cfg(test)]
             fail_persist: std::sync::atomic::AtomicBool::new(false),
@@ -229,6 +249,7 @@ impl ChatRecoveryStore {
     pub fn save(&self, mut state: ChatRecoveryState) -> Result<ChatRecoveryState, RecoveryError> {
         check_name(&state.conversation)?;
         let _guard = self.lock();
+        state.owner = self.owner.clone();
         let dir = self.root.join(&state.conversation);
         self.stage_new_generation(&dir, &mut state)?;
         self.reclaim_older(&dir, state.sequence)?;
@@ -248,6 +269,7 @@ impl ChatRecoveryStore {
         create_dir(&dir)?;
         // A snapshot keeps the caller's sequence: it is a copy of one point, not a new generation.
         state.version = RECOVERY_VERSION;
+        state.owner = self.owner.clone();
         if state.saved_at <= 0 {
             state.saved_at = chrono::Utc::now().timestamp();
         }
@@ -283,7 +305,9 @@ impl ChatRecoveryStore {
                 "the snapshot checksum does not match".into(),
             ));
         }
-        if envelope.state.version != RECOVERY_VERSION || envelope.state.conversation != conversation
+        if envelope.state.version != RECOVERY_VERSION
+            || envelope.state.owner != self.owner
+            || envelope.state.conversation != conversation
         {
             return Err(RecoveryError::Foreign);
         }
@@ -459,6 +483,9 @@ impl ChatRecoveryStore {
         if envelope.state.version != RECOVERY_VERSION {
             return Err(RecoveryError::Foreign);
         }
+        if envelope.state.owner != self.owner {
+            return Err(RecoveryError::Foreign);
+        }
         if envelope.state.conversation != conversation {
             return Err(RecoveryError::Foreign);
         }
@@ -536,10 +563,20 @@ impl ChatRecoveryStore {
         mut state: ChatRecoveryState,
     ) -> ChatRecoveryState {
         let dir = self.root.join(conversation);
+        state.owner = self.owner.clone();
         self.stage_new_generation(&dir, &mut state)
             .expect("the test staging write succeeds");
         state
     }
+}
+
+/// A stable, non-identifying owner id for a profile directory.
+fn profile_owner(root: &Path) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"rcommander-chat-recovery-owner-v1\0");
+    hasher.update(root.to_string_lossy().as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    format!("profile-{}", &digest[..16])
 }
 
 fn checksum(state: &ChatRecoveryState) -> Result<String, RecoveryError> {

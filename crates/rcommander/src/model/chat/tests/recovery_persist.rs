@@ -43,7 +43,7 @@ fn a_first_send_leaves_a_record_and_a_restart_restores_the_draft_and_transcript(
         .chat_recovery_prepare_send()
         .expect("the first record is written");
 
-    let store = ChatRecoveryStore::new(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
     let state = store
         .load(&model.chat_session.conversation_id)
         .expect("a readable store")
@@ -77,7 +77,7 @@ fn a_first_send_leaves_a_record_and_a_restart_restores_the_draft_and_transcript(
 fn an_unfinished_turn_comes_back_as_a_draft_and_is_never_re_sent() {
     let (dir, mut model) = fixture();
     model.attach_chat_recovery_at(root(&dir));
-    let store = ChatRecoveryStore::new(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
     let state = ChatRecoveryState {
         conversation: "chat-unfinished".into(),
         lines: vec![
@@ -174,7 +174,7 @@ fn the_periodic_save_is_throttled_but_a_forced_save_is_not() {
     model.chat_session.input = "draft one".into();
     let start = std::time::Instant::now();
     model.persist_chat_recovery(start, false);
-    let store = ChatRecoveryStore::new(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
     let first = store
         .load(&model.chat_session.conversation_id)
         .unwrap()
@@ -222,7 +222,7 @@ fn a_real_turn_is_saved_while_running_and_closed_after_it_completes() {
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("the provider was reached");
 
-    let store = ChatRecoveryStore::new(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
     let running = store
         .load(&model.chat_session.conversation_id)
         .expect("a readable store")

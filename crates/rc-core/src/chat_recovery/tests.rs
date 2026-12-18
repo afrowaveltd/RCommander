@@ -283,3 +283,43 @@ fn the_newest_conversation_is_offered_after_a_restart() {
     assert_eq!(latest.conversation, "newer");
     assert_eq!(latest.draft, "new");
 }
+
+#[test]
+fn a_record_is_stamped_with_the_profile_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::with_owner(dir.path(), "profile-a");
+    let stored = store.save(state("chat-1", "mine")).unwrap();
+    assert_eq!(stored.owner, "profile-a");
+    // A second store over the same profile reads it.
+    assert_eq!(
+        ChatRecoveryStore::with_owner(dir.path(), "profile-a")
+            .load("chat-1")
+            .unwrap()
+            .unwrap()
+            .draft,
+        "mine"
+    );
+    // Another profile is refused, not silently restored.
+    let other = ChatRecoveryStore::with_owner(dir.path(), "profile-b");
+    assert!(matches!(
+        other.load("chat-1"),
+        Err(RecoveryError::Unrecoverable(_))
+    ));
+}
+
+#[test]
+fn the_profile_owner_is_stable_and_separates_profiles() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let a = ChatRecoveryStore::for_profile(first.path());
+    let a_again = ChatRecoveryStore::for_profile(first.path());
+    let b = ChatRecoveryStore::for_profile(second.path());
+    let stored = a.save(state("chat-1", "x")).unwrap();
+    assert_eq!(
+        stored.owner,
+        a_again.save(state("chat-1", "x")).unwrap().owner
+    );
+    assert_ne!(stored.owner, b.save(state("chat-2", "y")).unwrap().owner);
+    assert!(stored.owner.starts_with("profile-"));
+    assert_eq!(stored.owner.len(), "profile-".len() + 16);
+}
