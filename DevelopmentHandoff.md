@@ -1,3 +1,15 @@
+## 2026-12-18 — Next work on chat continuity
+
+Start with [CHAT.1](ImplementationPlan.md#chat-continuity-and-remote-access)
+and the [acceptance matrix](Docs/ChatContinuity-2026-12-18.md). This handoff changes
+planning only. At review, main was `c7cf648` and PR #90 was separate on
+`development/saturday-workspace-followup` at `290b180`. Fetch both again.
+Inspect the actual diff and tests before choosing the first uncovered case
+from #86–89. Keep the existing STAB.15 workspace safeguards. Use an isolated
+profile and scripted provider without running generated code or paid calls.
+Record verified gaps separately from the prior workspace work below. Follow
+with rolling recovery before automatic failover, then connectors and web access.
+
 ## 2026-12-17 — Fresh-chat workspace creation (STAB.15b.1, first slice)
 
 **Goal.** From a chat with no selection, no grant and no manifest, let the agent create a private

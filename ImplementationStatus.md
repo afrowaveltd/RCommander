@@ -17,6 +17,15 @@ Added isolated regression cases for a changed target and an unrelated empty
 directory. See [PR #85](https://github.com/afrowaveltd/RCommander/pull/85)
 for hosted checks. No new live provider call or workstation GUI test.
 
+## 2026-12-18 — Chat continuity and remote access planned
+
+[Delivery order](ImplementationPlan.md#chat-continuity-and-remote-access) ·
+[Acceptance criteria](Docs/ChatContinuity-2026-12-18.md). Reviewed the plan, handoff,
+25.11 workload scope, CK.1–6, chat and runtime boundaries on `c7cf648` and
+the separate work in PR #90. CHAT.1–4, WEB.1–4 and LAB.1 describe planned
+acceptance. No runtime change, live test, issue closure or completion credit.
+Reconcile #86–89 against current main before implementing the remaining cases.
+
 ## 2026-12-17 — A fresh chat can ask for and work in a new workspace (STAB.15b.1, first slice)
 
 A chat with no project now offers one read-only built-in, `request_workspace`. Its call creates

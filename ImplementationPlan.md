@@ -41,6 +41,35 @@ using fixtures from earlier configuration formats.
 
 **Owner decision, 2026-11-29:** [Controlled self-development and cross-phase extensions](Docs/OwnerDecisions-2026-11-29.md) defines the 1.0 end-to-end gate, additive work items R1–R9 and revised integration priorities. [Independent source review](Docs/NetworkResearchReview-2026-11-29.md) defines the blocking hardening queue before public research/download exposure. Preserve existing phase IDs and historical status; the addendum supersedes conflicting earlier release scope or ordering.
 
+### Chat continuity and remote access
+
+**Owner priority · 2026-12-18 · Planned.** For the next development cycle,
+stabilize everyday chat first, then deliver recovery and connected tools,
+then the headless HTTP service and browser client. This order takes precedence
+over older next-work labels below, including STAB.15 and the later placement
+of optional hosting in 44.5. TUI scheduling is unchanged. Preserve existing
+release gates, independent reliability fixes (including STAB.2), security
+dependencies and all previous evidence. No new runtime behavior is claimed.
+
+[Detailed contracts, failure cases and acceptance tests](Docs/ChatContinuity-2026-12-18.md)
+extend the existing services. Use these IDs for tests, commits and handoffs.
+
+| Order | Work and existing owners | Observable exit |
+| --- | --- | --- |
+| 1 · CHAT.1 | CM, PA, STAB.1a/8–11/15, TR, #86–89 | Reconcile [PR #90](https://github.com/afrowaveltd/RCommander/pull/90) first. Preserve long conversations, distinguish limits, keep interrupted answers readable and verify actual file effects. |
+| 2 · CHAT.2 | 16.34, 25.5–8, 32, CK.1–6 | One rolling automatic recovery point per conversation or task. Persist and verify B, atomically activate it, then retire A. Keep named snapshots and required evidence separate. |
+| 3 · CHAT.3 | CM, 25.11, 39.9–10 | Switch automatically within authorized compatible routes. Keep history and requested reasoning. Inform the user of actual changes. If none qualify, persist and resume the same turn when eligible, without duplicate actions. |
+| 4 · CHAT.4 | 15, 16, 18, 25.10, 42.8 | User-owned GitHub and other app connections work across eligible models and optional multi-agent rooms with scoped credentials, grants and receipts. |
+| 5 · WEB.1–2 | 25.5–10, 34, 44.5 | Standalone desktop with optional services or independent headless host. Authenticate and isolate profiles before remote access. Prove a private browser chat with home Ollama first. |
+| 6 · WEB.3–4 | 16, 25, 39.9, 42, working rule 8 | Synchronized desktop and full web Commander, two-screen agent activity, low-data mobile access, fair queues and Afrowave/External processing labels. |
+| Follow-up · LAB.1 | 26, 41, 45, [#91](https://github.com/afrowaveltd/RCommander/issues/91) | Compare runtime/model combinations on repeatable tasks and show worktree ownership through main integration. |
+
+Start with a recorded failing or missing CHAT.1 case on the current revision.
+Use test fixtures before authorized live acceptance. Keep PR, hosted checks
+and workstation results separate. Automatic routing never expands a grant,
+overrides an explicit single-model choice or sends data to a new destination
+without authorization.
+
 ### Current integration sequence (owner direction, 2026-12-06)
 
 The following is an explicit continuation of the dependency-ordered roadmap,
