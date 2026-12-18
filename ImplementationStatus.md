@@ -63,6 +63,15 @@ forced save, identity, and a finished conversation not reopening. Workspace
 3,890 passed, 0 failed, 35 ignored; all-targets 3,867 / 0 / 35; fmt,
 all-targets Clippy and release build clean.
 
+**Hosted evidence.** [Quality gates 50387581739](https://github.com/afrowaveltd/RCommander/actions/runs/50387581739)
+is **success** on `36e1a27`: Linux 12m33s, Windows authentication guard 25m25s,
+fmt, Clippy and the release build. [Linux UI regressions 50387581896](https://github.com/afrowaveltd/RCommander/actions/runs/50387581896)
+is also success. The first Windows attempt failed the pre-existing timing test
+`a_draft_typed_during_recovery_does_not_replace_the_question`
+(`tests/provider_recovery.rs`); the rerun passed the same job. That test drives
+provider recovery, not this store, so it is recorded as a timing flake rather
+than a regression, but it is still a flaky gate worth hardening separately.
+
 **Not done.** The complete CHAT.2 field list (tool intents, receipts, workspace
 revision, attachment references, outstanding approvals, wait reason and next
 safe action) is not yet serialized; a stable owner id and cross-process writer

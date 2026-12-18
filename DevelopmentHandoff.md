@@ -29,6 +29,12 @@ lines make a restored conversation private conservatively.
 running and closed after completion, and a first-save failure blocking the
 send).
 
+**Hosted.** Quality gates 50387581739 success on `36e1a27` (Linux 12m33s,
+Windows 25m25s); UI regressions 50387581896 success. The first Windows attempt
+failed only the pre-existing `provider_recovery` timing test
+`a_draft_typed_during_recovery_does_not_replace_the_question`; the rerun passed.
+It is a flaky gate, not a store regression (the test attaches no store).
+
 **Not done.** The remaining CHAT.2 fields (tool intents, receipts, workspace
 revision, attachments, approvals, wait reason, next action), a stable owner id,
 cross-process locking and the named-snapshot surface are still open. Plaintext
