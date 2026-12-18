@@ -17,7 +17,9 @@ publish over a newer generation in this process.
 The record contains the draft, admitted turn, accepted transcript with a
 confirmed-line cursor, answering binding, requested settings and wait reason. It
 has no field for credentials or provider reasoning. Named snapshots live beside
-the rolling pair and are never collected by a rolling save. Writers are
+the rolling pair and are never collected by a rolling save. The checksum detects
+a torn or unintended write, not a forger who already has write access to the
+profile; it is not an authenticity proof. Writers are
 serialized in this process only; a second OS process writing the same profile is
 a recorded limit, not a claimed safety property.
 

@@ -19,6 +19,9 @@
 //! profile. A second OS process writing the same profile is not coordinated here and is recorded as
 //! a remaining limit rather than claimed as safe.
 //!
+//! The checksum detects a torn or unintended write, not a deliberate forger who already has write
+//! access to the profile: it is an unkeyed digest of user-local data, never an authenticity proof.
+//!
 //! Named snapshots live beside the rolling pair and are never collected by the rolling save. They
 //! are the owner's deliberate restore points, not a part of the automatic pointer.
 
