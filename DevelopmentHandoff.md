@@ -1,3 +1,9 @@
+## 2026-12-19 — Context rejection code
+
+Provider 400/413/422 answers that name a context/input/token length are reported
+as `provider.context`; a generic 400 stays `provider.request`. One model test;
+model suite 20; workspace 3,922/0/35, all-targets 3,899/0/35.
+
 ## 2026-12-19 — Windows timing assumptions
 
 Retention now derives its expected survivors from `saved_at` rather than names,

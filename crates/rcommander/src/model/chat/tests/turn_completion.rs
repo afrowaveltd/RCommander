@@ -245,3 +245,33 @@ fn a_tool_note_becomes_a_label_and_state_without_its_result_text() {
     assert_eq!(intent.state, "refused");
     assert_eq!(intent.label, "external/read");
 }
+
+#[test]
+fn a_context_rejection_is_distinct_from_a_generic_bad_request() {
+    let notice = rc_llm::ProviderNotice::new(
+        400,
+        None,
+        r#"{"error":"the input length exceeds the context length"}"#,
+    );
+    let text = provider_failure_context(
+        "the provider refused the request",
+        None,
+        Some(&notice),
+        "ollama",
+        "fixture:1b",
+        "http://127.0.0.1:11434",
+    );
+    assert!(text.contains("provider.context"), "{text}");
+
+    let generic = rc_llm::ProviderNotice::new(400, None, r#"{"error":"bad request"}"#);
+    let text = provider_failure_context(
+        "the provider refused the request",
+        None,
+        Some(&generic),
+        "ollama",
+        "fixture:1b",
+        "http://127.0.0.1:11434",
+    );
+    assert!(text.contains("provider.request"), "{text}");
+    assert!(!text.contains("provider.context"), "{text}");
+}

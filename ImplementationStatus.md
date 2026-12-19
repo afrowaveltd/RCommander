@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-19 — A context rejection is named separately
+
+A provider's 400/413/422 refusal whose bounded message names a context length,
+input length, prompt length or token count is now reported as
+`provider.context` instead of the generic `provider.request`. The match is a
+documented, narrow vocabulary and applies only to those statuses; a generic bad
+request keeps its old code. The provider's text stays untrusted evidence and is
+still shown as the message, not treated as authority.
+
+**Tests.** One model test covers a context rejection and a generic 400. Model
+suite **20**; workspace **3,922 / 0 / 35**, all-targets **3,899 / 0 / 35**;
+fmt, strict Clippy and the release build are clean.
+
+
 ## 2026-12-19 — Two Windows timing assumptions removed
 
 Running the suites natively exposed two tests that assumed a particular frame or

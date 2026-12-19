@@ -823,6 +823,12 @@ fn provider_failure_context(
             Some(notice) if notice.status == 401 || notice.status == 403 => {
                 "provider.credentials".to_owned()
             }
+            Some(notice)
+                if matches!(notice.status, 400 | 413 | 422)
+                    && context_rejection(notice, message) =>
+            {
+                "provider.context".to_owned()
+            }
             Some(notice) if matches!(notice.status, 400 | 413 | 422) => {
                 "provider.request".to_owned()
             }
@@ -857,6 +863,29 @@ fn provider_failure_context(
         _ => "",
     };
     format!("{message}\n[{provider} / {model} | {endpoint} | {code}{route}{quota_wait}]")
+}
+
+/// True when a 4xx answer is the provider refusing a prompt that is too large for its window.
+///
+/// This is a narrow, documented vocabulary rather than a guess at provider prose: the status must
+/// be one a rejected request uses, and the bounded message must name a context/input length. A
+/// generic 400 stays `provider.request`; nothing here treats the text as authority.
+fn context_rejection(notice: &rc_llm::ProviderNotice, message: &str) -> bool {
+    if !matches!(notice.status, 400 | 413 | 422) {
+        return false;
+    }
+    let text = format!("{} {}", notice.provider_message(), message).to_lowercase();
+    [
+        "context length",
+        "context window",
+        "maximum context",
+        "input length exceeds",
+        "prompt is too long",
+        "too many tokens",
+        "reduce the length",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
 }
 
 /// True when this failure is a local engine that is simply not running.
