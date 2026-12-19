@@ -17,10 +17,11 @@ clears the previous intent; a retry or continuation keeps it. Labels are strippe
 of control characters and bounded to 120 characters because they come from
 another application.
 
-**Tests.** Store **25** (intent round trip without result text). Model **20** (a
+**Tests.** Store **25** (intent round trip without result text). Model **21** (a
 tool note becomes label/state and not its result; restoring an unfinished turn
-shows the interruption note and starts no turn). Workspace **3,920 / 0 / 35**,
-all-targets **3,897 / 0 / 35**; fmt, strict Clippy and the release build are clean.
+shows the interruption note and starts no turn; restoring a snapshot does the
+same). Workspace **3,921 / 0 / 35**, all-targets **3,898 / 0 / 35**; fmt, strict
+Clippy and the release build are clean.
 
 
 ## 2026-12-19 — Requested generation settings are part of the record

@@ -13,7 +13,7 @@ use super::*;
 use crate::model::privacy::PrivateEvidence;
 use rc_core::chat_recovery::{
     ChatRecoveryState, ChatRecoveryStore, RecoveredBinding, RecoveredLine, RecoveredReceipt,
-    RecoveredSettings, RecoveredTurn, RecoveredWait, RecoveryError,
+    RecoveredSettings, RecoveredToolIntent, RecoveredTurn, RecoveredWait, RecoveryError,
 };
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -450,15 +450,7 @@ impl Model {
                     });
                     let outcome = self.chat_session.restore_recovery(state);
                     if unfinished_turn && let Some(tool) = tool {
-                        let key = match tool.state.as_str() {
-                            "requested" => "ai.chat.recovery.tool_requested",
-                            "ran" => "ai.chat.recovery.tool_ran",
-                            "refused" => "ai.chat.recovery.tool_refused",
-                            "failed" => "ai.chat.recovery.tool_failed",
-                            _ => "ai.chat.recovery.tool_unknown",
-                        };
-                        let note = self.tf(key, &[("label", &tool.label)]);
-                        self.chat_session.push(Speaker::System, note);
+                        self.push_recovered_tool_note(&tool);
                     }
                     let key = match outcome {
                         RestoreOutcome::Partial => "ai.chat.recovery.restored_partial",
@@ -525,6 +517,22 @@ impl Model {
                 }
             }
         }
+    }
+
+    /// Name an interrupted tool step in one transcript note.
+    ///
+    /// The note is the only place a tool label is shown after a restart. It never carries the
+    /// arguments, result, refusal reason or error, and it never offers to retry the call.
+    fn push_recovered_tool_note(&mut self, tool: &RecoveredToolIntent) {
+        let key = match tool.state.as_str() {
+            "requested" => "ai.chat.recovery.tool_requested",
+            "ran" => "ai.chat.recovery.tool_ran",
+            "refused" => "ai.chat.recovery.tool_refused",
+            "failed" => "ai.chat.recovery.tool_failed",
+            _ => "ai.chat.recovery.tool_unknown",
+        };
+        let note = self.tf(key, &[("label", &tool.label)]);
+        self.chat_session.push(Speaker::System, note);
     }
 
     /// Whether this profile has a recovery store to keep named snapshots in.
@@ -618,9 +626,14 @@ impl Model {
         else {
             return Err(self.t("ai.chat.snapshots.missing"));
         };
+        let unfinished_turn = state.turn.is_some();
+        let tool = state.tool.clone();
         self.chat_session.clear_conversation();
         self.chat_session.reset_transient_for_restore();
         self.chat_session.restore_recovery(state);
+        if unfinished_turn && let Some(tool) = tool {
+            self.push_recovered_tool_note(&tool);
+        }
         let note = self.t("ai.chat.recovery.snapshot_restored");
         self.chat_session.push(Speaker::System, note);
         // Make the restored point the rolling record too, so an immediate crash reopens what the

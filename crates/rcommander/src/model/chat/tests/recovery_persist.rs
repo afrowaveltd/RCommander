@@ -581,3 +581,42 @@ fn an_interrupted_tool_step_is_named_but_never_retried() {
         restarted.chat_session.lines
     );
 }
+
+#[test]
+fn a_snapshot_restore_also_names_an_interrupted_tool_step() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
+    let state = ChatRecoveryState {
+        conversation: "chat-tool-snapshot".into(),
+        lines: vec![RecoveredLine {
+            speaker: "user".into(),
+            text: "make the file".into(),
+            ..RecoveredLine::default()
+        }],
+        turn: Some(RecoveredTurn {
+            question: "make the file".into(),
+            ..RecoveredTurn::default()
+        }),
+        tool: Some(rc_core::chat_recovery::RecoveredToolIntent {
+            label: "rcommander_builtin/create_project_text_file".into(),
+            state: "ran".into(),
+        }),
+        ..ChatRecoveryState::default()
+    };
+    store.save_named("interrupted", state).unwrap();
+    model.chat_session.conversation_id = "chat-current".into();
+
+    model
+        .chat_restore_recovery_snapshot_from("chat-tool-snapshot", "interrupted")
+        .expect("the snapshot is restored");
+    assert!(
+        model
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains("ai.chat.recovery.tool_ran")),
+        "the tool step is named: {:?}",
+        model.chat_session.lines
+    );
+}
