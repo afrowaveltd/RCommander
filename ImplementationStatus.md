@@ -62,6 +62,11 @@ profile is refused instead of restored under the wrong owner, and a record with
 a valid sibling in one slot still yields the sibling rather than the foreign
 one.
 
+**Hosted evidence (damage handling).** [Quality gates 50415848223](https://github.com/afrowaveltd/RCommander/actions/runs/50415848223)
+is **success** on `60557de` (Linux 14m15s, Windows 25m32s), including the UI
+smoke fix; [UI regressions 50415848249](https://github.com/afrowaveltd/RCommander/actions/runs/50415848249)
+is also success.
+
 **Hosted evidence (receipt and pending decision).** [Quality gates 50407091965](https://github.com/afrowaveltd/RCommander/actions/runs/50407091965)
 is **success** on `ce6fbba` (Linux 13m57s, Windows 25m23s); [UI regressions
 50407091913](https://github.com/afrowaveltd/RCommander/actions/runs/50407091913)
