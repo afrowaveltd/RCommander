@@ -11,7 +11,9 @@ still shown as the message, not treated as authority.
 
 **Tests.** One model test covers a context rejection and a generic 400. Model
 suite **20**; workspace **3,922 / 0 / 35**, all-targets **3,899 / 0 / 35**;
-fmt, strict Clippy and the release build are clean.
+fmt, strict Clippy and the release build are clean. [Quality gates
+50515649638](https://github.com/afrowaveltd/RCommander/actions/runs/50515649638)
+is **success** on `cfe5f5c` (Linux 14m39s, Windows 20m39s).
 
 
 ## 2026-12-19 — Two Windows timing assumptions removed

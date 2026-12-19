@@ -2,7 +2,8 @@
 
 Provider 400/413/422 answers that name a context/input/token length are reported
 as `provider.context`; a generic 400 stays `provider.request`. One model test;
-model suite 20; workspace 3,922/0/35, all-targets 3,899/0/35.
+model suite 20; workspace 3,922/0/35, all-targets 3,899/0/35. Quality gates
+50515649638 success on `cfe5f5c` (Linux 14m39s, Windows 20m39s).
 
 ## 2026-12-19 — Windows timing assumptions
 
