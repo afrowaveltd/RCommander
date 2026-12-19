@@ -827,6 +827,25 @@ fn a_disabled_model_is_never_brought_back_by_a_fallback() {
     }
     let mut fixing = fixture_with_dead(catalog, true, &["preferred-model"]);
     fixing.ask("is anything left?");
+    // A dead provider and a disabled fallback can settle one frame before the recovery stage
+    // writes its exhausted outcome. Wait for that outcome rather than treating the intermediate
+    // routing error as the end of the turn.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !fixing
+        .model
+        .last_error
+        .as_deref()
+        .is_some_and(|text| text.starts_with("recovery.exhausted"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the owner is told there is nothing left: {:?}",
+            fixing.model.last_error
+        );
+        fixing.model.poll_chat();
+        fixing.model.poll_local_service();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
     assert!(
         fixing.answered().is_empty(),
         "a disabled model stays disabled: {:?}",
