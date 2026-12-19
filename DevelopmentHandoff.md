@@ -1,3 +1,11 @@
+## 2026-12-19 — Requested settings in recovery
+
+`recovery_state` now fills `settings` and `binding` from the planner diagnostics
+(or the owner's override): working context, max output, answer reserve, reasoning
+and the exact provider. Evidence only — restore reuses no binding and sends
+nothing. Direct turns leave locality false instead of guessing. Store 24, model
+18; workspace 3,917/0/35.
+
 ## 2026-12-19 — Named snapshot UI
 
 A **Snapshots…** button opens a window to save, restore and delete named copies.

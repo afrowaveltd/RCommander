@@ -512,3 +512,27 @@ fn every_conversations_named_snapshots_are_listed_and_unreadable_ones_are_named(
     assert_eq!(list.snapshots[1].name, "Beta");
     assert_eq!(list.unreadable, ["chat-1/bad"]);
 }
+
+#[test]
+fn requested_settings_and_binding_survive_a_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let mut state = state("chat-1", "draft");
+    state.settings = RecoveredSettings {
+        working_context: Some(32_768),
+        max_generated: Some(4_096),
+        answer_reserve: Some(512),
+        reasoning: Some("effort:extended".into()),
+    };
+    state.binding = Some(RecoveredBinding {
+        connection: Some("local".into()),
+        provider: "ollama".into(),
+        model: "qwen:8b".into(),
+        endpoint: "http://127.0.0.1:11434".into(),
+        local: true,
+    });
+    store.save(state.clone()).unwrap();
+    let loaded = store.load("chat-1").unwrap().expect("a record");
+    assert_eq!(loaded.settings, state.settings);
+    assert_eq!(loaded.binding, state.binding);
+}

@@ -1,5 +1,25 @@
 # Implementation Status
 
+## 2026-12-19 — Requested generation settings are part of the record
+
+A recovery record now names the generation settings the last (or running) turn
+actually resolved: the working context, the output allowance, the answer reserve,
+the reasoning control and the exact provider binding. The values come from the
+planner's diagnostics when a turn reached that stage, otherwise from the owner's
+generation override; an unstated value stays `None`, never zero.
+
+This is **evidence, not permission**. Restoring a conversation does not reuse the
+binding, re-admit a turn, re-grant a destination or send anything. No credentials,
+tool arguments or provider reasoning are added; a direct turn leaves the locality
+flag false rather than guessing from the endpoint, while a routed turn records
+the attempt's own locality.
+
+**Tests.** Store **24** (settings and binding survive the envelope round trip).
+Model **18** (the settings/binding the turn used are present in the produced
+recovery state). Workspace **3,917 / 0 / 35**, all-targets **3,894 / 0 / 35**;
+Clippy, fmt and the release build are clean.
+
+
 ## 2026-12-19 — Named snapshots have a user surface
 
 The store could already keep named copies; the window now exposes them. A

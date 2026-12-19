@@ -185,3 +185,41 @@ fn create_receipt_uses_the_native_result_and_not_an_external_namesake() {
         assert_eq!(invalid.created_file(), None);
     }
 }
+
+#[test]
+fn recovery_keeps_the_generation_settings_and_binding_the_turn_used() {
+    use rc_core::generation::{GenerationPreferences, GenerationTask, ReasoningSetting};
+    use std::num::NonZeroU64;
+
+    let (_dir, mut model, _) = super::generation_fixture(false, 2048);
+    let binding = model.chat_generation_bindings().remove(0);
+    model.chat_set_generation_override(
+        binding,
+        GenerationTask::Chat,
+        GenerationPreferences {
+            max_generated: NonZeroU64::new(64),
+            reasoning: Some(ReasoningSetting::Effort("extended".into())),
+            ..GenerationPreferences::default()
+        },
+    );
+    model.chat_session.context_free = true;
+    model.chat().input = "Question.".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    super::settle(&mut model);
+
+    let state = model.chat_session.recovery_state();
+    assert_eq!(
+        state.settings.max_generated,
+        Some(64),
+        "the output allowance is evidence"
+    );
+    assert_eq!(
+        state.settings.reasoning.as_deref(),
+        Some("effort:extended"),
+        "the requested reasoning is evidence, not a re-grant"
+    );
+    let binding = state.binding.expect("the provider is recorded");
+    assert!(!binding.model.is_empty());
+    assert!(!binding.endpoint.is_empty());
+    assert!(!binding.provider.is_empty());
+}

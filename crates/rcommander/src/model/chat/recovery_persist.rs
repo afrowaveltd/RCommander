@@ -12,8 +12,8 @@
 use super::*;
 use crate::model::privacy::PrivateEvidence;
 use rc_core::chat_recovery::{
-    ChatRecoveryState, ChatRecoveryStore, RecoveredLine, RecoveredReceipt, RecoveredTurn,
-    RecoveredWait, RecoveryError,
+    ChatRecoveryState, ChatRecoveryStore, RecoveredBinding, RecoveredLine, RecoveredReceipt,
+    RecoveredSettings, RecoveredTurn, RecoveredWait, RecoveryError,
 };
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
@@ -74,6 +74,16 @@ fn wait_state(reason: &str, next_action: &str) -> RecoveredWait {
     }
 }
 
+fn reasoning_code(control: &rc_core::generation::ReasoningControl) -> String {
+    use rc_core::generation::ReasoningControl;
+    match control {
+        ReasoningControl::Off => "off".into(),
+        ReasoningControl::On => "on".into(),
+        ReasoningControl::Effort(effort) => format!("effort:{effort}"),
+        ReasoningControl::Budget(budget) => format!("budget:{}", budget.get()),
+    }
+}
+
 fn placement_code(side: Side) -> &'static str {
     match side {
         Side::Left => "left",
@@ -116,15 +126,86 @@ impl ChatSession {
         self.ensure_conversation_id();
     }
 
+    /// The generation settings the last (or running) turn actually resolved.
+    ///
+    /// These are evidence, not permission: restoring a conversation never reuses a binding or
+    /// re-sends anything. Values that the planner did not state remain `None`, never zero.
+    fn recovered_settings(&self) -> RecoveredSettings {
+        if let Some(diagnostics) = &self.generation_diagnostics {
+            return RecoveredSettings {
+                working_context: diagnostics
+                    .resolved
+                    .working_context
+                    .map(|value| value.get()),
+                max_generated: diagnostics.resolved.max_generated.map(|value| value.get()),
+                answer_reserve: diagnostics.resolved.answer_reserve.map(|value| value.get()),
+                reasoning: diagnostics.resolved.reasoning.as_ref().map(reasoning_code),
+            };
+        }
+        let Some(override_) = &self.generation_override else {
+            return RecoveredSettings::default();
+        };
+        RecoveredSettings {
+            working_context: override_
+                .preferences
+                .working_context
+                .map(|value| value.get()),
+            max_generated: override_.preferences.max_generated.map(|value| value.get()),
+            answer_reserve: override_
+                .preferences
+                .answer_reserve
+                .map(|value| value.get()),
+            reasoning: override_.preferences.reasoning.as_ref().map(|reasoning| {
+                use rc_core::generation::ReasoningSetting;
+                match reasoning {
+                    ReasoningSetting::ProviderDefault => "provider_default".into(),
+                    ReasoningSetting::Automatic => "automatic".into(),
+                    ReasoningSetting::Off => "off".into(),
+                    ReasoningSetting::On => "on".into(),
+                    ReasoningSetting::Effort(effort) => format!("effort:{effort}"),
+                    ReasoningSetting::Budget(budget) => format!("budget:{}", budget.get()),
+                }
+            }),
+        }
+    }
+
+    /// The exact provider binding the last (or running) turn was planned for.
+    fn recovered_binding(&self) -> Option<RecoveredBinding> {
+        let binding = self
+            .generation_diagnostics
+            .as_ref()
+            .map(|diagnostics| &diagnostics.binding)
+            .or_else(|| {
+                self.generation_override
+                    .as_ref()
+                    .map(|override_| &override_.binding)
+            })?;
+        Some(RecoveredBinding {
+            connection: binding.connection().map(str::to_string),
+            provider: binding.provider().to_string(),
+            model: binding.name().to_string(),
+            endpoint: binding.endpoint().to_string(),
+            // Only a routed attempt records locality; a direct turn leaves this false rather than
+            // guessing from the endpoint.
+            local: self
+                .job
+                .as_ref()
+                .and_then(|job| job.attempt.as_ref())
+                .is_some_and(|attempt| attempt.local),
+        })
+    }
+
     /// The application-owned part of the conversation, ready for the store.
     pub(crate) fn recovery_state(&self) -> ChatRecoveryState {
         let running = self.job.is_some();
+        let settings = self.recovered_settings();
+        let binding = self.recovered_binding();
         let turn = running.then(|| RecoveredTurn {
             question: self.turn_input.clone(),
             placement: self.turn_placement.map(placement_code).map(str::to_string),
             local_only: self.job.as_ref().is_some_and(|job| job.local_only),
-            binding: None,
-            settings: Default::default(),
+            binding: binding.clone(),
+            settings: settings.clone(),
         });
         let lines: Vec<RecoveredLine> = self
             .lines
@@ -184,8 +265,8 @@ impl ChatSession {
                 .map(str::to_string)
                 .collect(),
             model: self.model.clone(),
-            binding: None,
-            settings: Default::default(),
+            binding,
+            settings,
             wait,
             receipt,
         }
