@@ -3,8 +3,8 @@
 use super::super::*;
 use super::chat_model;
 
-fn finish(events: Vec<ChatEvent>, text: &str, reason: &str) -> Model {
-    let (_profile, mut model, _) = chat_model(vec![], None);
+fn job_model() -> (tempfile::TempDir, Model, std::sync::mpsc::Sender<ChatEvent>) {
+    let (profile, mut model, _) = chat_model(vec![], None);
     let (sender, receiver) = std::sync::mpsc::channel();
     let now = Instant::now();
     model.chat_session.push(Speaker::User, "go");
@@ -35,6 +35,11 @@ fn finish(events: Vec<ChatEvent>, text: &str, reason: &str) -> Model {
         workspace: None,
         routed_worker: None,
     });
+    (profile, model, sender)
+}
+
+fn finish_with_dir(events: Vec<ChatEvent>, text: &str, reason: &str) -> (tempfile::TempDir, Model) {
+    let (profile, mut model, sender) = job_model();
     for event in events {
         sender.send(event).unwrap();
     }
@@ -51,7 +56,11 @@ fn finish(events: Vec<ChatEvent>, text: &str, reason: &str) -> Model {
     drop(sender);
     assert!(model.poll_chat());
     assert!(!model.chat_is_running());
-    model
+    (profile, model)
+}
+
+fn finish(events: Vec<ChatEvent>, text: &str, reason: &str) -> Model {
+    finish_with_dir(events, text, reason).1
 }
 
 #[test]
@@ -274,4 +283,84 @@ fn a_context_rejection_is_distinct_from_a_generic_bad_request() {
     );
     assert!(text.contains("provider.request"), "{text}");
     assert!(!text.contains("provider.context"), "{text}");
+}
+
+#[test]
+fn an_exported_continued_answer_is_written_once() {
+    let (profile, mut model) = finish_with_dir(
+        vec![
+            ChatEvent::Chunk("Hello ".into()),
+            ChatEvent::AnswerContinued {
+                continuations: 1,
+                incomplete: false,
+            },
+        ],
+        "Hello world",
+        "stop",
+    );
+    assert!(matches!(model.chat_export(), CommandOutcome::Ok));
+    let file = std::fs::read_dir(profile.path())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("chat-") && name.ends_with(".md"))
+        })
+        .expect("one exported conversation");
+    let text = std::fs::read_to_string(file).unwrap();
+    assert_eq!(
+        text.matches("Hello world").count(),
+        1,
+        "the joined text appears once: {text}"
+    );
+    assert!(
+        text.contains(&model.t("workspace.continuation.continued")),
+        "the continuation notice is preserved: {text}"
+    );
+}
+
+#[test]
+fn a_cancelled_continuation_keeps_the_accepted_prefix_once() {
+    let (_profile, mut model, sender) = job_model();
+    sender
+        .send(ChatEvent::Chunk("```powershell\n$na".into()))
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while model.chat_session.lines[1].text.is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the chunk reached the transcript"
+        );
+        model.poll_chat();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    sender
+        .send(ChatEvent::AnswerContinued {
+            continuations: 1,
+            incomplete: true,
+        })
+        .unwrap();
+    let _ = model.poll_chat();
+    assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+    assert!(!model.chat_is_running());
+    let answer = &model.chat_session.lines[1];
+    assert!(!answer.streaming);
+    assert_eq!(answer.text, "```powershell\n$na");
+    let copied: String = model.chat_session.response_fragments().collect();
+    assert_eq!(
+        copied.matches("```powershell").count(),
+        1,
+        "the accepted prefix is not duplicated: {copied}"
+    );
+    assert!(
+        model
+            .chat_session
+            .lines
+            .last()
+            .is_some_and(|line| line.text == model.t("ai.stopped")),
+        "the stop is stated: {:?}",
+        model.chat_session.lines
+    );
 }

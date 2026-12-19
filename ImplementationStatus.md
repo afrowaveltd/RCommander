@@ -1,5 +1,22 @@
 # Implementation Status
 
+## 2026-12-19 — Continued answers: export and cancellation acceptance
+
+Two remaining #88 paths now have focused model tests:
+
+- a continued answer is exported exactly once with its canonical joined text and
+  the continuation notice, not a second copy of the body;
+- a continuation cancelled after an accepted prefix keeps that prefix once, marks
+  the answer stopped, and never receives the missing `Done` as an answer.
+
+The copy path itself is shared by the window and the embedded pane and was
+already covered for both surfaces; the export and cancellation gaps are closed.
+A native interactive Windows UI run remains separate evidence and is not claimed.
+
+**Tests.** Model **24**; workspace **3,928 / 0 / 35**, all-targets **3,905 / 0 /
+35**; fmt, strict Clippy and the release build are clean.
+
+
 ## 2026-12-19 — Workspace revision and attachment references in recovery
 
 A conversation built on a file workspace now records a **reference**, not a
@@ -19,7 +36,7 @@ again.
 **Tests.** rc-core workspace **10** (revision is stable and changes with a file
 identity). Store **26** (reference round trip without contents). Model **22**
 (relative-only reference with a revision; a missing workspace is named on restore
-and not reopened). Workspace **3,926 / 0 / 35**, all-targets **3,903 / 0 / 35**;
+and not reopened). Workspace **3,928 / 0 / 35**, all-targets **3,905 / 0 / 35**;
 fmt, strict Clippy and the release build are clean.
 
 

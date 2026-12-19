@@ -1,10 +1,17 @@
+## 2026-12-19 — #88 export and cancellation
+
+Added model tests: a continued answer exports its joined text once with the
+notice; a cancelled continuation keeps the accepted prefix once and records the
+stop. Copy on both surfaces was already covered. Interactive Windows UI remains
+open. Model 24; workspace 3,928/0/35, all-targets 3,905/0/35.
+
 ## 2026-12-19 — Workspace reference in recovery
 
 Recovery stores a workspace label, revision digest, count and up to 128
 relative-name/size/fingerprint attachments — no contents or absolute sources.
 Restore says unchanged, changed or missing and never reopens it. Reopening from
 the checkpoint path re-records the reference. Workspace 10, store 26, model 22;
-workspace 3,926/0/35, all-targets 3,903/0/35.
+workspace 3,928/0/35, all-targets 3,905/0/35.
 
 ## 2026-12-19 — Context rejection code
 
