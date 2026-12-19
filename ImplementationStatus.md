@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-19 — Both Windows chat surfaces verified
+
+The embedded pane was verified on SLAVEK-WIN11 as well: the release binary
+launched with `--chat-pane`, and the window showed the file list on the left and
+the Agent chat on the right with the restored Czech question, answer,
+interruption notice and saved draft. `--chat-pane` uses the existing
+`open_chat_beside_files` path and changes no state or permission.
+
+Combined with the earlier `--chat` run, both Windows surfaces now have
+interactive evidence. [#88](https://github.com/afrowaveltd/RCommander/issues/88)
+is closed with this evidence; the export and cancelled-continuation tests remain
+green.
+
+
 ## 2026-12-19 — Interactive Windows chat restore verified
 
 The release binary was launched on SLAVEK-WIN11 with `--chat` and a seeded

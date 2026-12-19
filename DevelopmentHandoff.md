@@ -1,3 +1,9 @@
+## 2026-12-19 — Windows pane surface
+
+Launched with `--chat-pane`: the window showed the files on the left and the
+Agent chat on the right, with the restored Czech question/answer, notice and
+draft. Both surfaces now have interactive evidence; #88 closed.
+
 ## 2026-12-19 — Interactive Windows restore
 
 Launched the Windows release with `--chat` and a seeded record: the window showed
