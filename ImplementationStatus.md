@@ -1,5 +1,25 @@
 # Implementation Status
 
+## 2026-12-19 — Interactive Windows chat restore verified
+
+The release binary was launched on SLAVEK-WIN11 with `--chat` and a seeded
+recovery record in an isolated `RCOMMANDER_CONFIG_DIR`. The native window showed:
+
+- the Czech question `Otázka po restartu`;
+- the answer `Odpověď, která se má zobrazit.`;
+- the English restore notice (`The chat conversation was restored after an
+  interruption. Review it before sending.`);
+- the draft `Tento koncept se má obnovit.` back in the composer.
+
+Nothing was sent. This is the interactive window surface; the embedded pane was
+not driven manually in this run, but the copy fixtures cover both surfaces
+headlessly. The new `--chat` flag only sets the existing `show_chat_panel` at
+startup and changes no state or permission. [Quality gates
+50524923360](https://github.com/afrowaveltd/RCommander/actions/runs/50524923360)
+is **success** on `6fc63ff` (Linux 14m5s, Windows 26m30s), and the local
+workspace/all-targets suites remain **3,928 / 3,905** with no failures.
+
+
 ## 2026-12-19 — Continued answers: export and cancellation acceptance
 
 Two remaining #88 paths now have focused model tests:

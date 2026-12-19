@@ -1,3 +1,11 @@
+## 2026-12-19 — Interactive Windows restore
+
+Launched the Windows release with `--chat` and a seeded record: the window showed
+the Czech question and answer, the restore notice and the saved draft; nothing
+was sent. `--chat` only sets `show_chat_panel`. The embedded pane was not driven
+manually; its copy path is covered headlessly. Quality gates 50524923360 success
+on `6fc63ff` (Linux 14m5s, Windows 26m30s).
+
 ## 2026-12-19 — #88 export and cancellation
 
 Added model tests: a continued answer exports its joined text once with the
