@@ -3,7 +3,9 @@
 CI exposed that a copy cancelled after creating its target left the new
 directory behind. `ops::copy` now removes only a root it created when the
 operation is cancelled; an existing destination is untouched. A focused unit
-test and the two-pane cancellation test cover it.
+test and the two-pane cancellation test cover it. This covers a root the copy
+created; cancelling a merge into an existing destination can still leave
+already-copied children (per-entry rollback is a separate change).
 
 ## 2026-12-19 — Recovery retention
 

@@ -9,7 +9,12 @@ before copying and returned on cancellation without removing it.
 
 `ops::copy` now records whether the destination existed before the operation.
 On a cancelled copy it removes only the new root it created; an existing
-destination and anything already in it are never touched. A focused unit test
+destination and anything already in it are never touched.
+
+**Limit.** This removes a root the operation created. A cancellation while
+merging into an *existing* destination directory can still leave children that
+were already copied; per-entry rollback or copy-to-temp-then-rename is a
+separate change, not claimed here. A focused unit test
 cancels from the progress callback after the directory has been created, and
 the two-pane cancellation test passes again.
 
