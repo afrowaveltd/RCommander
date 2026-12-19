@@ -14,7 +14,8 @@ already covered for both surfaces; the export and cancellation gaps are closed.
 A native interactive Windows UI run remains separate evidence and is not claimed.
 
 **Tests.** Model **24**; workspace **3,928 / 0 / 35**, all-targets **3,905 / 0 /
-35**; fmt, strict Clippy and the release build are clean.
+35**; fmt, strict Clippy and the release build are clean. Covered by the same
+successful quality gates 50522198751 on `05a2a2b`.
 
 
 ## 2026-12-19 — Workspace revision and attachment references in recovery
@@ -37,7 +38,11 @@ again.
 identity). Store **26** (reference round trip without contents). Model **22**
 (relative-only reference with a revision; a missing workspace is named on restore
 and not reopened). Workspace **3,928 / 0 / 35**, all-targets **3,905 / 0 / 35**;
-fmt, strict Clippy and the release build are clean.
+fmt, strict Clippy and the release build are clean. [Quality gates
+50522198751](https://github.com/afrowaveltd/RCommander/actions/runs/50522198751)
+is **success** on `05a2a2b` (Linux 14m18s, Windows 21m4s); [UI regressions
+50521470585](https://github.com/afrowaveltd/RCommander/actions/runs/50521470585)
+is success on `9a2c303`.
 
 
 ## 2026-12-19 — A context rejection is named separately
