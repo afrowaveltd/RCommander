@@ -1142,6 +1142,8 @@ pub struct ChatWaiting {
     pub awaiting_approval: bool,
     pub estimate: Option<u64>,
     pub ask: bool,
+    /// The final composition is running, whether or not visible text has arrived yet.
+    pub synthesising: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1162,6 +1164,8 @@ impl ChatWaiting {
     pub fn status_key(&self) -> &'static str {
         if self.awaiting_approval {
             "ai.wait.approval"
+        } else if self.synthesising {
+            "ai.chat.synthesis_wait"
         } else {
             match self.phase {
                 ChatPhase::Active => "ai.wait.responding",
@@ -1814,6 +1818,7 @@ impl Model {
             awaiting_approval,
             estimate: job.estimate,
             ask: !awaiting_approval && job.wait_due(now),
+            synthesising: self.chat_analysis_synthesising(),
         })
     }
 
@@ -12098,6 +12103,7 @@ mod tests {
             awaiting_approval: false,
             estimate: Some(300),
             ask: false,
+            synthesising: false,
         };
         assert_eq!(wait.status_key(), "ai.wait.unknown");
         assert_eq!(wait.elapsed_label(), "1:08");
@@ -12114,6 +12120,10 @@ mod tests {
             assert!(wait.provider_active());
             assert_eq!(wait.status_key(), key);
         }
+        wait.phase = ChatPhase::Output;
+        wait.synthesising = true;
+        assert_eq!(wait.status_key(), "ai.chat.synthesis_wait");
+        wait.synthesising = false;
         wait.awaiting_approval = true;
         assert_eq!(wait.status_key(), "ai.wait.approval");
     }

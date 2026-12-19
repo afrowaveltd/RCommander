@@ -1659,6 +1659,7 @@ authors = ["RCommander contributors"]
 
 "ai.chat.analysis_provisional" = "Právě se čte — zatím neověřeno"
 "ai.chat.synthesis_provisional" = "Sestavuji odpověď z nalezených zjištění…"
+"ai.chat.synthesis_wait" = "Sestavuji odpověď z nalezených zjištění"
 
 # ---------------------------------------------------------------------------
 # Stav úloh (priorita A1)

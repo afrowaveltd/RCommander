@@ -1663,6 +1663,7 @@ authors = ["RCommander contributors"]
 
 "ai.chat.analysis_provisional" = "Being read now — not yet verified"
 "ai.chat.synthesis_provisional" = "Composing the answer from the findings…"
+"ai.chat.synthesis_wait" = "Composing the answer from the findings"
 
 # ---------------------------------------------------------------------------
 # Workload status (Priority A1)

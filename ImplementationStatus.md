@@ -15,8 +15,9 @@ long final composition therefore looked stuck.
 **Fix.** `SynthesisStarted` now commits any live reading text and opens exactly
 one streaming line for the synthesis. Visible chunks are kept in the
 provisional buffer and rendered in that line with the label "Composing the
-answer…"; `SynthesisCompleted` replaces that line's text with the authoritative
-answer instead of adding a second one. A failed synthesis still commits the
+answer…"; while no visible chunk has arrived, the wait status names the same
+composition instead of a generic provider wait. `SynthesisCompleted` replaces
+that line's text with the authoritative answer instead of adding a second one. A failed synthesis still commits the
 partial text with the existing incomplete note. The label is localized in cs,
 en and ar, and the user help describes the live composition.
 

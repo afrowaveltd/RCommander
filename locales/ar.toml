@@ -1606,6 +1606,7 @@ authors = ["RCommander contributors"]
 
 "ai.chat.analysis_provisional" = "يُقرأ الآن — لم يُتحقَّق منه بعد"
 "ai.chat.synthesis_provisional" = "أُركّب الإجابة من النتائج…"
+"ai.chat.synthesis_wait" = "أُركّب الإجابة من النتائج"
 
 # ---------------------------------------------------------------------------
 # حالة المهام (الأولوية A1)

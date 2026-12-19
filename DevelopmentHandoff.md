@@ -5,8 +5,9 @@ token counts while no text appeared.
 
 **Cause and fix.** Synthesis chunks were suppressed while `Synthesising` and no
 line existed to draw them. `SynthesisStarted` now opens one live line; visible
-chunks render there under "Composing the answer…", and `SynthesisCompleted`
-replaces that line's text instead of adding a second. Failures commit the
+chunks render there under "Composing the answer…", the wait status names the
+composition before any text arrives, and `SynthesisCompleted` replaces that
+line's text instead of adding a second. Failures commit the
 partial text with the existing incomplete note. Four `synthesis_live` tests
 include the synthetic event sequence through `poll_chat`.
 
