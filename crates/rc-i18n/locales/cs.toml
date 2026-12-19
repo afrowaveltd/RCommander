@@ -2657,3 +2657,9 @@ authors = ["RCommander contributors"]
 "room.system" = "Jsi {name}, {role} ve skupinovém chatu. Odpověz na poslední zprávu jako ty sám. Nemluv za ostatní účastníky ani si nepřipisuj činy, které jsi nevykonal."
 "room.continue" = "Pokračovat"
 "room.restored_running" = "Místnost byla obnovena. Nic se neodeslalo; pokračujte v čekajícím tahu, nebo ho přeskočte."
+
+"room.streaming" = "streamuje…"
+"room.interrupt" = "Přerušit teď"
+"room.interrupt_hint" = "Zastaví stream a ponechá dosavadní text označený jako přerušený."
+"room.interrupted" = "přerušeno"
+"room.round_stopped" = "Kolo jste zastavili; nic dalšího se neodeslalo."

@@ -498,15 +498,21 @@ seznamu, historii ale nemažou.
 
 **Probrat společně** je brána připravenosti: každý způsobilý agent musí výslovně
 souhlasit, než začne společná práce. Přeskočení, timeout ani mlčení není souhlas
-a nová otázka začíná novou bránu. Odpovědi agentů se v místnosti zatím
-negenerují; aktuální mluvčí lze přeskočit, **jeden pojmenovaný agent** z nakonfigurovaného katalogu: otázka jde jako jeden
-prostý provider turn s tou částí přepisu, kterou agent smí číst. V tom turnu
-nejsou nástroje ani workspace a vzdálený cíl stále vyžaduje nastavení vzdálených
-modelů. Ruční agenti a agent bez nakonfigurovaného připojení zůstávají na přeskočení;
-**Všichni** teď postupně osloví každého nakonfigurovaného agenta v pořadí seznamu,
-jeden prostý turn po druhém.
+a nová otázka začíná novou bránu. Odpovědi agentů se v místnosti generují pro
+**jednoho pojmenovaného agenta** z nakonfigurovaného katalogu: otázka jde jako
+jeden prostý provider turn s tou částí přepisu, kterou agent smí číst. V tom
+turnu nejsou nástroje ani workspace a vzdálený cíl stále vyžaduje nastavení
+vzdálených modelů. Ruční agenti a agent bez nakonfigurovaného připojení zůstávají
+na přeskočení; **Všichni** se postupně zeptá každého nakonfigurovaného agenta
+v pořadí seznamu, jeden prostý turn po druhém.
 
 Místnost se ukládá lokálně a po restartu se obnoví: účastníci, přepis i kola, ale
 nikdy provider bindings ani credentials. Obnovené běžící kolo nic neodešle, dokud
 nestisknete **Pokračovat**; oprávnění providera se obnoví jen tehdy, když má
 aktuální katalog právě jednu odpovídající kombinaci poskytovatele a modelu.
+
+Streamuje vždy jen aktuální mluvčí: jeho odpověď se v přepisu objevuje průběžně a
+po dokončení se uloží jednou. **Přerušit teď** zruší stream a ponechá dosud
+přijatý text označený jako *přerušeno*; kolo se zastaví a žádný další agent
+nedostane slovo. Pozdní dokončení zastaveného streamu se odmítne. Přerušený tah
+se uloží spolu s místností.

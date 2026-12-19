@@ -53,6 +53,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     let thinking = model.room_job_running();
     let restored = model.room_restored();
     let room_notice = model.room_notice().map(str::to_string);
+    let streaming = model.room_partial().map(str::to_string);
     let current_state = room
         .round
         .as_ref()
@@ -62,6 +63,13 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
         .round
         .as_ref()
         .is_some_and(|round| round.state == rc_core::chat_room::RoundState::Complete);
+    let round_stopped = room.round.as_ref().is_some_and(|round| {
+        round.state == rc_core::chat_room::RoundState::Complete
+            && round
+                .slots
+                .iter()
+                .any(|slot| slot.state == SlotState::Interrupted)
+    });
     let discussion = room
         .round
         .as_ref()
@@ -96,6 +104,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                     .map(|id| model.room_speaker_label(id))
                     .unwrap_or_default(),
                 message.text.clone(),
+                message.interrupted,
             )
         })
         .collect();
@@ -112,6 +121,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     let mut add_agent = false;
     let mut send = false;
     let mut pass = false;
+    let mut interrupt = false;
 
     egui::Window::new(title)
         .id(egui::Id::unique("rcommander-room"))
@@ -229,13 +239,31 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                             if messages.is_empty() {
                                 ui.weak(model.t("room.no_messages"));
                             }
-                            for (author, audience, respondent, text) in &messages {
+                            for (author, audience, respondent, text, interrupted) in &messages {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(RichText::new(author).strong());
                                     ui.weak(audience);
                                     if !respondent.is_empty() {
                                         ui.weak(model.tf("room.to", &[("name", respondent)]));
                                     }
+                                    if *interrupted {
+                                        ui.weak(model.t("room.interrupted"));
+                                    }
+                                });
+                                ui.label(text);
+                                ui.add_space(6.0);
+                            }
+                            if thinking
+                                && let Some(text) = streaming.as_deref()
+                                && !text.is_empty()
+                            {
+                                let name = current
+                                    .as_deref()
+                                    .map(|id| model.room_speaker_label(id))
+                                    .unwrap_or_default();
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(name).strong());
+                                    ui.weak(model.t("room.streaming"));
                                 });
                                 ui.label(text);
                                 ui.add_space(6.0);
@@ -265,6 +293,14 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                             {
                                 resume = true;
                             }
+                            if thinking
+                                && ui
+                                    .button(model.t("room.interrupt"))
+                                    .on_hover_text(model.t("room.interrupt_hint"))
+                                    .clicked()
+                            {
+                                interrupt = true;
+                            }
                             if ui
                                 .add_enabled(!thinking, egui::Button::new(model.t("room.pass")))
                                 .clicked()
@@ -273,7 +309,12 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                             }
                         });
                     } else if round_complete {
-                        ui.weak(model.t("room.round_complete"));
+                        let label = if round_stopped {
+                            model.t("room.round_stopped")
+                        } else {
+                            model.t("room.round_complete")
+                        };
+                        ui.weak(label);
                     }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -388,6 +429,9 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     if resume {
         model.room_resume();
     }
+    if interrupt {
+        state.notice = model.room_interrupt().err();
+    }
     if pass {
         state.notice = model.room_pass().err();
     }
@@ -473,5 +517,57 @@ mod tests {
         harness.get_by_label("Anchor");
         harness.get_by_label("Bridge");
         harness.get_by_label(&send);
+    }
+
+    #[test]
+    fn a_streaming_answer_is_visible_and_can_be_interrupted() {
+        let (_dir, mut model, state) = fixture();
+        let agent = model
+            .room()
+            .unwrap()
+            .participants
+            .iter()
+            .find(|participant| participant.kind == ParticipantKind::Agent)
+            .unwrap()
+            .id
+            .clone();
+        model
+            .room_send(ComposerChoice::PublicTo(agent.clone()), "question")
+            .unwrap();
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        if let Some(session) = model.room_session.as_mut() {
+            session.notice = None;
+            session.job = Some(crate::model::room::RoomJob {
+                participant: agent,
+                receiver,
+                control: Default::default(),
+                partial: "Half an answer".into(),
+            });
+        }
+        let interrupt = model.t("room.interrupt");
+        let stopped = model.t("room.round_stopped");
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_max_steps(32)
+            .build_ui_state(
+                move |ui: &mut egui::Ui, (model, state): &mut (Model, RoomUi)| {
+                    show(ui.ctx(), model, state);
+                },
+                (model, state),
+            );
+        harness.run();
+        harness.get_by_label("Half an answer");
+        harness.get_by_label(&interrupt);
+        harness.get_by_label(&interrupt).click();
+        harness.run();
+        let model = &harness.state().0;
+        assert!(!model.room_job_running());
+        let messages = &model.room().unwrap().messages;
+        let partial = messages
+            .iter()
+            .find(|message| message.text == "Half an answer")
+            .expect("the partial text was kept");
+        assert!(partial.interrupted);
+        harness.get_by_label(&stopped);
     }
 }

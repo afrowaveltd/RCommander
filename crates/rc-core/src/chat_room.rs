@@ -128,6 +128,9 @@ pub struct RoomMessage {
     pub reply_to: Option<u64>,
     pub round: Option<u64>,
     pub text: String,
+    /// True when the owner stopped the speaker and this is the kept partial text.
+    #[serde(default)]
+    pub interrupted: bool,
 }
 
 impl RoomMessage {
@@ -143,6 +146,8 @@ pub enum SlotState {
     Speaking,
     Final,
     Passed,
+    /// The owner stopped this turn; any text that arrived is kept and labelled interrupted.
+    Interrupted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +199,9 @@ pub struct RoomRound {
 
 impl RoomRound {
     pub fn current(&self) -> Option<&RoundSlot> {
+        if self.state != RoundState::Running {
+            return None;
+        }
         self.slots.get(self.next)
     }
 }
@@ -499,7 +507,9 @@ impl Room {
                 Ok(())
             }
             SlotState::Speaking => Ok(()),
-            SlotState::Final | SlotState::Passed => Err(RoomError::DuplicateReply),
+            SlotState::Final | SlotState::Passed | SlotState::Interrupted => {
+                Err(RoomError::DuplicateReply)
+            }
         }
     }
 
@@ -519,7 +529,10 @@ impl Room {
             .slots
             .iter()
             .find(|slot| slot.participant == participant)
-            && matches!(slot.state, SlotState::Final | SlotState::Passed)
+            && matches!(
+                slot.state,
+                SlotState::Final | SlotState::Passed | SlotState::Interrupted
+            )
         {
             return Err(RoomError::DuplicateReply);
         }
@@ -552,6 +565,62 @@ impl Room {
         Ok(id)
     }
 
+    /// Stop the current speaker's turn and keep whatever text already arrived.
+    ///
+    /// The kept text is committed once and marked interrupted; empty text records no message.
+    /// The slot is consumed and the round closes, so pressing stop sends nothing further and a
+    /// late completion from the stopped stream is refused.
+    pub fn interrupt(
+        &mut self,
+        participant: &str,
+        partial: impl Into<String>,
+    ) -> Result<Option<u64>, RoomError> {
+        let round = self.round.as_ref().ok_or(RoomError::RoundClosed)?;
+        if round.state == RoundState::Complete {
+            return Err(RoomError::RoundClosed);
+        }
+        let slot = round.current().ok_or(RoomError::RoundClosed)?;
+        if slot.participant != participant {
+            return Err(RoomError::WrongSlot);
+        }
+        if matches!(
+            slot.state,
+            SlotState::Final | SlotState::Passed | SlotState::Interrupted
+        ) {
+            return Err(RoomError::DuplicateReply);
+        }
+        let question = round.question;
+        let round_id = round.id;
+        let audience = self
+            .messages
+            .iter()
+            .find(|message| message.id == question)
+            .map(|question| question.audience.clone())
+            .unwrap_or(Audience::Public);
+        let text = partial.into();
+        let reply = if text.is_empty() {
+            None
+        } else {
+            let id = self.push_message(
+                participant,
+                audience,
+                Some(participant.to_string()),
+                Some(question),
+                Some(round_id),
+                text,
+            );
+            if let Some(message) = self.messages.iter_mut().find(|message| message.id == id) {
+                message.interrupted = true;
+            }
+            Some(id)
+        };
+        let round = self.round.as_mut().expect("the round is still active");
+        round.slots[round.next].state = SlotState::Interrupted;
+        round.slots[round.next].reply = reply;
+        round.state = RoundState::Complete;
+        Ok(reply)
+    }
+
     /// The current slot declines. A pass consumes the slot and is not assent.
     pub fn pass(&mut self, participant: &str) -> Result<(), RoomError> {
         let round = self.round.as_mut().ok_or(RoomError::RoundClosed)?;
@@ -565,7 +634,7 @@ impl Room {
         if slot.participant != participant {
             return Err(RoomError::WrongSlot);
         }
-        if slot.state == SlotState::Final {
+        if matches!(slot.state, SlotState::Final | SlotState::Interrupted) {
             return Err(RoomError::DuplicateReply);
         }
         slot.state = SlotState::Passed;
@@ -592,6 +661,7 @@ impl Room {
             reply_to,
             round,
             text,
+            interrupted: false,
         });
         id
     }
@@ -853,6 +923,103 @@ mod tests {
         assert_eq!(
             restored.current_speaker().map(String::as_str),
             Some("agent-b")
+        );
+    }
+
+    #[test]
+    fn interrupting_the_speaker_keeps_the_partial_labelled_and_closes_the_round() {
+        let mut room = room();
+        room.ask("agent-a", ComposerChoice::AskEveryone, "what do you think?")
+            .unwrap();
+        room.begin_speaking("agent-a").unwrap();
+        let reply = room.interrupt("agent-a", "half an ans").unwrap();
+        let reply = reply.expect("partial text is kept");
+        let message = room
+            .messages
+            .iter()
+            .find(|message| message.id == reply)
+            .unwrap();
+        assert_eq!(message.text, "half an ans");
+        assert!(
+            message.interrupted,
+            "the kept partial is labelled interrupted"
+        );
+        assert_eq!(message.author, "agent-a");
+        assert_eq!(message.audience, Audience::Public);
+
+        let round = room.round.as_ref().unwrap();
+        assert_eq!(
+            round.state,
+            RoundState::Complete,
+            "stop sends nothing further"
+        );
+        assert_eq!(round.slots[0].state, SlotState::Interrupted);
+        assert_eq!(round.slots[0].reply, Some(reply));
+        assert_eq!(round.slots[1].state, SlotState::Pending);
+
+        assert_eq!(
+            room.commit_reply("agent-a", "late completion", None),
+            Err(RoomError::DuplicateReply)
+        );
+        assert!(room.pass("agent-a").is_err());
+
+        let encoded = serde_json::to_string(&room).unwrap();
+        let restored: Room = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored, room);
+        let stored = restored
+            .messages
+            .iter()
+            .find(|message| message.id == reply)
+            .unwrap();
+        assert!(stored.interrupted);
+
+        // The owner can open a fresh round after stopping.
+        room.ask(
+            "agent-a",
+            ComposerChoice::PublicTo("agent-b".into()),
+            "again",
+        )
+        .unwrap();
+        assert_eq!(room.current_speaker().map(String::as_str), Some("agent-b"));
+    }
+
+    #[test]
+    fn interrupting_without_text_records_no_empty_message_and_consumes_the_slot() {
+        let mut room = room();
+        let question = room
+            .ask(
+                "agent-a",
+                ComposerChoice::PublicTo("agent-b".into()),
+                "answer",
+            )
+            .unwrap();
+        room.begin_speaking("agent-b").unwrap();
+        assert_eq!(room.interrupt("agent-b", "").unwrap(), None);
+        assert_eq!(room.messages.len(), 1);
+        assert_eq!(room.messages[0].id, question);
+        let round = room.round.as_ref().unwrap();
+        assert_eq!(round.state, RoundState::Complete);
+        assert_eq!(round.slots[0].state, SlotState::Interrupted);
+        assert_eq!(round.slots[0].reply, None);
+    }
+
+    #[test]
+    fn interrupting_another_participant_or_after_the_turn_ended_is_refused() {
+        let mut room = room();
+        room.ask(
+            "agent-a",
+            ComposerChoice::PublicTo("agent-a".into()),
+            "answer",
+        )
+        .unwrap();
+        assert_eq!(
+            room.interrupt("agent-b", "not my turn"),
+            Err(RoomError::WrongSlot)
+        );
+        room.commit_reply("agent-a", "final", None).unwrap();
+        assert_eq!(
+            room.interrupt("agent-a", "too late"),
+            Err(RoomError::RoundClosed)
         );
     }
 }

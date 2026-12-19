@@ -1,5 +1,29 @@
 # Implementation Status
 
+## 2026-12-20 — The room streams the current speaker and keeps an interrupted partial
+
+Only the current room speaker streams: its turn runs through
+`chat_stream_controlled`, text pieces appear in the transcript while the worker
+is still running, and the final reply is committed once when the turn finishes.
+Nothing is committed while the stream is open. The UI loop redraws while a room
+job is active.
+
+**Interrupt now** cancels that stream, keeps the text received so far as a room
+message marked *interrupted*, consumes the slot and closes the round, so no later
+agent in `Ask everyone` is asked. The interrupted flag and label survive the
+saved room; an empty partial records no message. A late chunk or completion from
+the stopped worker cannot reach the room.
+
+**Tests.** Room rules **14** (interrupted partial kept and labelled, empty
+partial, wrong-slot/late refusal, serialization), room session **12** (live
+streaming commits once; interrupt keeps the partial and stops the round), room UI
+**2** (the partial text and Interrupt now are visible; clicking it commits the
+labelled partial and shows the stopped state). Workspace **3,956 / 0 / 35**,
+all-targets **3,933 / 0 / 35**; fmt, strict Clippy, release build and the Windows
+cross-check clean. Local verification only; the hosted gate result is recorded
+in the handoff after the push.
+
+
 ## 2026-12-19 — The room survives a restart without restoring authority
 
 The room is saved to `<config>/rooms/room-1.json` after every committed change:

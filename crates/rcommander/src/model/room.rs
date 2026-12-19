@@ -12,16 +12,28 @@ use rc_core::chat_room::{
 };
 use rc_core::generation::GenerationBinding;
 use rc_core::providers::{ProviderConnection, ProviderKind};
-use rc_llm::{ChatRequest, Message};
+use rc_llm::{ChatRequest, Message, StreamControl, StreamEvent};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+/// One event from the worker thread of the current room speaker.
+pub enum RoomEvent {
+    /// A piece of the answer as it arrives; only the current speaker ever sends these.
+    Chunk(String),
+    /// The turn ended, with the final reply or a provider error.
+    Done(Result<String, String>),
+}
+
 /// One provider turn in progress for the current room speaker.
 pub struct RoomJob {
     pub participant: ParticipantId,
-    pub receiver: Receiver<Result<String, String>>,
+    pub receiver: Receiver<RoomEvent>,
+    /// Cancelling closes the active stream; the worker stops on its next chunk.
+    pub control: StreamControl,
+    /// Text streamed so far for this turn, before any final reply is committed.
+    pub partial: String,
 }
 
 impl std::fmt::Debug for RoomJob {
@@ -223,9 +235,10 @@ impl Model {
 
     /// Start one plain provider turn for the current respondent when it has a configured binding.
     ///
-    /// This is deliberately narrow: no tools, no streaming, no workspace and no second agent is
-    /// started. A manual agent or a missing/denied provider leaves the question committed and the
-    /// slot ready to pass; it never silently sends to another destination.
+    /// This is deliberately narrow: no tools, no workspace and no second agent is started. Only
+    /// the current speaker streams, and only its visible transcript is sent. A manual agent or a
+    /// missing/denied provider leaves the question committed and the slot ready to pass; it never
+    /// silently sends to another destination.
     fn dispatch_current_turn(&mut self) {
         if let Some(session) = &mut self.room_session {
             session.notice = None;
@@ -291,48 +304,111 @@ impl Model {
                 return;
             }
         };
+        let begin_error = {
+            let Some(session) = &mut self.room_session else {
+                return;
+            };
+            session.room.begin_speaking(&participant).err()
+        };
+        if let Some(error) = begin_error {
+            let message = self.room_error(error);
+            if let Some(session) = &mut self.room_session {
+                session.notice = Some(message);
+            }
+            return;
+        }
+        self.persist_room();
         let system = self.tf("room.system", &[("name", &info.name), ("role", &info.role)]);
         let request = ChatRequest::new(
             binding.name(),
             vec![Message::system(system), Message::user(transcript)],
         );
+        let control = StreamControl::default();
+        let worker_control = control.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let result = provider
-                .chat(&request)
-                .map(|reply| reply.content)
-                .map_err(|error| error.to_string());
-            let _ = sender.send(result);
+            let result = {
+                let mut on_event = |event: StreamEvent<'_>| {
+                    if let StreamEvent::Text(text) = event {
+                        let _ = sender.send(RoomEvent::Chunk(text.to_string()));
+                    }
+                };
+                provider
+                    .chat_stream_controlled(&request, &worker_control, &mut on_event)
+                    .map(|reply| reply.content)
+                    .map_err(|error| error.to_string())
+            };
+            let _ = sender.send(RoomEvent::Done(result));
         });
         if let Some(session) = &mut self.room_session {
             session.job = Some(RoomJob {
                 participant,
                 receiver,
+                control,
+                partial: String::new(),
             });
         }
     }
 
-    /// Drain one finished room turn. Called from the UI loop; it never blocks.
-    pub fn poll_room(&mut self) {
+    /// Drain the active room turn. Returns true when something arrived or finished, so the UI
+    /// loop knows to keep redrawing while text streams. It never blocks.
+    pub fn poll_room(&mut self) -> bool {
+        let mut changed = false;
+        let finished = {
+            let Some(session) = &mut self.room_session else {
+                return false;
+            };
+            let Some(job) = &mut session.job else {
+                return false;
+            };
+            loop {
+                match job.receiver.try_recv() {
+                    Ok(RoomEvent::Chunk(text)) => {
+                        job.partial.push_str(&text);
+                        changed = true;
+                    }
+                    Ok(RoomEvent::Done(result)) => {
+                        break Some((
+                            job.participant.clone(),
+                            std::mem::take(&mut job.partial),
+                            Some(result),
+                        ));
+                    }
+                    Err(TryRecvError::Empty) => break None,
+                    Err(TryRecvError::Disconnected) => {
+                        break Some((
+                            job.participant.clone(),
+                            std::mem::take(&mut job.partial),
+                            None,
+                        ));
+                    }
+                }
+            }
+        };
+        let Some((participant, partial, outcome)) = finished else {
+            return changed;
+        };
         let disconnected = self.t("room.error.disconnected");
-        let Some(session) = &mut self.room_session else {
-            return;
+        let result = match outcome {
+            Some(result) => result,
+            None => Err(disconnected),
         };
-        let Some(job) = &session.job else {
-            return;
-        };
-        let result = match job.receiver.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err(disconnected),
-        };
-        let participant = job.participant.clone();
-        session.job = None;
+        if let Some(session) = &mut self.room_session {
+            session.job = None;
+        }
         let (room_error, provider_error) = match result {
-            Ok(text) => (
-                session.room.commit_reply(&participant, text, None).err(),
-                None,
-            ),
+            Ok(text) => {
+                let text = if text.is_empty() && !partial.is_empty() {
+                    partial
+                } else {
+                    text
+                };
+                let room_error = self
+                    .room_session
+                    .as_mut()
+                    .and_then(|session| session.room.commit_reply(&participant, text, None).err());
+                (room_error, None)
+            }
             Err(error) => (None, Some(error)),
         };
         let failed = room_error.is_some() || provider_error.is_some();
@@ -345,6 +421,58 @@ impl Model {
         if !failed {
             self.persist_room();
             self.dispatch_current_turn();
+        }
+        true
+    }
+
+    /// The text streamed so far by the current speaker, before the final reply is committed.
+    pub fn room_partial(&self) -> Option<&str> {
+        self.room_session
+            .as_ref()
+            .and_then(|session| session.job.as_ref())
+            .map(|job| job.partial.as_str())
+    }
+
+    /// Stop the current stream and keep its partial text, labelled interrupted.
+    ///
+    /// The worker is cancelled and detached, so a late chunk or completion cannot reach the room.
+    /// The interrupted slot is consumed and the round closes without asking any later agent.
+    pub fn room_interrupt(&mut self) -> Result<(), String> {
+        let not_open = self.t("room.not_open");
+        let no_speaker = self.t("room.no_speaker");
+        let Some(job) = self
+            .room_session
+            .as_mut()
+            .and_then(|session| session.job.take())
+        else {
+            return Err(if self.room_session.is_some() {
+                no_speaker
+            } else {
+                not_open
+            });
+        };
+        job.control.cancel();
+        let participant = job.participant;
+        let partial = job.partial;
+        let result = {
+            let Some(session) = &mut self.room_session else {
+                return Err(not_open);
+            };
+            session.restored = false;
+            session.room.interrupt(&participant, partial)
+        };
+        match result {
+            Ok(_) => {
+                self.persist_room();
+                Ok(())
+            }
+            Err(error) => {
+                let message = self.room_error(error);
+                if let Some(session) = &mut self.room_session {
+                    session.notice = Some(message.clone());
+                }
+                Err(message)
+            }
         }
     }
 
@@ -934,5 +1062,198 @@ mod tests {
             .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
             .unwrap();
         assert!(model.room_send(ComposerChoice::PublicTo(a), "   ").is_err());
+    }
+
+    #[derive(Debug)]
+    struct GatedStream {
+        chunks: Vec<String>,
+        release: Arc<std::sync::atomic::AtomicBool>,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Provider for GatedStream {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(Vec::new())
+        }
+
+        fn chat(&self, _request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
+            unreachable!("the room uses the streaming path")
+        }
+
+        fn chat_stream_controlled(
+            &self,
+            request: &rc_llm::ChatRequest,
+            control: &rc_llm::StreamControl,
+            on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
+        ) -> Result<ChatReply, LlmError> {
+            use std::sync::atomic::Ordering;
+            for chunk in &self.chunks {
+                on_event(rc_llm::StreamEvent::Text(chunk));
+            }
+            while !self.release.load(Ordering::Acquire) {
+                if control.is_cancelled() {
+                    self.cancelled.store(true, Ordering::Release);
+                    return Err(LlmError::new("request cancelled"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Ok(ChatReply {
+                content: self.chunks.concat(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: None,
+                answer_tokens: None,
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    fn wait_for_partial(model: &mut Model, expected: &str) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_partial() != Some(expected) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the streamed text arrives"
+            );
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_current_speaker_streams_live_and_commits_one_final_reply() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(GatedStream {
+            chunks: vec!["Hel".into(), "lo".into()],
+            release: release.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), "stream please")
+            .unwrap();
+        wait_for_partial(&mut model, "Hello");
+        let before: Vec<_> = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.reply_to.is_some())
+            .collect();
+        assert!(before.is_empty(), "nothing is committed while streaming");
+
+        release.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let replies: Vec<_> = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.author == a && message.reply_to.is_some())
+            .collect();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].text, "Hello");
+        assert!(!replies[0].interrupted);
+        assert_eq!(model.room_partial(), None);
+    }
+
+    #[test]
+    fn interrupting_a_stream_keeps_the_partial_labelled_and_stops_the_round() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(GatedStream {
+            chunks: vec!["Half ".into()],
+            release: release.clone(),
+            cancelled: cancelled.clone(),
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Bridge", "challenger", "m1", "Ollama")
+            .unwrap();
+        for id in [&a, &b] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+            );
+        }
+        model.room_send(ComposerChoice::AskEveryone, "go").unwrap();
+        wait_for_partial(&mut model, "Half ");
+        model.room_interrupt().unwrap();
+        assert!(!model.room_job_running());
+        assert_eq!(model.room_partial(), None);
+        assert!(model.room_current_speaker().is_none());
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !cancelled.load(Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker observes cancellation"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let round = model.room().unwrap().round.as_ref().unwrap();
+        assert_eq!(round.state, rc_core::chat_room::RoundState::Complete);
+        assert_eq!(
+            round.slots[0].state,
+            rc_core::chat_room::SlotState::Interrupted
+        );
+        let replies: Vec<_> = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.reply_to.is_some())
+            .collect();
+        assert_eq!(replies.len(), 1, "the second agent is never asked");
+        assert_eq!(replies[0].author, a);
+        assert_eq!(replies[0].text, "Half ");
+        assert!(replies[0].interrupted);
+
+        release.store(true, Ordering::Release);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        assert!(!model.poll_room());
+        assert_eq!(
+            model
+                .room()
+                .unwrap()
+                .messages
+                .iter()
+                .filter(|message| message.reply_to.is_some())
+                .count(),
+            1,
+            "a late completion cannot commit a second reply"
+        );
+        let saved = std::fs::read_to_string(dir.path().join("rooms").join("room-1.json")).unwrap();
+        assert!(saved.contains("\"interrupted\":true"));
     }
 }

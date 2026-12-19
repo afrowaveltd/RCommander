@@ -503,15 +503,21 @@ roster without deleting its history.
 
 **Discuss together** is a readiness gate: every eligible agent must explicitly
 agree before shared work starts. A pass, a timeout or silence is not assent, and
-a new question starts a fresh gate. Provider answers are not synthesized in the
-room for **one named agent** from the configured catalogue: the question is sent
-as one plain provider turn with the part of the transcript that agent may read.
-There are no tools and no workspace in that turn, and a remote destination still
-requires the remote-models setting. Manual agents and an agent without a configured binding remain pass-based;
-`Ask everyone` now asks each configured agent in roster order, one plain turn at
-a time.
+a new question starts a fresh gate. Agent answers are generated for **one named
+agent** from the configured catalogue: the question is sent as one plain
+provider turn with the part of the transcript that agent may read. There are no
+tools and no workspace in that turn, and a remote destination still requires the
+remote-models setting. Manual agents and an agent without a configured binding
+remain pass-based; **Everyone** asks each configured agent in roster order, one
+plain turn at a time.
 
 The room is saved locally and restored after a restart: roster, transcript and
 rounds, but never provider bindings or credentials. A restored running round
 sends nothing until **Continue** is pressed; provider authority is rebuilt only
 when the current catalogue has exactly one matching provider and model.
+
+Only the current speaker streams: its answer appears in the transcript while it
+arrives and is committed once when the turn finishes. **Interrupt now** cancels
+that stream and keeps the text received so far, marked *interrupted*; the round
+stops and no later agent is asked. A late completion from the stopped stream is
+refused. The interrupted turn is saved with the room.

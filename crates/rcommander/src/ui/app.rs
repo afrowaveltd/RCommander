@@ -1674,7 +1674,10 @@ impl eframe::App for RCommanderApp {
             ctx.copy_text(parts.join("\n"));
         }
         self.handle_dropped_files(ctx);
-        self.model.poll_room();
+        if self.model.poll_room() || self.model.room_job_running() {
+            // A streaming room answer has to be redrawn to look alive.
+            ctx.request_repaint_after(std::time::Duration::from_millis(60));
+        }
         if self.model.poll_chat() {
             // A streaming answer has to be redrawn to look alive.
             ctx.request_repaint_after(std::time::Duration::from_millis(60));

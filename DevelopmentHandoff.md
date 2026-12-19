@@ -1,3 +1,14 @@
+## 2026-12-20 — Room streaming and interrupt
+
+Only the current speaker streams through `chat_stream_controlled`; pieces appear
+in the room transcript as they arrive and one final reply is committed when the
+turn ends. **Interrupt now** cancels the stream, keeps the received text marked
+interrupted, consumes the slot and stops the round, so no later agent is asked.
+A stopped worker's late completion cannot commit; the flag persists with the
+room. Room rules 14, room session 12, room UI 2; workspace 3,956/0/35,
+all-targets 3,933/0/35; fmt, strict Clippy, release build and Windows
+cross-check clean. Local verification only; hosted gates follow the push.
+
 ## 2026-12-19 — Room persistence
 
 Room roster/transcript/round saved to `<config>/rooms/room-1.json`; no bindings,

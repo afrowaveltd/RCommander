@@ -2604,3 +2604,9 @@ authors = ["RCommander contributors"]
 "room.system" = "أنت {name}، {role} في محادثة جماعية. أجب على الرسالة الأخيرة بصفتك نفسك. لا تتحدث عن المشاركين الآخرين ولا تدّعِ أفعالًا لم تقم بها."
 "room.continue" = "متابعة"
 "room.restored_running" = "تمت استعادة الغرفة. لم يُرسل شيء؛ تابع الجولة المعلّقة أو تخطَّها."
+
+"room.streaming" = "يتدفق…"
+"room.interrupt" = "قاطع الآن"
+"room.interrupt_hint" = "يوقف البث ويحتفظ بالنص الجزئي موسومًا بأنه مقاطع."
+"room.interrupted" = "مقاطع"
+"room.round_stopped" = "أوقفتَ الجولة؛ لم يُرسل شيء بعدها."
