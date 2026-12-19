@@ -312,6 +312,11 @@ pub struct ChatSession {
     /// The synthesis writes one answer, so its live text must not create a second line when the
     /// authoritative `SynthesisCompleted` text arrives.
     synthesis_line: Option<u64>,
+    /// The workspace reference this conversation was built on, when it has one.
+    ///
+    /// A reference with a revision, not a permission: it never reopens the workspace or re-grants
+    /// access. Restoring it only lets the surface warn that the files changed or are missing.
+    pub(crate) workspace_ref: Option<rc_core::chat_recovery::RecoveredWorkspace>,
     /// The last tool step of the current turn, as a label and state only.
     ///
     /// Recorded for recovery so an interrupted effect is visible; it is never replayed from here.
@@ -746,6 +751,7 @@ impl ChatSession {
         self.provider_metrics = Default::default();
         self.latest_reasoning.clear();
         self.last_tool = None;
+        self.workspace_ref = None;
         self.analysis_provisional.clear();
         self.synthesis_line = None;
         self.model.clear();

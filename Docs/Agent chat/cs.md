@@ -472,7 +472,9 @@ nepoužije dřívější souhlas; smazání se také jednou ptá. Běžící odp
 před obnovením zastavit. Snapshoty jsou běžné místní soubory jako průběžný záznam
 a aplikace je nešifruje. Pokud se přerušil krok nástroje, obnovený přepis
 pojmenuje nástroj a řekne, že se už neopakoval; jeho argumenty ani výsledek
-nejsou součástí záznamu.
+nejsou součástí záznamu. Pokud konverzace používala souborový workspace,
+záznam si drží referenci s revizí; obnovení řekne, zda je workspace otevřený a
+beze změny, liší se, nebo chybí — samo ho ale nikdy neotevře.
 
 ## Známá omezení
 

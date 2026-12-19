@@ -560,3 +560,23 @@ fn a_tool_intent_round_trips_without_arguments_or_results() {
     let loaded = store.load("chat-1").unwrap().expect("a record");
     assert_eq!(loaded.tool, state.tool);
 }
+
+#[test]
+fn a_workspace_reference_round_trips_without_contents() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let mut state = state("chat-1", "draft");
+    state.workspace = Some(RecoveredWorkspace {
+        label: "Report".into(),
+        revision: "abc123".into(),
+        file_count: 2,
+        files: vec![RecoveredAttachment {
+            relative: "nested/report.txt".into(),
+            bytes: 12,
+            fingerprint: "sha256:deadbeef".into(),
+        }],
+    });
+    store.save(state.clone()).unwrap();
+    let loaded = store.load("chat-1").unwrap().expect("a record");
+    assert_eq!(loaded.workspace, state.workspace);
+}

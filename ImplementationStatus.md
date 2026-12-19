@@ -1,5 +1,28 @@
 # Implementation Status
 
+## 2026-12-19 — Workspace revision and attachment references in recovery
+
+A conversation built on a file workspace now records a **reference**, not a
+grant: the workspace label, a revision digest, the file count, and up to 128
+attachment references (workspace-relative name, size, original fingerprint). The
+digest covers the label and every file's relative path, size and fingerprint, so
+the bounded sample never hides a change to a file outside it. File contents and
+absolute source paths are not stored.
+
+On restore the transcript says which of three states holds: the workspace is open
+and unchanged, the open workspace differs from the saved revision, or no
+workspace is open. Nothing is reopened, copied or re-authorized automatically,
+and the note is evidence for the owner's decision. Snapshots carry the same
+reference, and a workspace reopened from the existing checkpoint path records it
+again.
+
+**Tests.** rc-core workspace **10** (revision is stable and changes with a file
+identity). Store **26** (reference round trip without contents). Model **22**
+(relative-only reference with a revision; a missing workspace is named on restore
+and not reopened). Workspace **3,926 / 0 / 35**, all-targets **3,903 / 0 / 35**;
+fmt, strict Clippy and the release build are clean.
+
+
 ## 2026-12-19 — A context rejection is named separately
 
 A provider's 400/413/422 refusal whose bounded message names a context length,

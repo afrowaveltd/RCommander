@@ -477,6 +477,9 @@ answer must be stopped before a snapshot can be restored. Snapshots are ordinary
 local files, like the rolling record, and are not encrypted by the application.
 If a tool step was interrupted, the restored transcript names the tool and says
 that it was not retried; its arguments and result are never part of the record.
+If the conversation used a file workspace, the record keeps a reference with a
+revision; a restore says whether that workspace is still open and unchanged,
+differs, or is missing, and never reopens it by itself.
 
 ## Known limits
 

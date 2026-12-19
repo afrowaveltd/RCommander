@@ -356,6 +356,9 @@ impl Model {
             .clone_from(&checkpoint.record.last_model);
         self.chat_session.workspace_checkpoint = Some(checkpoint);
         let side = self.focus.other();
+        self.chat_session.workspace_ref = Some(crate::model::agentworkspace::workspace_reference(
+            &workspace,
+        ));
         self.agent_workspace = Some(crate::model::AgentWorkspaceState {
             workspace,
             skipped: Vec::new(),

@@ -231,6 +231,7 @@ impl Model {
         }
         self.chat_session
             .replace_draft(self.t("workspace.question"));
+        self.chat_session.workspace_ref = Some(workspace_reference(&workspace));
         self.agent_workspace = Some(super::AgentWorkspaceState {
             workspace,
             skipped,
@@ -292,6 +293,33 @@ impl Model {
     /// Which panel hosts the chat of a running workspace.
     pub fn workspace_side(&self) -> Option<Side> {
         self.agent_workspace.as_ref().map(|state| state.side)
+    }
+}
+
+/// A recovery reference for a prepared workspace.
+///
+/// The revision covers every file; the list is bounded because a transcript note needs a count, not
+/// a second copy of the manifest. Only workspace-relative names, sizes and original fingerprints are
+/// kept — never file contents or absolute source paths.
+pub(crate) fn workspace_reference(
+    workspace: &Workspace,
+) -> rc_core::chat_recovery::RecoveredWorkspace {
+    use rc_core::chat_recovery::{RecoveredAttachment, RecoveredWorkspace};
+    const MAX_FILES: usize = 128;
+    RecoveredWorkspace {
+        label: workspace.label.clone(),
+        revision: workspace.revision(),
+        file_count: workspace.files.len(),
+        files: workspace
+            .files
+            .iter()
+            .take(MAX_FILES)
+            .map(|file| RecoveredAttachment {
+                relative: file.relative.clone(),
+                bytes: file.size,
+                fingerprint: file.original_hash.clone(),
+            })
+            .collect(),
     }
 }
 

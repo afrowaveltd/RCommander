@@ -72,6 +72,32 @@ pub struct RecoveredSettings {
     pub reasoning: Option<String>,
 }
 
+/// One file reference from a workspace, without its contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredAttachment {
+    /// Path inside the workspace, never the absolute source.
+    pub relative: String,
+    pub bytes: u64,
+    /// The SHA-256 of the original when the workspace was prepared.
+    pub fingerprint: String,
+}
+
+/// The workspace a conversation was built on.
+///
+/// This is a reference, not a permission: the path, the files and their revision are evidence for
+/// a warning after a restart. Nothing here reopens the workspace, re-grants access or copies a file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredWorkspace {
+    pub label: String,
+    /// Digest over the label and every file's relative path, size and fingerprint.
+    pub revision: String,
+    pub file_count: usize,
+    /// A bounded sample of the files; `file_count` and `revision` cover all of them.
+    pub files: Vec<RecoveredAttachment>,
+}
+
 /// The last tool step of a turn, recorded without arguments or results.
 ///
 /// A label such as `server/tool` and a state are enough to warn that an effect may be in flight.
@@ -172,6 +198,8 @@ pub struct ChatRecoveryState {
     pub receipt: Option<RecoveredReceipt>,
     /// The last tool step of the turn, when one was requested. Never an authorization to retry it.
     pub tool: Option<RecoveredToolIntent>,
+    /// The workspace this conversation was built on, as a reference with a revision.
+    pub workspace: Option<RecoveredWorkspace>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

@@ -620,3 +620,64 @@ fn a_snapshot_restore_also_names_an_interrupted_tool_step() {
         model.chat_session.lines
     );
 }
+
+#[test]
+fn a_workspace_reference_is_built_from_relative_files_and_a_revision() {
+    use rc_core::workspace::{Workspace, WorkspaceFile};
+    let workspace = Workspace {
+        label: "Report".into(),
+        directory: std::path::PathBuf::from("/tmp/private-workspace"),
+        files: vec![WorkspaceFile {
+            original: std::path::PathBuf::from("/home/owner/private/report.txt"),
+            source_canonical: None,
+            copy: std::path::PathBuf::from("/tmp/private-workspace/report.txt"),
+            relative: "report.txt".into(),
+            original_hash: "sha256:abc".into(),
+            size: 12,
+        }],
+        created: 1,
+    };
+    let reference = crate::model::agentworkspace::workspace_reference(&workspace);
+    assert_eq!(reference.label, "Report");
+    assert_eq!(reference.file_count, 1);
+    assert_eq!(reference.files[0].relative, "report.txt");
+    assert_eq!(reference.files[0].bytes, 12);
+    assert_eq!(reference.revision, workspace.revision());
+    assert!(!reference.files[0].relative.contains("private"));
+}
+
+#[test]
+fn a_missing_workspace_is_named_on_restore_but_not_reopened() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
+    let state = ChatRecoveryState {
+        conversation: "chat-workspace".into(),
+        turn: Some(RecoveredTurn {
+            question: "read it".into(),
+            ..RecoveredTurn::default()
+        }),
+        workspace: Some(rc_core::chat_recovery::RecoveredWorkspace {
+            label: "Report".into(),
+            revision: "abc123".into(),
+            file_count: 1,
+            files: Vec::new(),
+        }),
+        ..ChatRecoveryState::default()
+    };
+    store.save(state).unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert!(!restarted.has_workspace(), "nothing was reopened");
+    assert!(
+        restarted
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains("ai.chat.recovery.workspace_missing")),
+        "the missing workspace is named: {:?}",
+        restarted.chat_session.lines
+    );
+}

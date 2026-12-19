@@ -17,6 +17,7 @@
 //!   is no workspace, rather than a half-prepared one.
 //! * **Discarding is the default end.** Closing the workspace removes it; keeping it is explicit.
 
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +66,26 @@ pub struct Skipped {
 }
 
 impl Workspace {
+    /// A stable digest of the label and every copied file's identity.
+    ///
+    /// Sorting by the workspace-relative path makes the digest independent of directory order. It
+    /// identifies the workspace contents for a recovery warning; it is not a signature or a grant.
+    pub fn revision(&self) -> String {
+        let mut files: Vec<&WorkspaceFile> = self.files.iter().collect();
+        files.sort_by(|left, right| left.relative.cmp(&right.relative));
+        let mut hasher = Sha256::new();
+        hasher.update(b"rcommander-workspace-v1\0");
+        hasher.update(self.label.as_bytes());
+        for file in files {
+            hasher.update(b"\0");
+            hasher.update(file.relative.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(file.original_hash.as_bytes());
+            hasher.update(file.size.to_le_bytes());
+        }
+        format!("{:x}", hasher.finalize())
+    }
+
     /// Prepare a workspace under `directory` from the given entries.
     ///
     /// Folders are copied recursively (the agent needs to see what is in them); a file that cannot
@@ -353,6 +374,32 @@ mod tests {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default();
         Entry::new(name, path.to_path_buf(), EntryKind::Dir, 0)
+    }
+
+    #[test]
+    fn the_revision_changes_when_a_file_identity_changes() {
+        let file = WorkspaceFile {
+            original: PathBuf::from("/tmp/original.txt"),
+            source_canonical: None,
+            copy: PathBuf::from("/tmp/copy.txt"),
+            relative: "nested/report.txt".into(),
+            original_hash: "abc".into(),
+            size: 12,
+        };
+        let mut workspace = Workspace {
+            label: "Report".into(),
+            directory: PathBuf::from("/tmp/workspace"),
+            files: vec![file],
+            created: 1,
+        };
+        let first = workspace.revision();
+        assert_eq!(first, workspace.revision(), "the digest is stable");
+        workspace.files[0].size += 1;
+        assert_ne!(
+            first,
+            workspace.revision(),
+            "a changed file is a new revision"
+        );
     }
 
     #[test]

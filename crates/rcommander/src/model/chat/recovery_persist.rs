@@ -270,6 +270,7 @@ impl ChatSession {
             wait,
             receipt,
             tool: self.last_tool.clone(),
+            workspace: self.workspace_ref.clone(),
         }
     }
 
@@ -302,6 +303,7 @@ impl ChatSession {
         self.next_seq = self.lines.len() as u64;
         self.model = state.model;
         self.last_tool = state.tool;
+        self.workspace_ref = state.workspace;
         self.input = state.draft;
         self.clipboard_draft = state.draft_private;
         self.last_receipt = state.receipt.map(|receipt| Receipt {
@@ -386,6 +388,7 @@ impl ChatSession {
         self.workspace_editing = false;
         self.project_remote = None;
         self.last_tool = None;
+        self.workspace_ref = None;
         self.read_original = false;
         self.sources = Default::default();
         self.original_encoding.clear();
@@ -442,6 +445,7 @@ impl Model {
                 if resumable && let Some(state) = report.newest {
                     let unfinished_turn = state.turn.is_some();
                     let tool = state.tool.clone();
+                    let workspace = state.workspace.clone();
                     let pending_decision = state.wait.as_ref().is_some_and(|wait| {
                         matches!(
                             wait.next_action.as_str(),
@@ -449,6 +453,9 @@ impl Model {
                         )
                     });
                     let outcome = self.chat_session.restore_recovery(state);
+                    if let Some(workspace) = workspace {
+                        self.push_recovered_workspace_note(&workspace);
+                    }
                     if unfinished_turn && let Some(tool) = tool {
                         self.push_recovered_tool_note(&tool);
                     }
@@ -517,6 +524,34 @@ impl Model {
                 }
             }
         }
+    }
+
+    /// Say whether the workspace this conversation used is still open and unchanged.
+    ///
+    /// This is a warning built from a saved reference and digest. It never reopens the workspace,
+    /// re-grants access or copies anything; the owner decides what to do next.
+    fn push_recovered_workspace_note(
+        &mut self,
+        workspace: &rc_core::chat_recovery::RecoveredWorkspace,
+    ) {
+        let current = self.workspace().map(|current| current.revision());
+        let key = match current {
+            Some(revision) if revision == workspace.revision => {
+                "ai.chat.recovery.workspace_unchanged"
+            }
+            Some(_) => "ai.chat.recovery.workspace_changed",
+            None => "ai.chat.recovery.workspace_missing",
+        };
+        let revision: String = workspace.revision.chars().take(12).collect();
+        let note = self.tf(
+            key,
+            &[
+                ("label", &workspace.label),
+                ("count", &workspace.file_count.to_string()),
+                ("revision", &revision),
+            ],
+        );
+        self.chat_session.push(Speaker::System, note);
     }
 
     /// Name an interrupted tool step in one transcript note.
@@ -628,9 +663,13 @@ impl Model {
         };
         let unfinished_turn = state.turn.is_some();
         let tool = state.tool.clone();
+        let workspace = state.workspace.clone();
         self.chat_session.clear_conversation();
         self.chat_session.reset_transient_for_restore();
         self.chat_session.restore_recovery(state);
+        if let Some(workspace) = workspace {
+            self.push_recovered_workspace_note(&workspace);
+        }
         if unfinished_turn && let Some(tool) = tool {
             self.push_recovered_tool_note(&tool);
         }
