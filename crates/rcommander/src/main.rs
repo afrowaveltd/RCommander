@@ -15,11 +15,12 @@ const HELP: &str = "\
 RCommander — a cross-platform dual-pane file manager
 
 USAGE:
-    rcommander [LEFT_DIR] [RIGHT_DIR]
+    rcommander [--chat] [LEFT_DIR] [RIGHT_DIR]
     rcommander mcp [--ask | --yes | --no-ask]
     rcommander --help | --version
 
 OPTIONS:
+    --chat            open the chat window on startup
     -h, --help        show this help
     -V, --version     print the version
     mcp               run as a Model Context Protocol server on stdio
@@ -65,14 +66,18 @@ fn main() {
         .collect();
     let left = locations.first().cloned();
     let right = locations.get(1).cloned();
-    if let Err(e) = run_gui(left, right) {
+    let chat = args.iter().any(|a| a == "--chat");
+    if let Err(e) = run_gui(left, right, chat) {
         eprintln!("rcommander: {e}");
         std::process::exit(1);
     }
 }
 
-fn run_gui(left: Option<Location>, right: Option<Location>) -> Result<(), String> {
+fn run_gui(left: Option<Location>, right: Option<Location>, chat: bool) -> Result<(), String> {
     let mut app = RCommanderApp::boot(left, right);
+    if chat {
+        app.model.show_chat_panel = true;
+    }
     // Publish the approval endpoint so a `rcommander mcp` client can ask this window instead of
     // guessing at a terminal. Without it the terminal confirmer still works, so a failure here is
     // a degraded mode, not an error.
