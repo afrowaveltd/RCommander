@@ -26,7 +26,11 @@ reserved device names are refused.
 (save/list/restore/delete replaces the transcript and draft, adds one notice and
 never starts a turn). One egui-kittest smoke test renders the window and finds a
 saved snapshot by name. Workspace **3,913 / 0 / 35**, all-targets **3,890 / 0 /
-35**; fmt, strict all-targets Clippy and the release build are clean.
+35**; fmt, strict all-targets Clippy and the release build are clean. [Quality
+gates 50480963236](https://github.com/afrowaveltd/RCommander/actions/runs/50480963236)
+is **success** on `608f7cc` (Linux 15m18s, Windows 26m17s); [UI regressions
+50480963341](https://github.com/afrowaveltd/RCommander/actions/runs/50480963341)
+is also success.
 
 
 ## 2026-12-19 — Native Windows acceptance of the recovery store
