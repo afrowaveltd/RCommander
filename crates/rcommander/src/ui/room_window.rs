@@ -51,6 +51,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
         .collect();
     let current = room.current_speaker().cloned();
     let thinking = model.room_job_running();
+    let restored = model.room_restored();
     let room_notice = model.room_notice().map(str::to_string);
     let current_state = room
         .round
@@ -107,6 +108,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     let mut act_mute: Option<(String, bool)> = None;
     let mut act_pause: Option<(String, bool)> = None;
     let mut act_ready: Option<(String, bool)> = None;
+    let mut resume = false;
     let mut add_agent = false;
     let mut send = false;
     let mut pass = false;
@@ -257,6 +259,12 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                                     &[("name", &name), ("state", &state_label)],
                                 ),
                             ));
+                            if restored
+                                && !thinking
+                                && ui.button(model.t("room.continue")).clicked()
+                            {
+                                resume = true;
+                            }
                             if ui
                                 .add_enabled(!thinking, egui::Button::new(model.t("room.pass")))
                                 .clicked()
@@ -376,6 +384,9 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
             }
             Err(error) => state.notice = Some(error),
         }
+    }
+    if resume {
+        model.room_resume();
     }
     if pass {
         state.notice = model.room_pass().err();

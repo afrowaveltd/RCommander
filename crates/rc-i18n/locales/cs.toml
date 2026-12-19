@@ -2655,3 +2655,5 @@ authors = ["RCommander contributors"]
 "room.error.binding" = "{id} nemá nakonfigurované připojení poskytovatele."
 "room.error.disconnected" = "Tah v místnosti skončil bez odpovědi."
 "room.system" = "Jsi {name}, {role} ve skupinovém chatu. Odpověz na poslední zprávu jako ty sám. Nemluv za ostatní účastníky ani si nepřipisuj činy, které jsi nevykonal."
+"room.continue" = "Pokračovat"
+"room.restored_running" = "Místnost byla obnovena. Nic se neodeslalo; pokračujte v čekajícím tahu, nebo ho přeskočte."

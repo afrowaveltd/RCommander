@@ -13,7 +13,9 @@ use rc_core::chat_room::{
 use rc_core::generation::GenerationBinding;
 use rc_core::providers::{ProviderConnection, ProviderKind};
 use rc_llm::{ChatRequest, Message};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// One provider turn in progress for the current room speaker.
@@ -38,41 +40,148 @@ pub struct RoomSession {
     pub(crate) bindings: HashMap<ParticipantId, GenerationBinding>,
     pub job: Option<RoomJob>,
     pub notice: Option<String>,
+    /// True when the room came from disk and has not been resumed or replaced.
+    pub restored: bool,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedRoom {
+    version: u32,
+    room: Room,
+}
+
+const ROOM_VERSION: u32 = 1;
+
 impl Model {
-    /// Open the room, building its roster from configured model bindings the first time.
+    /// Open the room, restoring the saved room first or building a roster from the catalogue.
+    ///
+    /// Only the room is persisted: participants, messages and rounds. Provider bindings are not
+    /// saved as authority; on restore they are rebuilt only when the current catalogue still has
+    /// exactly one matching provider and model. A restored running round never sends by itself.
     pub fn open_room(&mut self) {
         if self.room_session.is_none() {
-            let mut room = Room::new("room-1");
-            let owner = self.t("room.owner");
-            room.add_participant(Participant::owner("owner", owner))
-                .ok();
-            let mut bindings = HashMap::new();
-            for (index, binding) in (1..).zip(self.chat_generation_bindings().into_iter().take(8)) {
-                let id = format!("agent-{index}");
-                room.add_participant(Participant::new(
-                    id.clone(),
-                    binding.name(),
-                    "agent",
-                    binding.name(),
-                    binding.provider(),
-                    false,
-                ))
-                .ok();
-                bindings.insert(id, binding);
+            if let Some(room) = self.load_room() {
+                let running = room
+                    .round
+                    .as_ref()
+                    .is_some_and(|round| round.state == rc_core::chat_room::RoundState::Running);
+                let bindings = self.bindings_for(&room);
+                let notice = running.then(|| self.t("room.restored_running"));
+                self.room_session = Some(RoomSession {
+                    room,
+                    open: true,
+                    bindings,
+                    job: None,
+                    notice,
+                    restored: true,
+                });
+            } else {
+                let mut room = Room::new("room-1");
+                let owner = self.t("room.owner");
+                room.add_participant(Participant::owner("owner", owner))
+                    .ok();
+                let mut bindings = HashMap::new();
+                for (index, binding) in
+                    (1..).zip(self.chat_generation_bindings().into_iter().take(8))
+                {
+                    let id = format!("agent-{index}");
+                    room.add_participant(Participant::new(
+                        id.clone(),
+                        binding.name(),
+                        "agent",
+                        binding.name(),
+                        binding.provider(),
+                        false,
+                    ))
+                    .ok();
+                    bindings.insert(id, binding);
+                }
+                self.room_session = Some(RoomSession {
+                    room,
+                    open: true,
+                    bindings,
+                    job: None,
+                    notice: None,
+                    restored: false,
+                });
+                self.persist_room();
             }
-            self.room_session = Some(RoomSession {
-                room,
-                open: true,
-                bindings,
-                job: None,
-                notice: None,
-            });
             self.show_room_window = true;
         } else if let Some(session) = &mut self.room_session {
             session.open = true;
             self.show_room_window = true;
+        }
+    }
+
+    fn room_path(&self) -> PathBuf {
+        self.config_dir().join("rooms").join("room-1.json")
+    }
+
+    fn load_room(&self) -> Option<Room> {
+        let text = std::fs::read_to_string(self.room_path()).ok()?;
+        let persisted: PersistedRoom = serde_json::from_str(&text).ok()?;
+        (persisted.version == ROOM_VERSION).then_some(persisted.room)
+    }
+
+    fn bindings_for(&self, room: &Room) -> HashMap<ParticipantId, GenerationBinding> {
+        let current = self.chat_generation_bindings();
+        let mut bindings = HashMap::new();
+        for participant in &room.participants {
+            if participant.kind != ParticipantKind::Agent {
+                continue;
+            }
+            let mut matches = current.iter().filter(|binding| {
+                binding.name() == participant.model && binding.provider() == participant.provider
+            });
+            let Some(binding) = matches.next() else {
+                continue;
+            };
+            if matches.next().is_none() {
+                bindings.insert(participant.id.clone(), binding.clone());
+            }
+        }
+        bindings
+    }
+
+    fn persist_room(&mut self) {
+        let Some(session) = &self.room_session else {
+            return;
+        };
+        let path = self.room_path();
+        let result = (|| -> std::io::Result<()> {
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let body = serde_json::to_string(&PersistedRoom {
+                version: ROOM_VERSION,
+                room: session.room.clone(),
+            })
+            .map_err(std::io::Error::other)?;
+            let temporary = path.with_extension("json.tmp");
+            std::fs::write(&temporary, body)?;
+            std::fs::rename(temporary, path)
+        })();
+        if let Some(session) = &mut self.room_session
+            && let Err(error) = result
+        {
+            session.notice = Some(error.to_string());
+        }
+    }
+
+    pub fn room_restored(&self) -> bool {
+        self.room_session
+            .as_ref()
+            .is_some_and(|session| session.restored)
+    }
+
+    /// Explicitly continue a restored running round. Nothing is sent until this is called.
+    pub fn room_resume(&mut self) {
+        if self.room_restored() {
+            if let Some(session) = &mut self.room_session {
+                session.restored = false;
+                session.notice = None;
+            }
+            self.dispatch_current_turn();
         }
     }
 
@@ -104,6 +213,10 @@ impl Model {
             .room
             .ask("owner", choice, text)
             .map_err(|error| self.room_error(error))?;
+        if let Some(session) = &mut self.room_session {
+            session.restored = false;
+        }
+        self.persist_room();
         self.dispatch_current_turn();
         Ok(id)
     }
@@ -230,6 +343,7 @@ impl Model {
             session.notice = message;
         }
         if !failed {
+            self.persist_room();
             self.dispatch_current_turn();
         }
     }
@@ -267,10 +381,12 @@ impl Model {
         let Some(session) = &mut self.room_session else {
             return Err(self.t("room.not_open"));
         };
-        session
+        let all_ready = session
             .room
             .set_ready(id, ready, "")
-            .map_err(|error| self.room_error(error))
+            .map_err(|error| self.room_error(error))?;
+        self.persist_room();
+        Ok(all_ready)
     }
 
     /// Pass the current slot. This is allowed before provider dispatch exists and is never assent.
@@ -285,6 +401,10 @@ impl Model {
             .room
             .pass(&speaker)
             .map_err(|error| self.room_error(error))?;
+        if let Some(session) = &mut self.room_session {
+            session.restored = false;
+        }
+        self.persist_room();
         self.dispatch_current_turn();
         Ok(())
     }
@@ -333,6 +453,7 @@ impl Model {
                 false,
             ))
             .map_err(|error| self.room_error(error))?;
+        self.persist_room();
         Ok(id)
     }
 
@@ -343,7 +464,9 @@ impl Model {
         session
             .room
             .set_muted(id, muted)
-            .map_err(|error| self.room_error(error))
+            .map_err(|error| self.room_error(error))?;
+        self.persist_room();
+        Ok(())
     }
 
     pub fn room_set_paused(&mut self, id: &str, paused: bool) -> Result<(), String> {
@@ -353,7 +476,9 @@ impl Model {
         session
             .room
             .set_paused(id, paused)
-            .map_err(|error| self.room_error(error))
+            .map_err(|error| self.room_error(error))?;
+        self.persist_room();
+        Ok(())
     }
 
     /// Messages the owner may read. A private agent-to-agent exchange is not included.
@@ -512,6 +637,82 @@ mod tests {
 
         model.room_pass().unwrap();
         assert!(model.room_current_speaker().is_none());
+    }
+
+    #[test]
+    fn the_room_roster_and_transcript_survive_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = model(dir.path());
+        first.open_room();
+        first
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        first
+            .room_add_agent("Bridge", "challenger", "m2", "API")
+            .unwrap();
+        first
+            .room_send(ComposerChoice::PublicTo("agent-1".into()), "persist me")
+            .unwrap();
+        drop(first);
+
+        let mut second = model(dir.path());
+        second.open_room();
+        let room = second.room().unwrap();
+        assert_eq!(room.participants.len(), 3, "owner and two agents");
+        assert_eq!(room.participants[1].name, "Anchor");
+        assert_eq!(room.messages.len(), 1);
+        assert_eq!(room.messages[0].text, "persist me");
+        assert!(second.room_restored());
+        assert!(
+            second.room_session.as_ref().unwrap().bindings.is_empty(),
+            "no provider authority is restored from disk"
+        );
+        let saved = std::fs::read_to_string(dir.path().join("rooms").join("room-1.json")).unwrap();
+        assert!(!saved.contains("bindings"));
+        assert!(!saved.contains("api_key"));
+        assert!(!saved.contains("http://"));
+    }
+
+    #[test]
+    fn a_restored_round_sends_nothing_until_resumed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = model(dir.path());
+        first.set_ai_provider(Some(Arc::new(Echo)));
+        first.open_room();
+        let a = first
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        first.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        first
+            .room_send(ComposerChoice::PublicTo(a), "resume me")
+            .unwrap();
+        drop(first);
+
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut second = model(dir.path());
+        second.set_ai_provider(Some(Arc::new(Capture(seen.clone()))));
+        second.open_room();
+        second.room_session.as_mut().unwrap().bindings.insert(
+            "agent-1".into(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        assert!(second.room_restored());
+        assert!(!second.room_job_running());
+        assert!(
+            seen.lock().unwrap().is_empty(),
+            "nothing was sent on restore"
+        );
+        second.room_resume();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while second.room_job_running() {
+            assert!(std::time::Instant::now() < deadline);
+            second.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(seen.lock().unwrap().join("\n").contains("resume me"));
     }
 
     #[test]

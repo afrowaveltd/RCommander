@@ -510,3 +510,8 @@ There are no tools and no workspace in that turn, and a remote destination still
 requires the remote-models setting. Manual agents and an agent without a configured binding remain pass-based;
 `Ask everyone` now asks each configured agent in roster order, one plain turn at
 a time.
+
+The room is saved locally and restored after a restart: roster, transcript and
+rounds, but never provider bindings or credentials. A restored running round
+sends nothing until **Continue** is pressed; provider authority is rebuilt only
+when the current catalogue has exactly one matching provider and model.

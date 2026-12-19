@@ -1,5 +1,22 @@
 # Implementation Status
 
+## 2026-12-19 — The room survives a restart without restoring authority
+
+The room is saved to `<config>/rooms/room-1.json` after every committed change:
+roster, messages and rounds. The file contains no provider bindings, endpoints
+or credentials. On open the room is restored if the version is known.
+
+Provider authority is rebuilt only when the current catalogue still has exactly
+one binding with the same provider and model; an ambiguous or missing match
+leaves the participant without a binding. A restored **running** round sends
+nothing until the owner presses **Continue**, and the window says so. Passing it
+is still allowed.
+
+**Tests.** Room session **10** (restart round trip, saved file without bindings
+or URLs, a restored round that sends nothing until resumed). Workspace **3,950 / 0 / 35**,
+all-targets **3,927 / 0 / 35**; fmt, strict Clippy and release clean.
+
+
 ## 2026-12-19 — A named room agent answers through its provider
 
 A public or private question addressed to one agent that came from the configured

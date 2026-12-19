@@ -2602,3 +2602,5 @@ authors = ["RCommander contributors"]
 "room.error.binding" = "{id} ليس لديه اتصال مزوّد مضبوط."
 "room.error.disconnected" = "انتهت جولة الغرفة دون رد."
 "room.system" = "أنت {name}، {role} في محادثة جماعية. أجب على الرسالة الأخيرة بصفتك نفسك. لا تتحدث عن المشاركين الآخرين ولا تدّعِ أفعالًا لم تقم بها."
+"room.continue" = "متابعة"
+"room.restored_running" = "تمت استعادة الغرفة. لم يُرسل شيء؛ تابع الجولة المعلّقة أو تخطَّها."

@@ -505,3 +505,8 @@ nejsou nástroje ani workspace a vzdálený cíl stále vyžaduje nastavení vzd
 modelů. Ruční agenti a agent bez nakonfigurovaného připojení zůstávají na přeskočení;
 **Všichni** teď postupně osloví každého nakonfigurovaného agenta v pořadí seznamu,
 jeden prostý turn po druhém.
+
+Místnost se ukládá lokálně a po restartu se obnoví: účastníci, přepis i kola, ale
+nikdy provider bindings ani credentials. Obnovené běžící kolo nic neodešle, dokud
+nestisknete **Pokračovat**; oprávnění providera se obnoví jen tehdy, když má
+aktuální katalog právě jednu odpovídající kombinaci poskytovatele a modelu.

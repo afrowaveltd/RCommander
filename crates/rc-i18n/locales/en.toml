@@ -2660,3 +2660,5 @@ authors = ["RCommander contributors"]
 "room.error.binding" = "{id} has no configured provider binding."
 "room.error.disconnected" = "The room turn ended without a reply."
 "room.system" = "You are {name}, the {role} in a group chat. Answer the latest message as yourself. Do not speak for other participants or claim actions you did not take."
+"room.continue" = "Continue"
+"room.restored_running" = "This room was restored. Nothing was sent; continue the pending turn or pass it."
