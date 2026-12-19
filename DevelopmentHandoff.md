@@ -11,6 +11,9 @@ line's text instead of adding a second. Failures commit the
 partial text with the existing incomplete note. Four `synthesis_live` tests
 include the synthetic event sequence through `poll_chat`.
 
+**Hosted.** Quality gates 50466638239 and UI regressions 50466639586 success on
+`3972700` (Linux 12m28s, Windows 25m42s).
+
 **Not verified.** A live hosted run after the change; reasoning-only output still
 shows no visible answer and ends with the existing note.
 

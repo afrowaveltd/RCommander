@@ -28,6 +28,11 @@ holds one answer line. Workspace **3,903 / 0 / 35**, all-targets **3,880 / 0 /
 35**, fmt and strict all-targets Clippy clean; release build recorded with the
 push.
 
+**Hosted evidence.** [Quality gates 50466638239](https://github.com/afrowaveltd/RCommander/actions/runs/50466638239)
+is **success** on `3972700` (Linux 12m28s, Windows 25m42s); [UI regressions
+50466639586](https://github.com/afrowaveltd/RCommander/actions/runs/50466639586)
+is also success.
+
 **Not verified.** A live Ollama Cloud run after the change; the owner can confirm
 it. A reasoning-only synthesis still has no visible text by design and ends in
 the existing limit/no-visible-answer note rather than pretending reasoning is
