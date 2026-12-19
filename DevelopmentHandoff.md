@@ -5,7 +5,9 @@ The last tool step is recorded as a label/state only (`requested`, `ran`,
 an unfinished turn names the step and says it was not retried; no arguments,
 results or reasons are stored and nothing is replayed. Both an automatic restore
 and a named-snapshot restore add the note. Store 25, model 21; workspace
-3,921/0/35, all-targets 3,898/0/35.
+3,921/0/35, all-targets 3,898/0/35. Quality gates 50492267065 success on
+`78e8076` (Linux 14m0s, Windows 25m5s); UI regressions 50491750077 success on
+`61dbe1e`.
 
 ## 2026-12-19 — Requested settings in recovery
 

@@ -21,7 +21,12 @@ another application.
 tool note becomes label/state and not its result; restoring an unfinished turn
 shows the interruption note and starts no turn; restoring a snapshot does the
 same). Workspace **3,921 / 0 / 35**, all-targets **3,898 / 0 / 35**; fmt, strict
-Clippy and the release build are clean.
+Clippy and the release build are clean. [Quality gates
+50492267065](https://github.com/afrowaveltd/RCommander/actions/runs/50492267065)
+is **success** on `78e8076` (Linux 14m0s, Windows 25m5s); [UI regressions
+50491750077](https://github.com/afrowaveltd/RCommander/actions/runs/50491750077)
+is success on `61dbe1e`. The follow-up touches no UI file, so it has no separate
+UI run.
 
 
 ## 2026-12-19 — Requested generation settings are part of the record
