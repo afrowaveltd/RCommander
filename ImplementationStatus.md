@@ -26,6 +26,8 @@ fmt, strict Clippy and the release build are clean.
 **Not claimed.** The room UI, `Discuss together` readiness, agent requests,
 provider dispatch, compression/digests and recovery persistence are later
 CHAT.2a slices. This module has no network, file or approval side effects.
+Covered by quality gates 50529578974 on `e2fa260` (Linux 16m47s, Windows
+23m58s) and UI regressions 50529578961.
 
 
 ## 2026-12-19 — Both Windows chat surfaces verified
@@ -39,7 +41,11 @@ interruption notice and saved draft. `--chat-pane` uses the existing
 Combined with the earlier `--chat` run, both Windows surfaces now have
 interactive evidence. [#88](https://github.com/afrowaveltd/RCommander/issues/88)
 is closed with this evidence; the export and cancelled-continuation tests remain
-green.
+green. [Quality gates
+50529578974](https://github.com/afrowaveltd/RCommander/actions/runs/50529578974)
+is **success** on `e2fa260` (Linux 16m47s, Windows 23m58s), and [UI regressions
+50529578961](https://github.com/afrowaveltd/RCommander/actions/runs/50529578961)
+is success.
 
 
 ## 2026-12-19 — Interactive Windows chat restore verified

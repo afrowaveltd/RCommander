@@ -5,12 +5,14 @@ message, public-to-one / ask-everyone / private choices, one floor per round,
 one final reply per slot, pass, muted/paused eligibility and private-digest
 isolation. Eight tests; workspace 3,936/0/35, all-targets 3,913/0/35. No UI,
 provider dispatch, discuss readiness, agent requests or persistence yet.
+Quality gates 50529578974 success on `e2fa260`; UI regressions 50529578961.
 
 ## 2026-12-19 — Windows pane surface
 
 Launched with `--chat-pane`: the window showed the files on the left and the
 Agent chat on the right, with the restored Czech question/answer, notice and
-draft. Both surfaces now have interactive evidence; #88 closed.
+draft. Both surfaces now have interactive evidence; #88 closed. Quality gates
+50529578974 success on `e2fa260` (Linux 16m47s, Windows 23m58s); UI 50529578961.
 
 ## 2026-12-19 — Interactive Windows restore
 
