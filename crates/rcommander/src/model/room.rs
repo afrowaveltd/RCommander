@@ -100,17 +100,11 @@ impl Model {
         if text.is_empty() {
             return Err(self.t("room.empty_input"));
         }
-        let named = matches!(
-            choice,
-            ComposerChoice::PublicTo(_) | ComposerChoice::Private(_)
-        );
         let id = session
             .room
             .ask("owner", choice, text)
             .map_err(|error| self.room_error(error))?;
-        if named {
-            self.dispatch_current_turn();
-        }
+        self.dispatch_current_turn();
         Ok(id)
     }
 
@@ -133,9 +127,7 @@ impl Model {
             let Some(participant) = session.room.current_speaker().cloned() else {
                 return;
             };
-            let Some(binding) = session.bindings.get(&participant).cloned() else {
-                return;
-            };
+            let binding = session.bindings.get(&participant).cloned();
             let Some(info) = session.room.participant(&participant).cloned() else {
                 return;
             };
@@ -155,6 +147,13 @@ impl Model {
                 .collect::<Vec<_>>()
                 .join("\n");
             (participant, info, binding, transcript)
+        };
+        let Some(binding) = binding else {
+            let message = self.tf("room.error.binding", &[("id", &participant)]);
+            if let Some(session) = &mut self.room_session {
+                session.notice = Some(message);
+            }
+            return;
         };
         let Some(connection) = connection_for(&binding) else {
             let message = self.tf("room.error.binding", &[("id", &participant)]);
@@ -223,11 +222,15 @@ impl Model {
             ),
             Err(error) => (None, Some(error)),
         };
+        let failed = room_error.is_some() || provider_error.is_some();
         let message = room_error
             .map(|error| self.room_error(error))
             .or(provider_error);
         if let Some(session) = &mut self.room_session {
             session.notice = message;
+        }
+        if !failed {
+            self.dispatch_current_turn();
         }
     }
 
@@ -281,7 +284,9 @@ impl Model {
         session
             .room
             .pass(&speaker)
-            .map_err(|error| self.room_error(error))
+            .map_err(|error| self.room_error(error))?;
+        self.dispatch_current_turn();
+        Ok(())
     }
 
     /// Add an agent manually. IDs are generated and stable for the open room.
@@ -633,6 +638,48 @@ mod tests {
             .collect();
         assert_eq!(replies.len(), 1);
         assert_eq!(replies[0].text, "room answer");
+    }
+
+    #[test]
+    fn ask_everyone_answers_each_bound_agent_in_roster_order_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(Echo)));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Bridge", "challenger", "m1", "Ollama")
+            .unwrap();
+        for id in [&a, &b] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+            );
+        }
+        model
+            .room_send(ComposerChoice::AskEveryone, "everyone?")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_current_speaker().is_some() || model.room_job_running() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let replies: Vec<_> = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.reply_to.is_some())
+            .map(|message| message.author.clone())
+            .collect();
+        assert_eq!(replies, [a, b]);
+        assert_eq!(
+            model.room().unwrap().round.as_ref().unwrap().state,
+            rc_core::chat_room::RoundState::Complete
+        );
     }
 
     #[test]

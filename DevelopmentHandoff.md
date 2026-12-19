@@ -2,9 +2,11 @@
 
 A public/private question to one configured agent starts one plain provider turn
 with only that agent's visible transcript; no tools, workspace or second agent.
-Remote endpoints honour `allow_remote_models`; manual agents and Ask everyone
-stay pass-based. Streaming/persistence later. Room session 7 tests (including a provider turn that cannot see another agent's
-private message); workspace 3,947/0/35, all-targets 3,924/0/35. Quality gates
+Remote endpoints honour `allow_remote_models`; Ask everyone now dispatches each
+configured agent in roster order, one turn at a time; manual agents stay pass-based. Streaming/persistence later. Room session 8 tests (sequential Ask everyone plus a provider turn that cannot see
+another agent's private message); workspace 3,948/0/35, all-targets 3,925/0/35.
+A snapshot-listing test was made independent of save-second timing; newest-first
+product order unchanged. Quality gates
 50543191762 success on `acde394` (Linux 14m32s, Windows 20m53s).
 
 ## 2026-12-19 — Room roster/composer and discuss readiness

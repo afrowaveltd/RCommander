@@ -507,5 +507,6 @@ a new question starts a fresh gate. Provider answers are not synthesized in the
 room for **one named agent** from the configured catalogue: the question is sent
 as one plain provider turn with the part of the transcript that agent may read.
 There are no tools and no workspace in that turn, and a remote destination still
-requires the remote-models setting. Manual agents, `Ask everyone` and a private
-turn to an agent without a configured binding remain pass-based.
+requires the remote-models setting. Manual agents and an agent without a configured binding remain pass-based;
+`Ask everyone` now asks each configured agent in roster order, one plain turn at
+a time.

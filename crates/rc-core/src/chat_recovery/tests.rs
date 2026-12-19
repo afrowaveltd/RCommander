@@ -516,10 +516,20 @@ fn every_conversations_named_snapshots_are_listed_and_unreadable_ones_are_named(
 
     let list = store.list_all_named().unwrap();
     assert_eq!(list.snapshots.len(), 2);
-    assert_eq!(list.snapshots[0].name, "Alpha");
-    assert_eq!(list.snapshots[0].conversation, "chat-1");
-    assert_eq!(list.snapshots[0].lines, 2);
-    assert_eq!(list.snapshots[1].name, "Beta");
+    let alpha = list
+        .snapshots
+        .iter()
+        .find(|snapshot| snapshot.name == "Alpha")
+        .expect("Alpha is listed");
+    assert_eq!(alpha.conversation, "chat-1");
+    assert_eq!(alpha.lines, 2);
+    assert!(
+        list.snapshots
+            .iter()
+            .any(|snapshot| snapshot.name == "Beta"),
+        "Beta is listed: {:?}",
+        list.snapshots
+    );
     assert_eq!(list.unreadable, ["chat-1/bad"]);
 }
 

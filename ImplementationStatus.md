@@ -3,21 +3,25 @@
 ## 2026-12-19 — A named room agent answers through its provider
 
 A public or private question addressed to one agent that came from the configured
-model catalogue now starts **one plain provider turn**. The worker receives only
+model catalogue now starts **one plain provider turn**; `Ask everyone` dispatches
+the same single turn for each configured agent in roster order, one after another. The worker receives only
 the room messages that agent may read (the same audience rule as the transcript),
 has no tools, no workspace and no second agent, and returns a single final reply
 that is committed to the current slot. Duplicate or late replies are still refused
 by the slot rule.
 
 A remote endpoint is refused unless `allow_remote_models` is on; the question is
-committed first and the slot stays available to pass. A manual agent, `Ask
-everyone` and a private message to an agent without a configured binding do not
-start a provider turn in this slice. Streaming and persistence are later.
+committed first and the slot stays available to pass. A manual agent and a private
+message to an agent without a configured binding do not start a provider turn. Streaming and persistence are later.
 
-**Tests.** Room session **7** (dispatched reply committed once, remote denial,
+**Tests.** Room session **8** (dispatched reply committed once, sequential Ask
+everyone order, remote denial,
 a provider turn that does not see another agent's private message, private
-isolation, readiness) and the UI smoke test; workspace **3,947 / 0 / 35**,
-all-targets **3,924 / 0 / 35**; fmt, strict Clippy and release clean. [Quality
+isolation, readiness) and the UI smoke test; workspace **3,948 / 0 / 35**,
+all-targets **3,925 / 0 / 35**; fmt, strict Clippy and release clean. The
+snapshot-listing test no longer depends on which second two saves land in: it
+asserts that both named snapshots are listed with their fields, while the product
+still sorts newest first. [Quality
 gates 50543191762](https://github.com/afrowaveltd/RCommander/actions/runs/50543191762)
 is **success** on `acde394` (Linux 14m32s, Windows 20m53s); the earlier
 `d73d3f2` run 50540127987 also passed (Linux 17m22s, Windows 24m55s).

@@ -502,5 +502,6 @@ a nová otázka začíná novou bránu. Odpovědi agentů se v místnosti zatím
 negenerují; aktuální mluvčí lze přeskočit, **jeden pojmenovaný agent** z nakonfigurovaného katalogu: otázka jde jako jeden
 prostý provider turn s tou částí přepisu, kterou agent smí číst. V tom turnu
 nejsou nástroje ani workspace a vzdálený cíl stále vyžaduje nastavení vzdálených
-modelů. Ruční agenti, **Všichni** a soukromá zpráva agentovi bez nakonfigurovaného
-připojení zůstávají na přeskočení.
+modelů. Ruční agenti a agent bez nakonfigurovaného připojení zůstávají na přeskočení;
+**Všichni** teď postupně osloví každého nakonfigurovaného agenta v pořadí seznamu,
+jeden prostý turn po druhém.
