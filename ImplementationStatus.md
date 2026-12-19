@@ -22,9 +22,9 @@ all-targets **3,925 / 0 / 35**; fmt, strict Clippy and release clean. The
 snapshot-listing test no longer depends on which second two saves land in: it
 asserts that both named snapshots are listed with their fields, while the product
 still sorts newest first. [Quality
-gates 50543191762](https://github.com/afrowaveltd/RCommander/actions/runs/50543191762)
-is **success** on `acde394` (Linux 14m32s, Windows 20m53s); the earlier
-`d73d3f2` run 50540127987 also passed (Linux 17m22s, Windows 24m55s).
+gates 50547827395](https://github.com/afrowaveltd/RCommander/actions/runs/50547827395)
+is **success** on `1453925` (Linux 14m2s, Windows 25m50s); the earlier
+`acde394`/`d73d3f2` runs also passed.
 
 
 ## 2026-12-19 — CHAT.2a room roster, composer and discuss readiness

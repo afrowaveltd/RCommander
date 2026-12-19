@@ -7,7 +7,7 @@ configured agent in roster order, one turn at a time; manual agents stay pass-ba
 another agent's private message); workspace 3,948/0/35, all-targets 3,925/0/35.
 A snapshot-listing test was made independent of save-second timing; newest-first
 product order unchanged. Quality gates
-50543191762 success on `acde394` (Linux 14m32s, Windows 20m53s).
+50547827395 success on `1453925` (Linux 14m2s, Windows 25m50s).
 
 ## 2026-12-19 — Room roster/composer and discuss readiness
 
