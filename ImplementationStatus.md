@@ -83,6 +83,12 @@ It now waits for the expected answer within a bounded 10-second budget (still
 failing if the fallback never answers); the focused suite is 13 passed, 1
 ignored.
 
+**Flaky UI harness.** Two `ui_smoke` tests called `Harness::run()` inside a loop while a worker
+was still drawing a spinner. `run()` insists on settling within its 16-step budget, so a slower
+runner could panic before the answer arrived. The polling loops now advance with `Harness::step()`
+and only the final settled frame uses `run()`; both focused tests pass, and the behaviour under
+test is unchanged.
+
 **Startup honesty and recovery from damage.** A startup scan now returns both
 the newest readable record and the conversations that exist but cannot be read;
 the window reports the unreadable ones instead of treating them as absent. If

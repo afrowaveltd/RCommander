@@ -25,6 +25,10 @@ failure blocks the send), at turn admission, every two seconds when the state
 changed, and on exit. A clipboard draft keeps its provenance flag; withheld
 lines make a restored conversation private conservatively.
 
+**UI harness fix.** Two `ui_smoke` polling loops used `run()` while a spinner was repainting and
+could exceed its step budget on a slow runner; they now use `step()` until the condition, then
+`run()` once. Focused tests pass.
+
 **Startup and damage.** `latest` reports unreadable conversations alongside the
 newest readable record; startup names them. An unreadable current record is kept
 on disk, a fresh id is started and the draft can still be sent. Ids include
