@@ -269,6 +269,7 @@ impl ChatSession {
             settings,
             wait,
             receipt,
+            tool: self.last_tool.clone(),
         }
     }
 
@@ -300,6 +301,7 @@ impl ChatSession {
         }
         self.next_seq = self.lines.len() as u64;
         self.model = state.model;
+        self.last_tool = state.tool;
         self.input = state.draft;
         self.clipboard_draft = state.draft_private;
         self.last_receipt = state.receipt.map(|receipt| Receipt {
@@ -383,6 +385,7 @@ impl ChatSession {
         self.workspace_checkpoint = None;
         self.workspace_editing = false;
         self.project_remote = None;
+        self.last_tool = None;
         self.read_original = false;
         self.sources = Default::default();
         self.original_encoding.clear();
@@ -437,6 +440,8 @@ impl Model {
                         || state.lines.last().is_some_and(|line| line.streaming)
                 });
                 if resumable && let Some(state) = report.newest {
+                    let unfinished_turn = state.turn.is_some();
+                    let tool = state.tool.clone();
                     let pending_decision = state.wait.as_ref().is_some_and(|wait| {
                         matches!(
                             wait.next_action.as_str(),
@@ -444,6 +449,17 @@ impl Model {
                         )
                     });
                     let outcome = self.chat_session.restore_recovery(state);
+                    if unfinished_turn && let Some(tool) = tool {
+                        let key = match tool.state.as_str() {
+                            "requested" => "ai.chat.recovery.tool_requested",
+                            "ran" => "ai.chat.recovery.tool_ran",
+                            "refused" => "ai.chat.recovery.tool_refused",
+                            "failed" => "ai.chat.recovery.tool_failed",
+                            _ => "ai.chat.recovery.tool_unknown",
+                        };
+                        let note = self.tf(key, &[("label", &tool.label)]);
+                        self.chat_session.push(Speaker::System, note);
+                    }
                     let key = match outcome {
                         RestoreOutcome::Partial => "ai.chat.recovery.restored_partial",
                         _ if pending_decision => "ai.chat.recovery.restored_decision",

@@ -1890,6 +1890,9 @@ where
             {
                 request.approved_once = true;
             }
+            // The label is recorded so an interrupted turn can say which tool step was in flight.
+            // Arguments, results and approval prompts are deliberately not part of this event.
+            emit(ChatEvent::ToolStarted(called.label()));
             let mut outcome = call_tool(&mut audit, &request);
             let mut permanent_confirmation = None;
             if let ToolOutcome::NeedsApproval { question, .. } = &outcome {

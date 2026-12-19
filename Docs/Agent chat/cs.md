@@ -470,7 +470,9 @@ Název může být v češtině. Obnovení snapshotu se jednou zeptá, nahradí 
 přepis a koncept (a uloženou konverzaci udělá aktuální) a nikdy nic neodešle ani
 nepoužije dřívější souhlas; smazání se také jednou ptá. Běžící odpověď je potřeba
 před obnovením zastavit. Snapshoty jsou běžné místní soubory jako průběžný záznam
-a aplikace je nešifruje.
+a aplikace je nešifruje. Pokud se přerušil krok nástroje, obnovený přepis
+pojmenuje nástroj a řekne, že se už neopakoval; jeho argumenty ani výsledek
+nejsou součástí záznamu.
 
 ## Známá omezení
 

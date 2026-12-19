@@ -312,6 +312,10 @@ pub struct ChatSession {
     /// The synthesis writes one answer, so its live text must not create a second line when the
     /// authoritative `SynthesisCompleted` text arrives.
     synthesis_line: Option<u64>,
+    /// The last tool step of the current turn, as a label and state only.
+    ///
+    /// Recorded for recovery so an interrupted effect is visible; it is never replayed from here.
+    last_tool: Option<rc_core::chat_recovery::RecoveredToolIntent>,
     /// Reasoning the *provider* sent for the current turn, as its own field.
     ///
     /// Empty means the provider sent none. It is never derived from the answer, and it is
@@ -741,6 +745,7 @@ impl ChatSession {
         self.continuation_record = None;
         self.provider_metrics = Default::default();
         self.latest_reasoning.clear();
+        self.last_tool = None;
         self.analysis_provisional.clear();
         self.synthesis_line = None;
         self.model.clear();
@@ -1403,6 +1408,9 @@ pub(crate) enum ChatEvent {
     LoadDuration(Duration),
     ProviderMetrics(rc_llm::GenerationMetrics),
     Chunk(String),
+    /// A tool call is about to be dispatched. The label is the server/tool name; arguments are not
+    /// part of this event or of recovery.
+    ToolStarted(String),
     /// A piece of a separate reasoning field the provider supplied.
     ReasoningChunk(String),
     /// Text the provider is producing for the range being read, with its character count.
@@ -1870,6 +1878,8 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
+        // A new turn owns a new tool intent. A retry or continuation keeps the current one.
+        self.chat_session.last_tool = None;
         match self.composer_selection(&input) {
             Ok(selection) => self.chat_send_request(placement, input, None, false, None, selection),
             Err(outcome) => outcome,
@@ -5974,8 +5984,17 @@ impl Model {
                         done = true;
                     }
                 }
+                Ok(ChatEvent::ToolStarted(label)) => {
+                    self.chat_session.last_tool =
+                        Some(rc_core::chat_recovery::RecoveredToolIntent {
+                            label: safe_tool_label(&label),
+                            state: "requested".into(),
+                        });
+                    changed = true;
+                }
                 Ok(ChatEvent::Tool(note)) => {
                     job.last_activity = Instant::now();
+                    self.chat_session.last_tool = Some(tool_intent(&note));
                     // A tool round may already have changed a file: it is the strongest reason not to
                     // replay a request somewhere else.
                     job.produced_output = true;
@@ -6595,6 +6614,38 @@ impl Model {
     /// Append a system note to the transcript (used by the agent tools later).
     pub fn chat_note(&mut self, text: impl Into<String>) {
         self.chat_session.push(Speaker::System, text);
+    }
+}
+
+/// A tool label that is safe to show in a transcript note.
+///
+/// Labels come from another application; control characters could break the line structure, and an
+/// unbounded name would dominate the window. Arguments and results never reach this function.
+fn safe_tool_label(label: &str) -> String {
+    label
+        .chars()
+        .map(|character| {
+            if character.is_control() {
+                ' '
+            } else {
+                character
+            }
+        })
+        .take(120)
+        .collect()
+}
+
+fn tool_intent(note: &super::toolchat::ToolNote) -> rc_core::chat_recovery::RecoveredToolIntent {
+    use super::toolchat::ToolNote;
+    let (label, state) = match note {
+        ToolNote::Ran { label, .. } => (label, "ran"),
+        ToolNote::Refused { label, .. } => (label, "refused"),
+        ToolNote::Failed { label, .. } => (label, "failed"),
+        ToolNote::Unknown { name } => (name, "unknown"),
+    };
+    rc_core::chat_recovery::RecoveredToolIntent {
+        label: safe_tool_label(label),
+        state: state.into(),
     }
 }
 

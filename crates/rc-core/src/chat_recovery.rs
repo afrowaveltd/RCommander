@@ -72,6 +72,28 @@ pub struct RecoveredSettings {
     pub reasoning: Option<String>,
 }
 
+/// The last tool step of a turn, recorded without arguments or results.
+///
+/// A label such as `server/tool` and a state are enough to warn that an effect may be in flight.
+/// Arguments, results, refusals' reasons and errors stay out: they can carry private data and are
+/// not needed to decide that nothing may be replayed automatically.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecoveredToolIntent {
+    pub label: String,
+    /// `requested`, `ran`, `refused`, `failed` or `unknown`.
+    pub state: String,
+}
+
+impl Default for RecoveredToolIntent {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            state: "unknown".into(),
+        }
+    }
+}
+
 /// A turn that was admitted (the user pressed Send) and has not been finally resolved.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -148,6 +170,8 @@ pub struct ChatRecoveryState {
     pub settings: RecoveredSettings,
     pub wait: Option<RecoveredWait>,
     pub receipt: Option<RecoveredReceipt>,
+    /// The last tool step of the turn, when one was requested. Never an authorization to retry it.
+    pub tool: Option<RecoveredToolIntent>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]

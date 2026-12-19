@@ -536,3 +536,17 @@ fn requested_settings_and_binding_survive_a_round_trip() {
     assert_eq!(loaded.settings, state.settings);
     assert_eq!(loaded.binding, state.binding);
 }
+
+#[test]
+fn a_tool_intent_round_trips_without_arguments_or_results() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let mut state = state("chat-1", "draft");
+    state.tool = Some(RecoveredToolIntent {
+        label: "server/create_project_text_file".into(),
+        state: "requested".into(),
+    });
+    store.save(state.clone()).unwrap();
+    let loaded = store.load("chat-1").unwrap().expect("a record");
+    assert_eq!(loaded.tool, state.tool);
+}

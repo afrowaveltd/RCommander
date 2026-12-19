@@ -1,3 +1,11 @@
+## 2026-12-19 — Tool intent in recovery
+
+The last tool step is recorded as a label/state only (`requested`, `ran`,
+`refused`, `failed`, `unknown`); the tool loop emits it before dispatch. Restoring
+an unfinished turn names the step and says it was not retried; no arguments,
+results or reasons are stored and nothing is replayed. Store 25, model 20;
+workspace 3,920/0/35, all-targets 3,897/0/35.
+
 ## 2026-12-19 — Requested settings in recovery
 
 `recovery_state` now fills `settings` and `binding` from the planner diagnostics

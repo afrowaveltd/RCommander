@@ -542,3 +542,42 @@ fn a_snapshot_from_another_conversation_becomes_current_without_sending() {
     assert_eq!(model.chat_session.lines[0].text, "the saved question");
     assert!(!model.chat_is_running(), "restoring never starts a turn");
 }
+
+#[test]
+fn an_interrupted_tool_step_is_named_but_never_retried() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    let store = ChatRecoveryStore::for_profile(root(&dir));
+    let state = ChatRecoveryState {
+        conversation: "chat-tool".into(),
+        lines: vec![RecoveredLine {
+            speaker: "user".into(),
+            text: "make the file".into(),
+            ..RecoveredLine::default()
+        }],
+        turn: Some(RecoveredTurn {
+            question: "make the file".into(),
+            ..RecoveredTurn::default()
+        }),
+        tool: Some(rc_core::chat_recovery::RecoveredToolIntent {
+            label: "rcommander_builtin/create_project_text_file".into(),
+            state: "requested".into(),
+        }),
+        ..ChatRecoveryState::default()
+    };
+    store.save(state).unwrap();
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert!(!restarted.chat_is_running());
+    assert!(
+        restarted
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains("ai.chat.recovery.tool_requested")),
+        "the interrupted tool step is named: {:?}",
+        restarted.chat_session.lines
+    );
+}

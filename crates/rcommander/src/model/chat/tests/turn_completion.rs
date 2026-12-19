@@ -223,3 +223,25 @@ fn recovery_keeps_the_generation_settings_and_binding_the_turn_used() {
     assert!(!binding.endpoint.is_empty());
     assert!(!binding.provider.is_empty());
 }
+
+#[test]
+fn a_tool_note_becomes_a_label_and_state_without_its_result_text() {
+    use crate::model::toolchat::ToolNote;
+
+    let note = ToolNote::Ran {
+        label: "rcommander_builtin/create_project_text_file".into(),
+        text: "the file contained a private body".into(),
+    };
+    let intent = tool_intent(&note);
+    assert_eq!(intent.label, "rcommander_builtin/create_project_text_file");
+    assert_eq!(intent.state, "ran");
+    assert!(!intent.label.contains("private body"));
+
+    let refused = ToolNote::Refused {
+        label: "external/read".into(),
+        reason: "a private reason".into(),
+    };
+    let intent = tool_intent(&refused);
+    assert_eq!(intent.state, "refused");
+    assert_eq!(intent.label, "external/read");
+}

@@ -1,5 +1,28 @@
 # Implementation Status
 
+## 2026-12-19 — An interrupted tool step is visible, never replayed
+
+A turn now records the last tool step as a **label and state only**:
+`requested`, `ran`, `refused`, `failed` or `unknown`. The tool loop emits the
+label immediately before dispatch, so a crash during an effect leaves evidence
+that a step was in flight; the tool's own note then updates the state. Arguments,
+results, refusal reasons and error text are deliberately absent — the label is
+the whole record.
+
+When an unfinished turn is restored, the transcript names the step and the state
+in one system note ("was requested … may not have run and was not retried", "had
+already run … was not retried", refused, failed or unrecognised). It never
+retries the tool, re-admits the call or reconstructs an approval. A new turn
+clears the previous intent; a retry or continuation keeps it. Labels are stripped
+of control characters and bounded to 120 characters because they come from
+another application.
+
+**Tests.** Store **25** (intent round trip without result text). Model **20** (a
+tool note becomes label/state and not its result; restoring an unfinished turn
+shows the interruption note and starts no turn). Workspace **3,920 / 0 / 35**,
+all-targets **3,897 / 0 / 35**; fmt, strict Clippy and the release build are clean.
+
+
 ## 2026-12-19 — Requested generation settings are part of the record
 
 A recovery record now names the generation settings the last (or running) turn
