@@ -20,7 +20,10 @@ sequence is 20 and exactly one generation remains. A held lock makes the
 contender return `Busy`, and releasing the guard lets the next save proceed. The
 lock file is not treated as a conversation. Store suite **21** tests. Workspace
 **3,910 / 0 / 35**, all-targets **3,887 / 0 / 35**; Clippy, fmt and the
-release build are clean.
+release build are clean. [Quality gates
+50476083289](https://github.com/afrowaveltd/RCommander/actions/runs/50476083289)
+is **success** on `9388095` (Linux 16m28s, Windows 18m33s), including the
+Windows no-sharing lock test.
 
 
 ## 2026-12-19 — A cancelled copy removes the destination it created

@@ -5,7 +5,8 @@ every store operation; a two-second wait ends in `Busy`. The OS releases it on
 crash, so there is no stale timeout. Internals use an unlocked helper to avoid
 taking it twice. Tests: two stores × 10 saves leave sequence 20 and one
 generation; a held lock yields Busy; `.lock` is ignored by scanning. Store suite
-21.
+21. Quality gates 50476083289 success on `9388095` (Linux 16m28s, Windows
+18m33s).
 
 ## 2026-12-19 — Cancelled copy cleanup
 
