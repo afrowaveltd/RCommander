@@ -1,10 +1,24 @@
+## 2026-12-19 — Windows timing assumptions
+
+Retention now derives its expected survivors from `saved_at` rather than names,
+and the exhausted-fallback test waits for `recovery.exhausted` instead of an
+intermediate `ai.route.failed`. Both pass natively; quality gates 50510430925
+success on `6c989dc` (Linux 11m54s, Windows 17m2s).
+
+## 2026-12-19 — Native Windows UI/test check
+
+On SLAVEK-WIN11 at `90cfd5e`: store 25/0, model recovery 19/0, snapshot-window UI
+1/0. At `6c989dc` the flaky exhausted-fallback test passes. The release binary
+launches; an interactive chat restore was not completed because window
+automation could not focus the chat control reliably.
+
 ## 2026-12-19 — Tool intent in recovery
 
 The last tool step is recorded as a label/state only (`requested`, `ran`,
 `refused`, `failed`, `unknown`); the tool loop emits it before dispatch. Restoring
 an unfinished turn names the step and says it was not retried; no arguments,
 results or reasons are stored and nothing is replayed. Both an automatic restore
-and a named-snapshot restore add the note. Store 25, model 21; workspace
+and a named-snapshot restore add the note. Store 25, model 19; workspace
 3,921/0/35, all-targets 3,898/0/35. Quality gates 50492267065 success on
 `78e8076` (Linux 14m0s, Windows 25m5s); UI regressions 50491750077 success on
 `61dbe1e`.

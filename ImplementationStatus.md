@@ -1,5 +1,42 @@
 # Implementation Status
 
+## 2026-12-19 — Two Windows timing assumptions removed
+
+Running the suites natively exposed two tests that assumed a particular frame or
+clock boundary:
+
+- retention chose its expected survivors by conversation name, but five saves can
+  straddle a wall-clock second. The test now derives the expected removal set
+  from each record's own `saved_at`.
+- the exhausted-fallback test read `ai.route.failed` from a frame before the
+  recovery stage wrote `recovery.exhausted`. It now waits for the exhausted
+  outcome with a bounded deadline instead of treating the intermediate error as
+  final.
+
+Both pass natively on Windows and in the hosted gate. [Quality gates
+50510430925](https://github.com/afrowaveltd/RCommander/actions/runs/50510430925)
+is **success** on `6c989dc` (Linux 11m54s, Windows 17m2s).
+
+
+## 2026-12-19 — Native Windows check of the recovery UI and tests
+
+On SLAVEK-WIN11 (Rust 1.100.1 MSVC, vcpkg OpenSSL static-md), worktree at
+`90cfd5e`:
+
+- `chat_recovery` — **25 passed, 0 failed**;
+- `recovery_persist` — **19 passed, 0 failed**;
+- `ui::chat_window::snapshots` — **1 passed, 0 failed**, so the named-snapshot
+  window renders natively on Windows;
+- at `6c989dc`, the previously flaky `provider_recovery::a_disabled_model_is_never_brought_back_by_a_fallback`
+  passes — **1 passed, 0 failed** after waiting for the exhausted outcome rather
+  than an intermediate `ai.route.failed`.
+
+The release binary launches natively and shows the file manager. An interactive
+chat restore was **not** completed: the VM's window automation could open the
+application but not reliably focus its chat control, so this is headless native
+evidence plus a launch, not a manual GUI acceptance.
+
+
 ## 2026-12-19 — An interrupted tool step is visible, never replayed
 
 A turn now records the last tool step as a **label and state only**:
@@ -17,7 +54,7 @@ clears the previous intent; a retry or continuation keeps it. Labels are strippe
 of control characters and bounded to 120 characters because they come from
 another application.
 
-**Tests.** Store **25** (intent round trip without result text). Model **21** (a
+**Tests.** Store **25** (intent round trip without result text). Model **19** (a
 tool note becomes label/state and not its result; restoring an unfinished turn
 shows the interruption note and starts no turn; restoring a snapshot does the
 same). Workspace **3,921 / 0 / 35**, all-targets **3,898 / 0 / 35**; fmt, strict
