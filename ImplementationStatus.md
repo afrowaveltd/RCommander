@@ -14,9 +14,12 @@ committed first and the slot stays available to pass. A manual agent, `Ask
 everyone` and a private message to an agent without a configured binding do not
 start a provider turn in this slice. Streaming and persistence are later.
 
-**Tests.** Room session **6** (dispatched reply committed once, remote denial,
-private isolation, readiness) and the UI smoke test; workspace **3,946 / 0 / 35**,
-all-targets **3,923 / 0 / 35**; fmt, strict Clippy and release clean.
+**Tests.** Room session **7** (dispatched reply committed once, remote denial,
+a provider turn that does not see another agent's private message, private
+isolation, readiness) and the UI smoke test; workspace **3,947 / 0 / 35**,
+all-targets **3,924 / 0 / 35**; fmt, strict Clippy and release clean. [Quality
+gates 50540127987](https://github.com/afrowaveltd/RCommander/actions/runs/50540127987)
+is **success** on `d73d3f2` (Linux 17m22s, Windows 24m55s).
 
 
 ## 2026-12-19 — CHAT.2a room roster, composer and discuss readiness

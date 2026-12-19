@@ -529,6 +529,76 @@ mod tests {
         assert!(!visible[0].audience.includes(&a));
     }
 
+    #[derive(Debug)]
+    struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl Provider for Capture {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(Vec::new())
+        }
+
+        fn chat(&self, request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
+            self.0.lock().unwrap().extend(
+                request
+                    .messages
+                    .iter()
+                    .map(|message| message.content.clone()),
+            );
+            Ok(ChatReply {
+                content: "seen".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: None,
+                answer_tokens: None,
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    #[test]
+    fn a_provider_turn_does_not_see_another_agents_private_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        model.set_ai_provider(Some(Arc::new(Capture(seen.clone()))));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Bridge", "challenger", "m1", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::Private(b), "secret aside")
+            .unwrap();
+        model.room_pass().unwrap();
+        model
+            .room_send(ComposerChoice::PublicTo(a), "public question")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let texts = seen.lock().unwrap().join("\n");
+        assert!(texts.contains("public question"));
+        assert!(!texts.contains("secret aside"));
+    }
+
     #[test]
     fn a_named_agent_turn_is_dispatched_and_committed_once() {
         let dir = tempfile::tempdir().unwrap();
