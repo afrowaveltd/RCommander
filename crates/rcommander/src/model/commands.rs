@@ -712,6 +712,10 @@ impl Model {
                 }
                 outcome
             }
+            "cm_room" => {
+                self.open_room();
+                CommandOutcome::Ok
+            }
             "cm_aichat" | "cm_chat" | "cm_agentchat" => {
                 // Opening the chat is also the first place a model list is needed, so a
                 // fresh installation does not have to open the picker first.

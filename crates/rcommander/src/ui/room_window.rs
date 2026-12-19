@@ -1,0 +1,457 @@
+//! A desktop room: roster, transcript and composer (CHAT.2a.1/2, first UI slice).
+//!
+//! The room rules live in `rc_core::chat_room`, the session in `model::room`. This view never calls
+//! a provider: it shows the roster, lets the owner choose an audience and commit the question, and
+//! lets the current slot be passed while provider turns are a later slice. A choice is resolved to
+//! stable participant IDs by the model before it is shown here.
+
+use crate::model::Model;
+use egui::{Context, RichText};
+use rc_core::chat_room::{ComposerChoice, ParticipantKind, SlotState};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChoiceMode {
+    #[default]
+    One,
+    Everyone,
+    Private,
+    Discuss,
+}
+
+#[derive(Default)]
+pub struct RoomUi {
+    pub open: bool,
+    choice: ChoiceMode,
+    target: String,
+    input: String,
+    notice: Option<String>,
+    new_name: String,
+    new_role: String,
+    new_model: String,
+    new_provider: String,
+}
+
+pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
+    state.open = model.show_room_window;
+    if !state.open {
+        return;
+    }
+    let Some(room) = model.room() else {
+        state.open = false;
+        return;
+    };
+    let mut open = state.open;
+    let title = model.t("room.title");
+    // Snapshot the data the window draws before any action borrows the model mutably.
+    let participants: Vec<_> = room.participants.clone();
+    let agents: Vec<(String, String)> = participants
+        .iter()
+        .filter(|participant| participant.kind == ParticipantKind::Agent)
+        .map(|participant| (participant.id.clone(), participant.name.clone()))
+        .collect();
+    let current = room.current_speaker().cloned();
+    let current_state = room
+        .round
+        .as_ref()
+        .and_then(|round| round.current())
+        .map(|slot| slot.state);
+    let round_complete = room
+        .round
+        .as_ref()
+        .is_some_and(|round| round.state == rc_core::chat_room::RoundState::Complete);
+    let discussion = room
+        .round
+        .as_ref()
+        .is_some_and(|round| round.kind == rc_core::chat_room::RoundKind::Discussion);
+    let readiness: Vec<_> = room
+        .round
+        .as_ref()
+        .map(|round| {
+            round
+                .readiness
+                .iter()
+                .map(|signal| {
+                    (
+                        signal.participant.clone(),
+                        model.room_speaker_label(&signal.participant),
+                        signal.ready,
+                    )
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let messages: Vec<_> = model
+        .room_visible_messages()
+        .into_iter()
+        .map(|message| {
+            (
+                model.room_speaker_label(&message.author),
+                model.room_audience_label(&message.audience),
+                message
+                    .respondent
+                    .as_deref()
+                    .map(|id| model.room_speaker_label(id))
+                    .unwrap_or_default(),
+                message.text.clone(),
+            )
+        })
+        .collect();
+    if state.target.is_empty()
+        && let Some((id, _)) = agents.first()
+    {
+        state.target = id.clone();
+    }
+
+    let mut act_mute: Option<(String, bool)> = None;
+    let mut act_pause: Option<(String, bool)> = None;
+    let mut act_ready: Option<(String, bool)> = None;
+    let mut add_agent = false;
+    let mut send = false;
+    let mut pass = false;
+
+    egui::Window::new(title)
+        .id(egui::Id::unique("rcommander-room"))
+        .open(&mut open)
+        .default_size([980.0, 620.0])
+        .resizable(true)
+        .show(ctx, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(280.0, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.heading(model.t("room.roster"));
+                        egui::ScrollArea::vertical()
+                            .id_salt("room-roster")
+                            .max_height(360.0)
+                            .show(ui, |ui| {
+                                for participant in &participants {
+                                    let speaker =
+                                        current.as_deref() == Some(participant.id.as_str());
+                                    ui.horizontal(|ui| {
+                                        let name = if speaker {
+                                            RichText::new(&participant.name)
+                                                .strong()
+                                                .color(ui.visuals().hyperlink_color)
+                                        } else {
+                                            RichText::new(&participant.name).strong()
+                                        };
+                                        ui.label(name);
+                                        if participant.kind == ParticipantKind::Agent {
+                                            let muted = participant.muted;
+                                            let label = if muted {
+                                                model.t("room.unmute")
+                                            } else {
+                                                model.t("room.mute")
+                                            };
+                                            if ui.small_button(label).clicked() {
+                                                act_mute = Some((participant.id.clone(), !muted));
+                                            }
+                                            let paused = participant.paused;
+                                            let label = if paused {
+                                                model.t("room.resume")
+                                            } else {
+                                                model.t("room.pause")
+                                            };
+                                            if ui.small_button(label).clicked() {
+                                                act_pause = Some((participant.id.clone(), !paused));
+                                            }
+                                        }
+                                    });
+                                    if participant.kind == ParticipantKind::Agent {
+                                        let mut meta = format!(
+                                            "{} · {} · {}",
+                                            participant.role,
+                                            participant.model,
+                                            participant.provider
+                                        );
+                                        if participant.local {
+                                            meta.push_str(" · ");
+                                            meta.push_str(&model.t("room.local"));
+                                        }
+                                        if participant.muted {
+                                            meta.push_str(" · ");
+                                            meta.push_str(&model.t("room.muted"));
+                                        }
+                                        if participant.paused {
+                                            meta.push_str(" · ");
+                                            meta.push_str(&model.t("room.paused"));
+                                        }
+                                        ui.weak(meta);
+                                    }
+                                    ui.add_space(6.0);
+                                }
+                            });
+                        ui.separator();
+                        egui::CollapsingHeader::new(model.t("room.add_agent"))
+                            .id_salt("room-add")
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut state.new_name)
+                                        .hint_text(model.t("room.name")),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut state.new_role)
+                                        .hint_text(model.t("room.role")),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut state.new_model)
+                                        .hint_text(model.t("room.model")),
+                                );
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut state.new_provider)
+                                        .hint_text(model.t("room.provider")),
+                                );
+                                if ui
+                                    .add_enabled(
+                                        !state.new_name.trim().is_empty(),
+                                        egui::Button::new(model.t("room.add")),
+                                    )
+                                    .clicked()
+                                {
+                                    add_agent = true;
+                                }
+                            });
+                    },
+                );
+                ui.separator();
+                ui.vertical(|ui| {
+                    ui.heading(model.t("room.transcript"));
+                    egui::ScrollArea::vertical()
+                        .id_salt("room-transcript")
+                        .max_height(360.0)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            if messages.is_empty() {
+                                ui.weak(model.t("room.no_messages"));
+                            }
+                            for (author, audience, respondent, text) in &messages {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(RichText::new(author).strong());
+                                    ui.weak(audience);
+                                    if !respondent.is_empty() {
+                                        ui.weak(model.tf("room.to", &[("name", respondent)]));
+                                    }
+                                });
+                                ui.label(text);
+                                ui.add_space(6.0);
+                            }
+                        });
+                    ui.separator();
+                    if let Some(speaker) = &current {
+                        let name = model.room_speaker_label(speaker);
+                        let state_label = match current_state {
+                            Some(SlotState::Speaking) => model.t("room.speaking_now"),
+                            _ => model.t("room.waiting"),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(
+                                model.tf(
+                                    "room.current",
+                                    &[("name", &name), ("state", &state_label)],
+                                ),
+                            ));
+                            if ui.button(model.t("room.pass")).clicked() {
+                                pass = true;
+                            }
+                        });
+                    } else if round_complete {
+                        ui.weak(model.t("room.round_complete"));
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(
+                            &mut state.choice,
+                            ChoiceMode::One,
+                            model.t("room.public_to_one"),
+                        );
+                        ui.selectable_value(
+                            &mut state.choice,
+                            ChoiceMode::Everyone,
+                            model.t("room.ask_everyone"),
+                        );
+                        ui.selectable_value(
+                            &mut state.choice,
+                            ChoiceMode::Private,
+                            model.t("room.private"),
+                        );
+                        ui.selectable_value(
+                            &mut state.choice,
+                            ChoiceMode::Discuss,
+                            model.t("room.discuss_together"),
+                        );
+                    });
+                    if matches!(state.choice, ChoiceMode::One | ChoiceMode::Private) {
+                        egui::ComboBox::from_label(model.t("room.target"))
+                            .selected_text(
+                                agents
+                                    .iter()
+                                    .find(|(id, _)| id == &state.target)
+                                    .map(|(_, name)| name.clone())
+                                    .unwrap_or_else(|| model.t("room.target")),
+                            )
+                            .show_ui(ui, |ui| {
+                                for (id, name) in &agents {
+                                    ui.selectable_value(&mut state.target, id.clone(), name);
+                                }
+                            });
+                    }
+                    if discussion {
+                        ui.separator();
+                        ui.label(RichText::new(model.t("room.readiness")).strong());
+                        for (id, name, ready) in &readiness {
+                            let mut checked = *ready;
+                            if ui.checkbox(&mut checked, name).changed() {
+                                act_ready = Some((id.clone(), checked));
+                            }
+                        }
+                        if round_complete {
+                            ui.weak(model.t("room.all_ready"));
+                        }
+                    }
+                    ui.add(
+                        egui::TextEdit::multiline(&mut state.input)
+                            .hint_text(model.t("room.composer_hint"))
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY),
+                    );
+                    ui.horizontal(|ui| {
+                        let can_send = !state.input.trim().is_empty()
+                            && !agents.is_empty()
+                            && (state.choice == ChoiceMode::Everyone || !state.target.is_empty());
+                        if ui
+                            .add_enabled(can_send, egui::Button::new(model.t("room.send")))
+                            .clicked()
+                        {
+                            send = true;
+                        }
+                        if agents.is_empty() {
+                            ui.weak(model.t("room.no_agents"));
+                        }
+                    });
+                    if let Some(notice) = &state.notice {
+                        ui.label(RichText::new(notice).color(ui.visuals().warn_fg_color));
+                    }
+                });
+            });
+        });
+
+    if let Some((id, muted)) = act_mute
+        && let Err(error) = model.room_set_muted(&id, muted)
+    {
+        state.notice = Some(error);
+    }
+    if let Some((id, paused)) = act_pause
+        && let Err(error) = model.room_set_paused(&id, paused)
+    {
+        state.notice = Some(error);
+    }
+    if let Some((id, ready)) = act_ready
+        && let Err(error) = model.room_set_ready(&id, ready)
+    {
+        state.notice = Some(error);
+    }
+    if add_agent {
+        match model.room_add_agent(
+            &state.new_name,
+            &state.new_role,
+            &state.new_model,
+            &state.new_provider,
+        ) {
+            Ok(_) => {
+                state.new_name.clear();
+                state.new_role.clear();
+                state.new_model.clear();
+                state.new_provider.clear();
+                state.notice = None;
+            }
+            Err(error) => state.notice = Some(error),
+        }
+    }
+    if pass {
+        state.notice = model.room_pass().err();
+    }
+    if send {
+        let choice = match state.choice {
+            ChoiceMode::One => ComposerChoice::PublicTo(state.target.clone()),
+            ChoiceMode::Everyone => ComposerChoice::AskEveryone,
+            ChoiceMode::Private => ComposerChoice::Private(state.target.clone()),
+            ChoiceMode::Discuss => {
+                state.notice = model.room_discuss(&state.input).err();
+                if state.notice.is_none() {
+                    state.input.clear();
+                }
+                state.open = open;
+                return;
+            }
+        };
+        match model.room_send(choice, &state.input) {
+            Ok(_) => {
+                state.input.clear();
+                state.notice = None;
+            }
+            Err(error) => state.notice = Some(error),
+        }
+    }
+    state.open = open;
+    if !open {
+        model.close_room();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::i18n::TranslatorStrings;
+    use crate::model::Model;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use rc_core::config::Settings;
+    use rc_core::location::Location;
+
+    fn fixture() -> (tempfile::TempDir, Model, RoomUi) {
+        let dir = tempfile::tempdir().unwrap();
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let settings = Settings::default();
+        let mut model = Model::boot(
+            settings,
+            Box::new(TranslatorStrings::discover(&locale_dir, "en")),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        model.open_room();
+        model
+            .room_add_agent("Anchor", "reviewer", "deepseek:8b", "Ollama")
+            .unwrap();
+        model
+            .room_add_agent("Bridge", "challenger", "deepseek:8b", "DeepSeek API")
+            .unwrap();
+        let state = RoomUi {
+            open: true,
+            ..RoomUi::default()
+        };
+        (dir, model, state)
+    }
+
+    #[test]
+    fn the_roster_and_composer_are_visible() {
+        let (_dir, model, state) = fixture();
+        let roster = model.t("room.roster");
+        let send = model.t("room.send");
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_max_steps(32)
+            .build_ui_state(
+                move |ui: &mut egui::Ui, (model, state): &mut (Model, RoomUi)| {
+                    show(ui.ctx(), model, state);
+                },
+                (model, state),
+            );
+        harness.run();
+        harness.get_by_label(&roster);
+        harness.get_by_label("Anchor");
+        harness.get_by_label("Bridge");
+        harness.get_by_label(&send);
+    }
+}

@@ -35,10 +35,20 @@ impl Audience {
     }
 }
 
-/// One seated agent, with the evidence a person needs to tell two instances apart.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParticipantKind {
+    Owner,
+    #[default]
+    Agent,
+}
+
+/// One seated participant, with the evidence a person needs to tell two instances apart.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Participant {
     pub id: ParticipantId,
+    #[serde(default)]
+    pub kind: ParticipantKind,
     pub name: String,
     pub role: String,
     pub model: String,
@@ -63,6 +73,7 @@ impl Participant {
     ) -> Self {
         Self {
             id: id.into(),
+            kind: ParticipantKind::Agent,
             name: name.into(),
             role: role.into(),
             model: model.into(),
@@ -74,8 +85,24 @@ impl Participant {
         }
     }
 
+    /// The owner is a reader and author, never a slot; only agents are offered the floor.
     pub fn eligible(&self) -> bool {
-        !self.muted && !self.paused
+        self.kind == ParticipantKind::Agent && !self.muted && !self.paused
+    }
+
+    pub fn owner(id: impl Into<ParticipantId>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            kind: ParticipantKind::Owner,
+            name: name.into(),
+            role: "owner".into(),
+            model: String::new(),
+            provider: String::new(),
+            local: true,
+            muted: false,
+            paused: false,
+            instructions: String::new(),
+        }
     }
 }
 
@@ -133,6 +160,22 @@ pub enum RoundState {
     Complete,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundKind {
+    #[default]
+    Answers,
+    /// A readiness gate before shared work. Readiness is assent; a pass or timeout is not.
+    Discussion,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Readiness {
+    pub participant: ParticipantId,
+    pub ready: bool,
+    pub note: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomRound {
     pub id: u64,
@@ -142,6 +185,11 @@ pub struct RoomRound {
     pub slots: Vec<RoundSlot>,
     pub next: usize,
     pub state: RoundState,
+    #[serde(default)]
+    pub kind: RoundKind,
+    /// One signal per eligible agent for a discussion; empty for an answer round.
+    #[serde(default)]
+    pub readiness: Vec<Readiness>,
 }
 
 impl RoomRound {
@@ -287,11 +335,11 @@ impl Room {
         self.next_revision += 1;
         let (audience, respondent, roster) = match &choice {
             ComposerChoice::PublicTo(target) => {
-                self.require_eligible(target)?;
+                self.require_agent(target)?;
                 (Audience::Public, Some(target.clone()), vec![target.clone()])
             }
             ComposerChoice::Private(target) => {
-                self.require_participant(target)?;
+                self.require_agent(target)?;
                 if target == author {
                     return Err(RoomError::EmptyPrivateAudience);
                 }
@@ -332,6 +380,8 @@ impl Room {
                 .collect(),
             next: 0,
             state: RoundState::Running,
+            kind: RoundKind::Answers,
+            readiness: Vec::new(),
         };
         self.next_round += 1;
         self.messages
@@ -341,6 +391,84 @@ impl Room {
             .round = Some(round.id);
         self.round = Some(round);
         Ok(message)
+    }
+
+    /// Open a public discussion-readiness gate.
+    ///
+    /// Every eligible agent gets one readiness signal. The round completes only when every agent
+    /// explicitly marks itself ready; a pass, a timeout or silence is not assent. A new question
+    /// after completion starts a fresh gate, so a material change cannot inherit old readiness.
+    pub fn discuss(&mut self, author: &str, text: impl Into<String>) -> Result<u64, RoomError> {
+        self.require_participant(author)?;
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.state == RoundState::Running)
+        {
+            return Err(RoomError::RoundRunning);
+        }
+        let roster: Vec<ParticipantId> = self
+            .participants
+            .iter()
+            .filter(|participant| participant.eligible())
+            .map(|participant| participant.id.clone())
+            .collect();
+        if roster.is_empty() {
+            return Err(RoomError::EmptyRoster);
+        }
+        let revision = self.next_revision;
+        self.next_revision += 1;
+        let message = self.push_message(author, Audience::Public, None, None, None, text.into());
+        let round = RoomRound {
+            id: self.next_round,
+            question_revision: revision,
+            question: message,
+            slots: Vec::new(),
+            next: 0,
+            state: RoundState::Running,
+            kind: RoundKind::Discussion,
+            readiness: roster
+                .into_iter()
+                .map(|participant| Readiness {
+                    participant,
+                    ready: false,
+                    note: String::new(),
+                })
+                .collect(),
+        };
+        self.next_round += 1;
+        self.messages
+            .iter_mut()
+            .find(|candidate| candidate.id == message)
+            .expect("the question was just pushed")
+            .round = Some(round.id);
+        self.round = Some(round);
+        Ok(message)
+    }
+
+    /// Record one participant's readiness. The return value is `true` when every agent is ready.
+    pub fn set_ready(
+        &mut self,
+        participant: &str,
+        ready: bool,
+        note: impl Into<String>,
+    ) -> Result<bool, RoomError> {
+        let round = self.round.as_mut().ok_or(RoomError::RoundClosed)?;
+        if round.kind != RoundKind::Discussion || round.state == RoundState::Complete {
+            return Err(RoomError::RoundClosed);
+        }
+        let signal = round
+            .readiness
+            .iter_mut()
+            .find(|signal| signal.participant == participant)
+            .ok_or_else(|| RoomError::UnknownParticipant(participant.to_string()))?;
+        signal.ready = ready;
+        signal.note = note.into();
+        let all_ready = round.readiness.iter().all(|signal| signal.ready);
+        if all_ready {
+            round.state = RoundState::Complete;
+        }
+        Ok(all_ready)
     }
 
     /// The participant whose turn it is, or `None` when the round is complete.
@@ -475,10 +603,13 @@ impl Room {
         Ok(())
     }
 
-    fn require_eligible(&self, id: &str) -> Result<(), RoomError> {
+    fn require_agent(&self, id: &str) -> Result<(), RoomError> {
         let participant = self
             .participant(id)
             .ok_or_else(|| RoomError::UnknownParticipant(id.to_string()))?;
+        if participant.kind != ParticipantKind::Agent {
+            return Err(RoomError::Ineligible(id.to_string()));
+        }
         if !participant.eligible() {
             return Err(RoomError::Ineligible(id.to_string()));
         }
@@ -628,6 +759,66 @@ mod tests {
         let round = room.round.as_ref().unwrap();
         assert_eq!(round.slots.len(), 1);
         assert_eq!(round.slots[0].participant, "agent-b");
+    }
+
+    #[test]
+    fn a_discussion_needs_every_agent_ready_and_silence_is_not_assent() {
+        let mut room = room();
+        room.discuss("agent-a", "can we start?").unwrap();
+        assert_eq!(room.round.as_ref().unwrap().kind, RoundKind::Discussion);
+        assert_eq!(room.current_speaker(), None);
+        assert!(!room.set_ready("agent-a", true, "").unwrap());
+        assert!(!room.set_ready("agent-b", true, "").unwrap());
+        assert_eq!(room.round.as_ref().unwrap().state, RoundState::Running);
+        // A pass or timeout is not readiness.
+        assert!(room.pass("agent-c").is_err());
+        assert!(room.set_ready("agent-c", true, "").unwrap());
+        assert_eq!(room.round.as_ref().unwrap().state, RoundState::Complete);
+    }
+
+    #[test]
+    fn a_new_discussion_does_not_inherit_old_readiness() {
+        let mut room = room();
+        room.discuss("agent-a", "first").unwrap();
+        for id in ["agent-a", "agent-b", "agent-c"] {
+            room.set_ready(id, true, "").unwrap();
+        }
+        room.ask(
+            "agent-a",
+            ComposerChoice::PublicTo("agent-b".into()),
+            "a question",
+        )
+        .unwrap();
+        room.pass("agent-b").unwrap();
+        room.discuss("agent-a", "second").unwrap();
+        assert!(
+            room.round
+                .as_ref()
+                .unwrap()
+                .readiness
+                .iter()
+                .all(|signal| !signal.ready)
+        );
+    }
+
+    #[test]
+    fn the_owner_is_a_reader_and_author_but_never_a_slot() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask("owner", ComposerChoice::AskEveryone, "thoughts?")
+            .unwrap();
+        let round = room.round.as_ref().unwrap();
+        assert!(round.slots.iter().all(|slot| slot.participant != "owner"));
+
+        let mut second = self::room();
+        second
+            .add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        assert_eq!(
+            second.ask("owner", ComposerChoice::PublicTo("owner".into()), "me?"),
+            Err(RoomError::Ineligible("owner".into()))
+        );
     }
 
     #[test]

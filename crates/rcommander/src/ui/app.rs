@@ -40,6 +40,7 @@ pub struct RCommanderApp {
     quick_view_path: Option<std::path::PathBuf>,
     /// The MCP client panel state.
     agent_ui: AgentUi,
+    room_ui: crate::ui::room_window::RoomUi,
     /// Scroll and focus state of the chat window.
     chat_ui: crate::ui::chat_window::ChatUi,
     /// Thumbnail textures for the thumbnail view mode.
@@ -103,6 +104,12 @@ fn icon_button_text(
 }
 
 impl RCommanderApp {
+    /// Open the CHAT.2a room window, building its roster from the configured bindings.
+    pub fn open_room_window(&mut self) {
+        self.model.open_room();
+        self.room_ui.open = true;
+    }
+
     /// Create the application from an already built model.
     pub fn new(model: Model) -> Self {
         let palette = Palette::for_model(&model);
@@ -120,6 +127,7 @@ impl RCommanderApp {
             quick_viewer: ViewerUi::default(),
             quick_view_path: None,
             agent_ui: AgentUi::default(),
+            room_ui: crate::ui::room_window::RoomUi::default(),
             chat_ui: crate::ui::chat_window::ChatUi::default(),
             thumbnails: ThumbnailCache::new(),
             search_hit_selection: 0,
@@ -1814,6 +1822,9 @@ impl eframe::App for RCommanderApp {
             ) {
                 self.model.show_chat_panel = false;
             }
+        }
+        if self.model.show_room_window || self.room_ui.open {
+            crate::ui::room_window::show(ctx, &mut self.model, &mut self.room_ui);
         }
         if self.model.show_workload_window {
             let palette = self.palette.clone();

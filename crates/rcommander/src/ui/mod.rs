@@ -16,6 +16,7 @@ pub mod model_library_view;
 pub mod panel_view;
 pub mod provider_view;
 pub mod remove_view;
+pub mod room_window;
 pub mod thumbs;
 pub mod transfer_window;
 pub mod viewer_window;

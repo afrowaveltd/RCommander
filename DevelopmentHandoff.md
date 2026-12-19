@@ -1,3 +1,11 @@
+## 2026-12-19 — Room roster/composer and discuss readiness
+
+Desktop room window (Agent → Room or `--room`): roster, mute/pause, owner-visible
+transcript, composer for one/everyone/private/discuss, current speaker and Pass.
+Discuss requires every eligible agent's explicit readiness; a pass is not assent;
+a new question resets the gate. No provider dispatch or persistence yet. Room
+rules 11, session 4, UI 1; workspace 3,944/0/35, all-targets 3,921/0/35.
+
 ## 2026-12-19 — CHAT.2a headless room foundation
 
 `rc-core::chat_room` adds stable participants, audience/respondent on every

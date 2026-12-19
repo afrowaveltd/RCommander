@@ -84,6 +84,7 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_BranchView", "cmd.branch_view"),
             ("cm_SrcAllFiles", "cmd.all_files"),
             ("cm_ChatPane", "agent.pane.menu"),
+            ("cm_Room", "room.title"),
             ("cm_AiChat", "ai.chat.title"),
             ("cm_ChatFiles", "agent.pane.files"),
             ("cm_WorkloadPane", "workload.pane.menu"),

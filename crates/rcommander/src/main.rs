@@ -15,13 +15,14 @@ const HELP: &str = "\
 RCommander — a cross-platform dual-pane file manager
 
 USAGE:
-    rcommander [--chat | --chat-pane] [LEFT_DIR] [RIGHT_DIR]
+    rcommander [--chat | --chat-pane] [--room] [LEFT_DIR] [RIGHT_DIR]
     rcommander mcp [--ask | --yes | --no-ask]
     rcommander --help | --version
 
 OPTIONS:
     --chat            open the chat window on startup
     --chat-pane       open the chat beside the files on startup
+    --room            open the group-chat room on startup
     -h, --help        show this help
     -V, --version     print the version
     mcp               run as a Model Context Protocol server on stdio
@@ -69,7 +70,8 @@ fn main() {
     let right = locations.get(1).cloned();
     let chat = args.iter().any(|a| a == "--chat");
     let chat_pane = args.iter().any(|a| a == "--chat-pane");
-    if let Err(e) = run_gui(left, right, chat, chat_pane) {
+    let room = args.iter().any(|a| a == "--room");
+    if let Err(e) = run_gui(left, right, chat, chat_pane, room) {
         eprintln!("rcommander: {e}");
         std::process::exit(1);
     }
@@ -80,6 +82,7 @@ fn run_gui(
     right: Option<Location>,
     chat: bool,
     chat_pane: bool,
+    room: bool,
 ) -> Result<(), String> {
     let mut app = RCommanderApp::boot(left, right);
     if chat {
@@ -87,6 +90,9 @@ fn run_gui(
     }
     if chat_pane {
         app.model.open_chat_beside_files();
+    }
+    if room {
+        app.open_room_window();
     }
     // Publish the approval endpoint so a `rcommander mcp` client can ask this window instead of
     // guessing at a terminal. Without it the terminal confirmer still works, so a failure here is

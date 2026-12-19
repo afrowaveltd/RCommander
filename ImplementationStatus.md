@@ -1,5 +1,25 @@
 # Implementation Status
 
+## 2026-12-19 — CHAT.2a room roster, composer and discuss readiness
+
+The room now has a desktop window (Agent → Room, or `--room`) with:
+
+- a roster from the configured model bindings, manual agents, and mute/pause controls;
+- a transcript filtered by the owner's audience, with author and audience labels;
+- a composer for **One agent**, **Everyone**, **Private** and **Discuss together**, resolved
+  to stable participant IDs before sending;
+- a visible current speaker and a **Pass** action; one final reply per slot still holds;
+- a readiness panel for `Discuss together`: every eligible agent must explicitly agree,
+  a pass or timeout is not assent, and a new question starts a fresh gate.
+
+The owner is a reader and author, never a slot. Provider dispatch has not been wired
+into the room yet, so an agent reply is not synthesized from its model; the room is a
+coordination surface with provider turns still to come. No workspace or grant is opened.
+
+**Tests.** Room rules **11**, room session **4**, room UI smoke **1**; workspace
+**3,944 / 0 / 35**, all-targets **3,921 / 0 / 35**; fmt, strict Clippy and release clean.
+
+
 ## 2026-12-19 — CHAT.2a headless room foundation
 
 The first headless slice of CHAT.2a is in `rc-core::chat_room`. A room has stable

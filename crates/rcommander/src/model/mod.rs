@@ -13,6 +13,7 @@ pub mod ai_wizard;
 /// Re-export of the sound kinds, so the model can name one without importing the whole desktop
 /// module at every call site.
 pub mod developer;
+pub mod room;
 pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
@@ -801,6 +802,9 @@ pub struct Model {
     pub alert: Option<Alert>,
     /// The open "process with agent" workspace (Phase 16.10a).
     pub agent_workspace: Option<AgentWorkspaceState>,
+    /// The CHAT.2a room, when one is open. No provider turn is dispatched from this field yet.
+    pub room_session: Option<room::RoomSession>,
+    pub show_room_window: bool,
     /// The project a task may work in, when the owner granted one (TR.2).
     pub developer_scope: Option<developer::DeveloperScopeState>,
     /// A reviewed command list for a test, instead of the one the project's manifests declare.
@@ -1054,6 +1058,8 @@ impl Model {
             prompt_editor: prompts::PromptEditor::default(),
             alert: None,
             agent_workspace: None,
+            room_session: None,
+            show_room_window: false,
             developer_scope: None,
             #[cfg(test)]
             developer_commands: None,
