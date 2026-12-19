@@ -34,7 +34,12 @@ states the policy in cs and en.
 **Tests.** Three new store tests: old finished records are removed while the
 newest are kept; drafts, named records and unreadable records survive; zero age
 disables the pass. Store suite **18** tests. Workspace **3,907 / 0 / 35**, all-targets **3,884 / 0 / 35**;
-fmt, strict Clippy and the release build are clean.
+fmt, strict Clippy and the release build are clean. [Quality gates
+50473222822](https://github.com/afrowaveltd/RCommander/actions/runs/50473222822)
+is success on `7f41faa` (Linux 13m18s, Windows 17m40s); [UI regressions
+50471350650](https://github.com/afrowaveltd/RCommander/actions/runs/50471350650)
+is success on `1aa5526`. The later ops-only fix is outside that workflow's path
+filter but is covered by the quality-gates tests.
 
 
 ## 2026-12-19 — A live analysis answer shows its text while it is composed

@@ -10,7 +10,9 @@ test and the two-pane cancellation test cover it.
 Finished automatic records are pruned at startup after 90 days, keeping the
 newest 20. Drafts, unfinished turns, streaming lines, unreadable records and any
 conversation with a named snapshot are never removed; `max_age_days = 0`
-disables the pass. Three store tests cover the policy; store suite 18.
+disables the pass. Three store tests cover the policy; store suite 18. Quality
+gates 50473222822 success on `7f41faa` (Linux 13m18s, Windows 17m40s); UI
+regressions 50471350650 success on `1aa5526`.
 
 ## 2026-12-19 — Live synthesis feedback for original analysis
 
