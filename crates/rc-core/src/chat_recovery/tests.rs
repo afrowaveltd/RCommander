@@ -351,9 +351,17 @@ fn an_unreadable_conversation_is_reported_not_silently_skipped() {
 fn old_finished_records_are_removed_but_the_newest_are_kept() {
     let dir = tempfile::tempdir().unwrap();
     let store = ChatRecoveryStore::new(dir.path());
+    let mut saved = Vec::new();
     for name in ["c1", "c2", "c3", "c4", "c5"] {
-        store.save(state(name, "")).unwrap();
+        let state = store.save(state(name, "")).unwrap();
+        saved.push((name.to_string(), state.saved_at));
     }
+    // The store stamps each save from the wall clock, so two saves may land in different
+    // seconds. Keep the expected order derived from the records rather than from the names.
+    saved.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    let mut expected: Vec<String> = saved.into_iter().skip(2).map(|(name, _)| name).collect();
+    expected.sort();
+
     let now = chrono::Utc::now().timestamp() + 200 * 86_400;
     let report = store
         .prune(
@@ -364,7 +372,9 @@ fn old_finished_records_are_removed_but_the_newest_are_kept() {
             now,
         )
         .unwrap();
-    assert_eq!(report.removed, ["c3", "c4", "c5"]);
+    let mut removed = report.removed.clone();
+    removed.sort();
+    assert_eq!(removed, expected);
     assert_eq!(
         std::fs::read_dir(dir.path())
             .unwrap()
