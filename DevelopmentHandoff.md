@@ -1,3 +1,10 @@
+## 2026-12-19 — Recovery retention
+
+Finished automatic records are pruned at startup after 90 days, keeping the
+newest 20. Drafts, unfinished turns, streaming lines, unreadable records and any
+conversation with a named snapshot are never removed; `max_age_days = 0`
+disables the pass. Three store tests cover the policy; store suite 18.
+
 ## 2026-12-19 — Live synthesis feedback for original analysis
 
 **Owner report.** Analysis with Ollama Cloud DeepSeek showed a spinner and rising
@@ -14,8 +21,9 @@ include the synthetic event sequence through `poll_chat`.
 **Hosted.** Quality gates 50466638239 and UI regressions 50466639586 success on
 `3972700` (Linux 12m28s, Windows 25m42s).
 
-**Not verified.** A live hosted run after the change; reasoning-only output still
-shows no visible answer and ends with the existing note.
+**Live confirmation.** The owner confirmed the same Ollama Cloud DeepSeek analysis
+now shows the answer while it is composed. Reasoning-only output still shows no
+visible answer and ends with the existing note.
 
 ## 2026-12-18 — CHAT.2 first slice: a recovery store with two validated generations
 

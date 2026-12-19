@@ -338,3 +338,80 @@ fn an_unreadable_conversation_is_reported_not_silently_skipped() {
     assert_eq!(report.newest.unwrap().draft, "kept");
     assert_eq!(report.unreadable, ["broken"]);
 }
+
+#[test]
+fn old_finished_records_are_removed_but_the_newest_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    for name in ["c1", "c2", "c3", "c4", "c5"] {
+        store.save(state(name, "")).unwrap();
+    }
+    let now = chrono::Utc::now().timestamp() + 200 * 86_400;
+    let report = store
+        .prune(
+            RetentionPolicy {
+                max_age_days: 90,
+                keep_newest: 2,
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(report.removed, ["c3", "c4", "c5"]);
+    assert_eq!(
+        std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn drafts_named_snapshots_and_unreadable_records_are_never_collected() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("draft", "a draft")).unwrap();
+    let named = store.save(state("named", "")).unwrap();
+    store.save_named("keep", named).unwrap();
+    store.save(state("old", "")).unwrap();
+    let broken = dir.path().join("broken");
+    fs::create_dir_all(&broken).unwrap();
+    fs::write(broken.join(SLOTS[0]), b"{}").unwrap();
+
+    let now = chrono::Utc::now().timestamp() + 1_000 * 86_400;
+    let report = store
+        .prune(
+            RetentionPolicy {
+                max_age_days: 90,
+                keep_newest: 0,
+            },
+            now,
+        )
+        .unwrap();
+    assert_eq!(report.removed, ["old"]);
+    assert_eq!(report.kept_unfinished, ["draft"]);
+    assert_eq!(report.kept_named, ["named"]);
+    for name in ["draft", "named", "broken"] {
+        assert!(dir.path().join(name).exists(), "{name} is left in place");
+    }
+}
+
+#[test]
+fn a_zero_age_disables_automatic_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("old", "")).unwrap();
+    let now = chrono::Utc::now().timestamp() + 10_000 * 86_400;
+    let report = store
+        .prune(
+            RetentionPolicy {
+                max_age_days: 0,
+                keep_newest: 0,
+            },
+            now,
+        )
+        .unwrap();
+    assert!(report.removed.is_empty());
+    assert!(dir.path().join("old").exists());
+}

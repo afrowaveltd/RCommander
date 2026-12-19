@@ -1172,6 +1172,7 @@ authors = ["RCommander contributors"]
 "ai.chat.recovery.failed" = "The recovery point could not be updated; the last saved point remains. {reason}"
 "ai.chat.recovery.unreadable" = "The saved conversation could not be read, so it was not restored: {reason}"
 "ai.chat.recovery.unreadable_started" = "The previous recovery record could not be read; a new conversation record was started and the old file was left in place. {reason}"
+"ai.chat.recovery.pruned" = "Removed {count} old recovery records."
 "ai.chat.speaker.user" = "you"
 "ai.chat.speaker.model" = "model"
 "ai.chat.speaker.system" = "rcommander"

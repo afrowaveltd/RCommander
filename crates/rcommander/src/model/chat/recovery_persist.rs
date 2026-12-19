@@ -277,6 +277,24 @@ impl Model {
     /// profile directory through [`Self::attach_chat_recovery`].
     pub fn attach_chat_recovery_at(&mut self, root: PathBuf) {
         let store = ChatRecoveryStore::for_profile(root);
+        // Finished automatic records are kept for a bounded time; drafts, unfinished turns,
+        // unreadable records and named snapshots are never collected here.
+        match store.prune(
+            rc_core::chat_recovery::RetentionPolicy::default(),
+            chrono::Utc::now().timestamp(),
+        ) {
+            Ok(report) if !report.removed.is_empty() => {
+                let note = self.tf(
+                    "ai.chat.recovery.pruned",
+                    &[("count", &report.removed.len().to_string())],
+                );
+                self.report(note);
+            }
+            Ok(_) => {}
+            // Maintenance failure is not a reason to refuse startup; the store's own errors are
+            // surfaced when it is actually read.
+            Err(_) => {}
+        }
         match store.latest() {
             Ok(report) => {
                 if !report.unreadable.is_empty() {

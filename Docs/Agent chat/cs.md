@@ -459,6 +459,9 @@ potichu znovu schválilo. Konverzace, která skončila čistě s prázdným vstu
 každém startu znovu neotevírá. Obnovená konverzace s místními důkazy zůstává
 soukromá. Pokud uložený záznam nelze přečíst, aplikace to ohlásí, ponechá soubor
 k prohlédnutí a začne nový záznam, místo aby zablokovala každé odeslání.
+Dokončené automatické záznamy se uchovávají 90 dní (nejnovějších 20 vždy);
+koncepty, nedokončené tahy, nečitelné záznamy ani pojmenované snapshoty se při
+tomto úklidu nikdy nemažou.
 
 ## Známá omezení
 

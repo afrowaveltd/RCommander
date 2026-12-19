@@ -1168,6 +1168,7 @@ authors = ["RCommander contributors"]
 "ai.chat.recovery.failed" = "Obnovovací bod se nepodařilo aktualizovat; poslední uložený bod zůstává. {reason}"
 "ai.chat.recovery.unreadable" = "Uloženou konverzaci nelze přečíst, takže se neobnovila: {reason}"
 "ai.chat.recovery.unreadable_started" = "Předchozí obnovovací záznam se nepodařilo přečíst; začal se nový záznam konverzace a starý soubor zůstal na místě. {reason}"
+"ai.chat.recovery.pruned" = "Odstraněno {count} starých obnovovacích záznamů."
 "ai.chat.speaker.user" = "vy"
 "ai.chat.speaker.model" = "model"
 "ai.chat.speaker.system" = "rcommander"

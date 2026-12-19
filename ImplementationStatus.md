@@ -1,5 +1,28 @@
 # Implementation Status
 
+## 2026-12-19 — Recovery records have a bounded lifetime
+
+Automatic recovery records no longer accumulate forever. At startup the store
+removes **finished** records older than 90 days while always keeping the newest
+20. The pass is deliberately conservative:
+
+- a draft, an admitted turn or a live streaming line protects the conversation;
+- a conversation with any named snapshot is never collected, because the
+  snapshot refers to that evidence;
+- an unreadable record and a record with another owner are left in place for
+  inspection;
+- a failed removal is reported in the prune summary rather than retried blindly,
+  and `max_age_days = 0` disables automatic collection entirely.
+
+The window shows one status line when records were removed. The user help
+states the policy in cs and en.
+
+**Tests.** Three new store tests: old finished records are removed while the
+newest are kept; drafts, named records and unreadable records survive; zero age
+disables the pass. Store suite **18** tests. Workspace **3,906 / 0 / 35**, all-targets **3,883 / 0 / 35**;
+fmt, strict Clippy and the release build are clean.
+
+
 ## 2026-12-19 — A live analysis answer shows its text while it is composed
 
 **Owner report.** An ordinary original analysis against Ollama Cloud DeepSeek
@@ -33,10 +56,11 @@ is **success** on `3972700` (Linux 12m28s, Windows 25m42s); [UI regressions
 50466639586](https://github.com/afrowaveltd/RCommander/actions/runs/50466639586)
 is also success.
 
-**Not verified.** A live Ollama Cloud run after the change; the owner can confirm
-it. A reasoning-only synthesis still has no visible text by design and ends in
-the existing limit/no-visible-answer note rather than pretending reasoning is
-an answer.
+**Live confirmation.** The owner ran the same Ollama Cloud DeepSeek analysis on
+2026-12-19 and confirmed that the answer now appears while it is composed. A
+reasoning-only synthesis still has no visible text by design and ends in the
+existing limit/no-visible-answer note rather than pretending reasoning is an
+answer.
 
 
 ## 2026-12-18 — CHAT.2, first slice: one recovery point in two validated generations

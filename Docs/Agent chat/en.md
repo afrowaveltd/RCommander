@@ -463,7 +463,9 @@ again, because the earlier approval is not reused. A conversation that finished
 cleanly with an empty composer is not reopened on every start. A restored
 conversation that contains local evidence stays private. If a saved record cannot
 be read, the application says so, leaves the file in place for inspection and
-starts a fresh record instead of blocking every send.
+starts a fresh record instead of blocking every send. Finished automatic records
+are kept for 90 days (the newest 20 are always kept); drafts, unfinished turns,
+unreadable records and named snapshots are never removed by that clean-up.
 
 ## Known limits
 

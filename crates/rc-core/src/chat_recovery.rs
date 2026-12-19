@@ -164,6 +164,35 @@ pub enum RecoveryError {
     Invalid(String),
 }
 
+/// How long finished automatic records are kept.
+///
+/// Unfinished work, drafts, unreadable records and conversations with named snapshots are never
+/// collected, whatever this policy says. A `max_age_days` of zero disables automatic collection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    pub max_age_days: u64,
+    /// The newest finished records kept regardless of age, so a recent history survives a purge.
+    pub keep_newest: usize,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            max_age_days: 90,
+            keep_newest: 20,
+        }
+    }
+}
+
+/// What a retention pass removed, kept deliberately, or could not remove.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    pub removed: Vec<String>,
+    pub kept_unfinished: Vec<String>,
+    pub kept_named: Vec<String>,
+    pub failed: Vec<(String, String)>,
+}
+
 /// What a startup scan found: the newest readable record and conversations that could not be read.
 #[derive(Clone, Debug, Default)]
 pub struct LatestRecovery {
@@ -266,6 +295,70 @@ impl ChatRecoveryStore {
             }
         }
         Ok(latest)
+    }
+
+    /// Remove finished automatic records past the retention policy.
+    ///
+    /// This is deliberately conservative: a record with an admitted turn, a draft, a streaming
+    /// line or any named snapshot is left alone, and an unreadable record is kept for inspection.
+    /// A named snapshot protects the whole conversation, because it refers to that evidence.
+    pub fn prune(&self, policy: RetentionPolicy, now: i64) -> Result<PruneReport, RecoveryError> {
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(PruneReport::default());
+            }
+            Err(error) => return Err(RecoveryError::Io(error.to_string())),
+        };
+        let mut report = PruneReport::default();
+        let mut finished: Vec<(String, i64)> = Vec::new();
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Some(conversation) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if check_name(&conversation).is_err() {
+                continue;
+            }
+            let dir = entry.path();
+            if has_named_snapshots(&dir) {
+                report.kept_named.push(conversation);
+                continue;
+            }
+            match self.load(&conversation) {
+                Ok(Some(state)) => {
+                    let unfinished = state.turn.is_some()
+                        || !state.draft.trim().is_empty()
+                        || state.lines.last().is_some_and(|line| line.streaming);
+                    if unfinished {
+                        report.kept_unfinished.push(conversation);
+                    } else {
+                        finished.push((conversation, state.saved_at));
+                    }
+                }
+                Ok(None) => {}
+                // Never collect a record that could not be read or belongs elsewhere.
+                Err(_) => {}
+            }
+        }
+        if policy.max_age_days == 0 {
+            return Ok(report);
+        }
+        finished.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+        let age = i64::try_from(policy.max_age_days.saturating_mul(86_400)).unwrap_or(i64::MAX);
+        for (conversation, saved_at) in finished.into_iter().skip(policy.keep_newest) {
+            if now.saturating_sub(saved_at) <= age {
+                continue;
+            }
+            let dir = self.root.join(&conversation);
+            match std::fs::remove_dir_all(&dir) {
+                Ok(()) => report.removed.push(conversation),
+                Err(error) => report.failed.push((conversation, error.to_string())),
+            }
+        }
+        Ok(report)
     }
 
     /// Load the newest valid generation and reconcile a leftover candidate.
@@ -606,6 +699,20 @@ impl ChatRecoveryStore {
             .expect("the test staging write succeeds");
         state
     }
+}
+
+/// True when the conversation holds at least one named snapshot.
+fn has_named_snapshots(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir.join("snapshots")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_file())
+            && entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "json")
+    })
 }
 
 /// A stable, non-identifying owner id for a profile directory.

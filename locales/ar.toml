@@ -1120,6 +1120,7 @@ authors = ["RCommander contributors"]
 "ai.chat.recovery.failed" = "تعذّر تحديث نقطة الاستعادة؛ تبقى آخر نقطة محفوظة. {reason}"
 "ai.chat.recovery.unreadable" = "تعذّرت قراءة المحادثة المحفوظة، لذلك لم تُستعد: {reason}"
 "ai.chat.recovery.unreadable_started" = "تعذّرت قراءة سجل الاستعادة السابق؛ بدأ سجل محادثة جديد وبقي الملف القديم في مكانه. {reason}"
+"ai.chat.recovery.pruned" = "تمت إزالة {count} من سجلات الاستعادة القديمة."
 "ai.chat.speaker.user" = "أنت"
 "ai.chat.speaker.model" = "النموذج"
 "ai.chat.speaker.system" = "rcommander"
