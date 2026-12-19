@@ -2561,7 +2561,10 @@ fn the_chat_window_opens_from_the_menu_and_streams_an_answer() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(5));
-        harness.run();
+        // A running worker draws a spinner, which legitimately requests another frame; `run`
+        // insists on settling within its step budget, so the polling loop advances one frame at a
+        // time and only the final settled frame uses `run`.
+        harness.step();
     }
     harness.run();
     let lines = harness.state().model.chat_session.lines.clone();
@@ -3966,7 +3969,7 @@ fn ai_diagnostics_review_safe_repairs_and_verify_without_a_provider() {
     while harness.root().query_all_by_label("ai.diag.copy").count() == 0 {
         assert!(std::time::Instant::now() < deadline);
         std::thread::sleep(std::time::Duration::from_millis(5));
-        harness.run();
+        harness.step();
     }
     assert!(
         harness
