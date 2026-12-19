@@ -499,4 +499,8 @@ seznamu, historii ale nemažou.
 **Probrat společně** je brána připravenosti: každý způsobilý agent musí výslovně
 souhlasit, než začne společná práce. Přeskočení, timeout ani mlčení není souhlas
 a nová otázka začíná novou bránu. Odpovědi agentů se v místnosti zatím
-negenerují; aktuální mluvčí lze přeskočit, napojení na providery je další řez.
+negenerují; aktuální mluvčí lze přeskočit, **jeden pojmenovaný agent** z nakonfigurovaného katalogu: otázka jde jako jeden
+prostý provider turn s tou částí přepisu, kterou agent smí číst. V tom turnu
+nejsou nástroje ani workspace a vzdálený cíl stále vyžaduje nastavení vzdálených
+modelů. Ruční agenti, **Všichni** a soukromá zpráva agentovi bez nakonfigurovaného
+připojení zůstávají na přeskočení.

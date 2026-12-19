@@ -1,5 +1,24 @@
 # Implementation Status
 
+## 2026-12-19 — A named room agent answers through its provider
+
+A public or private question addressed to one agent that came from the configured
+model catalogue now starts **one plain provider turn**. The worker receives only
+the room messages that agent may read (the same audience rule as the transcript),
+has no tools, no workspace and no second agent, and returns a single final reply
+that is committed to the current slot. Duplicate or late replies are still refused
+by the slot rule.
+
+A remote endpoint is refused unless `allow_remote_models` is on; the question is
+committed first and the slot stays available to pass. A manual agent, `Ask
+everyone` and a private message to an agent without a configured binding do not
+start a provider turn in this slice. Streaming and persistence are later.
+
+**Tests.** Room session **6** (dispatched reply committed once, remote denial,
+private isolation, readiness) and the UI smoke test; workspace **3,946 / 0 / 35**,
+all-targets **3,923 / 0 / 35**; fmt, strict Clippy and release clean.
+
+
 ## 2026-12-19 — CHAT.2a room roster, composer and discuss readiness
 
 The room now has a desktop window (Agent → Room, or `--room`) with:

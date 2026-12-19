@@ -2598,3 +2598,7 @@ authors = ["RCommander contributors"]
 "room.discuss_together" = "نناقش معًا"
 "room.readiness" = "الجاهزية للعمل معًا"
 "room.all_ready" = "الجميع جاهزون."
+"room.thinking" = "يفكّر…"
+"room.error.binding" = "{id} ليس لديه اتصال مزوّد مضبوط."
+"room.error.disconnected" = "انتهت جولة الغرفة دون رد."
+"room.system" = "أنت {name}، {role} في محادثة جماعية. أجب على الرسالة الأخيرة بصفتك نفسك. لا تتحدث عن المشاركين الآخرين ولا تدّعِ أفعالًا لم تقم بها."

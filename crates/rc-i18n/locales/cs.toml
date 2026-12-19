@@ -2651,3 +2651,7 @@ authors = ["RCommander contributors"]
 "room.discuss_together" = "Probrat společně"
 "room.readiness" = "Připravenost ke společné práci"
 "room.all_ready" = "Všichni jsou připraveni."
+"room.thinking" = "přemýšlí…"
+"room.error.binding" = "{id} nemá nakonfigurované připojení poskytovatele."
+"room.error.disconnected" = " Tah v místnosti skončil bez odpovědi."
+"room.system" = "Jsi {name}, {role} ve skupinovém chatu. Odpověz na poslední zprávu jako ty sám. Nemluv za ostatní účastníky ani si nepřipisuj činy, které jsi nevykonal."

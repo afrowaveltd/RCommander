@@ -2656,3 +2656,7 @@ authors = ["RCommander contributors"]
 "room.discuss_together" = "Discuss together"
 "room.readiness" = "Ready to work together"
 "room.all_ready" = "Everyone is ready."
+"room.thinking" = "thinking…"
+"room.error.binding" = "{id} has no configured provider binding."
+"room.error.disconnected" = "The room turn ended without a reply."
+"room.system" = "You are {name}, the {role} in a group chat. Answer the latest message as yourself. Do not speak for other participants or claim actions you did not take."

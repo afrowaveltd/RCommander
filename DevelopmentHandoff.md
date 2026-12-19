@@ -1,3 +1,11 @@
+## 2026-12-19 — Room provider dispatch (one named agent)
+
+A public/private question to one configured agent starts one plain provider turn
+with only that agent's visible transcript; no tools, workspace or second agent.
+Remote endpoints honour `allow_remote_models`; manual agents and Ask everyone
+stay pass-based. Streaming/persistence later. Room session 6 tests; workspace
+3,946/0/35, all-targets 3,923/0/35.
+
 ## 2026-12-19 — Room roster/composer and discuss readiness
 
 Desktop room window (Agent → Room or `--room`): roster, mute/pause, owner-visible

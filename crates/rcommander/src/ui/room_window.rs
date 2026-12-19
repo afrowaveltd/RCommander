@@ -50,6 +50,8 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
         .map(|participant| (participant.id.clone(), participant.name.clone()))
         .collect();
     let current = room.current_speaker().cloned();
+    let thinking = model.room_job_running();
+    let room_notice = model.room_notice().map(str::to_string);
     let current_state = room
         .round
         .as_ref()
@@ -240,9 +242,13 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                     ui.separator();
                     if let Some(speaker) = &current {
                         let name = model.room_speaker_label(speaker);
-                        let state_label = match current_state {
-                            Some(SlotState::Speaking) => model.t("room.speaking_now"),
-                            _ => model.t("room.waiting"),
+                        let state_label = if thinking {
+                            model.t("room.thinking")
+                        } else {
+                            match current_state {
+                                Some(SlotState::Speaking) => model.t("room.speaking_now"),
+                                _ => model.t("room.waiting"),
+                            }
                         };
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(
@@ -251,7 +257,10 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                                     &[("name", &name), ("state", &state_label)],
                                 ),
                             ));
-                            if ui.button(model.t("room.pass")).clicked() {
+                            if ui
+                                .add_enabled(!thinking, egui::Button::new(model.t("room.pass")))
+                                .clicked()
+                            {
                                 pass = true;
                             }
                         });
@@ -329,7 +338,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                             ui.weak(model.t("room.no_agents"));
                         }
                     });
-                    if let Some(notice) = &state.notice {
+                    if let Some(notice) = state.notice.as_ref().or(room_notice.as_ref()) {
                         ui.label(RichText::new(notice).color(ui.visuals().warn_fg_color));
                     }
                 });

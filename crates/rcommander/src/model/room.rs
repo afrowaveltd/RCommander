@@ -2,19 +2,42 @@
 //!
 //! The rules live in `rc_core::chat_room`; this module owns one room for the application, builds
 //! its roster from the configured model bindings and routes the composer's stable choice. It does
-//! not dispatch a provider yet: the current speaker is shown and can be passed while the next
-//! slices add provider turns. Nothing here grants access or opens a workspace.
+//! dispatches one plain provider turn for the current named respondent when that agent came from
+//! the configured catalogue. It offers no tools, opens no workspace and grants no access.
 
 use super::Model;
 use crate::model::chat::Speaker;
 use rc_core::chat_room::{
     Audience, ComposerChoice, Participant, ParticipantId, ParticipantKind, Room, RoomError,
 };
+use rc_core::generation::GenerationBinding;
+use rc_core::providers::{ProviderConnection, ProviderKind};
+use rc_llm::{ChatRequest, Message};
+use std::collections::HashMap;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
-#[derive(Clone, Debug, Default)]
+/// One provider turn in progress for the current room speaker.
+pub struct RoomJob {
+    pub participant: ParticipantId,
+    pub receiver: Receiver<Result<String, String>>,
+}
+
+impl std::fmt::Debug for RoomJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RoomJob")
+            .field("participant", &self.participant)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Default)]
 pub struct RoomSession {
     pub room: Room,
     pub open: bool,
+    /// The provider binding for an agent that came from the configured catalogue.
+    pub(crate) bindings: HashMap<ParticipantId, GenerationBinding>,
+    pub job: Option<RoomJob>,
+    pub notice: Option<String>,
 }
 
 impl Model {
@@ -25,10 +48,11 @@ impl Model {
             let owner = self.t("room.owner");
             room.add_participant(Participant::owner("owner", owner))
                 .ok();
+            let mut bindings = HashMap::new();
             for (index, binding) in (1..).zip(self.chat_generation_bindings().into_iter().take(8)) {
                 let id = format!("agent-{index}");
                 room.add_participant(Participant::new(
-                    id,
+                    id.clone(),
                     binding.name(),
                     "agent",
                     binding.name(),
@@ -36,8 +60,15 @@ impl Model {
                     false,
                 ))
                 .ok();
+                bindings.insert(id, binding);
             }
-            self.room_session = Some(RoomSession { room, open: true });
+            self.room_session = Some(RoomSession {
+                room,
+                open: true,
+                bindings,
+                job: None,
+                notice: None,
+            });
             self.show_room_window = true;
         } else if let Some(session) = &mut self.room_session {
             session.open = true;
@@ -69,10 +100,148 @@ impl Model {
         if text.is_empty() {
             return Err(self.t("room.empty_input"));
         }
-        session
+        let named = matches!(
+            choice,
+            ComposerChoice::PublicTo(_) | ComposerChoice::Private(_)
+        );
+        let id = session
             .room
             .ask("owner", choice, text)
-            .map_err(|error| self.room_error(error))
+            .map_err(|error| self.room_error(error))?;
+        if named {
+            self.dispatch_current_turn();
+        }
+        Ok(id)
+    }
+
+    /// Start one plain provider turn for the current respondent when it has a configured binding.
+    ///
+    /// This is deliberately narrow: no tools, no streaming, no workspace and no second agent is
+    /// started. A manual agent or a missing/denied provider leaves the question committed and the
+    /// slot ready to pass; it never silently sends to another destination.
+    fn dispatch_current_turn(&mut self) {
+        if let Some(session) = &mut self.room_session {
+            session.notice = None;
+        }
+        let (participant, info, binding, transcript) = {
+            let Some(session) = &self.room_session else {
+                return;
+            };
+            if session.job.is_some() {
+                return;
+            }
+            let Some(participant) = session.room.current_speaker().cloned() else {
+                return;
+            };
+            let Some(binding) = session.bindings.get(&participant).cloned() else {
+                return;
+            };
+            let Some(info) = session.room.participant(&participant).cloned() else {
+                return;
+            };
+            let transcript = session
+                .room
+                .messages
+                .iter()
+                .filter(|message| message.audience.includes(&participant))
+                .map(|message| {
+                    let author = session
+                        .room
+                        .participant(&message.author)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_else(|| message.author.clone());
+                    format!("{author}: {}", message.text)
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            (participant, info, binding, transcript)
+        };
+        let Some(connection) = connection_for(&binding) else {
+            let message = self.tf("room.error.binding", &[("id", &participant)]);
+            if let Some(session) = &mut self.room_session {
+                session.notice = Some(message);
+            }
+            return;
+        };
+        if !connection.looks_local() && !self.settings.agent.allow_remote_models {
+            let message = self.t("ai.strata.remote_denied");
+            if let Some(session) = &mut self.room_session {
+                session.notice = Some(message);
+            }
+            return;
+        }
+        let provider = match self.provider_for_connection(&connection) {
+            Ok(provider) => provider,
+            Err(error) => {
+                if let Some(session) = &mut self.room_session {
+                    session.notice = Some(error);
+                }
+                return;
+            }
+        };
+        let system = self.tf("room.system", &[("name", &info.name), ("role", &info.role)]);
+        let request = ChatRequest::new(
+            binding.name(),
+            vec![Message::system(system), Message::user(transcript)],
+        );
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = provider
+                .chat(&request)
+                .map(|reply| reply.content)
+                .map_err(|error| error.to_string());
+            let _ = sender.send(result);
+        });
+        if let Some(session) = &mut self.room_session {
+            session.job = Some(RoomJob {
+                participant,
+                receiver,
+            });
+        }
+    }
+
+    /// Drain one finished room turn. Called from the UI loop; it never blocks.
+    pub fn poll_room(&mut self) {
+        let disconnected = self.t("room.error.disconnected");
+        let Some(session) = &mut self.room_session else {
+            return;
+        };
+        let Some(job) = &session.job else {
+            return;
+        };
+        let result = match job.receiver.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err(disconnected),
+        };
+        let participant = job.participant.clone();
+        session.job = None;
+        let (room_error, provider_error) = match result {
+            Ok(text) => (
+                session.room.commit_reply(&participant, text, None).err(),
+                None,
+            ),
+            Err(error) => (None, Some(error)),
+        };
+        let message = room_error
+            .map(|error| self.room_error(error))
+            .or(provider_error);
+        if let Some(session) = &mut self.room_session {
+            session.notice = message;
+        }
+    }
+
+    pub fn room_job_running(&self) -> bool {
+        self.room_session
+            .as_ref()
+            .and_then(|session| session.job.as_ref())
+            .is_some()
+    }
+
+    pub fn room_notice(&self) -> Option<&str> {
+        self.room_session
+            .as_ref()
+            .and_then(|session| session.notice.as_deref())
     }
 
     /// Open a public discussion readiness gate. Every eligible agent must explicitly agree.
@@ -248,12 +417,61 @@ impl Model {
     }
 }
 
+/// Map the binding's provider label to a connection the existing transport understands.
+fn connection_for(binding: &GenerationBinding) -> Option<ProviderConnection> {
+    let kind = match binding.provider() {
+        "ollama" => ProviderKind::Ollama,
+        "strata" => ProviderKind::Strata,
+        "deepseek" => ProviderKind::DeepSeek,
+        "ollama-cloud" => ProviderKind::OllamaCloud,
+        _ => return None,
+    };
+    let mut connection = ProviderConnection::new(
+        binding.connection().unwrap_or("room"),
+        binding.endpoint().to_string(),
+    );
+    connection.kind = kind;
+    Some(connection)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use rc_core::chat_room::Audience;
     use rc_core::config::Settings;
+    use rc_core::generation::GenerationBinding;
     use rc_core::location::Location;
+    use rc_llm::{ChatReply, LlmError, Model as LlmModel, Provider};
+    use std::sync::Arc;
+
+    #[derive(Debug)]
+    struct Echo;
+
+    impl Provider for Echo {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(Vec::new())
+        }
+
+        fn chat(&self, request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
+            Ok(ChatReply {
+                content: "room answer".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: None,
+                answer_tokens: None,
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
 
     fn model(dir: &std::path::Path) -> Model {
         let mut model = Model::for_test(
@@ -309,6 +527,64 @@ mod tests {
         assert_eq!(visible.len(), 1, "the owner asked the private question");
         assert!(visible[0].audience.includes("owner"));
         assert!(!visible[0].audience.includes(&a));
+    }
+
+    #[test]
+    fn a_named_agent_turn_is_dispatched_and_committed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(Echo)));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), "ask the room")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_current_speaker().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the room turn settles"
+            );
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let replies: Vec<_> = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.author == a && message.reply_to.is_some())
+            .collect();
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].text, "room answer");
+    }
+
+    #[test]
+    fn a_remote_room_turn_waits_for_the_remote_models_setting() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(Echo)));
+        model.settings.agent.allow_remote_models = false;
+        model.open_room();
+        let a = model
+            .room_add_agent("Remote", "reviewer", "m1", "DeepSeek API")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "deepseek", "https://api.deepseek.com", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::PublicTo(a), "ask remotely")
+            .unwrap();
+        assert!(!model.room_job_running());
+        assert!(model.room_notice().is_some());
+        assert!(model.room_current_speaker().is_some());
     }
 
     #[test]
