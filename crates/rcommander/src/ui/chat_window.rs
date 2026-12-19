@@ -24,6 +24,7 @@ mod clipboard_tests;
 mod generation;
 #[cfg(test)]
 mod model_tests;
+mod snapshots;
 #[cfg(test)]
 mod transcript_tests;
 use clipboard::ClipboardSnapshot;
@@ -41,6 +42,12 @@ pub struct ChatUi {
     clipboard_feedback: Option<&'static str>,
     response_copied: bool,
     analysis_details_open: bool,
+    /// The named-snapshot window and its one pending action.
+    snapshots_open: bool,
+    snapshot_name: String,
+    snapshot_confirm_restore: Option<String>,
+    snapshot_confirm_delete: Option<String>,
+    snapshot_notice: Option<String>,
     /// Whether the provider's reasoning is shown. Hidden by default and never implied.
     reasoning_open: bool,
     generation: generation::GenerationUi,
@@ -296,6 +303,11 @@ fn body(
         }
         if ui.small_button(&label_clear).clicked() {
             clear = true;
+        }
+        if model.chat_recovery_available()
+            && ui.small_button(model.t("ai.chat.snapshots")).clicked()
+        {
+            ui_state.snapshots_open = true;
         }
         if running
             && !stopping
@@ -623,6 +635,7 @@ fn body(
         CommandOutcome::None
     };
     ui_state.generation.show(ui.ctx(), model);
+    snapshots::window(ui.ctx(), model, ui_state);
     match outcome {
         CommandOutcome::Ok => {
             ui_state.analysis_details_open = false;

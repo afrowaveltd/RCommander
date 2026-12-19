@@ -474,3 +474,45 @@ fn a_broken_record_is_reported_at_startup_not_silently_ignored() {
         model.last_error
     );
 }
+
+#[test]
+fn a_named_snapshot_can_be_saved_restored_and_deleted() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.push(Speaker::User, "the saved question");
+    model.chat_session.push(Speaker::Model, "the saved answer");
+    model.chat_session.input = "the saved draft".into();
+    let name = "Předávání – 2026";
+
+    model
+        .chat_save_recovery_snapshot(name)
+        .expect("a snapshot is written");
+    assert_eq!(model.chat_recovery_snapshots(), vec![name.to_string()]);
+    assert!(model.chat_can_save_recovery_snapshot());
+
+    model.chat_session.push(Speaker::User, "a later turn");
+    model.chat_session.input = "a later draft".into();
+    model
+        .chat_restore_recovery_snapshot(name)
+        .expect("the snapshot is restored");
+    assert_eq!(model.chat_session.input, "the saved draft");
+    assert_eq!(model.chat_session.lines[0].text, "the saved question");
+    assert_eq!(model.chat_session.lines[1].text, "the saved answer");
+    assert_eq!(
+        model.chat_session.lines.len(),
+        3,
+        "the transcript and one restore notice"
+    );
+    assert_eq!(
+        model.chat_session.lines[2].text,
+        "ai.chat.recovery.snapshot_restored"
+    );
+    assert!(!model.chat_is_running(), "restoring never starts a turn");
+
+    assert!(
+        model
+            .chat_delete_recovery_snapshot(name)
+            .expect("the snapshot is deleted")
+    );
+    assert!(model.chat_recovery_snapshots().is_empty());
+}

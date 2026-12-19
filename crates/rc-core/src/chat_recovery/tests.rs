@@ -225,7 +225,15 @@ fn invalid_names_are_refused_before_any_path_is_joined() {
         "",
         "../escape",
         "a/b",
-        "a b",
+        "a\\b",
+        ".",
+        "..",
+        "name.",
+        " leading",
+        "trailing ",
+        "a:b",
+        "CON",
+        "com1.txt",
         &"x".repeat(MAX_NAME_BYTES + 1),
     ] {
         assert!(
@@ -469,4 +477,19 @@ fn the_lock_file_is_not_treated_as_a_conversation() {
     assert_eq!(report.newest.unwrap().draft, "kept");
     assert!(report.unreadable.is_empty());
     assert!(dir.path().join(".lock").exists());
+}
+
+#[test]
+fn snapshot_names_may_use_the_owners_own_language() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let point = store.save(state("chat-1", "kept")).unwrap();
+    for name in ["Předávání – 2026", "poznámky ze schůzky", "v1.2", "before"] {
+        store.save_named(name, point.clone()).unwrap();
+        let restored = store
+            .load_named("chat-1", name)
+            .unwrap()
+            .unwrap_or_else(|| panic!("{name} is readable"));
+        assert_eq!(restored.draft, "kept");
+    }
 }

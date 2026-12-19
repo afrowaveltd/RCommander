@@ -1,3 +1,14 @@
+## 2026-12-19 — Named snapshot UI
+
+A **Snapshots…** button opens a window to save, restore and delete named copies.
+Restore refuses while an answer runs, clears transient conversation state
+(pending decisions, remote review, workspace offer, job, sources, unsaved
+document, project pin), restores only the snapshot's transcript/draft/model/
+receipt/privacy, sends nothing, and force-saves the rolling record. Snapshot names
+accept Unicode, spaces and ordinary punctuation but remain one safe path
+component. Store 22, model 16, one UI smoke test; workspace 3,913/0/35,
+all-targets 3,890/0/35, clippy/fmt/release green.
+
 ## 2026-12-19 — Native Windows acceptance
 
 On SLAVEK-WIN11 (Rust 1.100.1 MSVC, vcpkg OpenSSL static-md), worktree at

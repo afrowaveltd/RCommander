@@ -863,16 +863,42 @@ fn checksum(state: &ChatRecoveryState) -> Result<String, RecoveryError> {
 }
 
 fn check_name(name: &str) -> Result<(), RecoveryError> {
-    if name.is_empty() || name.len() > MAX_NAME_BYTES {
-        return Err(RecoveryError::InvalidName(name.to_string()));
-    }
-    if !name
-        .chars()
-        .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
+    if name.is_empty()
+        || name.len() > MAX_NAME_BYTES
+        || name.trim() != name
+        || name == "."
+        || name == ".."
+        || name.ends_with('.')
     {
         return Err(RecoveryError::InvalidName(name.to_string()));
     }
+    // A name is one portable path component: no separators, no characters Windows refuses, and no
+    // control characters. Unicode letters and spaces are allowed so an owner can name a snapshot in
+    // their own language.
+    if name.chars().any(|character| {
+        character.is_control()
+            || matches!(
+                character,
+                '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            )
+    }) {
+        return Err(RecoveryError::InvalidName(name.to_string()));
+    }
+    let stem = name.split('.').next().unwrap_or(name);
+    if is_reserved_windows_name(stem) {
+        return Err(RecoveryError::InvalidName(name.to_string()));
+    }
     Ok(())
+}
+
+/// Names Windows refuses as devices, with or without an extension.
+fn is_reserved_windows_name(stem: &str) -> bool {
+    let stem = stem.trim().to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|number| number.len() == 1 && matches!(number.as_bytes()[0], b'1'..=b'9'))
 }
 
 fn create_dir(path: &Path) -> Result<(), RecoveryError> {

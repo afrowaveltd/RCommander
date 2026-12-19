@@ -267,6 +267,47 @@ impl ChatSession {
     }
 }
 
+impl ChatSession {
+    /// Clear the state that is specific to the *running* conversation before a snapshot replaces it.
+    ///
+    /// A snapshot carries the transcript, draft, model, receipt and privacy evidence. It does not
+    /// carry live jobs, pending decisions, workspace edits, sources, an unsaved document or a remote
+    /// approval, so none of those may leak from the conversation being replaced into the restored
+    /// one. Refusing a restore while a job runs happens before this is called.
+    fn reset_transient_for_restore(&mut self) {
+        self.job = None;
+        self.pending_turn = None;
+        self.pending_consent = None;
+        self.pending_remote = None;
+        self.context_choice = None;
+        self.workspace_offer = None;
+        self.workspace_continue = false;
+        self.parked_draft = None;
+        self.parked_is_failed = false;
+        self.missing_tool = None;
+        self.latest_response = None;
+        self.analysis_provisional.clear();
+        self.synthesis_line = None;
+        self.analysis_context = None;
+        self.analysis_stage_failure = None;
+        self.continuation_record = None;
+        self.provider_metrics = Default::default();
+        self.latest_reasoning.clear();
+        self.generation_override = None;
+        self.generation_diagnostics = None;
+        self.request_context = None;
+        self.document = None;
+        self.document_job = None;
+        self.progressive = None;
+        self.workspace_checkpoint = None;
+        self.workspace_editing = false;
+        self.project_remote = None;
+        self.read_original = false;
+        self.sources = Default::default();
+        self.original_encoding.clear();
+    }
+}
+
 impl Model {
     /// Attach the recovery store under the active profile's configuration directory.
     pub fn attach_chat_recovery(&mut self) {
@@ -387,6 +428,92 @@ impl Model {
                 }
             }
         }
+    }
+
+    /// Whether this profile has a recovery store to keep named snapshots in.
+    pub fn chat_recovery_available(&self) -> bool {
+        self.chat_recovery_store.is_some()
+    }
+
+    /// Whether the current conversation has anything worth naming.
+    pub fn chat_can_save_recovery_snapshot(&self) -> bool {
+        self.chat_recovery_store.is_some()
+            && (!self.chat_session.lines.is_empty() || !self.chat_session.input.trim().is_empty())
+    }
+
+    /// The named snapshots that belong to the current conversation.
+    ///
+    /// A conversation that has never been saved has no id and therefore no snapshots; an
+    /// unreadable snapshot directory is reported as an empty list rather than inventing names.
+    pub fn chat_recovery_snapshots(&self) -> Vec<String> {
+        let (Some(store), false) = (
+            self.chat_recovery_store.as_ref(),
+            self.chat_session.conversation_id.is_empty(),
+        ) else {
+            return Vec::new();
+        };
+        store
+            .list_named(&self.chat_session.conversation_id)
+            .unwrap_or_default()
+    }
+
+    /// Save the current conversation under a name the owner chose.
+    pub fn chat_save_recovery_snapshot(&mut self, name: &str) -> Result<(), String> {
+        let Some(store) = self.chat_recovery_store.as_ref() else {
+            return Err(self.t("ai.chat.snapshots.unavailable"));
+        };
+        self.chat_session.ensure_conversation_id();
+        let state = self.chat_session.recovery_state();
+        store
+            .save_named(name, state)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    /// Replace the current conversation with a named snapshot.
+    ///
+    /// This never sends anything and never reconstructs a grant, admission or live job. It is
+    /// refused while an answer is running, because the live job would otherwise write into a
+    /// transcript it no longer owns.
+    pub fn chat_restore_recovery_snapshot(&mut self, name: &str) -> Result<(), String> {
+        if self.chat_is_running() {
+            return Err(self.t("ai.chat.snapshots.running"));
+        }
+        let Some(store) = self.chat_recovery_store.as_ref() else {
+            return Err(self.t("ai.chat.snapshots.unavailable"));
+        };
+        let conversation = self.chat_session.conversation_id.clone();
+        if conversation.is_empty() {
+            return Err(self.t("ai.chat.snapshots.missing"));
+        }
+        let Some(state) = store
+            .load_named(&conversation, name)
+            .map_err(|error| error.to_string())?
+        else {
+            return Err(self.t("ai.chat.snapshots.missing"));
+        };
+        self.chat_session.clear_conversation();
+        self.chat_session.reset_transient_for_restore();
+        self.chat_session.restore_recovery(state);
+        let note = self.t("ai.chat.recovery.snapshot_restored");
+        self.chat_session.push(Speaker::System, note);
+        // Make the restored point the rolling record too, so an immediate crash reopens what the
+        // owner just chose rather than an older draft. A failure is reported, not hidden.
+        self.persist_chat_recovery(Instant::now(), true);
+        Ok(())
+    }
+
+    /// Delete one named snapshot. Returns whether a file was removed.
+    pub fn chat_delete_recovery_snapshot(&mut self, name: &str) -> Result<bool, String> {
+        let Some(store) = self.chat_recovery_store.as_ref() else {
+            return Err(self.t("ai.chat.snapshots.unavailable"));
+        };
+        if self.chat_session.conversation_id.is_empty() {
+            return Ok(false);
+        }
+        store
+            .delete_named(&self.chat_session.conversation_id, name)
+            .map_err(|error| error.to_string())
     }
 
     /// Ensure a first record exists before an ordinary send can do anything.

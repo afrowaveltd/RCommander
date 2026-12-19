@@ -463,6 +463,13 @@ Dokončené automatické záznamy se uchovávají 90 dní (nejnovějších 20 v�
 koncepty, nedokončené tahy, nečitelné záznamy ani pojmenované snapshoty se při
 tomto úklidu nikdy nemažou.
 
+Tlačítko **Snapshoty…** uloží pojmenovanou kopii současného přepisu i konceptu
+do stejného profilu. Název může být v češtině. Obnovení snapshotu se jednou
+zeptá, nahradí současný přepis a koncept a nikdy nic neodešle ani nepoužije
+dřívější souhlas; smazání se také jednou ptá. Běžící odpověď je potřeba před
+obnovením zastavit. Snapshoty jsou běžné místní soubory jako průběžný záznam
+a aplikace je nešifruje.
+
 ## Známá omezení
 
 - Odpovědi se vykreslují jako Markdown — nadpisy, seznamy, tabulky, citace,

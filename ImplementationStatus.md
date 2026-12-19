@@ -1,5 +1,34 @@
 # Implementation Status
 
+## 2026-12-19 — Named snapshots have a user surface
+
+The store could already keep named copies; the window now exposes them. A
+**Snapshots…** button beside *Clear* opens a small window that lists the current
+conversation's named snapshots and can save, restore or delete one. Restore and
+delete each ask once before acting; a running answer must be stopped before a
+snapshot can be restored, because the live job would otherwise write into a
+transcript it no longer owns.
+
+Restoring clears the transient state of the conversation being replaced — a
+pending question, remote review, workspace offer, live job, sources, unsaved
+document, analysis diagnostics and any project pin — and then restores only what
+the snapshot actually carries: transcript, draft, model, receipt and privacy
+evidence. It never sends, never re-admits a turn and never reconstructs a grant.
+The restored point is also written to the rolling record, so an immediate crash
+reopens the snapshot rather than an older draft.
+
+Snapshot names now accept the owner's own language (Unicode letters, spaces and
+ordinary punctuation) while still being one portable path component: separators,
+control characters, Windows-forbidden characters, trailing dots, `.`/`..` and
+reserved device names are refused.
+
+**Tests.** Store **22** (Unicode names; invalid-name coverage). Model **16**
+(save/list/restore/delete replaces the transcript and draft, adds one notice and
+never starts a turn). One egui-kittest smoke test renders the window and finds a
+saved snapshot by name. Workspace **3,913 / 0 / 35**, all-targets **3,890 / 0 /
+35**; fmt, strict all-targets Clippy and the release build are clean.
+
+
 ## 2026-12-19 — Native Windows acceptance of the recovery store
 
 The recovery slice was run on the Windows test VM (SLAVEK-WIN11, Rust 1.100.1

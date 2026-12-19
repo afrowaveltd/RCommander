@@ -467,6 +467,13 @@ starts a fresh record instead of blocking every send. Finished automatic records
 are kept for 90 days (the newest 20 are always kept); drafts, unfinished turns,
 unreadable records and named snapshots are never removed by that clean-up.
 
+The **Snapshots…** button keeps a named copy of the current transcript and draft
+in the same profile. Names may use your own language. Restoring a snapshot asks
+once, replaces the current transcript and draft, and never sends anything or
+reuses an earlier approval; deleting one asks once as well. A running answer must
+be stopped before a snapshot can be restored. Snapshots are ordinary local files,
+like the rolling record, and are not encrypted by the application.
+
 ## Known limits
 
 - Answers are rendered as Markdown — headings, lists, tables, quotes, inline code
