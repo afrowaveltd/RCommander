@@ -1,3 +1,10 @@
+## 2026-12-19 — Native Windows acceptance
+
+On SLAVEK-WIN11 (Rust 1.100.1 MSVC, vcpkg OpenSSL static-md), worktree at
+`85c10e6`: `chat_recovery` 21/0, `recovery_persist` 15/0, release build 3m28s,
+binary 40.8 MB reporting commit `85c10e6`. Native store/model execution,
+including the Windows lock; not an interactive GUI run.
+
 ## 2026-12-19 — Cross-process recovery lock
 
 `<root>/.lock` is held with `flock` on Unix or a no-sharing handle on Windows for

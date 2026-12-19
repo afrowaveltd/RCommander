@@ -1,5 +1,25 @@
 # Implementation Status
 
+## 2026-12-19 — Native Windows acceptance of the recovery store
+
+The recovery slice was run on the Windows test VM (SLAVEK-WIN11, Rust 1.100.1
+MSVC, OpenSSL 3.5.10 from vcpkg `x64-windows-static-md`), in a detached worktree
+at `85c10e6` with the existing cargo cache:
+
+- `cargo test -p rc-core --lib chat_recovery` — **21 passed, 0 failed**
+  (generations, owner, locks, pruning, snapshots, corruption, 2.1 s);
+- `cargo test -p rcommander --lib recovery_persist` — **15 passed, 0 failed**
+  (restore, partial answer, receipt, privacy, damage, 0.19 s after a 2m19s
+  build);
+- `cargo build --release -p rcommander` — **success in 3m28s**; the binary is
+  40.8 MB and reports `rcommander 20261219-105131-0.1.0-alpha-local (commit
+  85c10e6f4474)`.
+
+This is native execution of the store and model wiring, including the Windows
+no-sharing lock and atomic replacement on NTFS. It is **not** an interactive GUI
+restore run through the window; that remains unverified on Windows.
+
+
 ## 2026-12-19 — Recovery writers are serialized across processes
 
 The automatic record is now protected by an operating-system lock for every
