@@ -5,7 +5,7 @@ with only that agent's visible transcript; no tools, workspace or second agent.
 Remote endpoints honour `allow_remote_models`; manual agents and Ask everyone
 stay pass-based. Streaming/persistence later. Room session 7 tests (including a provider turn that cannot see another agent's
 private message); workspace 3,947/0/35, all-targets 3,924/0/35. Quality gates
-50540127987 success on `d73d3f2` (Linux 17m22s, Windows 24m55s).
+50543191762 success on `acde394` (Linux 14m32s, Windows 20m53s).
 
 ## 2026-12-19 — Room roster/composer and discuss readiness
 

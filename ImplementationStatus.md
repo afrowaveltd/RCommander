@@ -18,8 +18,9 @@ start a provider turn in this slice. Streaming and persistence are later.
 a provider turn that does not see another agent's private message, private
 isolation, readiness) and the UI smoke test; workspace **3,947 / 0 / 35**,
 all-targets **3,924 / 0 / 35**; fmt, strict Clippy and release clean. [Quality
-gates 50540127987](https://github.com/afrowaveltd/RCommander/actions/runs/50540127987)
-is **success** on `d73d3f2` (Linux 17m22s, Windows 24m55s).
+gates 50543191762](https://github.com/afrowaveltd/RCommander/actions/runs/50543191762)
+is **success** on `acde394` (Linux 14m32s, Windows 20m53s); the earlier
+`d73d3f2` run 50540127987 also passed (Linux 17m22s, Windows 24m55s).
 
 
 ## 2026-12-19 — CHAT.2a room roster, composer and discuss readiness
