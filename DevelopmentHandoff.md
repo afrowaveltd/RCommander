@@ -4,7 +4,10 @@ Desktop room window (Agent → Room or `--room`): roster, mute/pause, owner-visi
 transcript, composer for one/everyone/private/discuss, current speaker and Pass.
 Discuss requires every eligible agent's explicit readiness; a pass is not assent;
 a new question resets the gate. No provider dispatch or persistence yet. Room
-rules 11, session 4, UI 1; workspace 3,944/0/35, all-targets 3,921/0/35.
+rules 11, session 4, UI 1; workspace 3,944/0/35, all-targets 3,921/0/35. Windows
+interactive: `--room` window, owner roster and an added Anchor agent; the send
+click was not accepted by automation, so send is test-verified only. Quality gates
+50535945767 success on `50ea2ea` (Linux 14m12s, Windows 26m1s).
 
 ## 2026-12-19 — CHAT.2a headless room foundation
 

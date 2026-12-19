@@ -492,3 +492,16 @@ differs, or is missing, and never reopens it by itself.
   conversation; a local store is planned.
 - A half-received answer is rendered as it arrives, so a Markdown table or fence
   can look odd for a moment and settles when the rest of the line arrives.
+
+## Rooms
+
+**Agent → Room** (or `--room`) opens a group chat. The roster holds the owner and
+agents with their own role, model and provider. The composer can address one
+agent publicly, ask everyone in roster order, send a private message, or choose
+**Discuss together**. Mute and pause remove an agent from the next eligible
+roster without deleting its history.
+
+**Discuss together** is a readiness gate: every eligible agent must explicitly
+agree before shared work starts. A pass, a timeout or silence is not assent, and
+a new question starts a fresh gate. Provider answers are not synthesized in the
+room yet; the current speaker can be passed while that dispatch is a later slice.

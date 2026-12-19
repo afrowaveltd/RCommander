@@ -487,3 +487,16 @@ beze změny, liší se, nebo chybí — samo ho ale nikdy neotevře.
   úložiště je v plánu.
 - Nedokončená odpověď se vykresluje průběžně, takže Markdown tabulka nebo blok
   kódu může chvíli vypadat divně a srovná se, až dorazí zbytek řádku.
+
+## Místnosti
+
+**Agent → Místnost** (nebo `--room`) otevře skupinový chat. Seznam účastníků drží
+vlastníka a agenty s jejich rolí, modelem a poskytovatelem. Composer umí oslovit
+jednoho agenta veřejně, zeptat se všech v pořadí seznamu, poslat soukromou zprávu
+nebo zvolit **Probrat společně**. Ztišení a pozastavení vyřadí agenta z dalšího
+seznamu, historii ale nemažou.
+
+**Probrat společně** je brána připravenosti: každý způsobilý agent musí výslovně
+souhlasit, než začne společná práce. Přeskočení, timeout ani mlčení není souhlas
+a nová otázka začíná novou bránu. Odpovědi agentů se v místnosti zatím
+negenerují; aktuální mluvčí lze přeskočit, napojení na providery je další řez.

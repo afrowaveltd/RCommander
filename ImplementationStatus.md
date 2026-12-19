@@ -17,7 +17,14 @@ into the room yet, so an agent reply is not synthesized from its model; the room
 coordination surface with provider turns still to come. No workspace or grant is opened.
 
 **Tests.** Room rules **11**, room session **4**, room UI smoke **1**; workspace
-**3,944 / 0 / 35**, all-targets **3,921 / 0 / 35**; fmt, strict Clippy and release clean.
+**3,944 / 0 / 35**, all-targets **3,921 / 0 / 35**; fmt, strict Clippy and release
+clean. Interactive Windows evidence: `--room` opened the window with the owner in
+the roster; the Add-agent form added Anchor (role, model, provider) and the
+composer showed the one/everyone/private/discuss choices with Anchor selected.
+The send click was not accepted by the desktop automation, so the send path is
+verified by the model/UI tests, not claimed from that click. [Quality gates
+50535945767](https://github.com/afrowaveltd/RCommander/actions/runs/50535945767)
+is **success** on `50ea2ea` (Linux 14m12s, Windows 26m1s).
 
 
 ## 2026-12-19 — CHAT.2a headless room foundation
