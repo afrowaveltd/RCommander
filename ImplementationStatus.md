@@ -1,5 +1,33 @@
 # Implementation Status
 
+## 2026-12-19 — CHAT.2a headless room foundation
+
+The first headless slice of CHAT.2a is in `rc-core::chat_room`. A room has stable
+participant IDs, a roster with role/model/provider/locality, and a message log
+that stores **audience and requested respondent separately**. The composer
+choices are resolved to IDs before sending:
+
+- a public question to one named participant;
+- a public question to everyone, in roster order;
+- a private message whose readers are the sender and the recipient only.
+
+One active round has one floor per slot. The current participant may speak or
+pass; every slot accepts exactly one final reply, and a late or duplicate
+completion is refused rather than appended. Muted and paused participants are
+not offered a slot. Private messages are excluded from the public digest, and a
+removed reader cannot widen an old private audience. Two instances of one model
+are distinct participants with their own roles and instructions.
+
+**Tests.** Eight room tests cover respondent resolution, roster order, one final
+reply, wrong/duplicate completion, pass, private isolation, eligibility and the
+serialized room. Workspace **3,936 / 0 / 35**, all-targets **3,913 / 0 / 35**;
+fmt, strict Clippy and the release build are clean.
+
+**Not claimed.** The room UI, `Discuss together` readiness, agent requests,
+provider dispatch, compression/digests and recovery persistence are later
+CHAT.2a slices. This module has no network, file or approval side effects.
+
+
 ## 2026-12-19 — Both Windows chat surfaces verified
 
 The embedded pane was verified on SLAVEK-WIN11 as well: the release binary

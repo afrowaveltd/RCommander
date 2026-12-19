@@ -18,6 +18,7 @@ pub mod backups;
 pub mod branch;
 pub mod capabilities;
 pub mod chat_recovery;
+pub mod chat_room;
 pub mod checksum;
 pub mod command;
 pub mod comment;

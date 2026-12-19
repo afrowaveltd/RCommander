@@ -1,3 +1,11 @@
+## 2026-12-19 — CHAT.2a headless room foundation
+
+`rc-core::chat_room` adds stable participants, audience/respondent on every
+message, public-to-one / ask-everyone / private choices, one floor per round,
+one final reply per slot, pass, muted/paused eligibility and private-digest
+isolation. Eight tests; workspace 3,936/0/35, all-targets 3,913/0/35. No UI,
+provider dispatch, discuss readiness, agent requests or persistence yet.
+
 ## 2026-12-19 — Windows pane surface
 
 Launched with `--chat-pane`: the window showed the files on the left and the
