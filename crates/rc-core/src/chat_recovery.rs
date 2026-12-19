@@ -162,6 +162,8 @@ pub enum RecoveryError {
     Unrecoverable(String),
     #[error("the recovery record is invalid: {0}")]
     Invalid(String),
+    #[error("another process is using the recovery store")]
+    Busy,
 }
 
 /// How long finished automatic records are kept.
@@ -214,6 +216,25 @@ struct Envelope {
     state: ChatRecoveryState,
 }
 
+/// The cross-process lock held for one store operation.
+///
+/// On Unix this is an advisory `flock`; on Windows the file is opened with no sharing. The
+/// operating system releases it when the handle closes, including after a crash, so there is no
+/// stale-lock timeout to guess.
+struct StoreLock {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        use std::os::unix::io::AsRawFd;
+        unsafe {
+            libc::flock(self._file.as_raw_fd(), libc::LOCK_UN);
+        }
+    }
+}
+
 /// The store is a directory root; one directory per conversation is created on first save.
 pub struct ChatRecoveryStore {
     root: PathBuf,
@@ -259,6 +280,11 @@ impl ChatRecoveryStore {
     /// opening. An I/O failure reading the root is reported because it means the store itself is
     /// unavailable, not that a conversation happens to be damaged.
     pub fn latest(&self) -> Result<LatestRecovery, RecoveryError> {
+        if !self.root.exists() {
+            return Ok(LatestRecovery::default());
+        }
+        let _guard = self.lock();
+        let _file = self.acquire_lock()?;
         let entries = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -277,7 +303,7 @@ impl ChatRecoveryStore {
             if check_name(&conversation).is_err() {
                 continue;
             }
-            match self.load(&conversation) {
+            match self.load_unlocked(&conversation) {
                 Ok(Some(state)) => {
                     if latest
                         .newest
@@ -303,6 +329,11 @@ impl ChatRecoveryStore {
     /// line or any named snapshot is left alone, and an unreadable record is kept for inspection.
     /// A named snapshot protects the whole conversation, because it refers to that evidence.
     pub fn prune(&self, policy: RetentionPolicy, now: i64) -> Result<PruneReport, RecoveryError> {
+        if !self.root.exists() {
+            return Ok(PruneReport::default());
+        }
+        let _guard = self.lock();
+        let _file = self.acquire_lock()?;
         let entries = match std::fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -327,7 +358,7 @@ impl ChatRecoveryStore {
                 report.kept_named.push(conversation);
                 continue;
             }
-            match self.load(&conversation) {
+            match self.load_unlocked(&conversation) {
                 Ok(Some(state)) => {
                     let unfinished = state.turn.is_some()
                         || !state.draft.trim().is_empty()
@@ -368,7 +399,20 @@ impl ChatRecoveryStore {
     /// another generation is readable; two unreadable generations are reported, never guessed.
     pub fn load(&self, conversation: &str) -> Result<Option<ChatRecoveryState>, RecoveryError> {
         check_name(conversation)?;
+        if !self.root.exists() {
+            return Ok(None);
+        }
         let _guard = self.lock();
+        let _file = self.acquire_lock()?;
+        self.load_unlocked(conversation)
+    }
+
+    /// Load while the caller already holds the process and file locks.
+    fn load_unlocked(
+        &self,
+        conversation: &str,
+    ) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+        check_name(conversation)?;
         let dir = self.root.join(conversation);
         self.load_in(&dir, conversation)
     }
@@ -380,6 +424,7 @@ impl ChatRecoveryStore {
     pub fn save(&self, mut state: ChatRecoveryState) -> Result<ChatRecoveryState, RecoveryError> {
         check_name(&state.conversation)?;
         let _guard = self.lock();
+        let _file = self.acquire_lock()?;
         state.owner = self.owner.clone();
         let dir = self.root.join(&state.conversation);
         self.stage_new_generation(&dir, &mut state)?;
@@ -396,6 +441,7 @@ impl ChatRecoveryStore {
         check_name(name)?;
         check_name(&state.conversation)?;
         let _guard = self.lock();
+        let _file = self.acquire_lock()?;
         let dir = self.root.join(&state.conversation).join("snapshots");
         create_dir(&dir)?;
         // A snapshot keeps the caller's sequence: it is a copy of one point, not a new generation.
@@ -416,6 +462,11 @@ impl ChatRecoveryStore {
     ) -> Result<Option<ChatRecoveryState>, RecoveryError> {
         check_name(conversation)?;
         check_name(name)?;
+        if !self.root.exists() {
+            return Ok(None);
+        }
+        let _guard = self.lock();
+        let _file = self.acquire_lock()?;
         let path = self
             .root
             .join(conversation)
@@ -447,6 +498,11 @@ impl ChatRecoveryStore {
 
     pub fn list_named(&self, conversation: &str) -> Result<Vec<String>, RecoveryError> {
         check_name(conversation)?;
+        if !self.root.exists() {
+            return Ok(Vec::new());
+        }
+        let _guard = self.lock();
+        let _file = self.acquire_lock()?;
         let dir = self.root.join(conversation).join("snapshots");
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
@@ -471,6 +527,11 @@ impl ChatRecoveryStore {
     pub fn delete_named(&self, conversation: &str, name: &str) -> Result<bool, RecoveryError> {
         check_name(conversation)?;
         check_name(name)?;
+        if !self.root.exists() {
+            return Ok(false);
+        }
+        let _guard = self.lock();
+        let _file = self.acquire_lock()?;
         let path = self
             .root
             .join(conversation)
@@ -671,6 +732,74 @@ impl ChatRecoveryStore {
             ));
         }
         Ok(())
+    }
+
+    /// Open the operation lock, creating the root for a write.
+    ///
+    /// A competing process is waited for briefly; a long-held lock is reported as [`RecoveryError::Busy`]
+    /// rather than silently proceeding without serialization.
+    fn acquire_lock(&self) -> Result<StoreLock, RecoveryError> {
+        create_dir(&self.root)?;
+        let path = self.root.join(".lock");
+        for _ in 0..200 {
+            match self.try_lock(&path) {
+                Ok(Some(lock)) => return Ok(lock),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(error) => return Err(RecoveryError::Io(error.to_string())),
+            }
+        }
+        Err(RecoveryError::Busy)
+    }
+
+    #[cfg(unix)]
+    fn try_lock(&self, path: &Path) -> std::io::Result<Option<StoreLock>> {
+        use std::os::unix::io::AsRawFd;
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+        if result == 0 {
+            return Ok(Some(StoreLock { _file: file }));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            Ok(None)
+        } else {
+            Err(error)
+        }
+    }
+
+    #[cfg(windows)]
+    fn try_lock(&self, path: &Path) -> std::io::Result<Option<StoreLock>> {
+        use std::os::windows::fs::OpenOptionsExt;
+        // A sharing violation means another handle owns the lock.
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(path)
+        {
+            Ok(file) => Ok(Some(StoreLock { _file: file })),
+            Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn try_lock(&self, path: &Path) -> std::io::Result<Option<StoreLock>> {
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)?;
+        Ok(Some(StoreLock { _file: file }))
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, ()> {

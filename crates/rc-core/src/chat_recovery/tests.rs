@@ -415,3 +415,58 @@ fn a_zero_age_disables_automatic_collection() {
     assert!(report.removed.is_empty());
     assert!(dir.path().join("old").exists());
 }
+
+#[test]
+fn two_stores_over_one_profile_serialize_their_saves() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = ChatRecoveryStore::new(dir.path());
+    let second = ChatRecoveryStore::new(dir.path());
+    let a = std::thread::spawn(move || {
+        for index in 0..10 {
+            first
+                .save(state("shared", &format!("a{index}")))
+                .expect("store A saves");
+        }
+    });
+    let b = std::thread::spawn(move || {
+        for index in 0..10 {
+            second
+                .save(state("shared", &format!("b{index}")))
+                .expect("store B saves");
+        }
+    });
+    a.join().unwrap();
+    b.join().unwrap();
+    let reopened = ChatRecoveryStore::new(dir.path());
+    let final_state = reopened.load("shared").unwrap().expect("a record");
+    assert_eq!(final_state.sequence, 20, "no generation was lost");
+    let conversation = dir.path().join("shared");
+    assert_eq!(slots(&conversation).len(), 1, "one readable generation");
+}
+
+#[test]
+fn a_held_operation_lock_is_reported_as_busy() {
+    let dir = tempfile::tempdir().unwrap();
+    let holder = ChatRecoveryStore::new(dir.path());
+    let contender = ChatRecoveryStore::new(dir.path());
+    let held = holder.acquire_lock().expect("the first lock");
+    let error = contender
+        .save(state("shared", "blocked"))
+        .expect_err("a held lock is not ignored");
+    assert!(matches!(error, RecoveryError::Busy), "{error}");
+    drop(held);
+    contender
+        .save(state("shared", "after release"))
+        .expect("the lock is released with its guard");
+}
+
+#[test]
+fn the_lock_file_is_not_treated_as_a_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    store.save(state("chat-1", "kept")).unwrap();
+    let report = store.latest().unwrap();
+    assert_eq!(report.newest.unwrap().draft, "kept");
+    assert!(report.unreadable.is_empty());
+    assert!(dir.path().join(".lock").exists());
+}

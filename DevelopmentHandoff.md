@@ -1,3 +1,12 @@
+## 2026-12-19 — Cross-process recovery lock
+
+`<root>/.lock` is held with `flock` on Unix or a no-sharing handle on Windows for
+every store operation; a two-second wait ends in `Busy`. The OS releases it on
+crash, so there is no stale timeout. Internals use an unlocked helper to avoid
+taking it twice. Tests: two stores × 10 saves leave sequence 20 and one
+generation; a held lock yields Busy; `.lock` is ignored by scanning. Store suite
+21.
+
 ## 2026-12-19 — Cancelled copy cleanup
 
 CI exposed that a copy cancelled after creating its target left the new

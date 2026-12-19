@@ -1,5 +1,28 @@
 # Implementation Status
 
+## 2026-12-19 — Recovery writers are serialized across processes
+
+The automatic record is now protected by an operating-system lock for every
+store operation: an advisory `flock` on Unix and a no-sharing file handle on
+Windows, held on `<root>/.lock`. A competing operation waits up to two seconds
+and then reports `Busy` rather than proceeding without serialization. The OS
+releases the lock when the handle closes, including after a crash, so there is
+no stale-lock timeout to guess. The in-process mutex remains for threads; the
+file lock extends the same guarantee to a second application instance.
+
+`latest`, `prune`, `load`, `save`, named snapshot operations and deletion share
+the lock; internal scans use an unlocked helper so one operation never takes the
+lock twice. A missing root still reads as "no record" without being created, and
+the `.lock` file is ignored by the startup scan and retention.
+
+**Tests.** Two stores over one profile perform ten saves each: the final
+sequence is 20 and exactly one generation remains. A held lock makes the
+contender return `Busy`, and releasing the guard lets the next save proceed. The
+lock file is not treated as a conversation. Store suite **21** tests. Workspace
+**3,910 / 0 / 35**, all-targets **3,887 / 0 / 35**; Clippy, fmt and the
+release build are clean.
+
+
 ## 2026-12-19 — A cancelled copy removes the destination it created
 
 CI caught the recovered two-pane test failing: a copy cancelled just after it
