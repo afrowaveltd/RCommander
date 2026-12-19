@@ -307,6 +307,11 @@ pub struct ChatSession {
     /// This is provisional by construction: it becomes evidence only when the range is
     /// accepted and its report is recorded, and it is cleared at that moment.
     analysis_provisional: String,
+    /// The transcript line the final synthesis is streaming into, when one exists.
+    ///
+    /// The synthesis writes one answer, so its live text must not create a second line when the
+    /// authoritative `SynthesisCompleted` text arrives.
+    synthesis_line: Option<u64>,
     /// Reasoning the *provider* sent for the current turn, as its own field.
     ///
     /// Empty means the provider sent none. It is never derived from the answer, and it is
@@ -457,7 +462,44 @@ impl ChatSession {
         false
     }
 
-    /// Append text the provider is still producing for the current analysis range.
+    /// Start the one transcript line the final synthesis streams into.
+    ///
+    /// The returned sequence identifies it even if a later system note is inserted after it. A
+    /// previous synthesis line is left alone; the caller finishes it before starting another.
+    pub(crate) fn begin_synthesis_line(&mut self) -> u64 {
+        let index = self.push_streaming(true);
+        let seq = self.lines[index].seq;
+        self.synthesis_line = Some(seq);
+        seq
+    }
+
+    pub(crate) fn has_synthesis_line(&self) -> bool {
+        self.synthesis_line.is_some()
+    }
+
+    /// Replace the live synthesis line with the authoritative text, or add one when no live line
+    /// exists. The provisional buffer is consumed here so success never doubles the answer.
+    pub(crate) fn settle_synthesis(&mut self, text: String) -> u64 {
+        self.analysis_provisional.clear();
+        if let Some(seq) = self.synthesis_line.take()
+            && let Some(line) = self.lines.iter_mut().find(|line| line.seq == seq)
+        {
+            line.text = text;
+            line.streaming = false;
+            return seq;
+        }
+        let index = self.push(Speaker::Model, text);
+        // A synthesis is derived from local evidence even when no live line existed.
+        self.lines[index].local_context = true;
+        self.lines[index].seq
+    }
+
+    /// Forget the live synthesis line without changing its text.
+    pub(crate) fn forget_synthesis_line(&mut self) {
+        self.synthesis_line = None;
+    }
+
+    /// Append text the provider is still producing for the current analysis range or synthesis.
     pub(crate) fn push_analysis_provisional(&mut self, text: &str) {
         if self.analysis_provisional.len() + text.len() > MAX_PROVISIONAL_BYTES {
             return;
@@ -700,6 +742,7 @@ impl ChatSession {
         self.provider_metrics = Default::default();
         self.latest_reasoning.clear();
         self.analysis_provisional.clear();
+        self.synthesis_line = None;
         self.model.clear();
         self.privacy.make_public();
     }
@@ -4142,6 +4185,7 @@ impl Model {
                 self.chat_session.lines.pop();
             }
         }
+        self.chat_session.forget_synthesis_line();
     }
 
     /// Apply the generation limits both the disclosure review and dispatch are routed against.
@@ -5220,7 +5264,9 @@ impl Model {
                     job.last_activity = Instant::now();
                     job.phase = ChatPhase::Output;
                     job.usage.chunk(characters);
-                    if !text.is_empty() && !self.chat_analysis_synthesising() {
+                    if !text.is_empty() {
+                        // Reading and synthesis both stream visible text; the synthesis text is
+                        // shown in the same live entry that the final answer replaces.
                         self.chat_session.push_analysis_provisional(&text);
                     }
                     changed = true;
@@ -5516,10 +5562,15 @@ impl Model {
                         });
                 }
                 Ok(ChatEvent::SynthesisStarted) => {
+                    // Commit anything the reading pass had live, then open the one line the
+                    // synthesis streams into. Without it a long synthesis showed a spinner and
+                    // climbing token counts with nowhere for the text to appear.
+                    self.finish_chat_fragment();
                     self.chat_session.clear_analysis_provisional();
                     if let Some(response) = self.chat_session.latest_response.as_mut() {
                         response.target = ResponseTarget::Synthesising;
                     }
+                    self.chat_session.begin_synthesis_line();
                     changed = true;
                 }
                 Ok(ChatEvent::SynthesisCompleted {
@@ -5527,7 +5578,13 @@ impl Model {
                     partial,
                     continued,
                 }) => {
-                    self.finish_chat_fragment();
+                    // The synthesis line is replaced by the authoritative text, not appended to:
+                    // one answer is one line. A stray streaming line is closed only when no
+                    // synthesis line was opened.
+                    self.chat_session.clear_analysis_provisional();
+                    if !self.chat_session.has_synthesis_line() {
+                        self.finish_chat_fragment();
+                    }
                     // A stage that reached its allowance and was continued past it is not a failed
                     // turn: the answer arrived. The limit message is withdrawn here so the owner is
                     // not told a synthesis failed that they can read in the transcript, and the
@@ -5584,13 +5641,10 @@ impl Model {
                         None => (text, false),
                     };
                     self.chat_session.continuation_record = continued;
-                    let index = self.chat_session.push_streaming(true);
-                    let line = &mut self.chat_session.lines[index];
-                    line.text = text;
-                    line.streaming = false;
+                    let seq = self.chat_session.settle_synthesis(text);
                     if let Some(response) = self.chat_session.latest_response.as_mut() {
                         response.target = ResponseTarget::Synthesis {
-                            line: line.seq,
+                            line: seq,
                             partial: partial || incomplete,
                         };
                     }
@@ -6550,6 +6604,7 @@ mod tests {
     mod recovery_persist;
     mod remote_workspace;
     mod selection;
+    mod synthesis_live;
     mod turn_completion;
     mod workspace_editing;
 

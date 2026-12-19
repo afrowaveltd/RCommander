@@ -1,3 +1,18 @@
+## 2026-12-19 — Live synthesis feedback for original analysis
+
+**Owner report.** Analysis with Ollama Cloud DeepSeek showed a spinner and rising
+token counts while no text appeared.
+
+**Cause and fix.** Synthesis chunks were suppressed while `Synthesising` and no
+line existed to draw them. `SynthesisStarted` now opens one live line; visible
+chunks render there under "Composing the answer…", and `SynthesisCompleted`
+replaces that line's text instead of adding a second. Failures commit the
+partial text with the existing incomplete note. Four `synthesis_live` tests
+include the synthetic event sequence through `poll_chat`.
+
+**Not verified.** A live hosted run after the change; reasoning-only output still
+shows no visible answer and ends with the existing note.
+
 ## 2026-12-18 — CHAT.2 first slice: a recovery store with two validated generations
 
 **Goal.** Make an interrupted conversation recoverable without inventing a second

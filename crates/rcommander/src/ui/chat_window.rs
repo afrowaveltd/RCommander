@@ -558,7 +558,11 @@ fn body(
         // text the model keeps until the range commits; rendering it here means the owner reads
         // the answer where it will stay, and a commit replaces it in the same entry.
         let provisional = model.chat_session.analysis_provisional();
-        let provisional_label = model.t("ai.chat.analysis_provisional");
+        let provisional_label = model.t(if model.chat_analysis_synthesising() {
+            "ai.chat.synthesis_provisional"
+        } else {
+            "ai.chat.analysis_provisional"
+        });
         let live_line = live_analysis_line(lines, provisional.is_some());
         for (index, line) in lines.iter().enumerate() {
             let speaker = match line.speaker {

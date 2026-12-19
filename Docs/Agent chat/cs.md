@@ -147,8 +147,9 @@ původním rozsahem. Volba **Ukončit analýzu** zastaví další čtení a slu�
 zjištění pro danou otázku a zachová dostupné výsledky.
 
 Po skončení čtení chat sloučí zjištění do jedné odpovědi na původní otázku.
-Pokud jediná zpráva pokrývá celý jediný vybraný zdroj, použije se přímo jako
-odpověď. Když se sloučení nezdaří, volba **Zkusit syntézu znovu** znovu
+Výsledná odpověď se průběžně píše do své zprávy s označením **Sestavuji
+odpověď…** a hotový text nahradí stejný řádek. Pokud jediná zpráva pokrývá celý
+jediný vybraný zdroj, použije se přímo jako odpověď. Když se sloučení nezdaří, volba **Zkusit syntézu znovu** znovu
 ověří zdroje a využije potvrzená zjištění, pokud jsou zdroje a oprávnění pro
 poskytovatele stále platné. Zprávy z jednotlivých úseků zůstávají v chatu
 k nahlédnutí.

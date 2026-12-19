@@ -1,5 +1,38 @@
 # Implementation Status
 
+## 2026-12-19 — A live analysis answer shows its text while it is composed
+
+**Owner report.** An ordinary original analysis against Ollama Cloud DeepSeek
+worked through its ranges, then showed a spinner and rising token counts in the
+status line while no answer text appeared.
+
+**Cause.** Visible synthesis chunks were deliberately dropped from the
+provisional buffer while the session was `Synthesising`, and `SynthesisStarted`
+opened no transcript line, so the view had nowhere to draw them. Only
+`SynthesisCompleted` produced text, after the whole synthesis had finished. A
+long final composition therefore looked stuck.
+
+**Fix.** `SynthesisStarted` now commits any live reading text and opens exactly
+one streaming line for the synthesis. Visible chunks are kept in the
+provisional buffer and rendered in that line with the label "Composing the
+answer…"; `SynthesisCompleted` replaces that line's text with the authoritative
+answer instead of adding a second one. A failed synthesis still commits the
+partial text with the existing incomplete note. The label is localized in cs,
+en and ar, and the user help describes the live composition.
+
+**Tests.** Four `model::chat::tests::synthesis_live` tests, including a synthetic
+`SynthesisStarted` → `AnalysisOutput` → `SynthesisCompleted` sequence through
+`poll_chat`: live text is visible while synthesising, and the final transcript
+holds one answer line. Workspace **3,903 / 0 / 35**, all-targets **3,880 / 0 /
+35**, fmt and strict all-targets Clippy clean; release build recorded with the
+push.
+
+**Not verified.** A live Ollama Cloud run after the change; the owner can confirm
+it. A reasoning-only synthesis still has no visible text by design and ends in
+the existing limit/no-visible-answer note rather than pretending reasoning is
+an answer.
+
+
 ## 2026-12-18 — CHAT.2, first slice: one recovery point in two validated generations
 
 The headless half of [CHAT.2](Docs/ChatContinuity-2026-12-18.md#chat2--one-automatic-recovery-point-per-conversation-or-task)

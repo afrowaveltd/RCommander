@@ -150,7 +150,9 @@ earlier answer with its original coverage. **End analysis** stops further
 reading and synthesis for that question and retains the available findings.
 
 When reading settles, the chat combines the findings into one answer to your
-original question. If one report already covers the only selected source,
+original question. The combined answer is written live into its message with a
+**Composing the answer…** label while it is produced, and the finished text
+replaces that same line. If one report already covers the only selected source,
 that report is the answer. If consolidation fails, **Retry synthesis** checks
 the sources again and reuses the confirmed findings when the sources and
 provider authorization are still valid. The range reports remain in the

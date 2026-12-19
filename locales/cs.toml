@@ -1658,6 +1658,7 @@ authors = ["RCommander contributors"]
 "ai.chat.reasoning.hint" = "Někteří poskytovatelé posílají vlastní uvažování spolu s odpovědí. Zobrazuje se jen proto, že je poskytovatel poslal; nikdy se neodhaduje a není součástí kopírované odpovědi."
 
 "ai.chat.analysis_provisional" = "Právě se čte — zatím neověřeno"
+"ai.chat.synthesis_provisional" = "Sestavuji odpověď z nalezených zjištění…"
 
 # ---------------------------------------------------------------------------
 # Stav úloh (priorita A1)
