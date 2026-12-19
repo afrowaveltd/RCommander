@@ -4,7 +4,8 @@
 (or the owner's override): working context, max output, answer reserve, reasoning
 and the exact provider. Evidence only — restore reuses no binding and sends
 nothing. Direct turns leave locality false instead of guessing. Store 24, model
-18; workspace 3,917/0/35.
+18; workspace 3,917/0/35, all-targets 3,894/0/35. Quality gates 50489047670
+success on `01e299b` (Linux 15m37s, Windows 18m14s); no UI-window change.
 
 ## 2026-12-19 — Named snapshot UI
 

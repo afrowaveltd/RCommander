@@ -17,7 +17,11 @@ the attempt's own locality.
 **Tests.** Store **24** (settings and binding survive the envelope round trip).
 Model **18** (the settings/binding the turn used are present in the produced
 recovery state). Workspace **3,917 / 0 / 35**, all-targets **3,894 / 0 / 35**;
-Clippy, fmt and the release build are clean.
+Clippy, fmt and the release build are clean. [Quality gates
+50489047670](https://github.com/afrowaveltd/RCommander/actions/runs/50489047670)
+is **success** on `01e299b` (Linux 15m37s, Windows 18m14s). The slice touches no
+UI file, so the UI-regression workflow has no separate run for it; its previous
+success on `236448e` remains the current UI evidence.
 
 
 ## 2026-12-19 — Named snapshots have a user surface
