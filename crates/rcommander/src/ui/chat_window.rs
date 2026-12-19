@@ -45,8 +45,8 @@ pub struct ChatUi {
     /// The named-snapshot window and its one pending action.
     snapshots_open: bool,
     snapshot_name: String,
-    snapshot_confirm_restore: Option<String>,
-    snapshot_confirm_delete: Option<String>,
+    snapshot_confirm_restore: Option<(String, String)>,
+    snapshot_confirm_delete: Option<(String, String)>,
     snapshot_notice: Option<String>,
     /// Whether the provider's reasoning is shown. Hidden by default and never implied.
     reasoning_open: bool,

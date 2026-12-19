@@ -457,6 +457,23 @@ impl Model {
             .unwrap_or_default()
     }
 
+    /// The current conversation's stable record id, empty before its first save.
+    pub fn chat_conversation_id(&self) -> &str {
+        &self.chat_session.conversation_id
+    }
+
+    /// Every named snapshot in this profile, including conversations other than the current one.
+    ///
+    /// This is what makes a named copy independent of the rolling pointer: after a clean restart
+    /// starts a new conversation, its snapshot is still reachable. The list carries only metadata;
+    /// the transcript is read when the owner chooses to restore it.
+    pub fn chat_all_recovery_snapshots(&self) -> rc_core::chat_recovery::NamedSnapshotList {
+        self.chat_recovery_store
+            .as_ref()
+            .and_then(|store| store.list_all_named().ok())
+            .unwrap_or_default()
+    }
+
     /// Save the current conversation under a name the owner chose.
     pub fn chat_save_recovery_snapshot(&mut self, name: &str) -> Result<(), String> {
         let Some(store) = self.chat_recovery_store.as_ref() else {
@@ -476,18 +493,30 @@ impl Model {
     /// refused while an answer is running, because the live job would otherwise write into a
     /// transcript it no longer owns.
     pub fn chat_restore_recovery_snapshot(&mut self, name: &str) -> Result<(), String> {
+        let conversation = self.chat_session.conversation_id.clone();
+        if conversation.is_empty() {
+            return Err(self.t("ai.chat.snapshots.missing"));
+        }
+        self.chat_restore_recovery_snapshot_from(&conversation, name)
+    }
+
+    /// Restore a named snapshot from any conversation in this profile.
+    ///
+    /// The snapshot becomes the current conversation, including its own id, so a later automatic
+    /// save continues the restored conversation rather than the one it replaced. Nothing is sent.
+    pub fn chat_restore_recovery_snapshot_from(
+        &mut self,
+        conversation: &str,
+        name: &str,
+    ) -> Result<(), String> {
         if self.chat_is_running() {
             return Err(self.t("ai.chat.snapshots.running"));
         }
         let Some(store) = self.chat_recovery_store.as_ref() else {
             return Err(self.t("ai.chat.snapshots.unavailable"));
         };
-        let conversation = self.chat_session.conversation_id.clone();
-        if conversation.is_empty() {
-            return Err(self.t("ai.chat.snapshots.missing"));
-        }
         let Some(state) = store
-            .load_named(&conversation, name)
+            .load_named(conversation, name)
             .map_err(|error| error.to_string())?
         else {
             return Err(self.t("ai.chat.snapshots.missing"));
@@ -503,16 +532,26 @@ impl Model {
         Ok(())
     }
 
-    /// Delete one named snapshot. Returns whether a file was removed.
+    /// Delete one named snapshot in the current conversation. Returns whether a file was removed.
     pub fn chat_delete_recovery_snapshot(&mut self, name: &str) -> Result<bool, String> {
+        let conversation = self.chat_session.conversation_id.clone();
+        if conversation.is_empty() {
+            return Ok(false);
+        }
+        self.chat_delete_recovery_snapshot_from(&conversation, name)
+    }
+
+    /// Delete a named snapshot from any conversation in this profile.
+    pub fn chat_delete_recovery_snapshot_from(
+        &mut self,
+        conversation: &str,
+        name: &str,
+    ) -> Result<bool, String> {
         let Some(store) = self.chat_recovery_store.as_ref() else {
             return Err(self.t("ai.chat.snapshots.unavailable"));
         };
-        if self.chat_session.conversation_id.is_empty() {
-            return Ok(false);
-        }
         store
-            .delete_named(&self.chat_session.conversation_id, name)
+            .delete_named(conversation, name)
             .map_err(|error| error.to_string())
     }
 

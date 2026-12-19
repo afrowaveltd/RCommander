@@ -468,11 +468,13 @@ are kept for 90 days (the newest 20 are always kept); drafts, unfinished turns,
 unreadable records and named snapshots are never removed by that clean-up.
 
 The **Snapshots…** button keeps a named copy of the current transcript and draft
-in the same profile. Names may use your own language. Restoring a snapshot asks
-once, replaces the current transcript and draft, and never sends anything or
-reuses an earlier approval; deleting one asks once as well. A running answer must
-be stopped before a snapshot can be restored. Snapshots are ordinary local files,
-like the rolling record, and are not encrypted by the application.
+in the same profile. The window lists named copies from every conversation, so a
+snapshot stays reachable after a clean restart starts a new conversation. Names
+may use your own language. Restoring a snapshot asks once, replaces the current
+transcript and draft (and makes that saved conversation current), and never sends
+anything or reuses an earlier approval; deleting one asks once as well. A running
+answer must be stopped before a snapshot can be restored. Snapshots are ordinary
+local files, like the rolling record, and are not encrypted by the application.
 
 ## Known limits
 

@@ -1,9 +1,10 @@
 //! Named snapshots of the conversation (CHAT.2).
 //!
 //! The rolling record is one automatic recovery point; a named snapshot is a deliberate copy the
-//! owner keeps. Restoring one replaces the transcript and draft but never sends, starts a job or
-//! reconstructs a grant. The window is intentionally small: save, restore, delete, and a second
-//! click before either destructive action.
+//! owner keeps. Snapshots are listed across conversations, because a named copy must survive a
+//! clean restart that starts a new conversation. Restoring one replaces the transcript and draft
+//! but never sends, starts a job or reconstructs a grant. The window is intentionally small: save,
+//! restore, delete, and a second click before either destructive action.
 
 use super::ChatUi;
 use crate::model::Model;
@@ -17,21 +18,21 @@ pub(super) fn window(ctx: &Context, model: &mut Model, state: &mut ChatUi) {
     egui::Window::new(model.t("ai.chat.snapshots.title"))
         .id(egui::Id::unique("chat-named-snapshots"))
         .open(&mut open)
-        .default_width(460.0)
+        .default_width(520.0)
         .resizable(true)
         .show(ctx, |ui| {
             ui.label(model.t("ai.chat.snapshots.warning"));
-            let names = model.chat_recovery_snapshots();
-            if names.is_empty() {
+            let list = model.chat_all_recovery_snapshots();
+            if list.snapshots.is_empty() && list.unreadable.is_empty() {
                 ui.add_space(4.0);
                 ui.weak(model.t("ai.chat.snapshots.empty"));
             } else {
                 egui::ScrollArea::vertical()
-                    .max_height(200.0)
+                    .max_height(220.0)
                     .show(ui, |ui| {
-                        for name in &names {
-                            ui.horizontal(|ui| {
-                                ui.label(name);
+                        for snapshot in &list.snapshots {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new(&snapshot.name).strong());
                                 if ui
                                     .add_enabled(
                                         !model.chat_is_running(),
@@ -39,19 +40,57 @@ pub(super) fn window(ctx: &Context, model: &mut Model, state: &mut ChatUi) {
                                     )
                                     .clicked()
                                 {
-                                    state.snapshot_confirm_restore = Some(name.clone());
+                                    state.snapshot_confirm_restore = Some((
+                                        snapshot.conversation.clone(),
+                                        snapshot.name.clone(),
+                                    ));
                                     state.snapshot_confirm_delete = None;
                                 }
                                 if ui.button(model.t("ai.chat.snapshots.delete")).clicked() {
-                                    state.snapshot_confirm_delete = Some(name.clone());
+                                    state.snapshot_confirm_delete = Some((
+                                        snapshot.conversation.clone(),
+                                        snapshot.name.clone(),
+                                    ));
                                     state.snapshot_confirm_restore = None;
                                 }
                             });
+                            let date = chrono::DateTime::from_timestamp(snapshot.saved_at, 0)
+                                .map(|stamp| {
+                                    stamp
+                                        .with_timezone(&chrono::Local)
+                                        .format("%Y-%m-%d %H:%M")
+                                        .to_string()
+                                })
+                                .unwrap_or_default();
+                            let mut meta = model.tf(
+                                "ai.chat.snapshots.meta",
+                                &[
+                                    ("date", &date),
+                                    ("model", &snapshot.model),
+                                    ("count", &snapshot.lines.to_string()),
+                                ],
+                            );
+                            if snapshot.conversation != model.chat_conversation_id() {
+                                meta.push_str(" · ");
+                                meta.push_str(&model.t("ai.chat.snapshots.other"));
+                            }
+                            ui.weak(meta);
+                            ui.add_space(6.0);
                         }
                     });
+                if !list.unreadable.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(model.tf(
+                            "ai.chat.snapshots.unreadable",
+                            &[("names", &list.unreadable.join(", "))],
+                        ))
+                        .color(ui.visuals().warn_fg_color),
+                    );
+                }
             }
 
-            if let Some(name) = state.snapshot_confirm_restore.clone() {
+            if let Some((conversation, name)) = state.snapshot_confirm_restore.clone() {
                 ui.separator();
                 ui.label(
                     RichText::new(
@@ -67,13 +106,14 @@ pub(super) fn window(ctx: &Context, model: &mut Model, state: &mut ChatUi) {
                         )
                         .clicked()
                     {
-                        state.snapshot_notice =
-                            Some(match model.chat_restore_recovery_snapshot(&name) {
+                        state.snapshot_notice = Some(
+                            match model.chat_restore_recovery_snapshot_from(&conversation, &name) {
                                 Ok(()) => model.t("ai.chat.snapshots.restored"),
                                 Err(error) => {
                                     model.tf("ai.chat.snapshots.failed", &[("reason", &error)])
                                 }
-                            });
+                            },
+                        );
                         state.snapshot_confirm_restore = None;
                     }
                     if ui.button(model.t("ai.chat.snapshots.cancel")).clicked() {
@@ -82,7 +122,7 @@ pub(super) fn window(ctx: &Context, model: &mut Model, state: &mut ChatUi) {
                 });
             }
 
-            if let Some(name) = state.snapshot_confirm_delete.clone() {
+            if let Some((conversation, name)) = state.snapshot_confirm_delete.clone() {
                 ui.separator();
                 ui.label(
                     RichText::new(model.tf("ai.chat.snapshots.confirm_delete", &[("name", &name)]))
@@ -93,14 +133,15 @@ pub(super) fn window(ctx: &Context, model: &mut Model, state: &mut ChatUi) {
                         .button(model.t("ai.chat.snapshots.delete_confirm"))
                         .clicked()
                     {
-                        state.snapshot_notice =
-                            Some(match model.chat_delete_recovery_snapshot(&name) {
+                        state.snapshot_notice = Some(
+                            match model.chat_delete_recovery_snapshot_from(&conversation, &name) {
                                 Ok(true) => model.t("ai.chat.snapshots.deleted"),
                                 Ok(false) => model.t("ai.chat.snapshots.missing"),
                                 Err(error) => {
                                     model.tf("ai.chat.snapshots.failed", &[("reason", &error)])
                                 }
-                            });
+                            },
+                        );
                         state.snapshot_confirm_delete = None;
                     }
                     if ui.button(model.t("ai.chat.snapshots.cancel")).clicked() {

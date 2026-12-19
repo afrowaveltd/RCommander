@@ -4,11 +4,12 @@ A **Snapshots…** button opens a window to save, restore and delete named copie
 Restore refuses while an answer runs, clears transient conversation state
 (pending decisions, remote review, workspace offer, job, sources, unsaved
 document, project pin), restores only the snapshot's transcript/draft/model/
-receipt/privacy, sends nothing, and force-saves the rolling record. Snapshot names
-accept Unicode, spaces and ordinary punctuation but remain one safe path
-component. Store 22, model 16, one UI smoke test; workspace 3,913/0/35,
-all-targets 3,890/0/35, clippy/fmt/release green. Quality gates 50480963236
-success (Linux 15m18s, Windows 26m17s); UI regressions 50480963341 success.
+receipt/privacy, sends nothing, and force-saves the rolling record. The window
+lists snapshots from **every conversation**, with date/model/lines, so a named
+copy survives a clean restart; restoring another conversation's copy makes it
+current. Snapshot names accept Unicode, spaces and ordinary punctuation but
+remain one safe path component. Store 23, model 17, one UI smoke test; workspace
+3,915/0/35, all-targets 3,892/0/35, clippy/fmt/release green.
 
 ## 2026-12-19 — Native Windows acceptance
 

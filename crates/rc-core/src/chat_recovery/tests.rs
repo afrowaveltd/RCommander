@@ -493,3 +493,22 @@ fn snapshot_names_may_use_the_owners_own_language() {
         assert_eq!(restored.draft, "kept");
     }
 }
+
+#[test]
+fn every_conversations_named_snapshots_are_listed_and_unreadable_ones_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ChatRecoveryStore::new(dir.path());
+    let first = store.save(state("chat-1", "first")).unwrap();
+    store.save_named("Alpha", first.clone()).unwrap();
+    let second = store.save(state("chat-2", "second")).unwrap();
+    store.save_named("Beta", second).unwrap();
+    fs::write(dir.path().join("chat-1/snapshots/bad.json"), b"{}").unwrap();
+
+    let list = store.list_all_named().unwrap();
+    assert_eq!(list.snapshots.len(), 2);
+    assert_eq!(list.snapshots[0].name, "Alpha");
+    assert_eq!(list.snapshots[0].conversation, "chat-1");
+    assert_eq!(list.snapshots[0].lines, 2);
+    assert_eq!(list.snapshots[1].name, "Beta");
+    assert_eq!(list.unreadable, ["chat-1/bad"]);
+}

@@ -516,3 +516,29 @@ fn a_named_snapshot_can_be_saved_restored_and_deleted() {
     );
     assert!(model.chat_recovery_snapshots().is_empty());
 }
+
+#[test]
+fn a_snapshot_from_another_conversation_becomes_current_without_sending() {
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    model.chat_session.push(Speaker::User, "the saved question");
+    model.chat_session.input = "the saved draft".into();
+    model
+        .chat_save_recovery_snapshot("kept aside")
+        .expect("a snapshot");
+    let saved_conversation = model.chat_conversation_id().to_string();
+
+    // A clean restart starts a new conversation; the named copy must still be reachable.
+    model.chat_session.conversation_id = "chat-new".into();
+    model.chat_session.lines.clear();
+    model.chat_session.input = "a new draft".into();
+    assert_eq!(model.chat_all_recovery_snapshots().snapshots.len(), 1);
+
+    model
+        .chat_restore_recovery_snapshot_from(&saved_conversation, "kept aside")
+        .expect("the other conversation is restored");
+    assert_eq!(model.chat_conversation_id(), saved_conversation);
+    assert_eq!(model.chat_session.input, "the saved draft");
+    assert_eq!(model.chat_session.lines[0].text, "the saved question");
+    assert!(!model.chat_is_running(), "restoring never starts a turn");
+}

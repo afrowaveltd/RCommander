@@ -464,10 +464,12 @@ koncepty, nedokončené tahy, nečitelné záznamy ani pojmenované snapshoty se
 tomto úklidu nikdy nemažou.
 
 Tlačítko **Snapshoty…** uloží pojmenovanou kopii současného přepisu i konceptu
-do stejného profilu. Název může být v češtině. Obnovení snapshotu se jednou
-zeptá, nahradí současný přepis a koncept a nikdy nic neodešle ani nepoužije
-dřívější souhlas; smazání se také jednou ptá. Běžící odpověď je potřeba před
-obnovením zastavit. Snapshoty jsou běžné místní soubory jako průběžný záznam
+do stejného profilu. Okno vypisuje pojmenované kopie ze všech konverzací, takže
+snapshot zůstane dostupný i po čistém restartu, který začne novou konverzaci.
+Název může být v češtině. Obnovení snapshotu se jednou zeptá, nahradí současný
+přepis a koncept (a uloženou konverzaci udělá aktuální) a nikdy nic neodešle ani
+nepoužije dřívější souhlas; smazání se také jednou ptá. Běžící odpověď je potřeba
+před obnovením zastavit. Snapshoty jsou běžné místní soubory jako průběžný záznam
 a aplikace je nešifruje.
 
 ## Známá omezení

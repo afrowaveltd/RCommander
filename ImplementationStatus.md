@@ -22,11 +22,22 @@ ordinary punctuation) while still being one portable path component: separators,
 control characters, Windows-forbidden characters, trailing dots, `.`/`..` and
 reserved device names are refused.
 
-**Tests.** Store **22** (Unicode names; invalid-name coverage). Model **16**
-(save/list/restore/delete replaces the transcript and draft, adds one notice and
-never starts a turn). One egui-kittest smoke test renders the window and finds a
-saved snapshot by name. Workspace **3,913 / 0 / 35**, all-targets **3,890 / 0 /
-35**; fmt, strict all-targets Clippy and the release build are clean. [Quality
+The window lists named copies from **every conversation**, not only the current
+one, because a clean restart starts a new conversation and would otherwise hide
+the snapshot the owner deliberately kept. Each entry shows its name, the saved
+date, the answering model and the line count; a malformed snapshot is named as
+unreadable instead of disappearing. Restoring a copy from another conversation
+makes that saved conversation current (its own id travels with the record), and
+nothing is sent. A snapshot's `saved_at` is now the time it was named, not the
+time of the rolling record it copied.
+
+**Tests.** Store **23** (Unicode names; invalid-name coverage; cross-conversation
+listing and an unreadable snapshot named). Model **17** (save/list/restore/delete
+replaces the transcript and draft, adds one notice and never starts a turn; a
+snapshot from another conversation becomes current). One egui-kittest smoke test
+renders the window and finds a saved snapshot by name. Workspace **3,915 / 0 /
+35**, all-targets **3,892 / 0 / 35**; fmt, strict all-targets Clippy and the
+release build are clean. [Quality
 gates 50480963236](https://github.com/afrowaveltd/RCommander/actions/runs/50480963236)
 is **success** on `608f7cc` (Linux 15m18s, Windows 26m17s); [UI regressions
 50480963341](https://github.com/afrowaveltd/RCommander/actions/runs/50480963341)

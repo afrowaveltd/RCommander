@@ -186,6 +186,24 @@ impl Default for RetentionPolicy {
     }
 }
 
+/// A named snapshot as the browser sees it, without loading its transcript into the UI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedSnapshot {
+    pub conversation: String,
+    pub name: String,
+    pub saved_at: i64,
+    pub lines: usize,
+    pub model: String,
+}
+
+/// The result of scanning every conversation's named snapshots.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NamedSnapshotList {
+    pub snapshots: Vec<NamedSnapshot>,
+    /// Snapshot files that exist but could not be validated, named for inspection.
+    pub unreadable: Vec<String>,
+}
+
 /// What a retention pass removed, kept deliberately, or could not remove.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PruneReport {
@@ -445,14 +463,87 @@ impl ChatRecoveryStore {
         let dir = self.root.join(&state.conversation).join("snapshots");
         create_dir(&dir)?;
         // A snapshot keeps the caller's sequence: it is a copy of one point, not a new generation.
+        // Its `saved_at` is when the owner named it, which is what the browser sorts and shows.
         state.version = RECOVERY_VERSION;
         state.owner = self.owner.clone();
-        if state.saved_at <= 0 {
-            state.saved_at = chrono::Utc::now().timestamp();
-        }
+        state.saved_at = chrono::Utc::now().timestamp();
         let target = dir.join(format!("{name}.json"));
         self.write_envelope(&target, &state)?;
         Ok(())
+    }
+
+    /// List every named snapshot in this profile, newest first.
+    ///
+    /// The transcript is read to validate the record and count its lines, but it is not returned
+    /// here: the browser only needs a safe label, so a private transcript is not copied into the UI
+    /// state just to draw a list. A file that cannot be validated is named in `unreadable` instead
+    /// of being hidden or presented as a working snapshot.
+    pub fn list_all_named(&self) -> Result<NamedSnapshotList, RecoveryError> {
+        if !self.root.exists() {
+            return Ok(NamedSnapshotList::default());
+        }
+        let _guard = self.lock();
+        let _file = self.acquire_lock()?;
+        let entries = match std::fs::read_dir(&self.root) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(NamedSnapshotList::default());
+            }
+            Err(error) => return Err(RecoveryError::Io(error.to_string())),
+        };
+        let mut list = NamedSnapshotList::default();
+        for entry in entries.flatten() {
+            if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                continue;
+            }
+            let Some(conversation) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if check_name(&conversation).is_err() {
+                continue;
+            }
+            let dir = entry.path().join("snapshots");
+            let Ok(files) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for file in files.flatten() {
+                if !file.file_type().is_ok_and(|kind| kind.is_file()) {
+                    continue;
+                }
+                let path = file.path();
+                if path.extension().is_none_or(|extension| extension != "json") {
+                    continue;
+                }
+                let Some(name) = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let label = format!("{conversation}/{name}");
+                match self.read_named(&conversation, &name) {
+                    Ok(Some(state)) => list.snapshots.push(NamedSnapshot {
+                        conversation: conversation.clone(),
+                        name,
+                        saved_at: state.saved_at,
+                        lines: state.lines.len(),
+                        model: state.model,
+                    }),
+                    Ok(None) | Err(RecoveryError::Foreign) => {}
+                    Err(_) => list.unreadable.push(label),
+                }
+            }
+        }
+        list.snapshots.sort_by(|left, right| {
+            right
+                .saved_at
+                .cmp(&left.saved_at)
+                .then_with(|| left.name.cmp(&right.name))
+                .then_with(|| left.conversation.cmp(&right.conversation))
+        });
+        list.unreadable.sort();
+        Ok(list)
     }
 
     pub fn load_named(
@@ -467,6 +558,17 @@ impl ChatRecoveryStore {
         }
         let _guard = self.lock();
         let _file = self.acquire_lock()?;
+        self.read_named(conversation, name)
+    }
+
+    /// Read one named snapshot while the caller holds the process and file locks.
+    fn read_named(
+        &self,
+        conversation: &str,
+        name: &str,
+    ) -> Result<Option<ChatRecoveryState>, RecoveryError> {
+        check_name(conversation)?;
+        check_name(name)?;
         let path = self
             .root
             .join(conversation)
