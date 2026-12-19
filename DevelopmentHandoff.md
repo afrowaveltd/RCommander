@@ -3,7 +3,8 @@
 Room roster/transcript/round saved to `<config>/rooms/room-1.json`; no bindings,
 endpoints or credentials. Restore rebuilds a binding only from a unique current
 provider+model match; a running round sends nothing until Continue. Room session
-10 tests; workspace 3,950/0/35, all-targets 3,927/0/35.
+10 tests; workspace 3,950/0/35, all-targets 3,927/0/35. Quality gates
+50552237114 success on `7ee418d` (Linux 15m2s, Windows 17m36s).
 
 ## 2026-12-19 — Room provider dispatch (one named agent)
 

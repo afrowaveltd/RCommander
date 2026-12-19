@@ -14,7 +14,9 @@ is still allowed.
 
 **Tests.** Room session **10** (restart round trip, saved file without bindings
 or URLs, a restored round that sends nothing until resumed). Workspace **3,950 / 0 / 35**,
-all-targets **3,927 / 0 / 35**; fmt, strict Clippy and release clean.
+all-targets **3,927 / 0 / 35**; fmt, strict Clippy and release clean. [Quality
+gates 50552237114](https://github.com/afrowaveltd/RCommander/actions/runs/50552237114)
+is **success** on `7ee418d` (Linux 15m2s, Windows 17m36s).
 
 
 ## 2026-12-19 — A named room agent answers through its provider
