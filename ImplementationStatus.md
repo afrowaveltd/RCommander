@@ -37,7 +37,11 @@ replaces the transcript and draft, adds one notice and never starts a turn; a
 snapshot from another conversation becomes current). One egui-kittest smoke test
 renders the window and finds a saved snapshot by name. Workspace **3,915 / 0 /
 35**, all-targets **3,892 / 0 / 35**; fmt, strict all-targets Clippy and the
-release build are clean. [Quality
+release build are clean. [Quality gates
+50486481653](https://github.com/afrowaveltd/RCommander/actions/runs/50486481653)
+is success on `236448e` (Linux 13m48s, Windows 18m5s); [UI regressions
+50486481654](https://github.com/afrowaveltd/RCommander/actions/runs/50486481654)
+is also success.
 gates 50480963236](https://github.com/afrowaveltd/RCommander/actions/runs/50480963236)
 is **success** on `608f7cc` (Linux 15m18s, Windows 26m17s); [UI regressions
 50480963341](https://github.com/afrowaveltd/RCommander/actions/runs/50480963341)

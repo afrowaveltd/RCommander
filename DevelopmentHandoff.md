@@ -9,7 +9,9 @@ lists snapshots from **every conversation**, with date/model/lines, so a named
 copy survives a clean restart; restoring another conversation's copy makes it
 current. Snapshot names accept Unicode, spaces and ordinary punctuation but
 remain one safe path component. Store 23, model 17, one UI smoke test; workspace
-3,915/0/35, all-targets 3,892/0/35, clippy/fmt/release green.
+3,915/0/35, all-targets 3,892/0/35, clippy/fmt/release green. Quality gates
+50486481653 success on `236448e` (Linux 13m48s, Windows 18m5s); UI regressions
+50486481654 success.
 
 ## 2026-12-19 — Native Windows acceptance
 
