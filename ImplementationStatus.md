@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-19 — A cancelled copy removes the destination it created
+
+CI caught the recovered two-pane test failing: a copy cancelled just after it
+started left an empty `archive` directory at the destination. This was a real
+cleanup bug, not a timing flake: the copy engine created the target directory
+before copying and returned on cancellation without removing it.
+
+`ops::copy` now records whether the destination existed before the operation.
+On a cancelled copy it removes only the new root it created; an existing
+destination and anything already in it are never touched. A focused unit test
+cancels from the progress callback after the directory has been created, and
+the two-pane cancellation test passes again.
+
+
 ## 2026-12-19 — Recovery records have a bounded lifetime
 
 Automatic recovery records no longer accumulate forever. At startup the store
@@ -11,7 +25,7 @@ removes **finished** records older than 90 days while always keeping the newest
   snapshot refers to that evidence;
 - an unreadable record and a record with another owner are left in place for
   inspection;
-- a failed removal is reported in the prune summary rather than retried blindly,
+- a failed removal is returned in the prune report rather than retried blindly,
   and `max_age_days = 0` disables automatic collection entirely.
 
 The window shows one status line when records were removed. The user help
@@ -19,7 +33,7 @@ states the policy in cs and en.
 
 **Tests.** Three new store tests: old finished records are removed while the
 newest are kept; drafts, named records and unreadable records survive; zero age
-disables the pass. Store suite **18** tests. Workspace **3,906 / 0 / 35**, all-targets **3,883 / 0 / 35**;
+disables the pass. Store suite **18** tests. Workspace **3,907 / 0 / 35**, all-targets **3,884 / 0 / 35**;
 fmt, strict Clippy and the release build are clean.
 
 

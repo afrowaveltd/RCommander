@@ -155,10 +155,20 @@ pub fn copy(
     cancel: &CancelToken,
     progress: Option<&mut ProgressFn<'_>>,
 ) -> CoreResult<TransferOutcome> {
+    // A cancelled copy must not leave a destination it created. An existing destination is never
+    // touched here: only the operation's own new root is removed.
+    let dest_existed = fs::symlink_metadata(dest).is_ok();
     let mut outcome = TransferOutcome::default();
     let mut progress = progress;
-    copy_inner(src, dest, opts, cancel, &mut outcome, &mut progress)?;
-    Ok(outcome)
+    match copy_inner(src, dest, opts, cancel, &mut outcome, &mut progress) {
+        Ok(()) => Ok(outcome),
+        Err(error) => {
+            if !dest_existed && error.is_cancelled() {
+                let _ = remove_path_if_exists(dest);
+            }
+            Err(error)
+        }
+    }
 }
 
 fn copy_inner(
@@ -553,6 +563,29 @@ mod tests {
         }
         let mut f = fs::File::create(path).unwrap();
         f.write_all(content).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_copy_removes_a_destination_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src");
+        write(&src.join("big.bin"), &vec![7u8; 1_000_000]);
+        let dst = dir.path().join("out");
+        let cancel = CancelToken::new();
+        let watch = cancel.clone();
+        let mut progress = |_progress: &Progress| watch.cancel();
+        let result = copy(
+            &src,
+            &dst,
+            &TransferOptions::default(),
+            &cancel,
+            Some(&mut progress),
+        );
+        assert!(matches!(result, Err(CoreError::Cancelled)), "{result:?}");
+        assert!(
+            !dst.exists(),
+            "a cancelled copy removes the destination it created"
+        );
     }
 
     #[test]

@@ -1,3 +1,10 @@
+## 2026-12-19 — Cancelled copy cleanup
+
+CI exposed that a copy cancelled after creating its target left the new
+directory behind. `ops::copy` now removes only a root it created when the
+operation is cancelled; an existing destination is untouched. A focused unit
+test and the two-pane cancellation test cover it.
+
 ## 2026-12-19 — Recovery retention
 
 Finished automatic records are pruned at startup after 90 days, keeping the
