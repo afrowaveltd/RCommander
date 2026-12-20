@@ -1,3 +1,18 @@
+## 2026-12-20 — Per-participant room memory digest
+
+When a room participant's older visible history still does not fit, a
+deterministic extractive digest is saved for that participant only, with version,
+source message ids/authors, an opaque binding fingerprint and a covered-through
+message. Recent tail stays verbatim; newer messages are sent once; originals are
+rebuilt only when still tight; binding changes or unreadable sources discard it;
+other participants never receive it. Room rules 21, session 23, UI 4; workspace
+3,976/0/35, all-targets 3,953/0/35; fmt, strict Clippy, release build and Windows
+cross-check clean. Live three-provider `Ask everyone` (local `granite4.1:8b`,
+`deepseek-v4.1-flash:cloud`, `gemma4:31b-cloud`) answered the seeded history; all
+returned limit 142. A second Granite turn built digest v1 through #13 and showed
+memory v1 through #13 with 735/1280 tokens (down from 1241). Native Windows and
+hosted gates follow the push.
+
 ## 2026-12-20 — Per-participant room working view
 
 Each room turn projects the speaker's own visible message list (room rule plus

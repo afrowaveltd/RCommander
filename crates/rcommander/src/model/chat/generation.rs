@@ -464,6 +464,11 @@ impl ProjectionBudget {
     ) -> Result<rc_runtime::chat_context::Projection, ProjectionError> {
         rc_runtime::chat_context::project(messages, current, self.window, self.reserved, &[])
     }
+
+    /// The binding's resolved working window, in tokens.
+    pub(crate) fn window_tokens(&self) -> u64 {
+        self.window
+    }
 }
 
 pub(super) fn project_request(

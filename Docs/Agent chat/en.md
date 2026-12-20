@@ -539,3 +539,14 @@ agent's view. The roster shows the last request's token use against that model's
 window and marks shortened history. If the window is unknown, or the question
 and instructions cannot fit, nothing is sent and the room says why so the slot
 can be passed or the model configured.
+
+When older visible history still does not fit, the room builds that
+participant's own versioned digest: a deterministic extract of the oldest
+visible spans, one entry per source message, citing its message number and
+author and keeping names, numbers, questions, constraints and decisions while
+dropping filler. The most recent exchanges stay verbatim and newer messages are
+replayed once, never re-digested. The digest is saved with the room, rebuilt
+from the original messages rather than from an earlier digest, and bound to the
+provider binding it was built for; a changed binding or a source that is no
+longer readable discards it. No other participant receives that digest as room
+history. The roster shows the digest version and the last message it covers.

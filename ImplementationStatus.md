@@ -1,5 +1,36 @@
 # Implementation Status
 
+## 2026-12-20 — Each room participant keeps a source-linked memory digest
+
+When a participant's older visible history still does not fit its window, the
+worker builds a deterministic extractive digest for that participant only from
+the original messages it may read. The digest is versioned, covers the oldest
+visible prefix that fits its character budget, cites each source message number
+and author, and keeps the first plus the most informative sentences (numbers,
+questions, constraints, decisions) while leaving the recent tail verbatim.
+Newer messages are sent exactly once; the digest is rebuilt from originals only
+when the remaining view still does not fit. It is stored in the room file under
+`digests`, validated against source existence, author and current audience, and
+bound to an opaque fingerprint of the provider binding; a changed binding or
+unreadable source discards it. Another participant never receives it. The
+roster shows the digest version and the last covered message.
+
+**Tests.** Room rules **21** (digest validation, ordering, visibility and
+removal), room session **23** (extractive numbers/constraints and source
+references, persistence and reuse without re-digesting, binding-change
+invalidation, private-history isolation, restart restore), room UI **4**
+(usage, shortening and digest lines). Workspace **3,976 / 0 / 35**, all-targets
+**3,953 / 0 / 35**; fmt, strict Clippy, release build and Windows cross-check
+clean. Live local acceptance with three real providers in one `Ask everyone`
+round: `granite4.1:8b` (local, configured 1,280-token working window),
+`deepseek-v4.1-flash:cloud` and `gemma4:31b-cloud` each answered the seeded
+seven-note history; all three returned the note-1 limit `142`. A second local
+Granite turn compacted older history into digest v1 covering messages through
+#13 (13 source entries), reduced the roster usage from 1,241 to 735 of 1,280
+tokens, and displayed `memory v1 through #13`. Native Windows check and hosted
+gates are recorded in the handoff after the push.
+
+
 ## 2026-12-20 — Each room participant gets its own measured working view
 
 Every room turn builds the current speaker's own message list from the shared

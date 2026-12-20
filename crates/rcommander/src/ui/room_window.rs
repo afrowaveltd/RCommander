@@ -204,6 +204,17 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                                             if usage.compacted {
                                                 ui.weak(model.t("room.context_compacted"));
                                             }
+                                            if let (Some(version), Some(through)) =
+                                                (usage.digest_version, usage.digest_covered_through)
+                                            {
+                                                ui.weak(model.tf(
+                                                    "room.context_digest",
+                                                    &[
+                                                        ("version", &version.to_string()),
+                                                        ("through", &through.to_string()),
+                                                    ],
+                                                ));
+                                            }
                                         }
                                     }
                                     ui.add_space(6.0);
@@ -653,10 +664,16 @@ mod tests {
             crate::model::room::RoomTurnContext {
                 share,
                 compacted: true,
+                digest_version: Some(2),
+                digest_covered_through: Some(12),
             },
         );
         let usage = model.tf("room.context_usage", &[("used", "550"), ("window", "1000")]);
         let compacted = model.t("room.context_compacted");
+        let digest = model.tf(
+            "room.context_digest",
+            &[("version", "2"), ("through", "12")],
+        );
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
             .with_max_steps(32)
@@ -669,5 +686,6 @@ mod tests {
         harness.run();
         harness.get_by_label(&usage);
         harness.get_by_label(&compacted);
+        harness.get_by_label(&digest);
     }
 }

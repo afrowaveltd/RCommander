@@ -11,7 +11,7 @@
 //! later; they are not claimed here.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// A stable participant identity. A display name may change; this may not.
 pub type ParticipantId = String;
@@ -229,6 +229,8 @@ pub enum RoomError {
     EmptyPrivateAudience,
     #[error("a private message cannot be queued into a running round")]
     PrivateIntervention,
+    #[error("a digest reference is missing, outside its range, or not readable by the participant")]
+    InvalidDigest,
 }
 
 /// What a queued public intervention will open at the next turn boundary.
@@ -250,6 +252,28 @@ pub struct PendingIntervention {
     pub kind: PendingKind,
 }
 
+/// One bounded excerpt in a participant's private digest, referencing its source message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DigestEntry {
+    pub message: u64,
+    pub author: ParticipantId,
+    pub text: String,
+}
+
+/// One participant's versioned extract of older room history it may read.
+///
+/// The digest is private to that participant and bound to one provider binding; a binding
+/// change or a missing/unreadable source invalidates it instead of being carried forward.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomDigest {
+    pub version: u64,
+    /// Opaque fingerprint of the binding this digest was built for, never a URL or secret.
+    pub binding: String,
+    /// Highest source message id covered by this digest.
+    pub covered_through: u64,
+    pub entries: Vec<DigestEntry>,
+}
+
 /// A room: stable participants, a message log and at most one active round.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Room {
@@ -260,6 +284,9 @@ pub struct Room {
     /// Public interventions recorded during a running round, oldest first.
     #[serde(default)]
     pub pending_interventions: Vec<PendingIntervention>,
+    /// Per-participant private digests of older visible history.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub digests: BTreeMap<ParticipantId, RoomDigest>,
     next_message: u64,
     next_round: u64,
     next_revision: u64,
@@ -297,7 +324,64 @@ impl Room {
         if self.participants.len() == before {
             return Err(RoomError::UnknownParticipant(id.to_string()));
         }
+        self.digests.remove(id);
         Ok(())
+    }
+
+    pub fn digest(&self, participant: &str) -> Option<&RoomDigest> {
+        self.digests.get(participant)
+    }
+
+    /// True when the digest was built for this binding and every source is still readable.
+    pub fn digest_is_valid(&self, participant: &str, binding: &str) -> bool {
+        let Some(digest) = self.digests.get(participant) else {
+            return false;
+        };
+        digest.binding == binding && self.digest_references_valid(participant, digest)
+    }
+
+    /// Verify every source reference before atomically replacing this participant's digest.
+    pub fn set_digest(&mut self, participant: &str, digest: RoomDigest) -> Result<(), RoomError> {
+        self.require_participant(participant)?;
+        if digest.binding.is_empty() || !self.digest_references_valid(participant, &digest) {
+            return Err(RoomError::InvalidDigest);
+        }
+        self.digests.insert(participant.to_string(), digest);
+        Ok(())
+    }
+
+    pub fn remove_digest(&mut self, participant: &str) -> Option<RoomDigest> {
+        self.digests.remove(participant)
+    }
+
+    fn digest_references_valid(&self, participant: &str, digest: &RoomDigest) -> bool {
+        if digest.covered_through == 0 || digest.entries.is_empty() {
+            return false;
+        }
+        let Some(last) = digest.entries.last() else {
+            return false;
+        };
+        if last.message != digest.covered_through {
+            return false;
+        }
+        let mut previous = 0;
+        for entry in &digest.entries {
+            if entry.message <= previous || entry.message > digest.covered_through {
+                return false;
+            }
+            let Some(message) = self
+                .messages
+                .iter()
+                .find(|message| message.id == entry.message)
+            else {
+                return false;
+            };
+            if message.author != entry.author || !message.audience.includes(participant) {
+                return false;
+            }
+            previous = entry.message;
+        }
+        true
     }
 
     pub fn participant(&self, id: &str) -> Option<&Participant> {
@@ -1362,5 +1446,130 @@ mod tests {
             Err(RoomError::RoundClosed)
         );
         assert!(room.apply_next_intervention().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_digest_is_accepted_only_with_readable_ordered_sources() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask(
+            "owner",
+            ComposerChoice::PublicTo("agent-a".into()),
+            "question",
+        )
+        .unwrap();
+        room.commit_reply("agent-a", "answer", None).unwrap();
+        room.ask("owner", ComposerChoice::Private("agent-b".into()), "secret")
+            .unwrap();
+        let digest = RoomDigest {
+            version: 1,
+            binding: "fp-1".into(),
+            covered_through: 2,
+            entries: vec![
+                DigestEntry {
+                    message: 1,
+                    author: "owner".into(),
+                    text: "question".into(),
+                },
+                DigestEntry {
+                    message: 2,
+                    author: "agent-a".into(),
+                    text: "answer".into(),
+                },
+            ],
+        };
+        assert_eq!(room.set_digest("agent-a", digest.clone()), Ok(()));
+        assert!(room.digest_is_valid("agent-a", "fp-1"));
+        assert!(!room.digest_is_valid("agent-a", "fp-2"));
+        let encoded = serde_json::to_string(&room).unwrap();
+        let restored: Room = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored, room);
+        assert_eq!(restored.digest("agent-a"), Some(&digest));
+
+        let wrong_author = RoomDigest {
+            version: 2,
+            binding: "fp-1".into(),
+            covered_through: 1,
+            entries: vec![DigestEntry {
+                message: 1,
+                author: "agent-b".into(),
+                text: "question".into(),
+            }],
+        };
+        assert_eq!(
+            room.set_digest("agent-a", wrong_author),
+            Err(RoomError::InvalidDigest)
+        );
+        let wrong_order = RoomDigest {
+            version: 2,
+            binding: "fp-1".into(),
+            covered_through: 2,
+            entries: vec![
+                DigestEntry {
+                    message: 2,
+                    author: "agent-a".into(),
+                    text: "answer".into(),
+                },
+                DigestEntry {
+                    message: 1,
+                    author: "owner".into(),
+                    text: "question".into(),
+                },
+            ],
+        };
+        assert_eq!(
+            room.set_digest("agent-a", wrong_order),
+            Err(RoomError::InvalidDigest)
+        );
+        let private_to_other = RoomDigest {
+            version: 2,
+            binding: "fp-1".into(),
+            covered_through: 3,
+            entries: vec![DigestEntry {
+                message: 3,
+                author: "owner".into(),
+                text: "secret".into(),
+            }],
+        };
+        assert_eq!(
+            room.set_digest("agent-a", private_to_other),
+            Err(RoomError::InvalidDigest)
+        );
+        assert_eq!(
+            room.digest("agent-a"),
+            Some(&digest),
+            "the valid digest stays"
+        );
+    }
+
+    #[test]
+    fn removing_a_participant_drops_its_digest() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask(
+            "owner",
+            ComposerChoice::PublicTo("agent-a".into()),
+            "question",
+        )
+        .unwrap();
+        room.set_digest(
+            "agent-a",
+            RoomDigest {
+                version: 1,
+                binding: "fp".into(),
+                covered_through: 1,
+                entries: vec![DigestEntry {
+                    message: 1,
+                    author: "owner".into(),
+                    text: "question".into(),
+                }],
+            },
+        )
+        .unwrap();
+        assert!(room.digest("agent-a").is_some());
+        room.remove_participant("agent-a").unwrap();
+        assert!(room.digest("agent-a").is_none());
     }
 }

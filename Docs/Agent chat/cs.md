@@ -533,3 +533,14 @@ viditelná historie se pro tohoto agenta jen zkrátí nebo vynechá, když se ne
 zkrácenou historii. Pokud okno není známé nebo se otázka s pokyny nevejdou, nic
 se neodešle a místnost řekne proč, takže je možné slot přeskočit nebo model
 nastavit.
+
+Když se starší viditelná historie stále nevejde, místnost vytvoří vlastní
+verzovaný digest daného účastníka: deterministický výňatek nejstarších
+viditelných úseků, jednu položku na zdrojovou zprávu, s číslem zprávy a autorem,
+který zachová jména, čísla, otázky, omezení a rozhodnutí a vynechá výplň.
+Nejnovější výměny zůstávají doslovně a novější zprávy se předají jednou, nikdy
+se znovu nedigestují. Digest se uloží s místností, staví se z původních zpráv,
+ne z dřívějšího digestu, a je vázán na vazbu poskytovatele, pro kterou vznikl;
+změna vazby nebo zdroj, který už není čitelný, ho zahodí. Žádný jiný účastník
+nedostane tento digest jako historii místnosti. Seznam účastníků ukazuje verzi
+digestu a poslední pokrytou zprávu.

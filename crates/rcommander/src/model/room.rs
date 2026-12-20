@@ -9,8 +9,8 @@ use super::Model;
 use crate::model::chat::Speaker;
 use crate::model::chat::generation;
 use rc_core::chat_room::{
-    Audience, ComposerChoice, Participant, ParticipantId, ParticipantKind, Room, RoomError,
-    RoomMessage,
+    Audience, ComposerChoice, DigestEntry, Participant, ParticipantId, ParticipantKind, Room,
+    RoomDigest, RoomError, RoomMessage,
 };
 use rc_core::generation::{GenerationBinding, GenerationTask};
 use rc_core::providers::{ProviderConnection, ProviderKind};
@@ -27,10 +27,14 @@ pub struct RoomTurnContext {
     pub share: WindowShare,
     /// True when older history did not fit and the projection shortened or omitted some.
     pub compacted: bool,
+    pub digest_version: Option<u64>,
+    pub digest_covered_through: Option<u64>,
 }
 
 /// One event from the worker thread of the current room speaker.
 pub enum RoomEvent {
+    /// A new version of this participant's private digest, after reference validation and save.
+    Digest(Box<RoomDigest>),
     /// The projected request's window use, before any text streams.
     Context(Box<RoomTurnContext>),
     /// A piece of the answer as it arrives; only the current speaker ever sends these.
@@ -286,7 +290,7 @@ impl Model {
                 return;
             }
         }
-        let (participant, binding, messages, current) = {
+        let (participant, binding, view) = {
             let Some(session) = &self.room_session else {
                 return;
             };
@@ -301,8 +305,8 @@ impl Model {
                 return;
             };
             let system = room_system_prompt(self, &info);
-            let (messages, current) = room_turn_messages(&session.room, &info, system);
-            (participant, binding, messages, current)
+            let view = room_turn_view(&session.room, &info, system);
+            (participant, binding, view)
         };
         let Some(binding) = binding else {
             let message = self.tf("room.error.binding", &[("id", &participant)]);
@@ -334,6 +338,21 @@ impl Model {
                 return;
             }
         };
+        let binding_key = binding_fingerprint(&binding);
+        let existing_digest = {
+            let Some(session) = &mut self.room_session else {
+                return;
+            };
+            if session
+                .room
+                .digest(&participant)
+                .is_some_and(|_| !session.room.digest_is_valid(&participant, &binding_key))
+            {
+                session.room.remove_digest(&participant);
+            }
+            session.room.digest(&participant).cloned()
+        };
+        let digest_header = self.t("room.digest_header");
         let begin_error = {
             let Some(session) = &mut self.room_session else {
                 return;
@@ -412,18 +431,52 @@ impl Model {
                 let _ = sender.send(RoomEvent::Done(Err(unknown_context)));
                 return;
             };
-            let projection = match budget.project(&messages, current) {
-                Ok(projection) => projection,
+            let digest_limit_chars = (budget.window_tokens() / 4).clamp(64, 1024) as usize * 4;
+            let project_view = |digest: Option<&RoomDigest>| {
+                let (messages, current) = view.messages(digest, &digest_header);
+                budget
+                    .project(&messages, current)
+                    .map(|projection| (projection, messages, current))
+            };
+            let mut digest = existing_digest;
+            let (mut projection, mut messages, mut current) = match project_view(digest.as_ref()) {
+                Ok(value) => value,
                 Err(error) => {
                     let _ = sender.send(RoomEvent::Done(Err(refusals.for_error(&error))));
                     return;
                 }
             };
-            let full_history = framed_prompt_tokens(&messages[1..current]);
-            let compacted = projection.share.history < full_history;
+            let visible_prior = framed_prompt_tokens(&messages[1..current]);
+            if projection.share.history < visible_prior {
+                let next_version = digest
+                    .as_ref()
+                    .map(|current| current.version + 1)
+                    .unwrap_or(1);
+                if let Some(candidate) =
+                    build_room_digest(&view, &binding_key, next_version, digest_limit_chars)
+                {
+                    let extends = digest
+                        .as_ref()
+                        .is_none_or(|current| candidate.covered_through > current.covered_through);
+                    if extends
+                        && let Ok((candidate_projection, candidate_messages, candidate_current)) =
+                            project_view(Some(&candidate))
+                    {
+                        let _ = sender.send(RoomEvent::Digest(Box::new(candidate.clone())));
+                        digest = Some(candidate);
+                        projection = candidate_projection;
+                        messages = candidate_messages;
+                        current = candidate_current;
+                    }
+                }
+            }
+            let remaining_prior = framed_prompt_tokens(&messages[1..current]);
+            let compacted = digest.is_some() || projection.share.history < remaining_prior;
             let _ = sender.send(RoomEvent::Context(Box::new(RoomTurnContext {
                 share: projection.share,
                 compacted,
+                digest_version: digest.as_ref().map(|digest| digest.version),
+                digest_covered_through: digest.as_ref().map(|digest| digest.covered_through),
             })));
             let request = ChatRequest::new(request_model, projection.messages);
             let request = match &diagnostics {
@@ -457,6 +510,7 @@ impl Model {
     /// loop knows to keep redrawing while text streams. It never blocks.
     pub fn poll_room(&mut self) -> bool {
         let mut changed = false;
+        let mut received_digest: Option<RoomDigest> = None;
         let mut received_context: Option<(ParticipantId, RoomTurnContext)> = None;
         let finished = {
             let Some(session) = &mut self.room_session else {
@@ -467,6 +521,10 @@ impl Model {
             };
             loop {
                 match job.receiver.try_recv() {
+                    Ok(RoomEvent::Digest(digest)) => {
+                        received_digest = Some(*digest);
+                        changed = true;
+                    }
                     Ok(RoomEvent::Context(context)) => {
                         received_context = Some((job.participant.clone(), *context));
                         changed = true;
@@ -493,6 +551,23 @@ impl Model {
                 }
             }
         };
+        let digest_applied = if let Some(digest) = received_digest {
+            let owner = self
+                .room_session
+                .as_ref()
+                .and_then(|session| session.job.as_ref())
+                .map(|job| job.participant.clone());
+            owner.is_some_and(|owner| {
+                self.room_session
+                    .as_mut()
+                    .is_some_and(|session| session.room.set_digest(&owner, digest).is_ok())
+            })
+        } else {
+            false
+        };
+        if digest_applied {
+            self.persist_room();
+        }
         if let Some(session) = &mut self.room_session
             && let Some((owner, context)) = received_context
         {
@@ -777,6 +852,7 @@ impl Model {
             RoomError::DuplicateReply => self.t("room.error.duplicate_reply"),
             RoomError::EmptyPrivateAudience => self.t("room.error.private_empty"),
             RoomError::PrivateIntervention => self.t("room.error.private_intervention"),
+            RoomError::InvalidDigest => self.t("room.error.invalid_digest"),
         }
     }
 
@@ -827,17 +903,77 @@ fn room_system_prompt(model: &Model, participant: &Participant) -> String {
     system
 }
 
-/// One room message as a provider message: own messages are assistant turns, others are
-/// labelled user turns so a participant never mistakes another voice for its own.
-fn room_message_prompt(room: &Room, message: &RoomMessage, self_id: &str) -> Message {
-    if message.author == self_id {
-        Message::assistant(message.text.clone())
-    } else {
-        let author = room
-            .participant(&message.author)
-            .map(|participant| participant.name.as_str())
-            .unwrap_or(message.author.as_str());
-        Message::user(format!("{author}: {}", message.text))
+/// One visible room message kept for this participant's prompt.
+#[derive(Clone, Debug)]
+struct RoomPromptLine {
+    message: u64,
+    author: ParticipantId,
+    author_name: String,
+    self_authored: bool,
+    text: String,
+}
+
+impl RoomPromptLine {
+    fn to_message(&self) -> Message {
+        if self.author_name.is_empty() {
+            Message::user(self.text.clone())
+        } else if self.self_authored {
+            Message::assistant(self.text.clone())
+        } else {
+            Message::user(format!("{}: {}", self.author_name, self.text))
+        }
+    }
+}
+
+/// This participant's own working view of the room before any projection.
+#[derive(Clone, Debug)]
+struct RoomTurnView {
+    system: String,
+    prior: Vec<RoomPromptLine>,
+    active: Vec<RoomPromptLine>,
+}
+
+impl RoomTurnView {
+    /// Build the prompt with an optional digest replacing the covered prior prefix.
+    fn messages(&self, digest: Option<&RoomDigest>, digest_header: &str) -> (Vec<Message>, usize) {
+        let mut messages = vec![Message::system(self.system.clone())];
+        let covered_through = digest.map(|digest| digest.covered_through).unwrap_or(0);
+        for line in &self.prior {
+            if line.message <= covered_through {
+                continue;
+            }
+            messages.push(line.to_message());
+        }
+        if let Some(digest) = digest {
+            messages.push(Message::user(render_room_digest(
+                digest,
+                digest_header,
+                &self.prior,
+            )));
+        }
+        let current = if digest.is_some() {
+            messages.len() - 1
+        } else {
+            messages.len()
+        };
+        for line in &self.active {
+            messages.push(line.to_message());
+        }
+        (messages, current)
+    }
+}
+
+fn room_line(room: &Room, message: &RoomMessage, self_id: &str) -> RoomPromptLine {
+    let author_name = room
+        .participant(&message.author)
+        .map(|participant| participant.name.clone())
+        .unwrap_or_else(|| message.author.clone());
+    RoomPromptLine {
+        message: message.id,
+        author: message.author.clone(),
+        author_name,
+        self_authored: message.author == self_id,
+        text: message.text.clone(),
     }
 }
 
@@ -846,11 +982,7 @@ fn room_message_prompt(room: &Room, message: &RoomMessage, self_id: &str) -> Mes
 /// Only messages this participant may read are considered. The current round's question and
 /// replies form the active turn; earlier visible messages are eligible history. A queued
 /// intervention that has not opened its round yet stays out of both until its turn.
-fn room_turn_messages(
-    room: &Room,
-    participant: &Participant,
-    system: String,
-) -> (Vec<Message>, usize) {
+fn room_turn_view(room: &Room, participant: &Participant, system: String) -> RoomTurnView {
     let visible: Vec<&RoomMessage> = room
         .messages
         .iter()
@@ -860,17 +992,20 @@ fn room_turn_messages(
     if let Some((round_id, question_id)) = question
         && let Some(position) = visible.iter().position(|message| message.id == question_id)
     {
-        let mut messages = vec![Message::system(system)];
-        for message in &visible[..position] {
-            messages.push(room_message_prompt(room, message, &participant.id));
-        }
-        let current = messages.len();
-        for message in &visible[position..] {
-            if message.id == question_id || message.round == Some(round_id) {
-                messages.push(room_message_prompt(room, message, &participant.id));
-            }
-        }
-        return (messages, current);
+        let prior = visible[..position]
+            .iter()
+            .map(|message| room_line(room, message, &participant.id))
+            .collect();
+        let active = visible[position..]
+            .iter()
+            .filter(|message| message.id == question_id || message.round == Some(round_id))
+            .map(|message| room_line(room, message, &participant.id))
+            .collect();
+        return RoomTurnView {
+            system,
+            prior,
+            active,
+        };
     }
     let transcript = visible
         .iter()
@@ -883,7 +1018,217 @@ fn room_turn_messages(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    (vec![Message::system(system), Message::user(transcript)], 1)
+    RoomTurnView {
+        system,
+        prior: Vec::new(),
+        active: vec![RoomPromptLine {
+            message: 0,
+            author: String::new(),
+            author_name: String::new(),
+            self_authored: false,
+            text: transcript,
+        }],
+    }
+}
+
+/// Render the participant's digest as data in a user message, with source references.
+fn render_room_digest(
+    digest: &RoomDigest,
+    header_template: &str,
+    prior: &[RoomPromptLine],
+) -> String {
+    let header = header_template
+        .replace("{version}", &digest.version.to_string())
+        .replace("{through}", &digest.covered_through.to_string());
+    let mut out = header;
+    for entry in &digest.entries {
+        let author = prior
+            .iter()
+            .find(|line| line.message == entry.message)
+            .map(|line| line.author_name.as_str())
+            .unwrap_or(entry.author.as_str());
+        out.push_str(&format!("\n[#{} {}] {}", entry.message, author, entry.text));
+    }
+    out
+}
+
+/// Opaque stable fingerprint of one provider binding; no URL or secret is stored.
+fn binding_fingerprint(binding: &GenerationBinding) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for part in [
+        binding.provider(),
+        binding.endpoint(),
+        binding.name(),
+        binding.connection().unwrap_or(""),
+    ] {
+        for byte in part.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        hash ^= 0xff;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+const DIGEST_KEEP_TAIL: usize = 4;
+const DIGEST_ENTRY_CHARS: usize = 120;
+
+fn sentence_score(sentence: &str) -> u32 {
+    let lower = sentence.to_lowercase();
+    let mut score = 0;
+    if sentence.chars().any(|character| character.is_ascii_digit()) {
+        score += 2;
+    }
+    if sentence.contains('?') {
+        score += 2;
+    }
+    for cue in [
+        "must",
+        "need",
+        "never",
+        "cannot",
+        "can't",
+        "should",
+        "not ",
+        "decid",
+        "agree",
+        "disagree",
+        "object",
+        "constraint",
+        "unresolved",
+        "commit",
+        "plan",
+        "why",
+        "how",
+        "todo",
+    ] {
+        if lower.contains(cue) {
+            score += 2;
+        }
+    }
+    score
+}
+
+fn split_sentences(text: &str) -> Vec<String> {
+    let mut sentences = Vec::new();
+    let mut current = String::new();
+    for character in text.chars() {
+        current.push(character);
+        if matches!(character, '.' | '!' | '?' | ';') {
+            let trimmed = current.trim();
+            if !trimmed.is_empty() {
+                sentences.push(trimmed.to_string());
+            }
+            current.clear();
+        }
+    }
+    let trimmed = current.trim();
+    if !trimmed.is_empty() {
+        sentences.push(trimmed.to_string());
+    }
+    sentences
+}
+
+/// Deterministic extract of one message: first sentence plus the most informative sentences
+/// (numbers, questions, constraints, decisions), preserving their original order.
+fn digest_excerpt(text: &str, max_chars: usize) -> String {
+    let collapsed = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.is_empty() || max_chars == 0 {
+        return String::new();
+    }
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let sentences = split_sentences(&collapsed);
+    if sentences.len() <= 1 {
+        let mut out: String = collapsed
+            .chars()
+            .take(max_chars.saturating_sub(1))
+            .collect();
+        out.push('…');
+        return out;
+    }
+    let mut chosen = vec![false; sentences.len()];
+    chosen[0] = true;
+    let mut used = sentences[0].chars().count() + 1;
+    let mut order: Vec<usize> = (1..sentences.len()).collect();
+    order.sort_by_key(|&index| std::cmp::Reverse((sentence_score(&sentences[index]), index)));
+    for index in order {
+        let cost = sentences[index].chars().count() + 1;
+        if used + cost <= max_chars {
+            chosen[index] = true;
+            used += cost;
+        }
+    }
+    let selected: Vec<&str> = sentences
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| chosen[*index])
+        .map(|(_, sentence)| sentence.as_str())
+        .collect();
+    let mut out = selected.join(" ");
+    if out.chars().count() > max_chars {
+        out = out.chars().take(max_chars.saturating_sub(1)).collect();
+    }
+    if chosen.iter().any(|selected| !selected) {
+        if out.chars().count() >= max_chars {
+            out = out.chars().take(max_chars.saturating_sub(1)).collect();
+        }
+        out.push('…');
+    }
+    out
+}
+
+/// Rebuild a participant's digest from original visible messages, covering the oldest prefix
+/// that fits the character budget and leaving the recent tail verbatim.
+fn build_room_digest(
+    view: &RoomTurnView,
+    binding: &str,
+    version: u64,
+    limit_chars: usize,
+) -> Option<RoomDigest> {
+    if view.prior.len() <= DIGEST_KEEP_TAIL || limit_chars < 32 {
+        return None;
+    }
+    let candidates = &view.prior[..view.prior.len() - DIGEST_KEEP_TAIL];
+    let mut remaining = limit_chars;
+    let mut entries = Vec::new();
+    let mut covered_through = 0;
+    for line in candidates {
+        if line.message == 0 {
+            continue;
+        }
+        let overhead = line.author_name.chars().count() + line.message.to_string().len() + 6;
+        let room_for_text = remaining.saturating_sub(overhead);
+        if room_for_text < 24 {
+            break;
+        }
+        let excerpt = digest_excerpt(&line.text, room_for_text.min(DIGEST_ENTRY_CHARS));
+        if excerpt.is_empty() {
+            continue;
+        }
+        let cost = excerpt.chars().count() + overhead;
+        if cost > remaining {
+            break;
+        }
+        remaining -= cost;
+        covered_through = line.message;
+        entries.push(DigestEntry {
+            message: line.message,
+            author: line.author.clone(),
+            text: excerpt,
+        });
+    }
+    if entries.is_empty() {
+        return None;
+    }
+    Some(RoomDigest {
+        version,
+        binding: binding.to_string(),
+        covered_through,
+        entries,
+    })
 }
 
 /// Map the binding's provider label to a connection the existing transport understands.
@@ -1931,6 +2276,377 @@ mod tests {
             "the larger binding keeps the whole visible history"
         );
         assert!(called.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_digest_extract_keeps_numbers_constraints_and_source_references() {
+        let prior: Vec<RoomPromptLine> = (1..=8)
+            .map(|id| RoomPromptLine {
+                message: id,
+                author: "agent-1".into(),
+                author_name: "Anchor".into(),
+                self_authored: id % 2 == 0,
+                text: format!(
+                    "Message {id} covers the options in detail. The decision must keep value {id}42 and never drop the constraint. Another sentence describes background without any cue at all. A final unresolved question asks why this choice matters."
+                ),
+            })
+            .collect();
+        let view = RoomTurnView {
+            system: "system".into(),
+            prior,
+            active: Vec::new(),
+        };
+        let digest = build_room_digest(&view, "fingerprint", 3, 1200).expect("a digest");
+        assert_eq!(digest.version, 3);
+        assert_eq!(digest.binding, "fingerprint");
+        assert_eq!(
+            digest.covered_through,
+            digest.entries.last().unwrap().message
+        );
+        assert!(digest.entries.iter().all(|entry| entry.message <= 4));
+        assert_eq!(digest.entries.first().unwrap().message, 1);
+        assert!(digest.entries.first().unwrap().text.contains("142"));
+        assert!(digest.entries.first().unwrap().text.contains("must"));
+        assert!(digest.entries.first().unwrap().text.chars().count() <= DIGEST_ENTRY_CHARS);
+        let text = render_room_digest(&digest, "digest v{version} through #{through}", &view.prior);
+        assert!(text.starts_with("digest v3 through #"));
+        assert!(text.contains("[#1 Anchor] "));
+        assert!(text.contains("142"));
+    }
+
+    #[test]
+    fn a_digest_is_reused_for_newer_messages_and_dropped_on_a_binding_change() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Arc::new(AtomicBool::new(false));
+        let windows = HashMap::from([
+            ("small".to_string(), 1350u64),
+            ("small2".to_string(), 1350u64),
+        ]);
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(WindowedProvider {
+            windows,
+            max_generated: 16,
+            seen: seen.clone(),
+            called,
+        })));
+        model.open_room();
+        let agent = model
+            .room_add_agent("Anchor", "reviewer", "small", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            agent.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "small").unwrap(),
+        );
+        {
+            let room = model.room_mut().unwrap();
+            for round in 0..12 {
+                let question = format!(
+                    "Message {round} covers options in detail. The decision must keep value {round}42 and never drop the constraint. omitted-background-{round} contains plain details with no signal. A final unresolved question asks why this choice matters."
+                );
+                let answer = format!(
+                    "Answer {round} also covers options in detail and must keep value {round}42 unchanged. omitted-background-a-{round} contains plain details with no signal. A final unresolved question asks why this choice matters."
+                );
+                room.ask("owner", ComposerChoice::PublicTo(agent.clone()), question)
+                    .unwrap();
+                room.commit_reply(&agent, answer, None).unwrap();
+            }
+        }
+        assert_eq!(model.room().unwrap().messages.len(), 24);
+
+        model
+            .room_send(ComposerChoice::PublicTo(agent.clone()), "First question")
+            .unwrap();
+        settle_room(&mut model);
+        let usage = model.room_context(&agent).expect("context").clone();
+        assert!(usage.compacted);
+        let digest = model
+            .room()
+            .unwrap()
+            .digest(&agent)
+            .expect("a saved digest")
+            .clone();
+        assert_eq!(digest.version, 1);
+        assert_eq!(usage.digest_version, Some(1));
+        assert_eq!(usage.digest_covered_through, Some(digest.covered_through));
+        assert_eq!(
+            digest.covered_through,
+            digest.entries.last().unwrap().message
+        );
+        assert!(digest.covered_through >= 5);
+        let first = &digest.entries[0];
+        assert_eq!(first.message, 1);
+        assert!(first.text.contains("042"));
+        assert!(first.text.contains("must"));
+        assert!(!first.text.contains("omitted-background-0"));
+        assert!(
+            digest
+                .entries
+                .iter()
+                .all(|entry| entry.text.chars().count() <= DIGEST_ENTRY_CHARS)
+        );
+        let saved = std::fs::read_to_string(dir.path().join("rooms").join("room-1.json")).unwrap();
+        assert!(saved.contains("\"digests\""));
+        assert!(saved.contains("\"covered_through\""));
+        assert!(!saved.contains("http://"));
+
+        let requests = seen.lock().unwrap();
+        let first_messages = &requests
+            .iter()
+            .find(|(model, _)| model == "small")
+            .unwrap()
+            .1;
+        let digest_messages: Vec<&rc_llm::Message> = first_messages
+            .iter()
+            .filter(|message| message.content.contains("room.digest_header"))
+            .collect();
+        assert_eq!(digest_messages.len(), 1);
+        assert!(
+            digest_messages[0].content.contains("[#1 "),
+            "the digest names its source message and author"
+        );
+        let combined = first_messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!combined.contains("omitted-background-0"));
+        assert!(combined.contains("omitted-background-11"));
+        assert!(!first_messages[1..].iter().any(|message| message.content == "Message 0 covers options in detail. The decision must keep value 042 and never drop the constraint. omitted-background-0 contains plain details with no signal. A final unresolved question asks why this choice matters."));
+        drop(requests);
+
+        model
+            .room_send(ComposerChoice::PublicTo(agent.clone()), "Second question")
+            .unwrap();
+        settle_room(&mut model);
+        let reused = model.room().unwrap().digest(&agent).unwrap().clone();
+        assert_eq!(
+            reused.version, 1,
+            "newer messages are sent, not re-digested"
+        );
+        assert_eq!(reused.covered_through, digest.covered_through);
+        let usage = model.room_context(&agent).unwrap();
+        assert_eq!(usage.digest_version, Some(1));
+        let requests = seen.lock().unwrap();
+        let second_messages = &requests
+            .iter()
+            .filter(|(model, _)| model == "small")
+            .nth(1)
+            .unwrap()
+            .1;
+        let combined = second_messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(combined.matches("room.digest_header").count(), 1);
+        assert!(!combined.contains("omitted-background-0"));
+        assert!(combined.contains("omitted-background-11"));
+        drop(requests);
+
+        let changed_binding =
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "small2").unwrap();
+        assert_ne!(
+            binding_fingerprint(&changed_binding),
+            binding_fingerprint(
+                &GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "small").unwrap()
+            )
+        );
+        model
+            .room_session
+            .as_mut()
+            .unwrap()
+            .bindings
+            .insert(agent.clone(), changed_binding);
+        model
+            .room_send(ComposerChoice::PublicTo(agent.clone()), "Third question")
+            .unwrap();
+        settle_room(&mut model);
+        let rebuilt = model
+            .room()
+            .unwrap()
+            .digest(&agent)
+            .expect("a digest for the new binding")
+            .clone();
+        assert_ne!(rebuilt.binding, digest.binding);
+        assert_eq!(
+            rebuilt.version, 1,
+            "the old digest was discarded, not extended"
+        );
+        assert_eq!(model.room_context(&agent).unwrap().digest_version, Some(1));
+    }
+
+    #[test]
+    fn a_saved_digest_survives_restart_and_keeps_its_source_references() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = model(dir.path());
+        first.open_room();
+        let agent = first
+            .room_add_agent("Anchor", "reviewer", "small", "Ollama")
+            .unwrap();
+        first
+            .room_send(ComposerChoice::PublicTo(agent.clone()), "persist digest")
+            .unwrap();
+        let digest = RoomDigest {
+            version: 2,
+            binding: "fingerprint".into(),
+            covered_through: 1,
+            entries: vec![DigestEntry {
+                message: 1,
+                author: "owner".into(),
+                text: "persist digest".into(),
+            }],
+        };
+        first
+            .room_mut()
+            .unwrap()
+            .set_digest(&agent, digest.clone())
+            .unwrap();
+        first.persist_room();
+        drop(first);
+
+        let mut second = model(dir.path());
+        second.open_room();
+        let restored = second
+            .room()
+            .unwrap()
+            .digest(&agent)
+            .expect("digest restored from disk");
+        assert_eq!(restored, &digest);
+        assert!(
+            second
+                .room()
+                .unwrap()
+                .digest_is_valid(&agent, "fingerprint")
+        );
+        assert!(
+            !second
+                .room()
+                .unwrap()
+                .digest_is_valid(&agent, "other-binding")
+        );
+    }
+
+    #[test]
+    fn one_participants_digest_never_carries_another_agents_private_history() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Arc::new(AtomicBool::new(false));
+        let windows = HashMap::from([
+            ("small-a".to_string(), 450u64),
+            ("small-b".to_string(), 450u64),
+        ]);
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(WindowedProvider {
+            windows,
+            max_generated: 16,
+            seen: seen.clone(),
+            called,
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "small-a", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Bridge", "challenger", "small-b", "Ollama")
+            .unwrap();
+        for (id, name) in [(&a, "small-a"), (&b, "small-b")] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", name).unwrap(),
+            );
+        }
+        {
+            let room = model.room_mut().unwrap();
+            room.ask(
+                "owner",
+                ComposerChoice::Private(a.clone()),
+                "secret marker keep this private constraint 7 with several extra words for the digest",
+            )
+            .unwrap();
+            room.commit_reply(
+                &a,
+                "private answer secret marker must keep 7 and remains between us only",
+                None,
+            )
+            .unwrap();
+            for round in 0..4 {
+                room.ask(
+                    "owner",
+                    ComposerChoice::PublicTo(b.clone()),
+                    format!("public question {round} ").repeat(18),
+                )
+                .unwrap();
+                room.commit_reply(&b, format!("public answer {round} ").repeat(18), None)
+                    .unwrap();
+            }
+        }
+        let question_to_a = format!("final question to the first agent{}", " detail".repeat(30));
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), &question_to_a)
+            .unwrap();
+        settle_room(&mut model);
+        let a_digest = model
+            .room()
+            .unwrap()
+            .digest(&a)
+            .expect("agent a digest")
+            .clone();
+        assert!(
+            a_digest
+                .entries
+                .iter()
+                .any(|entry| entry.text.contains("secret marker"))
+        );
+        assert!(model.room_context(&a).unwrap().compacted);
+
+        let question_to_b = format!("final question to the second agent{}", " detail".repeat(30));
+        model
+            .room_send(ComposerChoice::PublicTo(b.clone()), &question_to_b)
+            .unwrap();
+        settle_room(&mut model);
+        let b_digest = model
+            .room()
+            .unwrap()
+            .digest(&b)
+            .expect("agent b digest")
+            .clone();
+        assert!(
+            b_digest
+                .entries
+                .iter()
+                .all(|entry| !entry.text.contains("secret marker"))
+        );
+        assert!(
+            b_digest.entries.iter().all(|entry| entry.message >= 3),
+            "private messages 1 and 2 are outside agent b's view"
+        );
+        assert!(model.room_context(&b).unwrap().compacted);
+
+        let requests = seen.lock().unwrap();
+        let a_text = requests
+            .iter()
+            .find(|(model, _)| model == "small-a")
+            .unwrap()
+            .1
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let b_text = requests
+            .iter()
+            .find(|(model, _)| model == "small-b")
+            .unwrap()
+            .1
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(a_text.contains("secret marker"));
+        assert!(!b_text.contains("secret marker"));
+        assert!(!b_text.contains("private answer"));
     }
 
     #[test]
