@@ -2668,3 +2668,6 @@ authors = ["RCommander contributors"]
 "room.interrupt_hint" = "Stop the stream and keep the partial text, labelled interrupted."
 "room.interrupted" = "interrupted"
 "room.round_stopped" = "You stopped the round; nothing further was sent."
+
+"room.error.private_intervention" = "A private message cannot be queued into a running round; finish or interrupt it first."
+"room.intervention_queued" = "Queued for the next turn: {count}"

@@ -107,7 +107,8 @@ impl Participant {
 }
 
 /// What the composer asked for, resolved to participant IDs before sending.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ComposerChoice {
     /// A public question whose only respondent is the named participant.
     PublicTo(ParticipantId),
@@ -226,6 +227,27 @@ pub enum RoomError {
     DuplicateReply,
     #[error("a private message needs a recipient other than its sender")]
     EmptyPrivateAudience,
+    #[error("a private message cannot be queued into a running round")]
+    PrivateIntervention,
+}
+
+/// What a queued public intervention will open at the next turn boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PendingKind {
+    Answer(ComposerChoice),
+    Discuss,
+}
+
+/// A public question recorded while another round was running.
+///
+/// The message is already in the transcript. At the next turn boundary the current round
+/// closes and this question opens a fresh round with priority over the remaining slots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingIntervention {
+    pub message: u64,
+    pub author: ParticipantId,
+    pub kind: PendingKind,
 }
 
 /// A room: stable participants, a message log and at most one active round.
@@ -235,6 +257,9 @@ pub struct Room {
     pub participants: Vec<Participant>,
     pub messages: Vec<RoomMessage>,
     pub round: Option<RoomRound>,
+    /// Public interventions recorded during a running round, oldest first.
+    #[serde(default)]
+    pub pending_interventions: Vec<PendingIntervention>,
     next_message: u64,
     next_round: u64,
     next_revision: u64,
@@ -619,6 +644,177 @@ impl Room {
         round.slots[round.next].reply = reply;
         round.state = RoundState::Complete;
         Ok(reply)
+    }
+
+    /// True while a round is open.
+    pub fn round_running(&self) -> bool {
+        self.round
+            .as_ref()
+            .is_some_and(|round| round.state == RoundState::Running)
+    }
+
+    /// Record a public intervention immediately while another round is running.
+    ///
+    /// The question appears in the transcript at once. At the next turn boundary the current
+    /// round closes and this question opens a fresh round ahead of the remaining slots. A
+    /// private message is refused here so it cannot silently change the public goal.
+    pub fn intervene(
+        &mut self,
+        author: &str,
+        choice: ComposerChoice,
+        text: impl Into<String>,
+    ) -> Result<u64, RoomError> {
+        self.require_participant(author)?;
+        if !self.round_running() {
+            return Err(RoomError::RoundClosed);
+        }
+        let (audience, respondent) = match &choice {
+            ComposerChoice::PublicTo(target) => {
+                self.require_agent(target)?;
+                (Audience::Public, Some(target.clone()))
+            }
+            ComposerChoice::AskEveryone => {
+                self.eligible_roster()?;
+                (Audience::Public, None)
+            }
+            ComposerChoice::Private(_) => return Err(RoomError::PrivateIntervention),
+        };
+        let message = self.push_message(author, audience, respondent, None, None, text.into());
+        self.pending_interventions.push(PendingIntervention {
+            message,
+            author: author.to_string(),
+            kind: PendingKind::Answer(choice),
+        });
+        Ok(message)
+    }
+
+    /// Record a public discussion-readiness question while another round is running.
+    pub fn intervene_discuss(
+        &mut self,
+        author: &str,
+        text: impl Into<String>,
+    ) -> Result<u64, RoomError> {
+        self.require_participant(author)?;
+        if !self.round_running() {
+            return Err(RoomError::RoundClosed);
+        }
+        self.eligible_roster()?;
+        let message = self.push_message(author, Audience::Public, None, None, None, text.into());
+        self.pending_interventions.push(PendingIntervention {
+            message,
+            author: author.to_string(),
+            kind: PendingKind::Discuss,
+        });
+        Ok(message)
+    }
+
+    /// Close any running round and open the oldest queued intervention as a fresh round.
+    ///
+    /// Returns the new round's question message id, or `None` when no intervention is waiting.
+    /// An intervention that can no longer run (for example its target was muted) is dropped and
+    /// its error returned, so it cannot block later boundaries.
+    pub fn apply_next_intervention(&mut self) -> Result<Option<u64>, RoomError> {
+        let Some(pending) = self.pending_interventions.first().cloned() else {
+            return Ok(None);
+        };
+        let (slots, readiness, kind) = match &pending.kind {
+            PendingKind::Answer(ComposerChoice::PublicTo(target)) => {
+                if let Err(error) = self.require_agent(target) {
+                    self.pending_interventions.remove(0);
+                    return Err(error);
+                }
+                (
+                    vec![RoundSlot {
+                        participant: target.clone(),
+                        state: SlotState::Pending,
+                        reply: None,
+                    }],
+                    Vec::new(),
+                    RoundKind::Answers,
+                )
+            }
+            PendingKind::Answer(ComposerChoice::AskEveryone) => match self.eligible_roster() {
+                Ok(roster) => (
+                    roster
+                        .into_iter()
+                        .map(|participant| RoundSlot {
+                            participant,
+                            state: SlotState::Pending,
+                            reply: None,
+                        })
+                        .collect(),
+                    Vec::new(),
+                    RoundKind::Answers,
+                ),
+                Err(error) => {
+                    self.pending_interventions.remove(0);
+                    return Err(error);
+                }
+            },
+            PendingKind::Answer(ComposerChoice::Private(_)) => {
+                self.pending_interventions.remove(0);
+                return Err(RoomError::PrivateIntervention);
+            }
+            PendingKind::Discuss => match self.eligible_roster() {
+                Ok(roster) => (
+                    Vec::new(),
+                    roster
+                        .into_iter()
+                        .map(|participant| Readiness {
+                            participant,
+                            ready: false,
+                            note: String::new(),
+                        })
+                        .collect(),
+                    RoundKind::Discussion,
+                ),
+                Err(error) => {
+                    self.pending_interventions.remove(0);
+                    return Err(error);
+                }
+            },
+        };
+        self.pending_interventions.remove(0);
+        if let Some(round) = &mut self.round
+            && round.state == RoundState::Running
+        {
+            round.state = RoundState::Complete;
+        }
+        let revision = self.next_revision;
+        self.next_revision += 1;
+        let round = RoomRound {
+            id: self.next_round,
+            question_revision: revision,
+            question: pending.message,
+            slots,
+            next: 0,
+            state: RoundState::Running,
+            kind,
+            readiness,
+        };
+        self.next_round += 1;
+        if let Some(message) = self
+            .messages
+            .iter_mut()
+            .find(|message| message.id == pending.message)
+        {
+            message.round = Some(round.id);
+        }
+        self.round = Some(round);
+        Ok(Some(pending.message))
+    }
+
+    fn eligible_roster(&self) -> Result<Vec<ParticipantId>, RoomError> {
+        let roster: Vec<ParticipantId> = self
+            .participants
+            .iter()
+            .filter(|participant| participant.eligible())
+            .map(|participant| participant.id.clone())
+            .collect();
+        if roster.is_empty() {
+            return Err(RoomError::EmptyRoster);
+        }
+        Ok(roster)
     }
 
     /// The current slot declines. A pass consumes the slot and is not assent.
@@ -1021,5 +1217,150 @@ mod tests {
             room.interrupt("agent-a", "too late"),
             Err(RoomError::RoundClosed)
         );
+    }
+
+    #[test]
+    fn a_public_intervention_is_recorded_immediately_and_opens_a_fresh_round_at_the_boundary() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask("owner", ComposerChoice::AskEveryone, "first")
+            .unwrap();
+        let first_round = room.round.as_ref().unwrap().id;
+        room.begin_speaking("agent-a").unwrap();
+
+        let redirect = room
+            .intervene(
+                "owner",
+                ComposerChoice::PublicTo("agent-b".into()),
+                "redirect",
+            )
+            .unwrap();
+        let message = room
+            .messages
+            .iter()
+            .find(|message| message.id == redirect)
+            .unwrap();
+        assert_eq!(message.text, "redirect");
+        assert_eq!(message.audience, Audience::Public);
+        assert_eq!(message.respondent.as_deref(), Some("agent-b"));
+        assert_eq!(message.round, None, "it is not part of the running round");
+        assert_eq!(room.pending_interventions.len(), 1);
+        let running = room.round.as_ref().unwrap();
+        assert_eq!(running.id, first_round);
+        assert_eq!(running.state, RoundState::Running);
+
+        let encoded = serde_json::to_string(&room).unwrap();
+        let restored: Room = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored, room);
+
+        assert_eq!(room.apply_next_intervention().unwrap(), Some(redirect));
+        assert!(room.pending_interventions.is_empty());
+        let fresh = room.round.as_ref().unwrap();
+        assert_ne!(fresh.id, first_round, "a fresh round was opened");
+        assert_eq!(fresh.question, redirect);
+        assert_eq!(fresh.kind, RoundKind::Answers);
+        let slots: Vec<_> = fresh
+            .slots
+            .iter()
+            .map(|slot| slot.participant.as_str())
+            .collect();
+        assert_eq!(slots, ["agent-b"]);
+        assert_eq!(room.current_speaker().map(String::as_str), Some("agent-b"));
+        assert_eq!(
+            room.messages
+                .iter()
+                .find(|message| message.id == redirect)
+                .unwrap()
+                .round,
+            Some(fresh.id)
+        );
+
+        let second = room
+            .intervene(
+                "owner",
+                ComposerChoice::PublicTo("agent-c".into()),
+                "then this",
+            )
+            .unwrap();
+        assert_eq!(room.apply_next_intervention().unwrap(), Some(second));
+        let fresh = room.round.as_ref().unwrap();
+        assert_eq!(fresh.question, second);
+        assert_eq!(room.current_speaker().map(String::as_str), Some("agent-c"));
+    }
+
+    #[test]
+    fn a_private_aside_is_refused_during_a_running_round() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask("owner", ComposerChoice::PublicTo("agent-a".into()), "first")
+            .unwrap();
+        assert_eq!(
+            room.intervene("owner", ComposerChoice::Private("agent-b".into()), "secret",),
+            Err(RoomError::PrivateIntervention)
+        );
+        assert_eq!(room.messages.len(), 1);
+        assert!(room.pending_interventions.is_empty());
+    }
+
+    #[test]
+    fn a_queued_discussion_opens_a_readiness_gate_at_the_boundary() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask("owner", ComposerChoice::PublicTo("agent-a".into()), "first")
+            .unwrap();
+        let discuss = room.intervene_discuss("owner", "let us discuss").unwrap();
+        assert_eq!(room.apply_next_intervention().unwrap(), Some(discuss));
+        let fresh = room.round.as_ref().unwrap();
+        assert_eq!(fresh.kind, RoundKind::Discussion);
+        assert_eq!(fresh.question, discuss);
+        assert!(fresh.slots.is_empty());
+        assert_eq!(fresh.readiness.len(), 3);
+        assert!(fresh.readiness.iter().all(|signal| !signal.ready));
+        assert!(room.pending_interventions.is_empty());
+    }
+
+    #[test]
+    fn an_invalid_intervention_is_dropped_at_the_boundary_without_closing_the_round() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask("owner", ComposerChoice::PublicTo("agent-a".into()), "first")
+            .unwrap();
+        room.intervene(
+            "owner",
+            ComposerChoice::PublicTo("agent-b".into()),
+            "redirect",
+        )
+        .unwrap();
+        room.set_muted("agent-b", true).unwrap();
+        assert_eq!(
+            room.apply_next_intervention(),
+            Err(RoomError::Ineligible("agent-b".into()))
+        );
+        assert!(room.pending_interventions.is_empty());
+        assert_eq!(
+            room.round.as_ref().unwrap().state,
+            RoundState::Running,
+            "the original round stays as it was"
+        );
+    }
+
+    #[test]
+    fn an_intervention_needs_a_running_round() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        assert_eq!(
+            room.intervene(
+                "owner",
+                ComposerChoice::PublicTo("agent-a".into()),
+                "too early"
+            ),
+            Err(RoomError::RoundClosed)
+        );
+        assert!(room.apply_next_intervention().unwrap().is_none());
     }
 }

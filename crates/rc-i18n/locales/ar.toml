@@ -2610,3 +2610,6 @@ authors = ["RCommander contributors"]
 "room.interrupt_hint" = "يوقف البث ويحتفظ بالنص الجزئي موسومًا بأنه مقاطع."
 "room.interrupted" = "مقاطع"
 "room.round_stopped" = "أوقفتَ الجولة؛ لم يُرسل شيء بعدها."
+
+"room.error.private_intervention" = "لا يمكن إدراج رسالة خاصة في جولة جارية؛ أنهِ الجولة أو قاطعها أولًا."
+"room.intervention_queued" = "في الانتظار للدور التالي: {count}"

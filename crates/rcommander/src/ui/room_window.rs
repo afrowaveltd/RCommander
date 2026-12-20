@@ -70,6 +70,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                 .iter()
                 .any(|slot| slot.state == SlotState::Interrupted)
     });
+    let queued = room.pending_interventions.len();
     let discussion = room
         .round
         .as_ref()
@@ -308,13 +309,24 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                                 pass = true;
                             }
                         });
-                    } else if round_complete {
-                        let label = if round_stopped {
-                            model.t("room.round_stopped")
-                        } else {
-                            model.t("room.round_complete")
-                        };
-                        ui.weak(label);
+                    } else {
+                        if round_complete {
+                            let label = if round_stopped {
+                                model.t("room.round_stopped")
+                            } else {
+                                model.t("room.round_complete")
+                            };
+                            ui.weak(label);
+                        }
+                        if restored && queued > 0 && ui.button(model.t("room.continue")).clicked() {
+                            resume = true;
+                        }
+                    }
+                    if queued > 0 {
+                        ui.weak(model.tf(
+                            "room.intervention_queued",
+                            &[("count", &queued.to_string())],
+                        ));
                     }
                     ui.add_space(4.0);
                     ui.horizontal(|ui| {
@@ -569,5 +581,37 @@ mod tests {
             .expect("the partial text was kept");
         assert!(partial.interrupted);
         harness.get_by_label(&stopped);
+    }
+
+    #[test]
+    fn a_queued_intervention_is_visible_in_the_room() {
+        let (_dir, mut model, state) = fixture();
+        let agents: Vec<String> = model
+            .room()
+            .unwrap()
+            .participants
+            .iter()
+            .filter(|participant| participant.kind == ParticipantKind::Agent)
+            .map(|participant| participant.id.clone())
+            .collect();
+        model
+            .room_send(ComposerChoice::PublicTo(agents[0].clone()), "first")
+            .unwrap();
+        model
+            .room_send(ComposerChoice::PublicTo(agents[1].clone()), "queued next")
+            .unwrap();
+        let queued = model.tf("room.intervention_queued", &[("count", "1")]);
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_max_steps(32)
+            .build_ui_state(
+                move |ui: &mut egui::Ui, (model, state): &mut (Model, RoomUi)| {
+                    show(ui.ctx(), model, state);
+                },
+                (model, state),
+            );
+        harness.run();
+        harness.get_by_label("queued next");
+        harness.get_by_label(&queued);
     }
 }

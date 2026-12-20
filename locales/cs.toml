@@ -2663,3 +2663,6 @@ authors = ["RCommander contributors"]
 "room.interrupt_hint" = "Zastaví stream a ponechá dosavadní text označený jako přerušený."
 "room.interrupted" = "přerušeno"
 "room.round_stopped" = "Kolo jste zastavili; nic dalšího se neodeslalo."
+
+"room.error.private_intervention" = "Soukromou zprávu nelze zařadit do běžícího kola; nejdřív kolo dokončete nebo přerušte."
+"room.intervention_queued" = "Čeká na další tah: {count}"

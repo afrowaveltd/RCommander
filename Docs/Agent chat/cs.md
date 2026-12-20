@@ -516,3 +516,9 @@ po dokončení se uloží jednou. **Přerušit teď** zruší stream a ponechá 
 přijatý text označený jako *přerušeno*; kolo se zastaví a žádný další agent
 nedostane slovo. Pozdní dokončení zastaveného streamu se odmítne. Přerušený tah
 se uloží spolu s místností.
+
+Během běžícího kola se veřejná zpráva, kterou pošlete, hned zapíše a zařadí na
+další hranici tahu: současné kolo se ukončí a vaše otázka otevře nové kolo před
+zbývajícími agenty; okno ukazuje, kolik jich čeká. Soukromá zpráva se do běžícího
+kola nezařazuje — nejdřív kolo dokončete nebo přerušte — takže soukromá poznámka
+nikdy potichu nezmění veřejný cíl.

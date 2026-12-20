@@ -1,5 +1,33 @@
 # Implementation Status
 
+## 2026-12-20 — A public intervention is queued for the next turn boundary
+
+While a room round is running, a public composer message (one agent, everyone or
+**Discuss together**) is recorded immediately in the transcript and saved as a
+pending intervention. The current speaker keeps streaming. At the next turn
+boundary — after a reply commits, a pass, an interrupt, a completed readiness
+gate or **Continue** on a restored round — the old round closes and the queued
+question opens a fresh round ahead of the remaining slots, one queued
+intervention per boundary in FIFO order. The room window shows how many
+interventions are waiting.
+
+A private message during a running round is refused with a localised explanation,
+so a private aside cannot silently change the public goal; finish or interrupt
+the round first. A queued intervention whose target became unavailable is
+dropped at the boundary with its error instead of blocking later turns. The
+intervention message, audience, respondent and pending queue survive a restart
+with the room.
+
+**Tests.** Room rules **19** (immediate record and fresh round, FIFO, queued
+discussion gate, private refusal, invalid queue drop, serialization with the
+pending queue), room session **16** (queue during streaming takes the boundary;
+private refusal; interrupt with a queued question starts its round; a restored
+queue applies on **Continue**), room UI **3** (queued count visible). Workspace
+**3,966 / 0 / 35**, all-targets **3,943 / 0 / 35**; fmt, strict Clippy, release
+build and the Windows cross-check clean. Local verification only; the hosted gate
+result is recorded in the handoff after the push.
+
+
 ## 2026-12-20 — The room streams the current speaker and keeps an interrupted partial
 
 Only the current room speaker streams: its turn runs through

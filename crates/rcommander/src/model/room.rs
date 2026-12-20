@@ -78,7 +78,8 @@ impl Model {
                     .as_ref()
                     .is_some_and(|round| round.state == rc_core::chat_room::RoundState::Running);
                 let bindings = self.bindings_for(&room);
-                let notice = running.then(|| self.t("room.restored_running"));
+                let awaiting = running || !room.pending_interventions.is_empty();
+                let notice = awaiting.then(|| self.t("room.restored_running"));
                 self.room_session = Some(RoomSession {
                     room,
                     open: true,
@@ -221,15 +222,20 @@ impl Model {
         if text.is_empty() {
             return Err(self.t("room.empty_input"));
         }
-        let id = session
-            .room
-            .ask("owner", choice, text)
-            .map_err(|error| self.room_error(error))?;
+        let running = session.room.round_running();
+        let id = if running {
+            session.room.intervene("owner", choice, text)
+        } else {
+            session.room.ask("owner", choice, text)
+        }
+        .map_err(|error| self.room_error(error))?;
         if let Some(session) = &mut self.room_session {
             session.restored = false;
         }
         self.persist_room();
-        self.dispatch_current_turn();
+        if !running {
+            self.dispatch_current_turn();
+        }
         Ok(id)
     }
 
@@ -242,6 +248,26 @@ impl Model {
     fn dispatch_current_turn(&mut self) {
         if let Some(session) = &mut self.room_session {
             session.notice = None;
+        }
+        let applied = {
+            let Some(session) = &mut self.room_session else {
+                return;
+            };
+            if session.job.is_some() {
+                return;
+            }
+            session.room.apply_next_intervention()
+        };
+        match applied {
+            Ok(Some(_)) => self.persist_room(),
+            Ok(None) => {}
+            Err(error) => {
+                let message = self.room_error(error);
+                if let Some(session) = &mut self.room_session {
+                    session.notice = Some(message);
+                }
+                return;
+            }
         }
         let (participant, info, binding, transcript) = {
             let Some(session) = &self.room_session else {
@@ -464,6 +490,9 @@ impl Model {
         match result {
             Ok(_) => {
                 self.persist_room();
+                // A queued public intervention takes the next boundary; with none the room
+                // simply stays stopped.
+                self.dispatch_current_turn();
                 Ok(())
             }
             Err(error) => {
@@ -498,10 +527,18 @@ impl Model {
         if text.is_empty() {
             return Err(self.t("room.empty_input"));
         }
-        session
-            .room
-            .discuss("owner", text)
-            .map_err(|error| self.room_error(error))
+        let running = session.room.round_running();
+        let id = if running {
+            session.room.intervene_discuss("owner", text)
+        } else {
+            session.room.discuss("owner", text)
+        }
+        .map_err(|error| self.room_error(error))?;
+        if let Some(session) = &mut self.room_session {
+            session.restored = false;
+        }
+        self.persist_room();
+        Ok(id)
     }
 
     /// Record an agent's readiness in the active discussion. A pass is not assent.
@@ -514,6 +551,10 @@ impl Model {
             .set_ready(id, ready, "")
             .map_err(|error| self.room_error(error))?;
         self.persist_room();
+        if all_ready {
+            // A completed readiness gate is a turn boundary for any queued intervention.
+            self.dispatch_current_turn();
+        }
         Ok(all_ready)
     }
 
@@ -641,6 +682,7 @@ impl Model {
             RoomError::WrongSlot => self.t("room.error.wrong_slot"),
             RoomError::DuplicateReply => self.t("room.error.duplicate_reply"),
             RoomError::EmptyPrivateAudience => self.t("room.error.private_empty"),
+            RoomError::PrivateIntervention => self.t("room.error.private_intervention"),
         }
     }
 
@@ -1255,5 +1297,243 @@ mod tests {
         );
         let saved = std::fs::read_to_string(dir.path().join("rooms").join("room-1.json")).unwrap();
         assert!(saved.contains("\"interrupted\":true"));
+    }
+
+    #[test]
+    fn a_public_intervention_queued_during_streaming_takes_the_next_boundary() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(GatedStream {
+            chunks: vec!["part".into()],
+            release: release.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Bridge", "challenger", "m1", "Ollama")
+            .unwrap();
+        for id in [&a, &b] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+            );
+        }
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), "first")
+            .unwrap();
+        wait_for_partial(&mut model, "part");
+        let redirect = model
+            .room_send(ComposerChoice::PublicTo(b.clone()), "redirect now")
+            .unwrap();
+        let message = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.id == redirect)
+            .unwrap();
+        assert_eq!(message.text, "redirect now");
+        assert_eq!(message.respondent.as_deref(), Some(b.as_str()));
+        assert_eq!(message.round, None, "recorded before its round opens");
+        assert_eq!(model.room().unwrap().pending_interventions.len(), 1);
+        assert_eq!(model.room_current_speaker().as_deref(), Some(a.as_str()));
+        assert!(model.room_job_running(), "the current turn keeps streaming");
+        let saved = std::fs::read_to_string(dir.path().join("rooms").join("room-1.json")).unwrap();
+        assert!(saved.contains("\"pending_interventions\""));
+        assert!(saved.contains("redirect now"));
+
+        release.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() || model.room_current_speaker().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let round = model.room().unwrap().round.as_ref().unwrap();
+        assert_eq!(round.question, redirect);
+        assert_eq!(round.kind, rc_core::chat_room::RoundKind::Answers);
+        let slots: Vec<_> = round
+            .slots
+            .iter()
+            .map(|slot| slot.participant.as_str())
+            .collect();
+        assert_eq!(slots, [b.as_str()]);
+        assert!(model.room().unwrap().pending_interventions.is_empty());
+        let answer_by_b = model.room().unwrap().messages.iter().any(|message| {
+            message.author == b && message.reply_to.is_some() && message.text == "part"
+        });
+        assert!(
+            answer_by_b,
+            "the queued question was answered at the boundary"
+        );
+        let saved = std::fs::read_to_string(dir.path().join("rooms").join("room-1.json")).unwrap();
+        assert!(saved.contains("\"pending_interventions\":[]"));
+    }
+
+    #[test]
+    fn a_private_aside_is_refused_while_a_round_is_streaming() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(GatedStream {
+            chunks: vec!["x".into()],
+            release: release.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Bridge", "challenger", "m1", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::PublicTo(a), "first")
+            .unwrap();
+        wait_for_partial(&mut model, "x");
+        let error = model
+            .room_send(ComposerChoice::Private(b), "secret")
+            .unwrap_err();
+        assert_eq!(error, "room.error.private_intervention");
+        assert_eq!(model.room().unwrap().messages.len(), 1);
+        assert!(model.room().unwrap().pending_interventions.is_empty());
+        release.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn interrupting_with_a_queued_intervention_starts_its_round() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(GatedStream {
+            chunks: vec!["Half ".into()],
+            release: release.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Bridge", "challenger", "m1", "Ollama")
+            .unwrap();
+        for id in [&a, &b] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+            );
+        }
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), "first")
+            .unwrap();
+        wait_for_partial(&mut model, "Half ");
+        let next = model
+            .room_send(ComposerChoice::PublicTo(b.clone()), "next")
+            .unwrap();
+        model.room_interrupt().unwrap();
+        let partial = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.author == a && message.reply_to.is_some())
+            .unwrap();
+        assert!(partial.interrupted);
+        assert_eq!(partial.text, "Half ");
+        assert_eq!(model.room().unwrap().round.as_ref().unwrap().question, next);
+        assert_eq!(model.room_current_speaker().as_deref(), Some(b.as_str()));
+        wait_for_partial(&mut model, "Half ");
+        release.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() || model.room_current_speaker().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let answer_by_b = model.room().unwrap().messages.iter().any(|message| {
+            message.author == b && message.reply_to.is_some() && !message.interrupted
+        });
+        assert!(answer_by_b, "the queued round completed after the stop");
+    }
+
+    #[test]
+    fn a_restored_room_with_a_queued_intervention_applies_it_on_continue() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let release = Arc::new(AtomicBool::new(false));
+        let mut first = model(dir.path());
+        first.set_ai_provider(Some(Arc::new(GatedStream {
+            chunks: vec!["partial ".into()],
+            release: release.clone(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })));
+        first.open_room();
+        let a = first
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let b = first
+            .room_add_agent("Bridge", "challenger", "m1", "Ollama")
+            .unwrap();
+        for id in [&a, &b] {
+            first.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+            );
+        }
+        first
+            .room_send(ComposerChoice::PublicTo(a), "first")
+            .unwrap();
+        wait_for_partial(&mut first, "partial ");
+        let queued = first
+            .room_send(ComposerChoice::PublicTo(b.clone()), "queued after restart")
+            .unwrap();
+        drop(first);
+        release.store(true, Ordering::Release);
+
+        let mut second = model(dir.path());
+        second.set_ai_provider(Some(Arc::new(Echo)));
+        second.open_room();
+        assert!(second.room_restored());
+        assert_eq!(second.room().unwrap().pending_interventions.len(), 1);
+        assert_eq!(
+            second.room().unwrap().pending_interventions[0].message,
+            queued
+        );
+        assert!(!second.room_job_running(), "nothing is sent on restore");
+        second.room_session.as_mut().unwrap().bindings.insert(
+            b.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        second.room_resume();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while second.room_job_running() || second.room_current_speaker().is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            second.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let round = second.room().unwrap().round.as_ref().unwrap();
+        assert_eq!(round.question, queued);
+        assert!(second.room().unwrap().pending_interventions.is_empty());
+        let answered = second.room().unwrap().messages.iter().any(|message| {
+            message.author == b && message.reply_to.is_some() && message.text == "room answer"
+        });
+        assert!(answered, "Continue opened the queued round");
     }
 }

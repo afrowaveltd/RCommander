@@ -1,3 +1,15 @@
+## 2026-12-20 — Queued public room intervention
+
+A public message sent while a round runs is recorded at once and saved in the
+room's pending queue; the current speaker keeps streaming. At the next boundary
+(reply, pass, interrupt, ready gate, Continue) the old round closes and the
+queued question opens a fresh round, one per boundary in FIFO order. Private
+messages are refused during a running round so they cannot silently change the
+public goal; invalid queued targets drop with an error. Room rules 19, session 16,
+UI 3; workspace 3,966/0/35, all-targets 3,943/0/35; fmt, strict Clippy, release
+build and Windows cross-check clean. Local verification only; hosted gates follow
+the push.
+
 ## 2026-12-20 — Room streaming and interrupt
 
 Only the current speaker streams through `chat_stream_controlled`; pieces appear

@@ -521,3 +521,10 @@ arrives and is committed once when the turn finishes. **Interrupt now** cancels
 that stream and keeps the text received so far, marked *interrupted*; the round
 stops and no later agent is asked. A late completion from the stopped stream is
 refused. The interrupted turn is saved with the room.
+
+While a round is running, a public message you send is recorded at once and
+queued for the next turn boundary, where the current round closes and your
+question opens a fresh round ahead of the remaining agents; the window shows how
+many are waiting. A private message is not queued into a running round — finish
+or interrupt it first — so a private aside never silently changes the public
+goal.
