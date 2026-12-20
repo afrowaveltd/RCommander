@@ -1,3 +1,13 @@
+## 2026-12-20 — Room human-question GUI and live three-route room pass
+
+Added room GUI for asking/answering the human: pending questions with asker
+labels, per-question drafts, send-answer, Ask-human composer mode, persistence
+across restart and EN/CS/AR localization. Live local Ollama multi-route room
+test passed (four participants, three models, exact order) in 63.56 s and was
+unloaded; config unchanged. Old cancelled CI 50636006707 with X jobs is recorded
+as an unexplained intermediate state; green 50637077044 does not explain it.
+Workspace 4,008/0/36, all-targets 3,985/0/36.
+
 ## 2026-12-20 — Compression policy wired into room turns
 
 Resolved service-aware profiles drive optional economic room compaction; explicit

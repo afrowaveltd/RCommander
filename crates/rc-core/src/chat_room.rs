@@ -577,6 +577,34 @@ impl Room {
         ))
     }
 
+    /// The owner participant, if the room has one.
+    pub fn owner(&self) -> Option<&Participant> {
+        self.participants
+            .iter()
+            .find(|participant| participant.kind == ParticipantKind::Owner)
+    }
+
+    /// Questions for the human that have no owner answer yet, oldest first.
+    pub fn pending_human_questions(&self) -> Vec<&RoomMessage> {
+        let Some(owner) = self.owner() else {
+            return Vec::new();
+        };
+        let answered: HashSet<u64> = self
+            .messages
+            .iter()
+            .filter(|message| message.author == owner.id)
+            .filter_map(|message| message.reply_to)
+            .collect();
+        self.messages
+            .iter()
+            .filter(|message| {
+                message.respondent.as_deref() == Some(owner.id.as_str())
+                    && message.author != owner.id
+                    && !answered.contains(&message.id)
+            })
+            .collect()
+    }
+
     /// Open a public discussion-readiness gate.
     ///
     /// Every eligible agent gets one readiness signal. The round completes only when every agent
@@ -1258,6 +1286,20 @@ mod tests {
         assert_eq!(answer.author, "owner");
         assert_eq!(answer.reply_to, Some(question));
         assert_eq!(answer.respondent.as_deref(), Some("agent-a"));
+    }
+
+    #[test]
+    fn answered_human_questions_leave_the_pending_list() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        let first = room.ask_human("agent-a", "first?").unwrap();
+        let second = room.ask_human("agent-b", "second?").unwrap();
+        assert_eq!(room.pending_human_questions().len(), 2);
+        room.answer_human("owner", first, "answer").unwrap();
+        let pending = room.pending_human_questions();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, second);
     }
 
     #[test]

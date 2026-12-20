@@ -1,5 +1,44 @@
 # Implementation Status
 
+## 2026-12-20 — Room human-question GUI and practical multi-route passage
+
+**Human questions in the room GUI.**
+
+- The model wraps `room_ask_human` and `room_answer_human`, persists both into
+  the room file, and derives pending questions from un-answered messages
+  addressed to the owner. A restart restores the pending list and links a later
+  answer to its question.
+- The room window has a **Questions for you** section: each pending question
+  shows its asker (name/role label), the question text, a per-question draft
+  answer and an enabled-only-when-filled **Send answer** button. Drafts live in
+  `RoomUi` while the window is open; the model records and persists the answer.
+- The composer has an **Ask human** choice with the agent selector, so the
+  desktop path can create a question through the same headless protocol.
+- Controls and error messages are localized in **EN/CS/AR**; UI tests exercise
+  all three languages, the asker label, pending list, answer action and the
+  composer path.
+
+**Practical multi-route CHAT.2a.4 passage.** An ignored local acceptance test
+ran four participants over three local Ollama routes: two roles on
+`granite4.1:8b` plus `lfm2.5:latest` and `gemma:latest`. The room answered in
+exact roster order, one reply per slot, with no extra provider call; the test
+passed in 63.56 s. The models were unloaded afterwards; production Ollama
+configuration was not changed. The ignored test is retained for repeat runs
+when the named models are present.
+
+**Unresolved intermediate CI state.** Quality gates run `50636006707` on
+`dffdff9` was cancelled after Linux workspace and Windows chat/mock-inference
+reported failures; its failed logs were not available because the run was
+cancelled. It is recorded as an **unexplained intermediate state**. The later
+green run `50637077044` on `adade78` is good evidence for the final head but does
+not prove or explain the earlier failure.
+
+**Tests.** Five new tests (pending-list rules, restart persistence, pending UI
+answer, composer ask-human, EN/CS/AR labels) plus one ignored live multi-route
+test. Workspace **4,008 / 0 / 36**, all-targets **3,985 / 0 / 36**; fmt, strict
+Clippy and release clean.
+
+
 ## 2026-12-20 — Compression policy drives room compaction and CHAT.2a.4 acceptance
 
 The compression resolver is now wired into the room turn. The effective service

@@ -279,6 +279,60 @@ impl Model {
         Ok(id)
     }
 
+    /// Ask the human owner a question from a named agent, without opening an agent round.
+    pub fn room_ask_human(&mut self, author: &str, text: &str) -> Result<u64, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(self.t("room.empty_input"));
+        }
+        let Some(session) = &mut self.room_session else {
+            return Err(self.t("room.not_open"));
+        };
+        let id = session
+            .room
+            .ask_human(author, text)
+            .map_err(|error| self.room_error(error))?;
+        if let Some(session) = &mut self.room_session {
+            session.restored = false;
+        }
+        self.persist_room();
+        Ok(id)
+    }
+
+    /// Answer a pending question for the human as the owner, linked to that question.
+    pub fn room_answer_human(&mut self, question: u64, text: &str) -> Result<u64, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err(self.t("room.empty_input"));
+        }
+        let not_open = self.t("room.not_open");
+        let no_owner = self.t("room.error.no_owner");
+        let Some(session) = &mut self.room_session else {
+            return Err(not_open);
+        };
+        let owner = session
+            .room
+            .owner()
+            .map(|participant| participant.id.clone())
+            .ok_or(no_owner)?;
+        let id = session
+            .room
+            .answer_human(&owner, question, text)
+            .map_err(|error| self.room_error(error))?;
+        if let Some(session) = &mut self.room_session {
+            session.restored = false;
+        }
+        self.persist_room();
+        Ok(id)
+    }
+
+    /// Questions for the human that still await an owner answer.
+    pub fn room_pending_human_questions(&self) -> Vec<&rc_core::chat_room::RoomMessage> {
+        self.room()
+            .map(|room| room.pending_human_questions())
+            .unwrap_or_default()
+    }
+
     /// Start one plain provider turn for the current respondent when it has a configured binding.
     ///
     /// This is deliberately narrow: no tools, no workspace and no second agent is started. Only
@@ -2537,6 +2591,113 @@ mod tests {
             assert_eq!(usage.compacted, expected_digest);
             assert!(!usage.compression.technical);
         }
+    }
+
+    #[test]
+    #[ignore = "live local Ollama acceptance; requires the named local models"]
+    fn live_three_route_room_answers_in_order() {
+        use rc_llm::OllamaProvider;
+        let models = [
+            ("granite4.1:8b", "reviewer"),
+            ("granite4.1:8b", "scribe"),
+            ("lfm2.5:latest", "challenger"),
+            ("gemma:latest", "verifier"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = self::model(dir.path());
+        model.set_ai_provider(Some(Arc::new(OllamaProvider::new(
+            "http://127.0.0.1:11434",
+        ))));
+        model.open_room();
+        let mut ids = Vec::new();
+        for (index, (name, role)) in models.iter().enumerate() {
+            let label = format!("Live {}", index + 1);
+            let id = model.room_add_agent(&label, role, name, "Ollama").unwrap();
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", name).unwrap(),
+            );
+            ids.push(id);
+        }
+        model
+            .room_send(
+                ComposerChoice::AskEveryone,
+                "In one short sentence, name one risk of shipping this plan today.",
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+        while model.room_job_running() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "live room turn timed out; notice={:?}",
+                model.room_notice()
+            );
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if let Some(notice) = model.room_notice() {
+            panic!("live room turn failed: {notice}");
+        }
+        let replies: Vec<_> = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.reply_to.is_some())
+            .map(|message| (message.author.clone(), message.text.clone()))
+            .collect();
+        assert_eq!(
+            replies
+                .iter()
+                .map(|(author, _)| author.as_str())
+                .collect::<Vec<_>>(),
+            ids.iter().map(String::as_str).collect::<Vec<_>>()
+        );
+        for (author, text) in &replies {
+            eprintln!("{author}: {text}");
+            assert!(!text.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn human_questions_survive_restart_and_answers_stay_linked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut first = model(dir.path());
+        first.open_room();
+        let agent = first
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let question = first
+            .room_ask_human(&agent, "Which environment should I target?")
+            .unwrap();
+        assert_eq!(first.room_pending_human_questions().len(), 1);
+        drop(first);
+
+        let mut second = model(dir.path());
+        second.open_room();
+        assert!(second.room_restored());
+        let pending = second.room_pending_human_questions();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, question);
+        assert_eq!(pending[0].author, agent);
+        let answer = second
+            .room_answer_human(question, "staging")
+            .expect("the owner can answer the restored question");
+        assert!(second.room_pending_human_questions().is_empty());
+        drop(second);
+
+        let mut third = model(dir.path());
+        third.open_room();
+        assert!(third.room_pending_human_questions().is_empty());
+        let saved = third
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.id == answer)
+            .expect("the answer was persisted");
+        assert_eq!(saved.reply_to, Some(question));
+        assert_eq!(saved.text, "staging");
     }
 
     #[test]

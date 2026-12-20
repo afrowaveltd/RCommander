@@ -8,6 +8,7 @@
 use crate::model::Model;
 use egui::{Context, RichText};
 use rc_core::chat_room::{ComposerChoice, ParticipantKind, SlotState};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ChoiceMode {
@@ -16,6 +17,7 @@ pub enum ChoiceMode {
     Everyone,
     Private,
     Discuss,
+    AskHuman,
 }
 
 #[derive(Default)]
@@ -29,6 +31,8 @@ pub struct RoomUi {
     new_role: String,
     new_model: String,
     new_provider: String,
+    /// Draft answers to pending human questions, kept per question id while the window is open.
+    human_answers: BTreeMap<u64, String>,
 }
 
 pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
@@ -71,6 +75,17 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                 .any(|slot| slot.state == SlotState::Interrupted)
     });
     let queued = room.pending_interventions.len();
+    let pending_human: Vec<(u64, String, String)> = model
+        .room_pending_human_questions()
+        .into_iter()
+        .map(|message| {
+            (
+                message.id,
+                model.room_speaker_label(&message.author),
+                message.text.clone(),
+            )
+        })
+        .collect();
     let discussion = room
         .round
         .as_ref()
@@ -123,6 +138,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     let mut send = false;
     let mut pass = false;
     let mut interrupt = false;
+    let mut answer_human: Option<(u64, String)> = None;
 
     egui::Window::new(title)
         .id(egui::Id::unique("rcommander-room"))
@@ -313,6 +329,35 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                             }
                         });
                     ui.separator();
+                    ui.label(RichText::new(model.t("room.human_questions")).strong());
+                    if pending_human.is_empty() {
+                        ui.weak(model.t("room.human_empty"));
+                    }
+                    for (question, asker, text) in &pending_human {
+                        ui.push_id(("human-question", *question), |ui| {
+                            ui.label(RichText::new(
+                                model.tf("room.human_from", &[("name", asker)]),
+                            ));
+                            ui.label(text);
+                            let answer = state.human_answers.entry(*question).or_default();
+                            ui.add(
+                                egui::TextEdit::multiline(answer)
+                                    .hint_text(model.t("room.human_answer_hint"))
+                                    .desired_rows(2)
+                                    .desired_width(f32::INFINITY),
+                            );
+                            if ui
+                                .add_enabled(
+                                    !answer.trim().is_empty(),
+                                    egui::Button::new(model.t("room.human_answer")),
+                                )
+                                .clicked()
+                            {
+                                answer_human = Some((*question, answer.trim().to_string()));
+                            }
+                        });
+                    }
+                    ui.separator();
                     if let Some(speaker) = &current {
                         let name = model.room_speaker_label(speaker);
                         let state_label = if thinking {
@@ -392,8 +437,16 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                             ChoiceMode::Discuss,
                             model.t("room.discuss_together"),
                         );
+                        ui.selectable_value(
+                            &mut state.choice,
+                            ChoiceMode::AskHuman,
+                            model.t("room.ask_human"),
+                        );
                     });
-                    if matches!(state.choice, ChoiceMode::One | ChoiceMode::Private) {
+                    if matches!(
+                        state.choice,
+                        ChoiceMode::One | ChoiceMode::Private | ChoiceMode::AskHuman
+                    ) {
                         egui::ComboBox::from_label(model.t("room.target"))
                             .selected_text(
                                 agents
@@ -489,6 +542,15 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     if pass {
         state.notice = model.room_pass().err();
     }
+    if let Some((question, answer)) = answer_human {
+        match model.room_answer_human(question, &answer) {
+            Ok(_) => {
+                state.human_answers.remove(&question);
+                state.notice = None;
+            }
+            Err(error) => state.notice = Some(error),
+        }
+    }
     if send {
         let choice = match state.choice {
             ChoiceMode::One => ComposerChoice::PublicTo(state.target.clone()),
@@ -496,6 +558,14 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
             ChoiceMode::Private => ComposerChoice::Private(state.target.clone()),
             ChoiceMode::Discuss => {
                 state.notice = model.room_discuss(&state.input).err();
+                if state.notice.is_none() {
+                    state.input.clear();
+                }
+                state.open = open;
+                return;
+            }
+            ChoiceMode::AskHuman => {
+                state.notice = model.room_ask_human(&state.target, &state.input).err();
                 if state.notice.is_none() {
                     state.input.clear();
                 }
@@ -527,13 +597,17 @@ mod tests {
     use rc_core::location::Location;
 
     fn fixture() -> (tempfile::TempDir, Model, RoomUi) {
+        fixture_in("en")
+    }
+
+    fn fixture_in(language: &str) -> (tempfile::TempDir, Model, RoomUi) {
         let dir = tempfile::tempdir().unwrap();
         let locale_dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
         let settings = Settings::default();
         let mut model = Model::boot(
             settings,
-            Box::new(TranslatorStrings::discover(&locale_dir, "en")),
+            Box::new(TranslatorStrings::discover(&locale_dir, language)),
             Location::local(dir.path()),
             Location::local(dir.path()),
         );
@@ -725,5 +799,141 @@ mod tests {
         harness.get_by_label(&compacted);
         harness.get_by_label(&digest);
         harness.get_by_label(&compression);
+    }
+    #[test]
+    fn a_pending_human_question_shows_its_asker_and_can_be_answered() {
+        let (_dir, mut model, _) = fixture();
+        let agent = model
+            .room()
+            .unwrap()
+            .participants
+            .iter()
+            .find(|participant| participant.kind == ParticipantKind::Agent)
+            .unwrap()
+            .id
+            .clone();
+        let question = model
+            .room_ask_human(&agent, "Which environment should I target?")
+            .unwrap();
+        let state = RoomUi {
+            open: true,
+            human_answers: BTreeMap::from([(question, "staging".into())]),
+            ..RoomUi::default()
+        };
+        let from = model.tf("room.human_from", &[("name", "Anchor")]);
+        let heading = model.t("room.human_questions");
+        let answer_button = model.t("room.human_answer");
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_max_steps(32)
+            .build_ui_state(
+                move |ui: &mut egui::Ui, (model, state): &mut (Model, RoomUi)| {
+                    show(ui.ctx(), model, state);
+                },
+                (model, state),
+            );
+        harness.run();
+        harness.get_by_label(&heading);
+        harness.get_by_label(&from);
+        assert!(
+            harness
+                .query_all_by_label("Which environment should I target?")
+                .count()
+                >= 2,
+            "the question is visible in the transcript and in the pending list"
+        );
+        harness.get_by_label(&answer_button).click();
+        harness.run();
+        let model = &harness.state().0;
+        assert!(model.room_pending_human_questions().is_empty());
+        let answer = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .find(|message| message.reply_to == Some(question))
+            .expect("the owner's answer is linked to the question");
+        assert_eq!(answer.author, "owner");
+        assert_eq!(answer.text, "staging");
+        assert!(harness.state().1.human_answers.is_empty());
+    }
+
+    #[test]
+    fn the_composer_can_ask_the_human_as_a_named_agent() {
+        let (_dir, model, _) = fixture();
+        let agent = model
+            .room()
+            .unwrap()
+            .participants
+            .iter()
+            .find(|participant| participant.kind == ParticipantKind::Agent)
+            .unwrap()
+            .id
+            .clone();
+        let state = RoomUi {
+            open: true,
+            choice: ChoiceMode::AskHuman,
+            target: agent.clone(),
+            input: "Which environment should I target?".into(),
+            ..RoomUi::default()
+        };
+        let send = model.t("room.send");
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_max_steps(32)
+            .build_ui_state(
+                move |ui: &mut egui::Ui, (model, state): &mut (Model, RoomUi)| {
+                    show(ui.ctx(), model, state);
+                },
+                (model, state),
+            );
+        harness.run();
+        harness.get_by_label(&send).click();
+        harness.run();
+        let model = &harness.state().0;
+        let pending = model.room_pending_human_questions();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].author, agent);
+        assert_eq!(pending[0].text, "Which environment should I target?");
+    }
+
+    #[test]
+    fn human_question_controls_are_localized_in_en_cs_and_ar() {
+        for language in ["en", "cs", "ar"] {
+            let (_dir, mut model, _) = fixture_in(language);
+            let agent = model
+                .room()
+                .unwrap()
+                .participants
+                .iter()
+                .find(|participant| participant.kind == ParticipantKind::Agent)
+                .unwrap()
+                .id
+                .clone();
+            let question = model.room_ask_human(&agent, "question").unwrap();
+            let state = RoomUi {
+                open: true,
+                human_answers: BTreeMap::from([(question, "answer".into())]),
+                ..RoomUi::default()
+            };
+            let heading = model.t("room.human_questions");
+            let from = model.tf("room.human_from", &[("name", "Anchor")]);
+            let answer = model.t("room.human_answer");
+            let ask = model.t("room.ask_human");
+            let mut harness = Harness::builder()
+                .allow_missing_glyphs()
+                .with_max_steps(32)
+                .build_ui_state(
+                    move |ui: &mut egui::Ui, (model, state): &mut (Model, RoomUi)| {
+                        show(ui.ctx(), model, state);
+                    },
+                    (model, state),
+                );
+            harness.run();
+            harness.get_by_label(&heading);
+            harness.get_by_label(&from);
+            harness.get_by_label(&answer);
+            harness.get_by_label(&ask);
+        }
     }
 }
