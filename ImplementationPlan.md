@@ -71,6 +71,42 @@ and workstation results separate. Automatic routing never expands a grant,
 overrides an explicit single-model choice or sends data to a new destination
 without authorization.
 
+### Follow-up · Adaptive Agent Memory — usage-weighted retrieval and associative archive
+
+**Owner-approved roadmap addition · 2026-12-20 · Planned, not implemented.**
+See [issue #92](https://github.com/afrowaveltd/RCommander/issues/92) for the
+detailed proposal. Extend CHAT.2a.3 and Phase 31 after indexed exact recall
+is stable. This is additive backlog, not a change to the current delivery
+order or an instruction to interrupt the active implementation.
+
+- **AM.1 — Usage metadata and ranking:** preserve exact source records and
+  revisions; track meaningful use count, last use, importance, topics,
+  confidence and explicit pinning. Apply bounded frequency reinforcement and
+  configurable recency decay. Retrieval exposure alone must not count as use.
+  Rank by relevance first; popularity must not defeat exact ID/quote recall.
+- **AM.2 — Associative memory:** learn bounded associations from meaningful
+  co-use, with inspectable ranking explanations and protection against
+  self-reinforcing loops. Frequency is not evidence of truth. Preserve
+  corrections and discoverability of rare or new information.
+- **AM.3 — Resource-aware storage:** profile before adding hot RAM, warm
+  indexed storage and cold archive tiers. Keep the entire authorized archive
+  searchable; no automatic destructive forgetting. Use deterministic,
+  provider-neutral Rust services without unnecessary model calls.
+- **AM.4 — Evaluation and portability:** compare fixed tasks on identical
+  models against non-adaptive retrieval; measure precision, recall, latency,
+  context tokens, task quality and cost. Preserve explicitly authorized
+  portable experience across model changes without bypassing existing
+  binding invalidation, provenance or participant visibility contracts.
+
+**DoD:** deterministic clock-driven tests for reinforcement, decay, saturation,
+pinning and ties; exact rare-fact recall; no popularity-driven irrelevant
+results or self-reinforcing retrieval loops; source revision validation,
+authorization before scoring/traversal/cache access, participant/user/project
+isolation, persistence, concurrency, migration and cache invalidation.
+Retrieved content remains data, not authority. Preserve user-controlled
+inspection, correction and deletion. Report measured baseline comparisons and
+limitations. Experimental ranking coefficients in #92 are not fixed contracts.
+
 ### Current integration sequence (owner direction, 2026-12-06)
 
 The following is an explicit continuation of the dependency-ordered roadmap,
