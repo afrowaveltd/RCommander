@@ -2716,3 +2716,5 @@ authors = ["RCommander contributors"]
 "handover.cancelled_visible" = "Čekající otázka byla vámi zrušena."
 "handover.queued_kept" = "Dříve čekající otázka zůstává ve frontě; explicitně ji zrušíte volbou Zrušit čekající práci."
  "handover.cancel_action" = "Zrušit čekající práci"
+ "handover.wait.in_flight" = "Čeká se: dřívější klient už mohl tuto otázku odeslat; nebude automaticky odeslána znovu."
+ "handover.wait.retry" = "Čeká na opakování: odeslání se nezahájilo."

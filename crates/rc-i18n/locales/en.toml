@@ -2721,3 +2721,5 @@ authors = ["RCommander contributors"]
 "handover.cancelled_visible" = "The waiting question was cancelled by you."
 "handover.queued_kept" = "A previously waiting question is still queued; use Cancel waiting work to remove it explicitly."
  "handover.cancel_action" = "Cancel waiting work"
+ "handover.wait.in_flight" = "Waiting: an earlier client may already have sent this question; it will not be sent again automatically."
+ "handover.wait.retry" = "Waiting to retry: the send did not start."

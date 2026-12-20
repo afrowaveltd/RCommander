@@ -6390,20 +6390,7 @@ impl Model {
     /// become the answer to the old one.
     /// The last streamed model text, when it has non-empty content, for a safe continuation.
     fn provider_transport_failure(message: &str) -> bool {
-        let lower = message.to_ascii_lowercase();
-        [
-            "request failed",
-            "server answered",
-            "connection",
-            "timed out",
-            "timeout",
-            "transport",
-            "stream disconnected",
-            "worker disconnected",
-            "could not be reached",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle))
+        rc_core::handover::ProviderFailure::classify_message(message).allows_route_handover()
     }
 
     fn partial_model_text(&self, job: &ChatJob) -> Option<String> {

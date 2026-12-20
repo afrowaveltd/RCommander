@@ -104,6 +104,146 @@ impl Budget {
     }
 }
 
+/// Provider failure categories that need different recovery strategies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderFailure {
+    /// The model stopped at its output length limit: continue or shorten, not switch needlessly.
+    OutputLength,
+    /// The request exceeds the model context window: shrink or choose a larger-context route.
+    ContextWindow,
+    /// A transient request-rate limit: wait/retry later or use another authorized route.
+    RateLimit,
+    /// The account/provider quota is exhausted: another provider/account or wait for reset.
+    QuotaExhausted,
+    /// Credit is insufficient: do not blindly retry; another authorized route or owner action.
+    InsufficientCredit,
+    /// The model is unavailable or retired: another route; do not loop on the same model.
+    ModelUnavailable,
+    /// A transient transport/network failure: another authorized route or safe retry.
+    Transport,
+    #[default]
+    Other,
+}
+
+impl ProviderFailure {
+    pub fn classify_message(message: &str) -> Self {
+        let lower = message.to_ascii_lowercase();
+        let has = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
+        if has(&[
+            "insufficient credit",
+            "insufficient credits",
+            "out of credits",
+            "not enough credit",
+            "payment required",
+            "billing",
+            "http 402",
+            "402 payment",
+        ]) {
+            return Self::InsufficientCredit;
+        }
+        if has(&[
+            "context length",
+            "context window",
+            "maximum context",
+            "max context",
+            "too many tokens",
+            "context_length_exceeded",
+            "prompt is too long",
+            "exceeds the context",
+            "exceed context",
+            "input is too long",
+        ]) {
+            return Self::ContextWindow;
+        }
+        if has(&[
+            "rate limit",
+            "rate_limit",
+            "too many requests",
+            "http 429",
+            "429 too many",
+            "requests per minute",
+            "tokens per minute",
+        ]) {
+            return Self::RateLimit;
+        }
+        if has(&[
+            "quota",
+            "usage limit",
+            "monthly limit",
+            "limit exceeded for this account",
+        ]) {
+            return Self::QuotaExhausted;
+        }
+        if has(&[
+            "model not found",
+            "no such model",
+            "does not exist",
+            "model is unavailable",
+            "model unavailable",
+            "is retired",
+            "has been retired",
+            "deprecated model",
+            "http 404",
+            "http 410",
+            "server answered 404",
+            "server answered 410",
+            "not available",
+        ]) {
+            return Self::ModelUnavailable;
+        }
+        if has(&[
+            "max_output_tokens",
+            "max output tokens",
+            "output token limit",
+            "output limit",
+            "length limit",
+            "finish_reason: length",
+            "finish_reason=length",
+            "done_reason: length",
+            "cut off by the generation limit",
+            "stopped because of length",
+            "max_tokens",
+        ]) {
+            return Self::OutputLength;
+        }
+        if has(&[
+            "request failed",
+            "connection",
+            "timed out",
+            "timeout",
+            "transport",
+            "stream disconnected",
+            "worker disconnected",
+            "could not be reached",
+            "network error",
+            "unexpected eof",
+        ]) {
+            return Self::Transport;
+        }
+        Self::Other
+    }
+
+    /// Whether moving to another authorized route is a sensible recovery for this failure.
+    /// Output length is handled by continuation; Other stays the owner's failure.
+    pub fn allows_route_handover(self) -> bool {
+        !matches!(self, Self::OutputLength | Self::Other)
+    }
+
+    pub fn strategy_key(self) -> &'static str {
+        match self {
+            Self::OutputLength => "provider.strategy.output_length",
+            Self::ContextWindow => "provider.strategy.context_window",
+            Self::RateLimit => "provider.strategy.rate_limit",
+            Self::QuotaExhausted => "provider.strategy.quota",
+            Self::InsufficientCredit => "provider.strategy.credit",
+            Self::ModelUnavailable => "provider.strategy.unavailable",
+            Self::Transport => "provider.strategy.transport",
+            Self::Other => "provider.strategy.other",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WriteOutcome {
@@ -722,5 +862,56 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn provider_failures_are_classified_for_distinct_recovery_strategies() {
+        use ProviderFailure::*;
+        assert_eq!(
+            ProviderFailure::classify_message("context length exceeded: 131072 tokens"),
+            ContextWindow
+        );
+        assert_eq!(
+            ProviderFailure::classify_message(
+                "The request failed: server answered 410 for /api/chat"
+            ),
+            ModelUnavailable
+        );
+        assert_eq!(
+            ProviderFailure::classify_message("HTTP 429 Too Many Requests: rate limit"),
+            RateLimit
+        );
+        assert_eq!(
+            ProviderFailure::classify_message("You exceeded your current quota"),
+            QuotaExhausted
+        );
+        assert_eq!(
+            ProviderFailure::classify_message("Insufficient credit; payment required"),
+            InsufficientCredit
+        );
+        assert_eq!(
+            ProviderFailure::classify_message("max_output_tokens stopped at the output limit"),
+            OutputLength
+        );
+        assert_eq!(
+            ProviderFailure::classify_message("stream disconnected: connection reset"),
+            Transport
+        );
+        assert_eq!(
+            ProviderFailure::classify_message("model not found: retired alias"),
+            ModelUnavailable
+        );
+        assert!(!OutputLength.allows_route_handover());
+        assert!(ContextWindow.allows_route_handover());
+        assert!(RateLimit.allows_route_handover());
+        assert!(QuotaExhausted.allows_route_handover());
+        assert!(InsufficientCredit.allows_route_handover());
+        assert!(ModelUnavailable.allows_route_handover());
+        assert!(Transport.allows_route_handover());
+        assert!(!Other.allows_route_handover());
+        assert_eq!(
+            OutputLength.strategy_key(),
+            "provider.strategy.output_length"
+        );
     }
 }

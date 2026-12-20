@@ -1,6 +1,7 @@
 //! Reviewed disclosure for one file-analysis objective and its continuations.
 
 use super::{CommandOutcome, Model, Pin, ProgressiveSession, Side, TurnSelection};
+use rc_core::ai_configuration::ChatPreference;
 use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url, resolve};
 use rc_core::workspace::Workspace;
 use rc_llm::{ChatReply, ChatRequest, LlmError, Provider, StreamControl, StreamEvent};
@@ -897,6 +898,18 @@ impl Model {
         if let Some(old) = continuation.as_ref().and_then(|pass| pass.remote.as_ref()) {
             old.access.revoke();
         }
+        let owner_pin = match self.chat_preference(true).cloned() {
+            Some(ChatPreference::Manual {
+                id,
+                binding,
+                fallback,
+            }) if binding.connection().is_some() => Some(Pin::Routed {
+                id,
+                binding,
+                fallback,
+            }),
+            _ => None,
+        };
         self.chat_send_request(
             review.composer.and_then(|composer| composer.placement),
             review.input,
@@ -911,7 +924,10 @@ impl Model {
                 composer: review.composer,
                 project: None,
             })),
-            TurnSelection::default(),
+            TurnSelection {
+                pin: owner_pin,
+                ..Default::default()
+            },
         )
     }
 

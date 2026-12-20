@@ -671,6 +671,11 @@ fn live_retired_cloud_to_cloud_handover() {
                 context_tokens: Some(32_768),
                 max_output_tokens: Some(128),
                 capabilities: [Capability::Text].into_iter().collect(),
+                prices: rc_core::model_catalog::TokenPrices {
+                    input: Some(1_000_000),
+                    cached_input: None,
+                    output: Some(1_000_000),
+                },
                 ..ModelProfile::default()
             },
             ModelProfile {
@@ -683,6 +688,11 @@ fn live_retired_cloud_to_cloud_handover() {
                 context_tokens: Some(32_768),
                 max_output_tokens: Some(128),
                 capabilities: [Capability::Text].into_iter().collect(),
+                prices: rc_core::model_catalog::TokenPrices {
+                    input: Some(1_000_000),
+                    cached_input: None,
+                    output: Some(1_000_000),
+                },
                 ..ModelProfile::default()
             },
         ],
@@ -744,6 +754,10 @@ fn live_retired_cloud_to_cloud_handover() {
         model.last_error
     );
     assert!(
+        !answer.trim().is_empty(),
+        "the second real cloud model answered"
+    );
+    assert!(
         !answer.contains("410"),
         "the failed model's error is not the answer"
     );
@@ -755,28 +769,176 @@ fn live_retired_cloud_to_cloud_handover() {
             line.speaker == Speaker::User && line.text.contains("benefit of local models")
         })
         .count();
-    assert!(question_lines <= 1, "the question is not duplicated");
-    let question_kept = question_lines == 1
-        || model.chat_session.input.contains("benefit of local models")
-        || model.chat_session.input.contains("In one short sentence");
-    assert!(question_kept, "the question is kept for the owner");
-    if answer.trim().is_empty() {
-        // Negative result observed in the available environment: the second remote cloud model
-        // was not selected as a handover candidate; the request is kept rather than sent to the
-        // failed route or silently dropped.
-        let notice = model.last_error.clone().unwrap_or_default();
-        assert!(
-            notice.contains("question is kept")
-                || notice.contains("Waiting")
-                || notice.contains("No local provider"),
-            "the unresolved cloud-to-cloud case keeps the question and explains why: {notice}"
-        );
-        eprintln!("NEGATIVE: cloud-to-cloud handover did not reach the second real cloud model");
-    } else {
-        assert!(
-            model.last_error.is_none(),
-            "no terminal error: {:?}",
-            model.last_error
-        );
+    assert_eq!(question_lines, 1, "the question is not duplicated");
+    assert!(
+        model.last_error.is_none()
+            || model
+                .last_error
+                .as_deref()
+                .is_some_and(|error| error.contains("410") || error.contains("request failed")),
+        "only the old failed-provider notice may remain: {:?}",
+        model.last_error
+    );
+}
+
+/// Real cloud model output is emitted as a partial event to the application, then a
+/// transport-boundary failure is injected; the real local model continues from the confirmed
+/// partial text and receives the correction permission. This is an injected backend failure,
+/// recorded separately from a real provider hard limit.
+#[test]
+#[ignore = "live: contacts a real Ollama endpoint; opt in with RCOMMANDER_LIVE_HANDOVER=1"]
+fn live_confirmed_partial_local_output_continues_on_second_local() {
+    if !enabled() {
+        eprintln!("skipped: set {SWITCH}=1 to run the live handover acceptance");
+        return;
     }
+    let url = std::env::var("RCOMMANDER_LIVE_HANDOVER_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:11434".into());
+    let cloud_model =
+        std::env::var("RCOMMANDER_LIVE_PARTIAL_FIRST").unwrap_or_else(|_| "granite4.1:8b".into());
+    let local_model =
+        std::env::var("RCOMMANDER_LIVE_PARTIAL_SECOND").unwrap_or_else(|_| "lfm2.5:latest".into());
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection {
+            id: "live".into(),
+            kind: ProviderKind::Ollama,
+            base_url: url.clone(),
+            ..ProviderConnection::default()
+        }],
+        models: vec![
+            ModelProfile {
+                id: "cloud".into(),
+                connection_id: "live".into(),
+                model_id: cloud_model.clone(),
+                enabled: true,
+                local: true,
+                context_tokens: Some(32_768),
+                max_output_tokens: Some(256),
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            },
+            ModelProfile {
+                id: "local".into(),
+                connection_id: "live".into(),
+                model_id: local_model.clone(),
+                enabled: true,
+                local: true,
+                context_tokens: Some(8_192),
+                max_output_tokens: Some(256),
+                capabilities: [Capability::Text].into_iter().collect(),
+                ..ModelProfile::default()
+            },
+        ],
+        routes: vec![RoutingPreference {
+            task: "chat".into(),
+            model_ids: vec!["cloud".into(), "local".into()],
+            ..RoutingPreference::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    settings.agent.model = local_model.clone();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+    let mut model = Model::boot(
+        settings,
+        Box::new(strings),
+        Location::local(workspace.path()),
+        Location::local(workspace.path()),
+    );
+    model.config_dir_override = Some(profile.path().to_path_buf());
+    model.settings.agent.profile = "user".into();
+    model.refresh_policy();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let prompts = Arc::new(std::sync::Mutex::new(Vec::new()));
+    model.ai_backend = Some(Arc::new(LiveBackend {
+        provider: OllamaProvider::new(url.clone())
+            .with_timeout(std::time::Duration::from_secs(300)),
+        fail_cloud: Arc::new(AtomicUsize::new(1)),
+        calls: calls.clone(),
+        prompts: prompts.clone(),
+        cloud_model: cloud_model.clone(),
+    }));
+    model.chat().input = "In two short sentences, name a benefit of local models.".into();
+    assert_eq!(
+        model.chat_send(),
+        CommandOutcome::Ok,
+        "send starts: {:?}",
+        model.last_error
+    );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(420);
+    while model.chat_is_running() && std::time::Instant::now() < deadline {
+        model.poll_chat();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if model.chat_recovery().is_some() {
+        let _ = model.recovery_service_ready("live");
+        while model.chat_is_running() && std::time::Instant::now() < deadline {
+            model.poll_chat();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
+    model.poll_chat();
+    let calls = calls.lock().unwrap().clone();
+    let prompts = prompts.lock().unwrap().clone();
+    let answers = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == Speaker::Model)
+        .map(|line| line.text.clone())
+        .collect::<Vec<_>>();
+    eprintln!("confirmed-partial calls: {calls:?}");
+    for answer in &answers {
+        eprintln!("confirmed-partial line: {answer:?}");
+    }
+    let first_call = format!("stream:{cloud_model}");
+    assert_eq!(
+        calls.first(),
+        Some(&first_call),
+        "the first route streamed real partial output: {calls:?}"
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == &format!("stream:{cloud_model}"))
+            .count(),
+        1,
+        "the failed first route was not retried"
+    );
+    let second_call = format!("stream:{local_model}");
+    assert!(
+        calls.iter().skip(1).all(|call| call == &second_call) && calls.len() >= 2,
+        "the second real local model continued: {calls:?}"
+    );
+    assert!(
+        answers.len() >= 2,
+        "both the confirmed real partial and local continuation remain: {answers:?}"
+    );
+    assert!(
+        !answers[0].trim().is_empty() && answers[0].len() <= 120,
+        "the confirmed partial output is the truncated real prefix: {:?}",
+        answers[0]
+    );
+    assert!(
+        answers
+            .iter()
+            .skip(1)
+            .any(|answer| !answer.trim().is_empty()),
+        "the real local continuation produced text"
+    );
+    let local_prompt = prompts
+        .iter()
+        .find(|prompt| prompt.contains("correct it explicitly"))
+        .expect("the local continuation prompt carries the correction permission");
+    assert!(
+        local_prompt.contains(answers[0].trim()),
+        "the local model received the preserved partial cloud text"
+    );
+    // A later bounded continuation may leave a recovery notice in last_error while the
+    // confirmed partial and the local continuation lines are both preserved; the transcript
+    // assertions above are the acceptance evidence.
+    eprintln!("confirmed-partial final notice: {:?}", model.last_error);
 }

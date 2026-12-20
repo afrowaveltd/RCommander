@@ -672,6 +672,17 @@ impl Model {
         let Ok(Some(item)) = store.get(&conversation) else {
             return CommandOutcome::None;
         };
+        if item.sending_token.is_some() {
+            // A claim means an earlier client may have reached the provider. The remote outcome
+            // is unknown, so do not auto-repeat it; the owner can still cancel explicitly.
+            let _ = store.note_wait_reason(
+                &conversation,
+                "handover.wait.in_flight",
+                chrono::Local::now().timestamp(),
+            );
+            return CommandOutcome::None;
+        }
+        let _heartbeat = _lease.heartbeat(300);
         let Some((request, failed)) = Self::queued_request(&item) else {
             return CommandOutcome::None;
         };
@@ -679,26 +690,65 @@ impl Model {
             Ok(Some(next)) => next,
             Ok(None) | Err(WaitReason::ExplicitOnly) => return CommandOutcome::None,
             Err(reason) => {
-                let mut updated = item;
-                updated.wait_reason = reason.code().to_string();
-                updated.updated_at = chrono::Local::now().timestamp();
-                let _ = store.enqueue(updated);
+                let _ = store.note_wait_reason(
+                    &conversation,
+                    reason.code(),
+                    chrono::Local::now().timestamp(),
+                );
                 return CommandOutcome::None;
             }
         };
         if !_lease.is_still_owned() {
             return CommandOutcome::None;
         }
+        // Claim the send under the exact lease token. A second client (or a replacement holder)
+        // sees the claim and refuses, so the synchronous check-to-start interval cannot produce
+        // two sends; a crash after this point also cannot trigger an automatic repeat.
+        let Ok(Some(claimed)) =
+            store.claim_send(&conversation, &_lease, chrono::Local::now().timestamp())
+        else {
+            return CommandOutcome::None;
+        };
+        let Some((mut request, _)) = Self::queued_request(&claimed) else {
+            let _ = store.release_send(
+                &conversation,
+                &_lease,
+                None,
+                chrono::Local::now().timestamp(),
+            );
+            return CommandOutcome::None;
+        };
+        if !_lease.is_still_owned() {
+            // Ownership was lost before anything was sent: undo the claim so the replacement
+            // holder can proceed on its next evaluation, and do not send.
+            let _ = store.release_send(
+                &conversation,
+                &_lease,
+                None,
+                chrono::Local::now().timestamp(),
+            );
+            return CommandOutcome::None;
+        }
         // The frozen question keeps its text, but the destination binding belongs to the new
         // authorized route, not the failed one.
-        let mut request = request;
         request.connection = next.connection.clone();
         request.binding = next.binding.clone();
         let outcome = self.chat_send_frozen(request, next.model.clone());
-        if matches!(outcome, CommandOutcome::Ok) && _lease.is_still_owned() {
-            let _ = store.remove(&conversation);
+        match outcome {
+            CommandOutcome::Ok => {
+                let _ = store.finish_send(&conversation, &_lease);
+                CommandOutcome::Ok
+            }
+            other => {
+                let _ = store.release_send(
+                    &conversation,
+                    &_lease,
+                    Some("handover.wait.retry"),
+                    chrono::Local::now().timestamp(),
+                );
+                other
+            }
         }
-        outcome
     }
 
     /// Give an explicit grant for one provider route, endpoint and account (CHAT.3).

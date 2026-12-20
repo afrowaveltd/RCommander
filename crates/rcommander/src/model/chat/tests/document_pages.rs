@@ -2105,3 +2105,108 @@ fn stopping_an_in_flight_document_range_keeps_only_the_confirmed_sections() {
     );
     assert!(model.chat_analysis_coverage().unwrap().complete);
 }
+
+#[test]
+#[ignore = "spawns a child process that is SIGKILLed; run explicitly for the real crash test"]
+fn live_workspace_process_kill_helper() {
+    let Ok(profile) = std::env::var("RCOMMANDER_KILL_PROFILE") else {
+        return;
+    };
+    let Ok(workspace_path) = std::env::var("RCOMMANDER_KILL_WORKSPACE") else {
+        return;
+    };
+    let Ok(marker) = std::env::var("RCOMMANDER_KILL_MARKER") else {
+        return;
+    };
+    let (mut model, calls, _dir) = page_model();
+    model.config_dir_override = Some(std::path::PathBuf::from(&profile));
+    let workspace = std::path::PathBuf::from(&workspace_path);
+    let (entered, pending) = std::sync::mpsc::channel();
+    let (_release, resume) = std::sync::mpsc::channel();
+    model.ai_backend = Some(Arc::new(RoutedBackend {
+        content: "Confirmed section report.".into(),
+        calls: calls.clone(),
+        second_call: Some((entered, Mutex::new(resume))),
+    }));
+    std::fs::write(workspace.join("report.odt"), workspace_odt("LOCAL CONTENT")).unwrap();
+    mark(&mut model, &workspace, "report.odt");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Review the document".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    while pending.try_recv().is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "second document range did not start"
+        );
+        model.poll_chat();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let confirmed = model.chat_analysis_coverage().unwrap().covered_units;
+    std::fs::write(&marker, format!("{confirmed}")).unwrap();
+    // Stay inside the range request until the parent sends SIGKILL.
+    std::thread::sleep(std::time::Duration::from_secs(120));
+}
+
+#[test]
+#[ignore = "spawns a child process that is SIGKILLed; run explicitly for the real crash test"]
+fn a_real_process_kill_during_workspace_analysis_keeps_data_and_reports_uncertainty() {
+    let workspace = tempfile::tempdir().unwrap();
+    let profile = tempfile::tempdir().unwrap();
+    let marker = profile.path().join("kill-marker");
+    let exe = std::env::current_exe().unwrap();
+    let mut child = std::process::Command::new(&exe)
+        .args([
+            "--exact",
+            "model::chat::tests::document_pages::live_workspace_process_kill_helper",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env("RCOMMANDER_KILL_PROFILE", profile.path())
+        .env("RCOMMANDER_KILL_WORKSPACE", workspace.path())
+        .env("RCOMMANDER_KILL_MARKER", &marker)
+        .spawn()
+        .expect("spawn the workspace analysis child");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !marker.exists() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        marker.exists(),
+        "the child reached the in-flight range request"
+    );
+    let confirmed_before: u64 = std::fs::read_to_string(&marker)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(confirmed_before >= 1);
+    let original = std::fs::read(workspace.path().join("report.odt")).unwrap();
+    let _ = std::process::Command::new("kill")
+        .arg("-9")
+        .arg(child.id().to_string())
+        .status();
+    let status = child.wait().unwrap();
+    assert!(!status.success(), "the child was killed: {status:?}");
+    assert_eq!(
+        std::fs::read(workspace.path().join("report.odt")).unwrap(),
+        original,
+        "the original workspace document bytes are preserved"
+    );
+    let (mut reopened, _calls, _dir) = page_model();
+    reopened.config_dir_override = Some(profile.path().to_path_buf());
+    let entries = reopened.workspace_recoveries().unwrap();
+    assert_eq!(entries.len(), 1, "one recovery record survives the crash");
+    let entry = &entries[0];
+    assert_eq!(entry.confirmed, confirmed_before);
+    assert_eq!(entry.state_key, "workspace.checkpoint.interrupted");
+    let notice = entry
+        .pending_notice
+        .as_ref()
+        .expect("the in-flight range outcome is uncertain after the crash");
+    assert!(
+        notice.contains("section") || notice.contains("uncertain") || notice.contains("section"),
+        "the owner is told which range is uncertain: {notice}"
+    );
+    assert!(entry.total > entry.confirmed, "the analysis is incomplete");
+}

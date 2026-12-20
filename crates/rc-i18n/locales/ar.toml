@@ -2663,3 +2663,5 @@ authors = ["RCommander contributors"]
 "handover.cancelled_visible" = "تم إلغاء السؤال المنتظر بواسطتك."
 "handover.queued_kept" = "السؤال المنتظر السابق ما زال في الطابور؛ استخدم إلغاء العمل المنتظر لإزالته صراحةً."
  "handover.cancel_action" = "إلغاء العمل المنتظر"
+ "handover.wait.in_flight" = "الانتظار: قد يكون عميل سابق قد أرسل هذا السؤال فعلاً؛ لن يُعاد إرساله تلقائياً."
+ "handover.wait.retry" = "بانتظار إعادة المحاولة: لم يبدأ الإرسال."
