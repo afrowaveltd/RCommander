@@ -5,7 +5,7 @@ helpers), added real staged-write SIGKILL test, exposed in-flight unknown queue
 state with explicit cancel UI and test, recorded LFM quality observation and
 remaining audit limits in Docs/Chat3-Closure-2026-12-20.md. CHAT.3 closed as
 implementationally complete with explicit verification limits; next plan stage
-CHAT.4. Local gates 4,045/0/47 and 4,022/0/47, fmt/clippy/release clean.
+CHAT.4. Local gates 4,045/0/47 and 4,022/0/47, fmt/clippy/release clean; quality gates 50691047349 success on 1a23f3c (Linux 14m20s, Windows 25m44s).
 
 ## 2026-12-20 — CHAT.3 gap closure
 
