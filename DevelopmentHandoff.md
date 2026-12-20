@@ -10,8 +10,11 @@ other participants never receive it. Room rules 21, session 23, UI 4; workspace
 cross-check clean. Live three-provider `Ask everyone` (local `granite4.1:8b`,
 `deepseek-v4.1-flash:cloud`, `gemma4:31b-cloud`) answered the seeded history; all
 returned limit 142. A second Granite turn built digest v1 through #13 and showed
-memory v1 through #13 with 735/1280 tokens (down from 1241). Native Windows and
-hosted gates follow the push.
+memory v1 through #13 with 735/1280 tokens (down from 1241). Native Windows at
+`4d073e7`: model::room 23/0, ui::room_window 4/0, release build exit 0;
+interactive GUI blocked by the locked console. Quality gates 50619342594
+success on `4d073e7` (Linux 15m04s, Windows 21m18s); UI regressions 50619342561
+success.
 
 ## 2026-12-20 — Per-participant room working view
 

@@ -27,8 +27,14 @@ round: `granite4.1:8b` (local, configured 1,280-token working window),
 seven-note history; all three returned the note-1 limit `142`. A second local
 Granite turn compacted older history into digest v1 covering messages through
 #13 (13 source entries), reduced the roster usage from 1,241 to 735 of 1,280
-tokens, and displayed `memory v1 through #13`. Native Windows check and hosted
-gates are recorded in the handoff after the push.
+tokens, and displayed `memory v1 through #13`. **Native Windows** on
+SLAVEK-WIN11 at `4d073e7` in a detached worktree: `model::room` 23/0 and
+`ui::room_window` 4/0 passed and the release build succeeded; an interactive
+Windows GUI launch remained blocked by the locked console with no logged-on
+session. [Quality gates
+50619342594](https://github.com/afrowaveltd/RCommander/actions/runs/50619342594)
+is **success** on `4d073e7` (Linux 15m04s, Windows 21m18s); UI regressions
+50619342561 success.
 
 
 ## 2026-12-20 — Each room participant gets its own measured working view
