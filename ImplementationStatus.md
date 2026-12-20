@@ -51,9 +51,11 @@ second resume returns `None`.
 
 **Evidence.** Workspace **4,038 / 0 / 36**, all-targets **4,015 / 0 / 36**; fmt,
 strict Clippy and release clean. Core policy/queue tests include unknown-write
-gate, one-winner thread race, expiry takeover and old-holder ownership. Remaining
-live acceptance and negative results are listed in `ImplementationPlan.md`
-(CHAT.3 implementation checkpoints) and are not claimed as verified here.
+gate, one-winner thread race, expiry takeover and old-holder ownership. [Quality
+gates 50672768173](https://github.com/afrowaveltd/RCommander/actions/runs/50672768173)
+is **success** on `ae175f2` (Linux 16m4s, Windows 24m40s). Remaining live
+acceptance and negative results are listed in `ImplementationPlan.md` (CHAT.3
+implementation checkpoints) and are not claimed as verified here.
 
 
 ## 2026-12-20 — CHAT.3 mid-stream partial continuation and continuation queue safety

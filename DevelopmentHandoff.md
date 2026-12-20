@@ -6,7 +6,8 @@ preservation and cancellation on a new question, continuation correction
 permission, and provider-ready automatic queue re-evaluation. Workspace
 4,038/0/36, all-targets 4,015/0/36; fmt/clippy/release clean. Live hard-limit,
 hosted-to-local transfer and live crash tests remain unverified and are recorded
-as negative/remaining evidence in ImplementationPlan.md and status.
+as negative/remaining evidence in ImplementationPlan.md and status. Quality gates
+50672768173 success on `ae175f2` (Linux 16m4s, Windows 24m40s).
 
 ## 2026-12-20 — CHAT.3 mid-stream continuation
 
