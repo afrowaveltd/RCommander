@@ -1,3 +1,12 @@
+## 2026-12-20 — CHAT.3 headless handover policy
+
+Added rc-core::handover, the pure CHAT.3/3a first slice: ordered compatible route
+selection with fresh per-destination authorization, destination policy,
+tool/context/reasoning/language checks, budget/unknown-price waits, explicit
+model-only and pinned safety, draining/no-loop rules and named wait reasons.
+Not wired into chat dispatch yet. Nine tests; workspace 4,017/0/36, all-targets
+3,994/0/36; clippy/fmt/release green.
+
 ## 2026-12-20 — Room human-question GUI and live three-route room pass
 
 Added room GUI for asking/answering the human: pending questions with asker

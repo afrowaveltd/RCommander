@@ -1,5 +1,29 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 / CHAT.3a headless handover policy (first slice)
+
+`rc-core::handover` adds the pure, testable handover decision for automatic
+continuation within approved routes. It calls no provider, starts nothing and
+writes nothing; wiring into chat dispatch is the next slice.
+
+- Candidate order is the owner's route order. A turn continues on the first route
+  that is available, authorized for that exact route/endpoint/account, not
+  revoked, allowed by destination policy (any authorized, Afrowave-only or
+  local-only), has every required tool, enough real context, required reasoning
+  support and the requested language, and fits the known budget.
+- Explicit model-only choices, pinned scored attempts (Phase 45) and an
+  undrained old attempt never switch. The failed route and every tried route are
+  excluded, so the policy cannot loop.
+- A prior authorization for another endpoint or account does not travel. A paid
+  route with unknown price, or a known cost over the remaining budget, waits
+  instead of spending; local free routes remain eligible.
+- Waiting keeps the pending request and returns a named reason plus per-candidate
+  rejection reasons for a transparent view.
+
+**Tests.** Nine handover policy tests. Workspace **4,017 / 0 / 36**, all-targets
+**3,994 / 0 / 36**; fmt, strict Clippy and release clean.
+
+
 ## 2026-12-20 — Room human-question GUI and practical multi-route passage
 
 **Human questions in the room GUI.**
