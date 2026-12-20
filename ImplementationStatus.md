@@ -26,6 +26,15 @@ passed in 63.56 s. The models were unloaded afterwards; production Ollama
 configuration was not changed. The ignored test is retained for repeat runs
 when the named models are present.
 
+**Interactive desktop verification.** On the Windows VM the release build from
+`16a8324` opened the room with a seeded pending question (`--room`). The
+screenshot confirms the roster identity of **Anchor**, the public transcript
+line, **Questions for you**, **Question from Anchor**, the answer field,
+**Send answer** and the **Ask human** composer choice. Answer submission and
+EN/CS/AR controls were exercised by the automated egui tests; a manual typed
+answer on the Windows desktop was not scripted. A second desktop surface is not
+verified in this pass.
+
 **Unresolved intermediate CI state.** Quality gates run `50636006707` on
 `dffdff9` was cancelled after Linux workspace and Windows chat/mock-inference
 reported failures; its failed logs were not available because the run was
@@ -36,7 +45,9 @@ not prove or explain the earlier failure.
 **Tests.** Five new tests (pending-list rules, restart persistence, pending UI
 answer, composer ask-human, EN/CS/AR labels) plus one ignored live multi-route
 test. Workspace **4,008 / 0 / 36**, all-targets **3,985 / 0 / 36**; fmt, strict
-Clippy and release clean.
+Clippy and release clean. [Quality gates
+50647341236](https://github.com/afrowaveltd/RCommander/actions/runs/50647341236)
+is **success** on `16a8324` (Linux 14m52s, Windows 25m49s).
 
 
 ## 2026-12-20 — Compression policy drives room compaction and CHAT.2a.4 acceptance

@@ -6,7 +6,10 @@ across restart and EN/CS/AR localization. Live local Ollama multi-route room
 test passed (four participants, three models, exact order) in 63.56 s and was
 unloaded; config unchanged. Old cancelled CI 50636006707 with X jobs is recorded
 as an unexplained intermediate state; green 50637077044 does not explain it.
-Workspace 4,008/0/36, all-targets 3,985/0/36.
+Windows native screenshot verified pending question, asker identity, answer
+field and Ask human control; manual typed answer was not scripted and a second
+surface remains unverified. Quality gates 50647341236 success on `16a8324`
+(Linux 14m52s, Windows 25m49s). Workspace 4,008/0/36, all-targets 3,985/0/36.
 
 ## 2026-12-20 — Compression policy wired into room turns
 
