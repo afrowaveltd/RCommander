@@ -24,8 +24,10 @@ pending queue), room session **16** (queue during streaming takes the boundary;
 private refusal; interrupt with a queued question starts its round; a restored
 queue applies on **Continue**), room UI **3** (queued count visible). Workspace
 **3,966 / 0 / 35**, all-targets **3,943 / 0 / 35**; fmt, strict Clippy, release
-build and the Windows cross-check clean. Local verification only; the hosted gate
-result is recorded in the handoff after the push.
+build and the Windows cross-check clean. [Quality gates
+50606923185](https://github.com/afrowaveltd/RCommander/actions/runs/50606923185)
+is **success** on `21ea243` (Linux 15m44s, Windows 20m44s); UI regressions
+50606923168 success.
 
 
 ## 2026-12-20 — The room streams the current speaker and keeps an interrupted partial
