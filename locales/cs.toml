@@ -2686,3 +2686,6 @@ authors = ["RCommander contributors"]
 "compression.trigger.below" = "pod prahem"
 "compression.trigger.occupancy" = "zaplnění okna"
 "compression.trigger.cadence" = "počet zpráv"
+"room.error.no_owner" = "Místnost nemá vlastníka, kterého by šlo požádat."
+"room.error.not_owner" = "Na otázku pro člověka může odpovědět jen vlastník."
+"room.error.unknown_human_question" = "Otázka pro člověka už není dostupná."

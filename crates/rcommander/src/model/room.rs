@@ -905,6 +905,9 @@ impl Model {
             RoomError::EmptyPrivateAudience => self.t("room.error.private_empty"),
             RoomError::PrivateIntervention => self.t("room.error.private_intervention"),
             RoomError::InvalidDigest => self.t("room.error.invalid_digest"),
+            RoomError::NoOwner => self.t("room.error.no_owner"),
+            RoomError::NotOwner => self.t("room.error.not_owner"),
+            RoomError::UnknownHumanQuestion => self.t("room.error.unknown_human_question"),
         }
     }
 

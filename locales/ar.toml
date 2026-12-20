@@ -2633,3 +2633,6 @@ authors = ["RCommander contributors"]
 "compression.trigger.below" = "تحت الحد"
 "compression.trigger.occupancy" = "امتلاء النافذة"
 "compression.trigger.cadence" = "عدد الرسائل"
+"room.error.no_owner" = "لا يوجد مالك بشري في الغرفة لسؤاله."
+"room.error.not_owner" = "المالك فقط يستطيع الإجابة على سؤال للإنسان."
+"room.error.unknown_human_question" = "هذا السؤال للإنسان لم يعد متاحًا."

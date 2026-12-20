@@ -231,6 +231,12 @@ pub enum RoomError {
     PrivateIntervention,
     #[error("a digest reference is missing, outside its range, or not readable by the participant")]
     InvalidDigest,
+    #[error("the room has no owner to ask")]
+    NoOwner,
+    #[error("only the owner may answer a question for the human")]
+    NotOwner,
+    #[error("the question for the human is unknown or was not addressed to the owner")]
+    UnknownHumanQuestion,
 }
 
 /// What a queued public intervention will open at the next turn boundary.
@@ -508,6 +514,67 @@ impl Room {
             .round = Some(round.id);
         self.round = Some(round);
         Ok(message)
+    }
+
+    /// Ask the human owner a public question without opening an agent round.
+    ///
+    /// The message is addressed to the owner in `respondent` and records no agent slots, so no
+    /// agent can answer on the human's behalf. `answer_human` links the owner's reply back to the
+    /// question. This is the headless protocol; the GUI entry point remains separate.
+    pub fn ask_human(&mut self, author: &str, text: impl Into<String>) -> Result<u64, RoomError> {
+        self.require_participant(author)?;
+        if self
+            .round
+            .as_ref()
+            .is_some_and(|round| round.state == RoundState::Running)
+        {
+            return Err(RoomError::RoundRunning);
+        }
+        let owner = self
+            .participants
+            .iter()
+            .find(|participant| participant.kind == ParticipantKind::Owner)
+            .map(|participant| participant.id.clone())
+            .ok_or(RoomError::NoOwner)?;
+        Ok(self.push_message(
+            author,
+            Audience::Public,
+            Some(owner),
+            None,
+            None,
+            text.into(),
+        ))
+    }
+
+    /// The owner's reply to a question for the human, linked to that question.
+    pub fn answer_human(
+        &mut self,
+        owner: &str,
+        question: u64,
+        text: impl Into<String>,
+    ) -> Result<u64, RoomError> {
+        let participant = self
+            .participant(owner)
+            .ok_or_else(|| RoomError::UnknownParticipant(owner.to_string()))?;
+        if participant.kind != ParticipantKind::Owner {
+            return Err(RoomError::NotOwner);
+        }
+        let question_message = self
+            .messages
+            .iter()
+            .find(|message| message.id == question)
+            .filter(|message| message.respondent.as_deref() == Some(owner))
+            .cloned()
+            .ok_or(RoomError::UnknownHumanQuestion)?;
+        let author = question_message.author;
+        Ok(self.push_message(
+            owner,
+            Audience::Public,
+            Some(author),
+            Some(question),
+            None,
+            text.into(),
+        ))
     }
 
     /// Open a public discussion-readiness gate.
@@ -1158,6 +1225,39 @@ mod tests {
                 .iter()
                 .all(|signal| !signal.ready)
         );
+    }
+
+    #[test]
+    fn a_question_for_the_human_opens_no_agent_slot_and_the_owner_answer_is_linked() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        let question = room
+            .ask_human("agent-a", "Which environment should I target?")
+            .unwrap();
+        let message = room
+            .messages
+            .iter()
+            .find(|message| message.id == question)
+            .unwrap();
+        assert_eq!(message.respondent.as_deref(), Some("owner"));
+        assert!(
+            room.round.is_none(),
+            "the human's question is not an agent round"
+        );
+        assert_eq!(
+            room.answer_human("agent-a", question, "staging"),
+            Err(RoomError::NotOwner)
+        );
+        let answer = room.answer_human("owner", question, "staging").unwrap();
+        let answer = room
+            .messages
+            .iter()
+            .find(|message| message.id == answer)
+            .unwrap();
+        assert_eq!(answer.author, "owner");
+        assert_eq!(answer.reply_to, Some(question));
+        assert_eq!(answer.respondent.as_deref(), Some("agent-a"));
     }
 
     #[test]

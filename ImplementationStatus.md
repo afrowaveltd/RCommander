@@ -27,17 +27,19 @@ reorder does not change a running round and applies to the next; a paused member
 cannot signal readiness and cannot produce false consensus; a digest keeps an
 explicit correction and the original dissent with their source numbers; the
 existing private-marker request test still proves the other agent never receives
-it; explicit Disabled still enforces technical fit. Remaining outside this
-headless pass: an agent-to-human question protocol, a live three-route run, and
-the interactive EN/CS/AR room GUI pass. No production Ollama configuration was
+it; explicit Disabled still enforces technical fit. The headless agent-to-human
+question protocol (`ask_human` / `answer_human`) opens no agent slot, refuses
+non-owner answers and links the owner reply to the question; it has no GUI entry
+point yet. Remaining outside this headless pass: a live three-route run and the
+interactive EN/CS/AR room GUI pass. No production Ollama configuration was
 changed; the live multi-model attempt remains limited by the single-loaded-model
 behaviour recorded earlier.
 
 **Tests.** Compression decision tests **4**, room session/acceptance additions
 (economic + Disabled, technical fit under Disabled, three-agent order,
-correction/dissent), chat-room rules **23** (paused consensus, late reader/reorder).
-Workspace **4,002 / 0 / 34**, all-targets **3,979 / 0 / 35**; fmt, strict Clippy
-and release clean.
+correction/dissent), chat-room rules **24** (human question, paused consensus,
+late reader/reorder). Workspace **4,003 / 0 / 35**, all-targets **3,980 / 0 / 35**;
+fmt, strict Clippy and release clean.
 
 **STAB.16** and **AAL.1–AAL.6** were added to the plan during this work; neither
 changes the current delivery order and neither is started here.
