@@ -25,7 +25,13 @@ use super::local_service::{PendingRestart, ServiceFailure};
 use super::{CommandOutcome, Model};
 use rc_core::ai_configuration::ChatPreference;
 use rc_core::generation::GenerationBinding;
+use rc_core::handover::{
+    Budget, CandidateRoute, DestinationAuthorization, DestinationPolicy, HandoverOutcome,
+    HandoverRequest, Organization, RouteCost, RouteKey, Selection, TurnRequirements, WaitReason,
+    handover,
+};
 use rc_core::providers::ProviderKind;
+use std::collections::HashMap;
 
 /// How the owner wants chat to choose a model, independently of saved route priorities.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -656,9 +662,17 @@ impl Model {
         if !snapshot.request.selection.allows_fallback() {
             return self.recovery_exhausted();
         }
-        let Some(next) = self.next_local_candidate(&snapshot.request.tried, &snapshot.request)
-        else {
-            return self.recovery_exhausted();
+        let next = match self.recovery_handover_next(&snapshot.request, &snapshot.current) {
+            Ok(Some(next)) => next,
+            Ok(None) | Err(WaitReason::ExplicitOnly) => return self.recovery_exhausted(),
+            Err(reason) => {
+                let evidence = self.t(reason.code());
+                if let Some(recovery) = &mut self.chat_recovery {
+                    recovery.evidence = Some(evidence);
+                    recovery.stage = RecoveryStage::Unavailable;
+                }
+                return self.recovery_exhausted();
+            }
         };
         let engine = next.label();
         let model = next.model.clone();
@@ -732,29 +746,133 @@ impl Model {
             .collect()
     }
 
-    /// The next on-device candidate that has not been tried yet.
-    fn next_local_candidate(
+    /// The next authorized on-device route chosen by the shared CHAT.3 handover policy.
+    ///
+    /// Routing admission still supplies the ordered candidates (quota, fit, enabled models);
+    /// handover applies the per-destination authorization, context/tool/language, budget and
+    /// no-loop rules. Only local candidates are constructed here because no per-destination
+    /// remote grant exists in this slice; a paid route therefore waits rather than being guessed.
+    fn recovery_handover_next(
         &mut self,
-        tried: &[String],
         request: &PendingRestart,
-    ) -> Option<Attempt> {
+        failed: &Attempt,
+    ) -> Result<Option<Attempt>, WaitReason> {
         let catalogue = self.effective_catalogue();
-        let ledger = self.quota_ledger().ok().flatten()?;
+        let Some(ledger) = self.quota_ledger().ok().flatten() else {
+            return Err(WaitReason::NoCandidates);
+        };
         let workload = rc_core::routing::Workload::text(
             "chat",
             request.prompt_tokens,
             request.max_output_tokens,
         );
         let now = chrono::Local::now().timestamp();
-        let guard = ledger.try_lock().ok()?;
-        rc_core::routing::candidates(&catalogue, &guard, &workload, now)
-            .into_iter()
-            .find(|candidate| {
-                candidate.local
-                    && candidate.admission.is_admitted()
-                    && !tried.contains(&candidate.model_id)
+        let guard = ledger.try_lock().map_err(|_| WaitReason::Unauthorized)?;
+        let eligible = rc_core::routing::candidates(&catalogue, &guard, &workload, now);
+        let mut attempts = HashMap::new();
+        let mut candidates = Vec::new();
+        for candidate in eligible {
+            if !candidate.local || !candidate.admission.is_admitted() {
+                continue;
+            }
+            let Some(attempt) = self.attempt_for(&candidate.model_id) else {
+                continue;
+            };
+            let Some(entry) = catalogue
+                .models
+                .iter()
+                .find(|model| model.id == candidate.model_id)
+            else {
+                continue;
+            };
+            let connection = candidate
+                .connection_id
+                .clone()
+                .unwrap_or_else(|| attempt.connection.clone());
+            let key = RouteKey::new(connection.clone(), candidate.model_id.clone());
+            let endpoint = attempt
+                .binding
+                .as_ref()
+                .map(|binding| binding.endpoint().to_string())
+                .unwrap_or_default();
+            let account = connection.clone();
+            let authorization = DestinationAuthorization {
+                route: key.clone(),
+                endpoint: endpoint.clone(),
+                account: account.clone(),
+                granted: true,
+                revoked: false,
+            };
+            let context_tokens = entry
+                .context_tokens
+                .or(entry.provider_context_tokens)
+                .unwrap_or(u64::MAX);
+            candidates.push(CandidateRoute {
+                key: key.clone(),
+                provider: attempt.label(),
+                local: true,
+                organization: Organization::Afrowave,
+                endpoint,
+                account,
+                authorization: Some(authorization),
+                available: true,
+                context_tokens,
+                tools: Vec::new(),
+                supports_reasoning: true,
+                languages: vec!["en".into(), "cs".into(), "ar".into()],
+                cost: RouteCost::Free,
+            });
+            attempts.insert(key, attempt);
+        }
+        let selection = match &request.selection {
+            super::chat_recovery::ModelSelection::Automatic => Selection::Automatic,
+            super::chat_recovery::ModelSelection::Prefer(id) => {
+                Selection::Prefer(RouteKey::new(failed.connection.clone(), id.clone()))
+            }
+            super::chat_recovery::ModelSelection::Only(id) => {
+                Selection::Only(RouteKey::new(failed.connection.clone(), id.clone()))
+            }
+        };
+        let tried = request
+            .tried
+            .iter()
+            .filter_map(|model| {
+                self.attempt_for(model)
+                    .map(|attempt| RouteKey::new(attempt.connection, model.clone()))
             })
-            .and_then(|candidate| self.attempt_for(&candidate.model_id))
+            .collect();
+        let requirements = TurnRequirements {
+            participant: "chat".into(),
+            turn_id: 0,
+            required_tools: Vec::new(),
+            context_tokens: request
+                .prompt_tokens
+                .saturating_add(request.max_output_tokens),
+            reasoning: false,
+            language: "en".into(),
+            policy: if request.local_only || request.local_context {
+                DestinationPolicy::LocalOnly
+            } else {
+                DestinationPolicy::AnyAuthorized
+            },
+            selection,
+        };
+        let request = HandoverRequest {
+            requirements,
+            failed: RouteKey::new(failed.connection.clone(), failed.model.clone()),
+            old_attempt_drained: true,
+            tried,
+            pinned: false,
+            budget: Budget {
+                limit: None,
+                spent: 0,
+            },
+            candidates,
+        };
+        match handover(&request) {
+            HandoverOutcome::Continue { route, .. } => Ok(attempts.remove(&route)),
+            HandoverOutcome::Wait { reason, .. } => Err(reason),
+        }
     }
 
     /// Describe one catalogue model as a provider a turn can be sent to.

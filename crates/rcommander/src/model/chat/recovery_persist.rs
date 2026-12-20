@@ -196,17 +196,50 @@ impl ChatSession {
     }
 
     /// The application-owned part of the conversation, ready for the store.
+    #[cfg(test)]
     pub(crate) fn recovery_state(&self) -> ChatRecoveryState {
+        self.recovery_state_with(None)
+    }
+
+    /// Include the frozen provider-recovery request, when one is waiting for a route.
+    pub(crate) fn recovery_state_with(
+        &self,
+        recovery: Option<&super::super::chat_recovery::ChatRecovery>,
+    ) -> ChatRecoveryState {
         let running = self.job.is_some();
         let settings = self.recovered_settings();
         let binding = self.recovered_binding();
-        let turn = running.then(|| RecoveredTurn {
-            question: self.turn_input.clone(),
-            placement: self.turn_placement.map(placement_code).map(str::to_string),
-            local_only: self.job.as_ref().is_some_and(|job| job.local_only),
-            binding: binding.clone(),
-            settings: settings.clone(),
-        });
+        let turn = if running {
+            Some(RecoveredTurn {
+                question: self.turn_input.clone(),
+                placement: self.turn_placement.map(placement_code).map(str::to_string),
+                local_only: self.job.as_ref().is_some_and(|job| job.local_only),
+                binding: binding.clone(),
+                settings: settings.clone(),
+            })
+        } else {
+            recovery.map(|recovery| RecoveredTurn {
+                question: recovery.request.input.clone(),
+                placement: recovery
+                    .request
+                    .placement
+                    .map(placement_code)
+                    .map(str::to_string),
+                local_only: recovery.request.local_only || recovery.request.local_context,
+                binding: recovery
+                    .current
+                    .binding
+                    .as_ref()
+                    .map(|binding| RecoveredBinding {
+                        connection: binding.connection().map(str::to_string),
+                        provider: binding.provider().to_string(),
+                        model: binding.name().to_string(),
+                        endpoint: binding.endpoint().to_string(),
+                        local: recovery.current.local,
+                    }),
+                settings: settings.clone(),
+            })
+        };
         let lines: Vec<RecoveredLine> = self
             .lines
             .iter()
@@ -228,6 +261,14 @@ impl ChatSession {
             Some(wait_state("sources_changed", "choose_sources"))
         } else if self.workspace_offer.is_some() {
             Some(wait_state("workspace_offer", "decide_workspace"))
+        } else if let Some(recovery) = recovery {
+            let reason =
+                if recovery.stage == super::super::chat_recovery::RecoveryStage::Unavailable {
+                    "route_wait"
+                } else {
+                    "service_recovery"
+                };
+            Some(wait_state(reason, "review_or_resume"))
         } else if running {
             Some(wait_state("turn_running", "resume_or_review"))
         } else if !self.input.trim().is_empty() {
@@ -467,7 +508,11 @@ impl Model {
                     };
                     let note = self.t(key);
                     self.chat_session.push(Speaker::System, note);
-                    self.chat_recovery_hash = recovery_hash(&self.chat_session.recovery_state());
+                    self.chat_recovery_hash = recovery_hash(
+                        &self
+                            .chat_session
+                            .recovery_state_with(self.chat_recovery.as_ref()),
+                    );
                 }
             }
             Err(error) => {
@@ -497,7 +542,9 @@ impl Model {
             return;
         }
         self.chat_session.ensure_conversation_id();
-        let state = self.chat_session.recovery_state();
+        let state = self
+            .chat_session
+            .recovery_state_with(self.chat_recovery.as_ref());
         let hash = recovery_hash(&state);
         if !force && hash == self.chat_recovery_hash {
             return;
@@ -620,7 +667,9 @@ impl Model {
             return Err(self.t("ai.chat.snapshots.unavailable"));
         };
         self.chat_session.ensure_conversation_id();
-        let state = self.chat_session.recovery_state();
+        let state = self
+            .chat_session
+            .recovery_state_with(self.chat_recovery.as_ref());
         store
             .save_named(name, state)
             .map(|_| ())
@@ -722,7 +771,9 @@ impl Model {
         match loaded {
             Ok(Some(_)) => Ok(()),
             Ok(None) => {
-                let state = self.chat_session.recovery_state();
+                let state = self
+                    .chat_session
+                    .recovery_state_with(self.chat_recovery.as_ref());
                 self.chat_recovery_store
                     .as_ref()
                     .expect("the store was checked above")
@@ -739,7 +790,9 @@ impl Model {
                     &[("reason", &reason)],
                 );
                 self.report_error(&note);
-                let state = self.chat_session.recovery_state();
+                let state = self
+                    .chat_session
+                    .recovery_state_with(self.chat_recovery.as_ref());
                 self.chat_recovery_store
                     .as_ref()
                     .expect("the store was checked above")

@@ -1,3 +1,14 @@
+## 2026-12-20 — CHAT.3 handover wired into chat recovery
+
+Recovery fallback now asks the shared handover policy for the next authorized
+local route (admission from routing; exact auth, policy, context, budget and
+no-loop checks from handover). Waiting reasons localize EN/CS/AR into recovery
+evidence. The frozen request and route_wait persist in the rolling recovery
+record; restart restores the draft/unfinished notice without auto-send or
+reconstructed grant. Three tests; workspace 4,020/0/36, all-targets 3,997/0/36.
+Remote automatic handover and the remaining live/restart-race acceptance are
+still open.
+
 ## 2026-12-20 — CHAT.3 headless handover policy
 
 Added rc-core::handover, the pure CHAT.3/3a first slice: ordered compatible route

@@ -681,3 +681,61 @@ fn a_missing_workspace_is_named_on_restore_but_not_reopened() {
         restarted.chat_session.lines
     );
 }
+
+#[test]
+fn a_waiting_handover_request_is_saved_and_restored_without_auto_resend() {
+    use crate::model::chat_recovery::{Attempt, ChatRecovery, RecoveryStage};
+    use crate::model::local_service::PendingRestart;
+    let (dir, mut model) = fixture();
+    model.attach_chat_recovery_at(root(&dir));
+    let binding = rc_core::generation::GenerationBinding::new(
+        None,
+        "ollama",
+        "http://127.0.0.1:11434",
+        "tiny:1b",
+    )
+    .unwrap();
+    let attempt = Attempt {
+        model: "tiny".into(),
+        connection: "default".into(),
+        engine: "Ollama",
+        local: true,
+        binding: Some(binding.clone()),
+    };
+    let mut request = PendingRestart::new("default", "Frozen handover question");
+    request.binding = Some(binding);
+    request.selection = crate::model::chat_recovery::ModelSelection::Automatic;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: attempt.clone(),
+        current: attempt,
+        stage: RecoveryStage::Unavailable,
+        evidence: Some("waiting for another route".into()),
+        steps: Vec::new(),
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    model.chat_session.input.clear();
+    model.persist_chat_recovery(std::time::Instant::now(), true);
+
+    let store = ChatRecoveryStore::for_profile(root(&dir));
+    let state = store
+        .load(&model.chat_session.conversation_id)
+        .unwrap()
+        .expect("the waiting request was saved");
+    assert_eq!(
+        state.turn.as_ref().unwrap().question,
+        "Frozen handover question"
+    );
+    assert_eq!(state.wait.as_ref().unwrap().reason, "route_wait");
+
+    let (_, mut restarted) = fixture();
+    restarted.config_dir_override = Some(dir.path().to_path_buf());
+    restarted.attach_chat_recovery_at(root(&dir));
+    assert_eq!(restarted.chat_session.input, "Frozen handover question");
+    assert!(
+        restarted.chat_recovery().is_none(),
+        "a restart restores the pending text, never a live recovery or grant"
+    );
+    assert!(!restarted.chat_is_running());
+}

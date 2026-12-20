@@ -1,5 +1,46 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 handover wired into chat recovery and waiting persistence
+
+The handover policy now drives real chat provider recovery. On a recoverable
+provider failure the recovery keeps the frozen request and asks the shared
+handover policy for the next route instead of a private local-only candidate
+loop.
+
+- Candidates come from the existing routing admission (ordered, quota, real fit,
+  enabled models); handover adds exact per-destination authorization, policy,
+  context/tool/language, budget and no-loop checks. Only local routes are
+  constructed because no per-destination remote grant exists yet: a paid route
+  waits rather than being guessed. Explicit model-only choices, tried routes and
+  unavailable routes stay excluded.
+- The frozen question, placement, original binding, prompt/output reservation
+  and the same conversation transcript are preserved; a newer draft cannot
+  replace the pending question. Recovery still only starts for a turn that
+  produced no output, so an existing partial answer or performed operation is
+  not replayed. An unresolved/undrained attempt is represented by the policy's
+  `Draining` wait and an unknown write outcome remains with the existing
+  workspace-checkpoint uncertainty path.
+- Waiting reasons are localized in EN/CS/AR and stored as recovery evidence, so
+  the surface names why the request is waiting (for example an unavailable or
+  tried route) instead of failing silently.
+- The frozen handover request and `route_wait` are now saved in the rolling
+  chat recovery record. A restart restores the question into the composer and
+  reports the unfinished work; it never reconstructs a live recovery, grant or
+  job and never re-sends automatically.
+
+**Tests.** Two model tests (handover moves to the next authorized local route;
+strict choice waits and reports evidence) and one recovery persistence test.
+Workspace **4,020 / 0 / 36**, all-targets **3,997 / 0 / 36**; fmt, strict Clippy
+and release clean.
+
+**Still open for CHAT.3 acceptance.** A live hosted-to-local/remote authorized
+transfer, the full hard-limit-before/mid-stream/after-write matrix, the two-client
+restart race, and end-to-end disclosure of the replacement model sentence are
+not yet exercised; remote automatic handover requires an explicit destination
+grant first. The ignored live three-route room test and the unexplained old CI
+record from the previous sections remain unchanged.
+
+
 ## 2026-12-20 — CHAT.3 / CHAT.3a headless handover policy (first slice)
 
 `rc-core::handover` adds the pure, testable handover decision for automatic

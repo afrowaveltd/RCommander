@@ -342,3 +342,114 @@ fn service_recovery_uses_the_frozen_binding_when_the_next_choice_changes() {
     assert!(calls[0].contains("The frozen question"));
     assert!(!calls[0].contains("The next draft"));
 }
+
+#[test]
+fn handover_policy_selects_the_next_authorized_local_route() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, calls, _profile) = routed_model(true, 100_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    let mut backup = catalogue.models[0].clone();
+    backup.id = "backup".into();
+    backup.model_id = "backup:1b".into();
+    backup.connection_id = "default".into();
+    backup.context_tokens = Some(8_192);
+    backup.max_output_tokens = Some(256);
+    catalogue.models.push(backup);
+    catalogue.routes[0].model_ids.push("backup".into());
+
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Frozen question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+
+    let outcome = model.recovery_declined();
+    assert!(matches!(outcome, CommandOutcome::Ok));
+    let recovery = model.chat_recovery().expect("the recovery is still active");
+    assert_eq!(
+        recovery.current.model, "backup",
+        "the handover policy picked the next authorized local route"
+    );
+    assert_ne!(recovery.stage, RecoveryStage::Unavailable);
+    assert_eq!(recovery.request.input, "Frozen question");
+    assert!(calls.lock().unwrap().is_empty(), "no replay was sent yet");
+    model.chat_stop();
+}
+
+#[test]
+fn handover_policy_keeps_a_strict_choice_and_reports_when_no_route_waits() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, _calls, _profile) = routed_model(true, 100_000);
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Frozen question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny.clone(),
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let expected = model.t("handover.wait.unavailable");
+    let _ = model.recovery_declined();
+    let recovery = model
+        .chat_recovery()
+        .expect("the recovery stays for inspection");
+    assert_eq!(recovery.stage, RecoveryStage::Unavailable);
+    assert_eq!(recovery.evidence.as_deref(), Some(expected.as_str()));
+
+    let mut request = recovery.request.clone();
+    request.selection = ModelSelection::Only("tiny".into());
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny.clone(),
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    let recovery = model.chat_recovery().unwrap();
+    assert_eq!(recovery.stage, RecoveryStage::Unavailable);
+    assert_eq!(recovery.current.model, "tiny");
+}
