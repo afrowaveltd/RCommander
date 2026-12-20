@@ -417,12 +417,16 @@ fn the_context_question_offers_sizes_and_saves_the_clicked_one() {
         let title = ui.state().0.t("ai.chat.context_choice.title");
         ui.get_by_label(&title);
         // Every prominent size the owner asked for is offered, and the exact count is in the hint.
-        for label in ["16K", "32K", "64K", "128K", "256K", "512K", "1M"] {
+        for label in ["32K", "64K", "128K", "256K", "512K", "1M"] {
             assert!(
                 ui.query_all_by_label(label).next().is_some(),
                 "{language}: {label} is offered"
             );
         }
+        assert!(
+            ui.query_all_by_label("16K").next().is_none(),
+            "{language}: a model with no stated ceiling is not offered 16K as the default"
+        );
         ui.get_by_label("128K").click();
         ui.run();
         let model = &ui.state().0;

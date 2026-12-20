@@ -878,3 +878,58 @@ fn a_computed_recommendation_is_what_the_engine_is_asked_for() {
         Some(WorkingContextSource::Owner)
     );
 }
+
+#[test]
+fn a_chat_aims_at_the_models_ceiling_when_memory_allows() {
+    // 131,072 tokens at 160 KiB each is about 20 GiB; the 100 GiB machine can serve it, so an
+    // ordinary chat should not be held at the engine's 4,096 default or even the 65,536 floor.
+    let (system, device) = plenteous();
+    let recommendation = recommend_chat_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: None,
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(131_072));
+    assert_eq!(recommendation.basis, RecommendationBasis::Measured);
+}
+
+#[test]
+fn a_chat_on_a_32k_model_uses_its_own_ceiling_not_4096() {
+    let (system, device) = plenteous();
+    let recommendation = recommend_chat_window(RecommendationInput {
+        architecture: Some(tokens(32_768)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: None,
+        can_request: true,
+    });
+    assert_eq!(recommendation.tokens, tokens(32_768));
+    assert_ne!(recommendation.tokens, tokens(4_096));
+}
+
+#[test]
+fn a_chat_on_a_machine_without_room_shrinks_safely() {
+    let system = MemoryFacts::known(Some(gigabyte(4.5)), Some(gigabyte(16.0)));
+    let device = DeviceMemoryFacts::unavailable("no device counters");
+    let recommendation = recommend_chat_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &system,
+        device: &device,
+        data_bytes: None,
+        can_request: true,
+    });
+    assert!(recommendation.tokens.get() < 65_536);
+    assert!(recommendation.tokens.get() >= 4_096);
+    assert!(
+        recommendation
+            .reasons
+            .contains(&RecommendationReason::MemoryFit),
+        "{:?}",
+        recommendation.reasons
+    );
+}

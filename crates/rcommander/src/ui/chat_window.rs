@@ -746,17 +746,18 @@ fn missing_tool_panel(ui: &mut egui::Ui, model: &mut Model, chat_running: bool) 
 
 /// The sizes offered when a model never reported a window (STAB.1a).
 ///
-/// The prominent list is the one the owner asked for; smaller values appear only when the model's
-/// own metadata states a ceiling below 16K, so a genuinely small local model is not offered a
-/// window it cannot hold. The values are exact token counts; the button is their short label.
-const CONTEXT_SIZES: [u64; 7] = [16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576];
+/// The prominent list starts at 32K, not 4K: a modern model that reported no ceiling should not be
+/// held at the old runner default. Smaller values appear only when the model's own metadata states
+/// a ceiling below 32K, so a genuinely small local model is not offered a window it cannot hold.
+/// The values are exact token counts; the button is their short label.
+const CONTEXT_SIZES: [u64; 6] = [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576];
 
 fn context_sizes(architecture: Option<u64>) -> Vec<u64> {
     let mut sizes = Vec::new();
     if let Some(ceiling) = architecture
-        && ceiling < 16_384
+        && ceiling < 32_768
     {
-        for small in [4_096u64, 8_192] {
+        for small in [4_096u64, 8_192, 16_384] {
             if ceiling >= small {
                 sizes.push(small);
             }

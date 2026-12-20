@@ -1506,3 +1506,14 @@ fn the_chat_surface_offers_the_workspace_edit_workflow_in_every_language() {
 }
 
 mod progressive_lifecycle;
+
+#[test]
+fn context_choices_start_at_32k_and_only_shrink_for_a_small_model() {
+    assert_eq!(context_sizes(None).first(), Some(&32_768));
+    assert_eq!(
+        context_sizes(Some(16_384)),
+        vec![4_096, 8_192, 16_384],
+        "a 16K model is offered only what it can hold"
+    );
+    assert_eq!(context_sizes(Some(32_768)), vec![32_768]);
+}

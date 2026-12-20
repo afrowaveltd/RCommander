@@ -15,6 +15,13 @@ pub const PREFERRED_WORKING_CONTEXT: u64 = 16_384;
 /// the model's own architecture and by the owner's configured value when they set one.
 pub const RECOMMENDED_WORKING_CONTEXT: u64 = 32_768;
 
+/// The smallest ordinary-chat window worth asking a local engine for.
+///
+/// Chat used to ask for nothing and inherit the engine's 4,096-token default; a model whose own
+/// architecture supports more should not be kept there. This is a floor, not a ceiling: a chat
+/// recommendation takes the model's architecture ceiling when the machine's memory can serve it.
+pub const RECOMMENDED_CHAT_CONTEXT: u64 = 65_536;
+
 /// Whether a workload may ask the engine to allocate a window of its own.
 ///
 /// The policy exists because requesting a window has a cost — a larger KV cache, more memory, slower
@@ -165,10 +172,28 @@ pub struct RecommendationInput<'a> {
 /// when the memory is there, and a machine without the memory asks for less. Every missing input
 /// turns the answer into the stated conservative constant rather than an invented number.
 pub fn recommend_window(input: RecommendationInput<'_>) -> ContextRecommendation {
+    recommend_window_with(input, RECOMMENDED_WORKING_CONTEXT, false)
+}
+
+/// Recommend a window for an ordinary chat.
+///
+/// Unlike a document operation, chat has no source volume to size the window: it should use the
+/// model's own architecture ceiling when this machine can serve it, never fall back to the engine's
+/// 4,096-token default, and at least try the 65,536-token floor (or the architecture, whichever is
+/// smaller). A small model still gets its own ceiling; memory still caps what can be allocated.
+pub fn recommend_chat_window(input: RecommendationInput<'_>) -> ContextRecommendation {
+    recommend_window_with(input, RECOMMENDED_CHAT_CONTEXT, true)
+}
+
+fn recommend_window_with(
+    input: RecommendationInput<'_>,
+    preferred: u64,
+    prefer_ceiling: bool,
+) -> ContextRecommendation {
     use RecommendationBasis::{Assumed, Constrained, Measured};
     use RecommendationReason::*;
     let mut reasons = Vec::new();
-    let conservative = NonZeroU64::new(RECOMMENDED_WORKING_CONTEXT).expect("nonzero");
+    let conservative = NonZeroU64::new(preferred).expect("nonzero");
     let system_available = input.system.available_bytes;
     let device_available = input.device.available_bytes;
     let available = match (system_available, device_available) {
@@ -210,10 +235,18 @@ pub fn recommend_window(input: RecommendationInput<'_>) -> ContextRecommendation
     let data = input
         .data_bytes
         .map(|bytes| bytes / BYTES_PER_SOURCE_TOKEN * 2 + RECOMMENDATION_RESERVE_TOKENS);
-    let wanted = data
-        .map(|tokens| next_preset(tokens.max(RECOMMENDED_WORKING_CONTEXT)))
-        .unwrap_or(RECOMMENDED_WORKING_CONTEXT);
-    if data.is_some_and(|tokens| tokens <= RECOMMENDED_WORKING_CONTEXT) {
+    let wanted = if prefer_ceiling {
+        // A chat has no source to size it. Aim at the model's own ceiling (but never below the
+        // preferred floor); memory fit below still caps it, and the architecture still caps it.
+        input
+            .architecture
+            .map(|ceiling| ceiling.get().max(preferred))
+            .unwrap_or(preferred)
+    } else {
+        data.map(|tokens| next_preset(tokens.max(preferred)))
+            .unwrap_or(preferred)
+    };
+    if data.is_some_and(|tokens| tokens <= preferred) {
         reasons.push(DataVolume);
     }
 
@@ -235,7 +268,7 @@ pub fn recommend_window(input: RecommendationInput<'_>) -> ContextRecommendation
         reasons.push(MemoryFit);
     }
     let tokens = NonZeroU64::new(chosen.max(1)).expect("nonzero");
-    let basis = if chosen >= RECOMMENDED_WORKING_CONTEXT {
+    let basis = if chosen >= preferred {
         Measured
     } else {
         Constrained

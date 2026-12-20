@@ -203,19 +203,25 @@ impl GenerationPlan {
         // tiers and the source the turn expects to read. It is only ever used when the owner stated
         // no window, and it is bounded by the architecture inside the resolver. An ordinary chat
         // uses it to make the unknown-window question informed.
-        let recommendation = Some(rc_core::generation::recommend_window(
-            rc_core::generation::RecommendationInput {
-                architecture: capabilities.architecture_context,
-                memory: rc_core::generation::ModelMemory {
-                    weights_bytes: self.weights_bytes.or(capabilities.memory.weights_bytes),
-                    kv_bytes_per_token: capabilities.memory.kv_bytes_per_token,
-                },
-                system: &rc_core::hardware::MemoryFacts::now(),
-                device: &rc_core::hardware::DeviceMemoryFacts::now(),
-                data_bytes: self.data_bytes,
-                can_request: matches!(capabilities.runtime_context, Support::Available(_)),
+        let recommendation_input = rc_core::generation::RecommendationInput {
+            architecture: capabilities.architecture_context,
+            memory: rc_core::generation::ModelMemory {
+                weights_bytes: self.weights_bytes.or(capabilities.memory.weights_bytes),
+                kv_bytes_per_token: capabilities.memory.kv_bytes_per_token,
             },
-        ));
+            system: &rc_core::hardware::MemoryFacts::now(),
+            device: &rc_core::hardware::DeviceMemoryFacts::now(),
+            data_bytes: self.data_bytes,
+            can_request: matches!(capabilities.runtime_context, Support::Available(_)),
+        };
+        // A document operation sizes its window from the source it reads; an ordinary chat has no
+        // source, so it aims at the model's own ceiling instead of inheriting the engine's 4,096
+        // default.
+        let recommendation = Some(if original {
+            rc_core::generation::recommend_window(recommendation_input)
+        } else {
+            rc_core::generation::recommend_chat_window(recommendation_input)
+        });
         if capabilities.effective_context.is_none() {
             capabilities.effective_context = measured()
                 .and_then(NonZeroU64::new)
@@ -268,11 +274,11 @@ impl GenerationPlan {
             // capability is what authorises the question: a hosted alias reports no per-request
             // control, so nothing is requested there. See `requested_allocation` in rc-core for the
             // three rules (only when asked, only where supported, never above the architecture).
-            request_runtime_context: if original {
-                RuntimeContextRequest::Recommended
-            } else {
-                RuntimeContextRequest::Never
-            },
+            // An ordinary chat may now ask for a window too: when the engine offers per-request
+            // control (local Ollama/Strata), it asks for the chat recommendation (architecture
+            // ceiling bounded by memory and the 65,536 floor); a provider without that control
+            // resolves to no request, unchanged.
+            request_runtime_context: RuntimeContextRequest::Recommended,
             recommended_runtime_context: recommendation.as_ref().map(|advice| advice.tokens),
             ..GenerationLimits::default()
         };

@@ -2152,6 +2152,89 @@ mod tests {
     }
 
     #[test]
+    fn a_local_room_agent_asks_for_the_models_window_instead_of_4096() {
+        #[derive(Debug)]
+        struct ContextProvider(Arc<std::sync::Mutex<Vec<Option<u64>>>>);
+
+        impl Provider for ContextProvider {
+            fn kind(&self) -> &'static str {
+                "ollama"
+            }
+
+            fn base_url(&self) -> &str {
+                "http://127.0.0.1:11434"
+            }
+
+            fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+                Ok(Vec::new())
+            }
+
+            fn generation_capabilities(
+                &self,
+                _model: &str,
+            ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+                use rc_core::generation::{
+                    ContextCapacity, ContextSource, GenerationCapabilities, ModelMemory, Support,
+                };
+                Ok(GenerationCapabilities {
+                    architecture_context: std::num::NonZeroU64::new(65_536),
+                    effective_context: Some(ContextCapacity {
+                        tokens: std::num::NonZeroU64::new(4_096).unwrap(),
+                        source: ContextSource::ProviderReported,
+                    }),
+                    runtime_context: Support::Available(
+                        std::num::NonZeroU64::new(4_096).unwrap()
+                            ..=std::num::NonZeroU64::new(65_536).unwrap(),
+                    ),
+                    memory: ModelMemory {
+                        weights_bytes: Some(1024 * 1024 * 1024),
+                        kv_bytes_per_token: Some(64 * 1024),
+                    },
+                    ..GenerationCapabilities::default()
+                })
+            }
+
+            fn chat(&self, request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .push(request.requested_runtime_context.map(|tokens| tokens.get()));
+                Ok(ChatReply {
+                    content: "room answer".into(),
+                    model: request.model.clone(),
+                    done_reason: Some("stop".into()),
+                    prompt_tokens: None,
+                    answer_tokens: None,
+                    tool_calls: Vec::new(),
+                    reasoning: None,
+                })
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(ContextProvider(seen.clone()))));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::PublicTo(a), "question")
+            .unwrap();
+        settle_room(&mut model);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [Some(65_536)],
+            "the room turn asks for the model's own window, not 4096"
+        );
+    }
+
+    #[test]
     fn each_participant_projects_the_shared_history_into_its_own_window() {
         use std::sync::atomic::AtomicBool;
         let dir = tempfile::tempdir().unwrap();

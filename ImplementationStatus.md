@@ -1,5 +1,33 @@
 # Implementation Status
 
+## 2026-12-20 — Ordinary Ollama chat asks for the model's own window
+
+The 4,096-token default reported for ordinary chat was not a model limit: it was
+the local runner's fallback, because chat sent no `num_ctx`. The generation plan
+now has a chat recommendation:
+
+- use the model's architecture ceiling when this machine's memory can serve it;
+- never go below **65,536** tokens when the architecture allows it (a 32K model
+  uses its own 32K ceiling);
+- never exceed the architecture, the owner's configured window or the model's
+  memory fit;
+- for a provider without per-request runtime control (hosted or unknown), no
+  allocation is requested and the reported/configured window still applies.
+
+Ordinary chat now asks the local engine for that window (`RuntimeContextRequest::
+Recommended` instead of `Never`), and the room's per-participant plan uses the
+same path. The context chooser starts at 32K for an unknown model and offers
+4K/8K/16K only when the model's own ceiling is below 32K. An explicit owner
+window is still respected.
+
+**Tests.** Three `recommend_chat_window` tests (architecture ceiling, 32K model,
+small-memory fit), one ordinary-chat test that asserts the request carries
+`num_ctx` 65,536 and projects into 65,536 (not 4,096), one room test that a
+provider turn asks for the model's window, and the updated UI context-choice test.
+Workspace **3,982 / 0 / 35**, all-targets **3,959 / 0 / 35**; fmt, strict Clippy
+and release clean.
+
+
 ## 2026-12-20 — Each room participant keeps a source-linked memory digest
 
 When a participant's older visible history still does not fit its window, the

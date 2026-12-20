@@ -337,6 +337,45 @@ fn a_reported_window_fits_a_direct_chat_even_without_a_profile() {
 }
 
 #[test]
+fn a_local_ollama_chat_asks_for_the_models_window_instead_of_4096() {
+    // The owner's report: ordinary chat inherited Ollama's 4,096 default while the model supports
+    // far more. The capabilities report the architecture and per-request control; the chat should
+    // ask for its recommendation and use it for projection.
+    let capabilities = GenerationCapabilities {
+        architecture_context: Some(NonZeroU64::new(65_536).unwrap()),
+        effective_context: Some(ContextCapacity {
+            tokens: NonZeroU64::new(4_096).unwrap(),
+            source: ContextSource::ProviderReported,
+        }),
+        runtime_context: rc_core::generation::Support::Available(
+            NonZeroU64::new(4_096).unwrap()..=NonZeroU64::new(65_536).unwrap(),
+        ),
+        memory: rc_core::generation::ModelMemory {
+            weights_bytes: Some(1024 * 1024 * 1024),
+            kv_bytes_per_token: Some(64 * 1024),
+        },
+        ..GenerationCapabilities::default()
+    };
+    let (_dir, mut model, backend) = direct_fixture(capabilities);
+    history(&mut model, 3);
+    model.chat_session.input = "What is the Quartz decision?".into();
+
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(calls(&backend), 1, "one request: {:?}", model.last_error);
+    let request = request(&backend, 0);
+    assert_eq!(
+        request.requested_runtime_context,
+        NonZeroU64::new(65_536),
+        "the chat asks the engine for the model's own window"
+    );
+    let context = model.chat_request_context().expect("a projected request");
+    assert_eq!(context.share.window, 65_536);
+    assert_ne!(context.share.window, 4_096);
+}
+
+#[test]
 fn a_fresh_report_beats_an_older_recorded_provider_window() {
     // A recorded 4,096-token measurement from an earlier state must not cap a model that now
     // reports 8,192: the older number is evidence about a run that no longer exists.

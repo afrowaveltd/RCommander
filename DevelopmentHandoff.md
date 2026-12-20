@@ -1,3 +1,10 @@
+## 2026-12-20 — Ollama chat context
+
+`recommend_chat_window` aims at the architecture ceiling (65,536 floor, memory
+fit cap; 32K models stay at 32K), and ordinary chat now requests it as `num_ctx`.
+Room turns use the same plan. Hosted/unknown providers unchanged. Owner window
+still wins; chooser starts at 32K. Workspace 3,982/0/35, all-targets 3,959/0/35.
+
 ## 2026-12-20 — Per-participant room memory digest
 
 When a room participant's older visible history still does not fit, a

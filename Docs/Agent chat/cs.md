@@ -305,7 +305,11 @@ Volba **Ověřit možnosti modelu** načte údaje o modelu bez odeslání otázk
 obsahu souboru. Nabídka ukáže podporované volby uvažování a přiděleného kontextu.
 **Zdědit** ponechá rozhodnutí další vrstvě předvoleb. **Výchozí volba
 poskytovatele** nechá rozhodnout server. Analýza souboru upřednostňuje přímou
-odpověď nebo nízkou úroveň uvažování tam, kde to model podporuje.
+odpověď nebo nízkou úroveň uvažování tam, kde to model podporuje. Běžný chat s
+lokálním enginem, který umí přidělit kontext na požádání, si vyžádá vlastní
+architektonický strop modelu, pokud ho tato paměť unese, s podlahou 65 536 tokenů
+(nebo menší strop modelu). Nedědí už výchozích 4 096 od runneru; poskytovatel bez
+této možnosti použije okno, které hlásí nebo máte nastavené.
 
 Pracovní kontext je rozpočet, do kterého RCommander vkládá vstup a rezervu pro
 výstup. Při analýze souboru se řídí známým pracovním limitem. Při neznámé
@@ -313,7 +317,7 @@ kapacitě používá konzervativní rozpočet. Požadavek na přidělený kontex
 vyvolat nové načtení modelu a vyžádat více paměti.
 
 Když velikost okna nezná model ani vaše nastavení, analýza dokumentu se jednou
-zastaví a nabídne výběr (16K až 1M, s menší volbou, pokud vlastní metadata
+zastaví a nabídne výběr (32K až 1M, s menšími volbami jen když vlastní metadata
 modelu uvádějí nižší strop). Zvolená hodnota se uloží pro přesně toto připojení
 a model jako váš pracovní předpoklad, nikoli jako potvrzené maximum
 poskytovatele; stejná analýza pak pokračuje. **Teď ne** úlohu zachová a spustí

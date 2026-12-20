@@ -313,8 +313,12 @@ serve the request, review or clear the override before choosing another one.
 sending a chat question or file contents. The editor offers the reasoning and
 runtime controls the model advertises. **Inherit** uses the next preference
 layer, while **Provider default** delegates to the provider. File analysis
-prefers a direct or low-effort answer where supported. Ordinary chat uses its
-normal defaults until configured.
+prefers a direct or low-effort answer where supported. An ordinary chat with a
+local engine that supports a per-request allocation asks for the model's own
+architecture ceiling when this machine's memory can serve it, with a 65,536-token
+floor (or the model's smaller ceiling). It no longer inherits the engine's 4,096
+default; a provider without that control uses its reported or configured
+window.
 
 The working context is RCommander's budget for fitting the input and reserving
 output. File analysis uses the known working limit or a conservative allowance
@@ -322,7 +326,7 @@ when capacity is unknown. A requested runtime context can reload the model and
 consume more memory.
 
 When neither the model nor your settings state a window, a document analysis
-pauses once and asks you to choose one (16K to 1M, with a smaller option when
+pauses once and asks you to choose one (32K to 1M, with smaller options only when
 the model's own metadata states a lower ceiling). The chosen value is saved for
 that exact connection and model as your working assumption, not as a confirmed
 provider maximum; the same analysis then continues. **Not now** keeps the task
