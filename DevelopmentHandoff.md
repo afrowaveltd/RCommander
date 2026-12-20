@@ -7,7 +7,8 @@ interrupted, consumes the slot and stops the round, so no later agent is asked.
 A stopped worker's late completion cannot commit; the flag persists with the
 room. Room rules 14, room session 12, room UI 2; workspace 3,956/0/35,
 all-targets 3,933/0/35; fmt, strict Clippy, release build and Windows
-cross-check clean. Local verification only; hosted gates follow the push.
+cross-check clean. Quality gates 50556583682 success on `cc6217a` (Linux 13m0s,
+Windows 20m10s); UI regressions 50556583482 success.
 
 ## 2026-12-19 — Room persistence
 
