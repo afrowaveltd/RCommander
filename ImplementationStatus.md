@@ -27,8 +27,14 @@ cross-check clean. Live local acceptance against real Ollama: with
 `qwen3.8:latest` loaded at a 4,096-token window a question streamed and committed
 its answer while the roster showed that request's token use; a cold
 `flint-1.1:40b-a2b-q4_K_M` with no known window was refused before any provider
-call with the localized notice. Local verification only; the hosted gate result
-is recorded in the handoff after the push.
+call with the localized notice. **Native Windows** on SLAVEK-WIN11 at `13bbe81`
+in a detached worktree: `model::room` 19/0 and `ui::room_window` 4/0 passed, and
+the release build succeeded; an interactive Windows GUI launch was not possible
+because the VM console was at the lock screen with no logged-on session, and no
+password was guessed. [Quality gates
+50613786979](https://github.com/afrowaveltd/RCommander/actions/runs/50613786979)
+is **success** on `13bbe81` (Linux 13m33s, Windows 20m38s); UI regressions
+50613786949 success.
 
 
 ## 2026-12-20 — A public intervention is queued for the next turn boundary

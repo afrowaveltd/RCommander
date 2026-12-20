@@ -9,7 +9,10 @@ request token use and shortened history. Room rules 19, session 19, UI 4;
 workspace 3,970/0/35, all-targets 3,947/0/35; fmt, strict Clippy, release build and
 Windows cross-check clean. Live local Ollama: qwen3.8 answered inside a 4096
 window with the roster showing 1078/4096 tokens; a cold unknown flint refused
-before sending. Local verification only; hosted gates follow the push.
+before sending. Native Windows at `13bbe81`: model::room 19/0, ui::room_window
+4/0, release build exit 0; interactive GUI launch blocked by the locked console
+with no logged-on session. Quality gates 50613786979 success on `13bbe81` (Linux
+13m33s, Windows 20m38s); UI regressions 50613786949 success.
 
 ## 2026-12-20 — Queued public room intervention
 
