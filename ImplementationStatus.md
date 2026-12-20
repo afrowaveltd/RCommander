@@ -21,7 +21,9 @@ writes nothing; wiring into chat dispatch is the next slice.
   rejection reasons for a transparent view.
 
 **Tests.** Nine handover policy tests. Workspace **4,017 / 0 / 36**, all-targets
-**3,994 / 0 / 36**; fmt, strict Clippy and release clean.
+**3,994 / 0 / 36**; fmt, strict Clippy and release clean. [Quality gates
+50658179212](https://github.com/afrowaveltd/RCommander/actions/runs/50658179212)
+is **success** on `9317ad8` (Linux 14m36s, Windows 17m32s).
 
 
 ## 2026-12-20 — Room human-question GUI and practical multi-route passage

@@ -5,7 +5,8 @@ selection with fresh per-destination authorization, destination policy,
 tool/context/reasoning/language checks, budget/unknown-price waits, explicit
 model-only and pinned safety, draining/no-loop rules and named wait reasons.
 Not wired into chat dispatch yet. Nine tests; workspace 4,017/0/36, all-targets
-3,994/0/36; clippy/fmt/release green.
+3,994/0/36; clippy/fmt/release green. Quality gates 50658179212 success on
+`9317ad8` (Linux 14m36s, Windows 17m32s).
 
 ## 2026-12-20 — Room human-question GUI and live three-route room pass
 
