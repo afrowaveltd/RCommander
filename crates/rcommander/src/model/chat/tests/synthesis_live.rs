@@ -84,6 +84,7 @@ fn job(receiver: std::sync::mpsc::Receiver<ChatEvent>) -> ChatJob {
         prompt_tokens: 0,
         max_output: 0,
         produced_output: false,
+        side_effects: false,
         usage: ChatUsage::default(),
         workspace: None,
         routed_worker: None,
