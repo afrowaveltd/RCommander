@@ -1,5 +1,85 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 gap closure: cloud-to-cloud, true partial continuation, fencing, crash test, provider taxonomy, native interaction
+
+**1. Cloud-to-cloud root cause and fix (positive).** Investigation of the
+decision chain found the exact endpoints matched the stored grants, privacy
+allowed remote use, context was sufficient and routing admitted the second cloud
+model; the reviewed remote dispatch had been pinned as a strict `Only` selection
+instead of preserving the owner's actual preference across
+`chat_confirm_remote_review`, and the live cloud profiles also lacked the price
+metadata the policy needs for a paid candidate. The reviewer now passes the
+owner's real preference into dispatch and the live profiles supply known prices;
+the policy still waits `handover.wait.unknown_price` when a paid route has no
+price, and a strict owner selection still forbids fallback. The live test
+`live_retired_cloud_to_cloud_handover` now receives a real answer from
+`gemma4:31b-cloud` after the real `glm-5:cloud` 410; one question line remains
+and the old provider notice stays visible.
+
+**2. Real confirmed-partial mid-stream continuation (positive, separate from
+provider limit).** `live_confirmed_partial_local_output_continues_on_second_local`
+uses two real local models (`granite4.1:8b` then `lfm2.5:latest`) and the
+backend transport boundary emits the real first-model 80-character prefix as a
+partial event before returning an injected failure. The partial line is
+confirmed in the transcript, the second model streams with the preserved text
+and the correction permission in its prompt, and the failed first route is not
+retried. Output from `lfm2.5` was poor/self-referential in this run and triggered
+its own bounded continuations; the model quality is not the acceptance claim,
+the preserved partial and delivered continuation context are. The HTTP proxy
+transport-cut test from the previous slice remains recorded as a negative
+injection observation (before-output handover).
+
+**3. Send claims, heartbeat, fencing and two OS processes (positive + explicit
+boundary).** `HandoverQueueStore::claim_send` atomically records the exact lease
+token in the queued item under a cross-process queue lock. A second client or a
+replacement lease holder cannot claim an in-flight item; an old holder cannot
+release/finish it after takeover; an in-flight claim is never auto-repeated and
+only explicit cancellation removes it. `HandoverLease::heartbeat` renews the
+lease in a background thread while a holder does long work (`a_heartbeat...`
+test). `two_processes_race_for_one_queue_item` spawns two real OS child test
+processes on one queue and observes exactly one `RACE_WON`; `two_actual_model_
+clients_race_for_one_queued_handover` also passes. **Boundary:** if a process
+dies after the provider request starts, the provider's exactly-once execution is
+not guaranteed by any local lease; the queue retains an in-flight marker so the
+unknown outcome is not automatically repeated. `recovery_start_current` and
+send start remain separated by the claim fence, not a distributed transaction.
+
+**4. Real process-kill during workspace analysis (positive).**
+`a_real_process_kill_during_workspace_analysis_keeps_data_and_reports_uncertainty`
+spawns a child process on a temporary profile/workspace, waits until an ODT
+document range request is in flight, sends SIGKILL, and reopens the profile with
+a fresh Model. The original ODT bytes are identical, the recovery record is
+`workspace.checkpoint.interrupted`, confirmed coverage equals the pre-kill
+value, and the pending uncertain section notice is present. This exercises real
+process death, not a simulated cancel.
+
+**5. Provider failure taxonomy (positive unit/live coverage; paid exhaustion not
+triggered).** `ProviderFailure::classify_message` distinguishes output length,
+context window, rate limit, quota exhausted, insufficient credit, model
+unavailable and transport failures, with `strategy_key` and route-handover
+eligibility (output length is handled by continuation rather than switching;
+other failures can use an authorized route). Tests cover every class. Live
+evidence: real local `done_reason = length`; real cloud HTTP 410 classified as
+unavailable and handed over. Rate limit/quota/credit/context patterns are
+covered by deterministic classification; no paid quota/credit was intentionally
+exhausted. Unknown-price policy remains a distinct wait, not relaxed.
+
+**6. Native Windows GUI interaction (positive).** Windows VM built `892b655`
+(`WINDOWS_BUILD_OK`). A scheduled interactive desktop script opened the real
+`--room` window with the seeded profile, clicked the **Questions for you**
+draft, typed `WindowsUIAnswer` via the Windows keyboard, then moved focus with
+Tab and activated **Send answer** with Space. The screenshot shows the answer in
+the public transcript, the **Questions for you** section empty (`No pending
+questions`), and `rc-gui-human/rooms/room-1.json` contains `WindowsUIAnswer`.
+This is real native GUI input/activation, not only a render screenshot.
+
+**Local evidence.** fmt/strict Clippy/release clean; workspace **4,044 / 0 / 45**,
+all-targets **4,021 / 0 / 45**. [Quality gates
+50686489974](https://github.com/afrowaveltd/RCommander/actions/runs/50686489974)
+is **success** on `892b655` (Linux 14m5s, Windows 26m18s). Live/ignored tests are
+opt-in and not in CI. Production Ollama server configuration was not changed.
+
+
 ## 2026-12-20 — CHAT.3 live acceptance matrix against real Ollama and native Windows UI
 
 **Real provider output limit (positive, actual limit).** The live test

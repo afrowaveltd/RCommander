@@ -1,3 +1,16 @@
+## 2026-12-20 — CHAT.3 gap closure
+
+Closed cloud-to-cloud (owner preference preserved across review + known price
+metadata; unknown paid price still waits), true confirmed-partial mid-stream
+continuation with two real local models, atomic send claims/heartbeat/fencing
+and two-OS-process race, real child-process SIGKILL workspace crash test, provider
+failure taxonomy with strategy keys, and real native Windows GUI typing/sending
+the room answer (verified in transcript and room JSON). Explicit boundaries:
+in-flight unknown outcomes are never auto-repeated and provider exactly-once is
+not guaranteed; no paid quota/credit exhaustion was triggered (injection/pattern
+evidence only). Local gates 4,044/0/45 and 4,021/0/45, fmt/clippy/release clean;
+Quality gates 50686489974 success on 892b655 (Linux 14m5s, Windows 26m18s). Details in ImplementationStatus.md.
+
 ## 2026-12-20 — CHAT.3 live acceptance matrix
 
 Ran live opt-in tests against local Ollama (`granite4.1:8b`) and cloud models

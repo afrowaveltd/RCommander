@@ -92,18 +92,27 @@ more than evidence supports.
 - **Live acceptance (2026-12-20, see ImplementationStatus for evidence):**
   real local provider output limit (`max_output_tokens = 8` -> `done_reason =
   length`); real retired cloud `glm-5:cloud` HTTP 410 -> real local
-  `granite4.1:8b` handover passed; two actual Model instances racing one queue
-  item passed with one provider call; lease renewal/ownership fencing tests
-  passed; native Windows UI rendered the room and restored chat windows on the
-  latest build. Negative/remaining results are retained explicitly: the live
-  cloud transport-cut test produced no partial stream event (handover happened
-  before output; scripted mid-stream coverage remains headless), cloud-to-cloud
-  handover to a second real cloud model was not selected and kept the question,
-  no live process-kill during a real workspace write was run, and the lease TTL
-  is fixed at 300 s with a renewal API but no background heartbeat. Production
-  Ollama configuration is never changed for these tests. Old CI run 50666989652
-  failed on missing test fixture fields and was fixed by a65be32; it is not
-  evidence about the later green head.
+  `granite4.1:8b` handover passed; real cloud-to-cloud handover from retired
+  `glm-5:cloud` to `gemma4:31b-cloud` passed after preserving the owner's remote
+  preference across review confirmation and supplying known price metadata
+  (unknown paid price still waits by policy); confirmed-partial mid-stream
+  continuation passed with two real local models after the partial reached the
+  application (backend transport-boundary injection); two actual Model clients
+  and two OS processes each racing one queue item produced one winner; atomic
+  send claims, heartbeat renewal and fencing prevent duplicate sends and never
+  auto-repeat an in-flight claim; a real child-process SIGKILL during workspace
+  analysis preserved original bytes and reported the uncertain document range
+  with confirmed sections; provider failures are classified into output length,
+  context window, rate limit, quota, credit, unavailable model and transport
+  with distinct strategy keys; native Windows GUI interaction typed an answer
+  and sent it through the real room window on the latest build. Remaining
+  explicit boundaries: provider exactly-once execution cannot be guaranteed
+  after an in-flight send (the local claim stops repeats and requires explicit
+  cancellation); no live paid quota/credit exhaustion was triggered (pattern
+  classification + faithful injection are recorded separately); the HTTP proxy
+  transport-cut test still reported before-output handover rather than a
+  partial event; production Ollama configuration is never changed for these
+  tests.
 
 ### Follow-up · Adaptive Agent Memory — usage-weighted retrieval and associative archive
 
