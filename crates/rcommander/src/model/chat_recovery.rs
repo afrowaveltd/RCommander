@@ -28,7 +28,7 @@ use rc_core::generation::GenerationBinding;
 use rc_core::handover::{
     Budget, CandidateRoute, DestinationAuthorization, DestinationPolicy, HandoverOutcome,
     HandoverRequest, Organization, RouteCost, RouteKey, Selection, TurnRequirements, WaitReason,
-    handover,
+    WriteOutcome, handover,
 };
 use rc_core::handover_queue::{HandoverQueueStore, QueueBinding, QueueSelection, QueuedHandover};
 use rc_core::providers::ProviderKind;
@@ -526,19 +526,47 @@ impl Model {
         item.max_output_tokens = request.max_output_tokens;
         item.tried_models = request.tried.clone();
         item.wait_reason = reason.code().to_string();
-        // Only a verified no-output recovery reaches the handover path; a partial answer or an
-        // unresolved operation never becomes an auto-resumable queue item.
-        item.previous_attempt_verified_clean = !request.continuation;
+        item.write_unknown = request.write_unknown;
+        // Partial continuations and unknown write outcomes are never auto-resumable.
+        item.previous_attempt_verified_clean = !request.continuation && !request.write_unknown;
         let _ = self.handover_queue_store().enqueue(item);
     }
 
-    /// Drop a queued wait for this conversation when a new question or a resume supersedes it.
+    /// Drop a queued wait for this conversation when a resume supersedes it.
     pub(crate) fn clear_queued_handover(&mut self) {
         if self.chat_session.conversation_id.is_empty() {
             return;
         }
         let conversation = self.chat_session.conversation_id.clone();
         let _ = self.handover_queue_store().remove(&conversation);
+    }
+
+    /// Cancel a waiting question explicitly. The owner sees a named cancellation; a new question
+    /// never silently deletes waiting work.
+    pub fn cancel_queued_handover(&mut self) -> CommandOutcome {
+        if self.chat_session.conversation_id.is_empty() {
+            return CommandOutcome::None;
+        }
+        let conversation = self.chat_session.conversation_id.clone();
+        match self.handover_queue_store().remove(&conversation) {
+            Ok(true) => {
+                self.report(self.t("handover.cancelled_visible"));
+                CommandOutcome::Ok
+            }
+            _ => CommandOutcome::None,
+        }
+    }
+
+    /// True when the current conversation has a waiting handover item.
+    pub fn has_queued_handover(&self) -> bool {
+        if self.chat_session.conversation_id.is_empty() {
+            return false;
+        }
+        self.handover_queue_store()
+            .get(&self.chat_session.conversation_id)
+            .ok()
+            .flatten()
+            .is_some()
     }
 
     /// The waiting items in the durable queue, oldest first.
@@ -581,6 +609,7 @@ impl Model {
         request.prompt_tokens = item.prompt_tokens;
         request.max_output_tokens = item.max_output_tokens;
         request.tried = item.tried_models.clone();
+        request.write_unknown = item.write_unknown;
         let failed_model = item
             .tried_models
             .last()
@@ -657,13 +686,16 @@ impl Model {
                 return CommandOutcome::None;
             }
         };
+        if !_lease.is_still_owned() {
+            return CommandOutcome::None;
+        }
         // The frozen question keeps its text, but the destination binding belongs to the new
         // authorized route, not the failed one.
         let mut request = request;
         request.connection = next.connection.clone();
         request.binding = next.binding.clone();
         let outcome = self.chat_send_frozen(request, next.model.clone());
-        if matches!(outcome, CommandOutcome::Ok) {
+        if matches!(outcome, CommandOutcome::Ok) && _lease.is_still_owned() {
             let _ = store.remove(&conversation);
         }
         outcome
@@ -741,6 +773,25 @@ impl Model {
             .handover_grants
             .iter()
             .find(|grant| grant.active_for(route, endpoint, account))
+            .cloned()
+    }
+
+    /// The newest stored record for this destination, including a revoked one, so the handover
+    /// policy can report revocation distinctly from a destination that was never granted.
+    fn handover_grant_record(
+        &self,
+        route: &RouteKey,
+        endpoint: &str,
+        account: &str,
+    ) -> Option<DestinationAuthorization> {
+        self.settings
+            .agent
+            .handover_grants
+            .iter()
+            .rev()
+            .find(|grant| {
+                &grant.route == route && grant.endpoint == endpoint && grant.account == account
+            })
             .cloned()
     }
 
@@ -832,6 +883,9 @@ impl Model {
 
     /// The engine of the current provider reported ready: send the frozen request again.
     pub(crate) fn recovery_service_ready(&mut self, connection: &str) -> CommandOutcome {
+        if self.chat_recovery.is_none() {
+            return self.resume_queued_handover();
+        }
         let Some(recovery) = &mut self.chat_recovery else {
             return CommandOutcome::None;
         };
@@ -1124,7 +1178,7 @@ impl Model {
                     ))
                 })
             } else if self.settings.agent.allow_remote_models {
-                self.handover_grant(&key, &endpoint, &account)
+                self.handover_grant_record(&key, &endpoint, &account)
             } else {
                 None
             };
@@ -1199,6 +1253,11 @@ impl Model {
             requirements,
             failed: RouteKey::new(failed.connection.clone(), failed.model.clone()),
             old_attempt_drained: true,
+            write_outcome: if request.write_unknown {
+                WriteOutcome::Unknown
+            } else {
+                WriteOutcome::NoWrite
+            },
             tried,
             pinned: false,
             budget: Budget {

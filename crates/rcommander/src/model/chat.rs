@@ -1906,8 +1906,10 @@ impl Model {
         if self.chat_session.pending_remote.is_some() {
             return CommandOutcome::None;
         }
-        // A new question supersedes an older queued handover for this conversation.
-        self.clear_queued_handover();
+        // A new question keeps older waiting work; cancellation is an explicit owner action.
+        if self.has_queued_handover() {
+            self.report(self.t("handover.queued_kept"));
+        }
         // The first recovery record is a safety gate: a turn whose work cannot be recovered must
         // not start, especially when it would disclose anything to a remote provider. Later saves
         // are best effort; once one readable generation exists, a failed update is reported but
@@ -6298,8 +6300,11 @@ impl Model {
                     }
                     let mut frozen = self.frozen_turn(&attempt, &job);
                     frozen.continuation = true;
-                    frozen.input = rc_runtime::answer_continuation::continuation_instruction(
-                        &rc_runtime::answer_continuation::Boundary::of(&partial),
+                    frozen.input = format!(
+                        "{}\n\nIf the partial answer contains an incorrect or unsupported conclusion, correct it explicitly instead of preserving it. Do not repeat any completed operation.",
+                        rc_runtime::answer_continuation::continuation_instruction(
+                            &rc_runtime::answer_continuation::Boundary::of(&partial),
+                        )
                     );
                     let _ = self.begin_provider_handover(attempt, frozen);
                     if self.chat_recovery.is_some() {
@@ -6390,6 +6395,7 @@ impl Model {
             prompt_tokens: job.prompt_tokens,
             max_output_tokens: job.max_output,
             continuation: false,
+            write_unknown: false,
         }
     }
 

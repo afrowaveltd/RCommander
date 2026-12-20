@@ -2712,3 +2712,6 @@ authors = ["RCommander contributors"]
 "handover.wait.none" = "Čeká se: pro tento úkol není dostupná žádná další route."
 "handover.error.invalid_grant" = "Oprávnění předání potřebuje route, endpoint a účet."
 "handover.continuing" = "Pokračuje se s {provider} · {model}; {previous} nemohl tento požadavek obsloužit."
+"handover.wait.unknown_write" = "Čeká se: předchozí zápis má neznámý výsledek a před pokračováním jinou route musí být ověřen."
+"handover.cancelled_visible" = "Čekající otázka byla vámi zrušena."
+"handover.queued_kept" = "Dříve čekající otázka zůstává ve frontě; explicitně ji zrušíte volbou Zrušit čekající práci."

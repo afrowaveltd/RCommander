@@ -2659,3 +2659,6 @@ authors = ["RCommander contributors"]
 "handover.wait.none" = "الانتظار: لا يوجد مسار آخر متاح لهذه المهمة."
 "handover.error.invalid_grant" = "تفويض التسليم يحتاج إلى مسار ونقطة نهاية وحساب."
 "handover.continuing" = "المتابعة مع {provider} · {model}؛ تعذّر على {previous} خدمة هذا الطلب."
+"handover.wait.unknown_write" = "الانتظار: نتيجة كتابة سابقة غير معروفة ويجب التحقق منها قبل متابعة مسار آخر."
+"handover.cancelled_visible" = "تم إلغاء السؤال المنتظر بواسطتك."
+"handover.queued_kept" = "السؤال المنتظر السابق ما زال في الطابور؛ استخدم إلغاء العمل المنتظر لإزالته صراحةً."

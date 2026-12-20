@@ -174,6 +174,9 @@ pub struct PendingRestart {
     /// True when this frozen request continues an already streamed partial answer rather than a
     /// question that produced nothing. Such a request is never auto-resumed from the queue.
     pub continuation: bool,
+    /// True when a write/side effect from the previous attempt has an unknown outcome and must be
+    /// verified before any handover.
+    pub write_unknown: bool,
 }
 
 impl PendingRestart {
@@ -191,6 +194,7 @@ impl PendingRestart {
             prompt_tokens: 0,
             max_output_tokens: 0,
             continuation: false,
+            write_unknown: false,
         }
     }
 }

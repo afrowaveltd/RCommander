@@ -1,3 +1,13 @@
+## 2026-12-20 — CHAT.3 acceptance hardening
+
+Added unknown-write VerifyWrite gate and queue flag, lease ownership checks and
+thread-race/expiry tests, revocation-while-waiting recheck, explicit queue
+preservation and cancellation on a new question, continuation correction
+permission, and provider-ready automatic queue re-evaluation. Workspace
+4,038/0/36, all-targets 4,015/0/36; fmt/clippy/release clean. Live hard-limit,
+hosted-to-local transfer and live crash tests remain unverified and are recorded
+as negative/remaining evidence in ImplementationPlan.md and status.
+
 ## 2026-12-20 — CHAT.3 mid-stream continuation
 
 Preserve text-only partial model output on mid-stream failure and continue on the

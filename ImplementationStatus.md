@@ -1,5 +1,61 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 acceptance hardening and remaining matrix
+
+**Unknown write outcome.** `WriteOutcome::Unknown` is now a first-class handover
+gate: the policy returns `handover.wait.unknown_write` before selecting any
+route, and the durable queue records `write_unknown` with
+`previous_attempt_verified_clean = false`, so a waiting turn is never
+auto-resumed. The existing workspace-checkpoint uncertain-document path remains
+the source for real workspace uncertainty; a model test drives the unknown-write
+wait and verifies zero sends. Limitation: no live process-kill during a real
+write was run.
+
+**Lease races and the old holder.** `HandoverLease::is_still_owned` checks the
+exact on-disk token; `resume_queued_handover` verifies ownership immediately
+before sending and before removing the queue item. An expired lease can be
+taken over after its deadline, but the old holder's drop never removes the new
+lease and its later send is refused. A threaded race test has exactly one
+winner; a separate test covers expiry takeover and old-holder loss. Limitation:
+lease TTL is fixed at 300 s with no heartbeat; the ownership check closes the
+post-takeover send window but a paused holder can still lose its lease.
+
+**Crash between send and confirmation.** The queue item is removed only when the
+frozen send starts, so normal recovery records own the in-flight turn. Existing
+tests cover an admitted unfinished turn returning as a draft and never being
+re-sent, plus a waiting handover request restoring `route_wait` without
+reconstructing a grant or job. Limitation: this is a persisted-record test, not
+a live crash-after-write run.
+
+**Revocation while waiting.** Revocation is checked again on resume: the queue
+item stays, its wait reason becomes `handover.wait.revoked`, and no provider is
+called (test `revoking_the_grant_while_waiting...`). A stored revoked record is
+kept for the distinct revoked reason instead of collapsing into unauthorized.
+
+**New question vs waiting work.** A new question no longer silently clears the
+waiting item. It reports the localized `handover.queued_kept` notice, keeps the
+queue item, and cancellation requires the explicit `cancel_queued_handover`
+action, which reports `handover.cancelled_visible`. Test
+`a_new_question_keeps_waiting_work_and_cancellation_is_explicit` verifies both.
+
+**Correction after a partial answer.** The mid-stream continuation prompt now
+explicitly allows the continuing model to correct an incorrect or unsupported
+conclusion instead of preserving it; the scripted two-route test asserts this
+text, the preserved partial, one call per route and no tool replay.
+
+**Automatic re-evaluation on availability.** When no recovery is active and the
+local-service ready callback fires, `recovery_service_ready` re-evaluates the
+durable queue via `resume_queued_handover`; the test adds an authorized backup
+route, fires the callback, observes one frozen send and an empty queue, and a
+second resume returns `None`.
+
+**Evidence.** Workspace **4,038 / 0 / 36**, all-targets **4,015 / 0 / 36**; fmt,
+strict Clippy and release clean. Core policy/queue tests include unknown-write
+gate, one-winner thread race, expiry takeover and old-holder ownership. Remaining
+live acceptance and negative results are listed in `ImplementationPlan.md`
+(CHAT.3 implementation checkpoints) and are not claimed as verified here.
+
+
 ## 2026-12-20 — CHAT.3 mid-stream partial continuation and continuation queue safety
 
 A text-only answer interrupted mid-stream can now continue on the next authorized

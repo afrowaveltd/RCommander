@@ -104,6 +104,18 @@ impl Budget {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WriteOutcome {
+    /// This turn performed no write or side-effect operation.
+    #[default]
+    NoWrite,
+    /// A write completed and its result is confirmed.
+    Confirmed,
+    /// The outcome of a write is unknown; verify it before handing the turn over.
+    Unknown,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateRoute {
     pub key: RouteKey,
@@ -207,6 +219,7 @@ pub enum WaitReason {
     LanguageUnsupported,
     UnknownPrice,
     BudgetExceeded,
+    VerifyWrite,
     NoCandidates,
 }
 
@@ -226,6 +239,7 @@ impl WaitReason {
             Self::LanguageUnsupported => "handover.wait.language",
             Self::UnknownPrice => "handover.wait.unknown_price",
             Self::BudgetExceeded => "handover.wait.budget",
+            Self::VerifyWrite => "handover.wait.unknown_write",
             Self::NoCandidates => "handover.wait.none",
         }
     }
@@ -238,6 +252,8 @@ pub struct HandoverRequest {
     pub failed: RouteKey,
     /// True only after the old attempt was reconciled/drained at the verified boundary.
     pub old_attempt_drained: bool,
+    /// The verified outcome of any write/side effect from the old attempt.
+    pub write_outcome: WriteOutcome,
     /// Every route already attempted for this turn; no route may loop back into this list.
     pub tried: Vec<RouteKey>,
     /// A scored attempt (Phase 45) stays pinned to its original configuration.
@@ -284,6 +300,9 @@ pub fn handover(request: &HandoverRequest) -> HandoverOutcome {
     }
     if !request.old_attempt_drained {
         return wait(WaitReason::Draining, Vec::new());
+    }
+    if request.write_outcome == WriteOutcome::Unknown {
+        return wait(WaitReason::VerifyWrite, Vec::new());
     }
     if request.candidates.is_empty() {
         return wait(WaitReason::NoCandidates, Vec::new());
@@ -410,6 +429,7 @@ mod tests {
             requirements: TurnRequirements::new("participant-a", 7),
             failed,
             old_attempt_drained: true,
+            write_outcome: WriteOutcome::NoWrite,
             tried: Vec::new(),
             pinned: false,
             budget: Budget {
@@ -668,6 +688,26 @@ mod tests {
             limit: None,
             spent: 0,
         };
+        assert!(matches!(handover(&req), HandoverOutcome::Continue { .. }));
+    }
+
+    #[test]
+    fn an_unknown_write_outcome_is_verified_before_any_handover() {
+        let failed = RouteKey::new("c-local", "m-old");
+        let mut req = request(failed.clone(), vec![route("c-local", "m-next", true)]);
+        req.write_outcome = WriteOutcome::Unknown;
+        let outcome = handover(&req);
+        assert!(matches!(
+            outcome,
+            HandoverOutcome::Wait {
+                reason: WaitReason::VerifyWrite,
+                keep_pending: true,
+                ..
+            }
+        ));
+        req.write_outcome = WriteOutcome::Confirmed;
+        assert!(matches!(handover(&req), HandoverOutcome::Continue { .. }));
+        req.write_outcome = WriteOutcome::NoWrite;
         assert!(matches!(handover(&req), HandoverOutcome::Continue { .. }));
     }
 

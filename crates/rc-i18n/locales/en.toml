@@ -2717,3 +2717,6 @@ authors = ["RCommander contributors"]
 "handover.wait.none" = "Waiting: no other route is available for this task."
 "handover.error.invalid_grant" = "A handover grant needs a route, endpoint and account."
 "handover.continuing" = "Continuing with {provider} · {model}; {previous} could not serve this request."
+"handover.wait.unknown_write" = "Waiting: a previous write has an unknown outcome and must be verified before another route continues."
+"handover.cancelled_visible" = "The waiting question was cancelled by you."
+"handover.queued_kept" = "A previously waiting question is still queued; use Cancel waiting work to remove it explicitly."

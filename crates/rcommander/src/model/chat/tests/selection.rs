@@ -562,7 +562,7 @@ fn a_stored_destination_grant_allows_remote_handover_until_revoked() {
     let _ = model.recovery_declined();
     let recovery = model.chat_recovery().unwrap();
     assert_eq!(recovery.stage, RecoveryStage::Unavailable);
-    let revoked_expected = model.t("handover.wait.unauthorized");
+    let revoked_expected = model.t("handover.wait.revoked");
     assert_eq!(
         recovery.evidence.as_deref(),
         Some(revoked_expected.as_str())
@@ -754,6 +754,11 @@ fn a_mid_stream_partial_answer_continues_on_another_route_without_replaying_tool
         !calls[1].1.contains("stream disconnected"),
         "the failure message is not fed back as context"
     );
+    assert!(
+        calls[1].1.to_lowercase().contains("correct it explicitly"),
+        "the continuing model may correct a wrong conclusion: {}",
+        calls[1].1
+    );
     let lines: Vec<_> = model
         .chat_session
         .lines
@@ -798,6 +803,216 @@ fn a_continuation_wait_is_queued_but_never_auto_resumed() {
     let _ = model.recovery_declined();
     let queued = model.queued_handovers();
     assert_eq!(queued.len(), 1);
+    assert!(!queued[0].previous_attempt_verified_clean);
+    model.chat_recovery = None;
+    assert_eq!(model.resume_queued_handover(), CommandOutcome::None);
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn revoking_the_grant_while_waiting_keeps_the_item_and_rechecks_on_resume() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    use rc_core::handover::RouteKey;
+    let (mut model, calls, _dir) = routed_model(true, 100_000);
+    model.settings.agent.allow_remote_models = true;
+    {
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut remote = catalogue.models[0].clone();
+        remote.id = "remote".into();
+        remote.model_id = "remote:1b".into();
+        remote.connection_id = "default".into();
+        remote.local = false;
+        remote.locality_override = Some(rc_core::locality::OwnerLocality::Remote);
+        remote.context_tokens = Some(8_192);
+        remote.max_output_tokens = Some(256);
+        remote.prices = rc_core::model_catalog::TokenPrices {
+            input: Some(1_000_000),
+            cached_input: None,
+            output: Some(1_000_000),
+        };
+        catalogue.models.push(remote);
+        catalogue.routes[0].model_ids.push("remote".into());
+    }
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Frozen waiting question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    let queued = model.queued_handovers();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].wait_reason, "handover.wait.unauthorized");
+
+    // Grant then revoke while the item waits: resume rechecks and keeps it waiting.
+    let route = RouteKey::new("default", "remote");
+    model
+        .grant_handover(route.clone(), "http://127.0.0.1:11434", "default")
+        .unwrap();
+    assert!(model.revoke_handover(&route, "http://127.0.0.1:11434", "default"));
+    model.chat_recovery = None;
+    assert_eq!(model.resume_queued_handover(), CommandOutcome::None);
+    assert!(calls.lock().unwrap().is_empty());
+    let queued = model.queued_handovers();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].wait_reason, "handover.wait.revoked");
+    assert!(model.has_queued_handover());
+}
+
+#[test]
+fn a_new_question_keeps_waiting_work_and_cancellation_is_explicit() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, _calls, _dir) = routed_model(true, 100_000);
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Waiting question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    assert!(model.has_queued_handover());
+    model.chat_session.input = "A newer question".into();
+    let _ = model.chat_send_from(None);
+    assert!(
+        model.has_queued_handover(),
+        "a new question must not silently delete waiting work"
+    );
+    assert_eq!(model.cancel_queued_handover(), CommandOutcome::Ok);
+    assert!(!model.has_queued_handover());
+    assert_eq!(model.cancel_queued_handover(), CommandOutcome::None);
+    model.chat_stop();
+}
+
+#[test]
+fn restored_provider_availability_rechecks_and_resumes_the_queue_once() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, calls, _dir) = routed_model(true, 100_000);
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Queued for later availability");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    assert!(model.has_queued_handover());
+    model.chat_recovery = None;
+    {
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut backup = catalogue.models[0].clone();
+        backup.id = "backup".into();
+        backup.model_id = "backup:1b".into();
+        backup.connection_id = "default".into();
+        backup.context_tokens = Some(8_192);
+        backup.max_output_tokens = Some(256);
+        catalogue.models.push(backup);
+        catalogue.routes[0].model_ids.push("backup".into());
+    }
+    // The provider-ready callback with no active recovery re-evaluates waiting work.
+    assert!(matches!(
+        model.recovery_service_ready("default"),
+        CommandOutcome::Ok
+    ));
+    settle(&mut model);
+    assert_eq!(calls.lock().unwrap().len(), 1);
+    assert!(!model.has_queued_handover());
+    assert_eq!(model.resume_queued_handover(), CommandOutcome::None);
+}
+
+#[test]
+fn an_unknown_write_outcome_waits_and_is_never_auto_resumed() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, calls, _dir) = routed_model(true, 100_000);
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Question after unknown write");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.write_unknown = true;
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    let expected = model.t("handover.wait.unknown_write");
+    let recovery = model.chat_recovery().unwrap();
+    assert_eq!(recovery.stage, RecoveryStage::Unavailable);
+    assert_eq!(recovery.evidence.as_deref(), Some(expected.as_str()));
+    let queued = model.queued_handovers();
+    assert_eq!(queued.len(), 1);
+    assert!(queued[0].write_unknown);
     assert!(!queued[0].previous_attempt_verified_clean);
     model.chat_recovery = None;
     assert_eq!(model.resume_queued_handover(), CommandOutcome::None);

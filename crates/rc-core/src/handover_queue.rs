@@ -55,6 +55,9 @@ pub struct QueuedHandover {
     /// True only when the previous attempt was verified to have produced no output and no
     /// unresolved side effect. A false value must never be auto-resumed.
     pub previous_attempt_verified_clean: bool,
+    /// True when a write/side effect from the previous attempt has an unknown outcome.
+    #[serde(default)]
+    pub write_unknown: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -75,6 +78,7 @@ impl QueuedHandover {
             tried_models: Vec::new(),
             wait_reason: "handover.wait.none".into(),
             previous_attempt_verified_clean: false,
+            write_unknown: false,
             created_at: now,
             updated_at: now,
         }
@@ -320,6 +324,15 @@ impl HandoverLease {
     pub fn token(&self) -> &str {
         &self.token
     }
+
+    /// True only while the on-disk lease still carries this holder's exact token. After an expiry
+    /// takeover the original holder must not remove the new lease or send the work again.
+    pub fn is_still_owned(&self) -> bool {
+        fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
+            .is_some_and(|lease| lease.token == self.token)
+    }
 }
 
 impl Drop for HandoverLease {
@@ -423,6 +436,45 @@ mod tests {
         assert!(store.lease_is_live("chat-1", 190));
         drop(next);
         assert!(!store.lease_is_live("chat-1", 161));
+    }
+
+    #[test]
+    fn an_old_holder_cannot_act_after_a_takeover_and_a_thread_race_has_one_winner() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HandoverQueueStore::new(dir.path());
+        let old = store.acquire("chat-1", "client-old", 100, 60).unwrap();
+        let new = store.acquire("chat-1", "client-new", 160, 60).unwrap();
+        assert!(!old.is_still_owned());
+        assert!(new.is_still_owned());
+        drop(old);
+        assert!(
+            new.is_still_owned(),
+            "the older holder must not remove the new lease"
+        );
+        drop(new);
+
+        let dir = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for owner in ["client-a", "client-b"] {
+            let root = dir.path().to_path_buf();
+            let barrier = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                let store = HandoverQueueStore::new(root);
+                barrier.wait();
+                store.acquire("chat-2", owner, 100, 60).is_ok()
+            }));
+        }
+        let mut winners = 0;
+        for handle in handles {
+            if handle.join().unwrap() {
+                winners += 1;
+            }
+        }
+        assert_eq!(
+            winners, 1,
+            "exactly one concurrent client may hold the lease"
+        );
     }
 
     #[test]

@@ -71,6 +71,34 @@ and workstation results separate. Automatic routing never expands a grant,
 overrides an explicit single-model choice or sends data to a new destination
 without authorization.
 
+### Follow-up — CHAT.3 implementation checkpoints (2026-12-20, additive notes)
+
+The CHAT.3 contract above is unchanged; this records verified implementation
+coverage and openly unresolved live acceptance so the roadmap does not imply
+more than evidence supports.
+
+- **Implemented and locally verified:** headless handover policy with ordered
+  route selection, fresh per-destination authorization, destination policy,
+  capability/context/language/budget checks and no-loop/draining rules; stored
+  idempotent per-destination grants with immediate revocation; durable
+  per-conversation queue independent of the composer/GUI with atomic lease,
+  expiry takeover and ownership checks; recovery fallback and mid-stream
+  text-only continuation wired through the policy; continuation requests marked
+  never-auto-resumable; frozen binding update and localized handover evidence;
+  unknown write outcome `VerifyWrite` wait; explicit cancellation notice and
+  preservation of waiting work on a new question; provider-ready callback
+  re-evaluates queued work; continuing prompt permits correcting an incorrect
+  earlier conclusion.
+- **Known limits / negative results to keep visible:** the live hard-limit
+  matrix before output, mid-stream and after write, live hosted-to-local
+  transfer, live two-client restart race, and live unknown write-outcome
+  verification were not completed in the available environment; the local
+  multi-route room run is recorded separately. Lease TTL is fixed (no heartbeat),
+  and the existing workspace-checkpoint uncertainty path is not yet unified with
+  the handover queue. Production Ollama configuration is never changed for these
+  tests. Old CI run 50666989652 failed on missing test fixture fields and was
+  fixed by a65be32; it is not evidence about the later green head.
+
 ### Follow-up · Adaptive Agent Memory — usage-weighted retrieval and associative archive
 
 **Owner-approved roadmap addition · 2026-12-20 · Planned, not implemented.**
