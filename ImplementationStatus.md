@@ -22,7 +22,11 @@ successful continuation on the second verifies exact call order (`tiny:1b` once,
 context, absence of the failure message as context, and both the partial and
 continued model lines. A continuation wait test verifies it is queued but never
 auto-resumed. Workspace **4,032 / 0 / 36**, all-targets **4,009 / 0 / 36**; fmt,
-strict Clippy and release clean.
+strict Clippy and release clean. The intermediate run `50666989652` on `6041bd8`
+failed Linux compilation because two `ChatJob` test fixtures lacked the new
+`side_effects` field; the fixtures were added in `a65be32`. [Quality gates
+50668190166](https://github.com/afrowaveltd/RCommander/actions/runs/50668190166)
+is **success** on `a65be32` (Linux 12m38s, Windows 22m34s).
 
 **CHAT.3 acceptance still open.** The live hard-limit before/mid-stream/after-write
 matrix, a live two-client restart race, live hosted-to-local transfer, and the

@@ -6,7 +6,10 @@ side_effects and block this path, workspace/clipboard stay on checkpoints. Froze
 request binding updates to the new route while text/flags stay frozen. Continuation
 waits enter the durable queue as not-auto-resumable. Tests: mid-stream failure ->
 second model call order/context/partial lines; continuation wait not auto-resumed.
-Workspace 4,032/0/36, all-targets 4,009/0/36; fmt/clippy/release green.
+Workspace 4,032/0/36, all-targets 4,009/0/36; fmt/clippy/release green. Run
+50666989652 failed to compile on missing ChatJob fixture fields (fixed in
+a65be32); quality gates 50668190166 success on a65be32 (Linux 12m38s, Windows
+22m34s).
 
 ## 2026-12-20 — CHAT.3 grants and durable waiting queue
 
