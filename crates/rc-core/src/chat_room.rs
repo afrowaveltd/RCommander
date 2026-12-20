@@ -570,6 +570,15 @@ impl Room {
         ready: bool,
         note: impl Into<String>,
     ) -> Result<bool, RoomError> {
+        if self.participant(participant).is_none() {
+            return Err(RoomError::UnknownParticipant(participant.to_string()));
+        }
+        if !self
+            .participant(participant)
+            .is_some_and(Participant::eligible)
+        {
+            return Err(RoomError::Ineligible(participant.to_string()));
+        }
         let round = self.round.as_mut().ok_or(RoomError::RoundClosed)?;
         if round.kind != RoundKind::Discussion || round.state == RoundState::Complete {
             return Err(RoomError::RoundClosed);
@@ -1148,6 +1157,58 @@ mod tests {
                 .readiness
                 .iter()
                 .all(|signal| !signal.ready)
+        );
+    }
+
+    #[test]
+    fn a_paused_member_cannot_produce_false_consensus() {
+        let mut room = room();
+        room.discuss("agent-a", "ready?").unwrap();
+        assert!(!room.set_ready("agent-a", true, "").unwrap());
+        assert!(!room.set_ready("agent-b", true, "").unwrap());
+        room.set_paused("agent-c", true).unwrap();
+        assert_eq!(
+            room.set_ready("agent-c", true, ""),
+            Err(RoomError::Ineligible("agent-c".into()))
+        );
+        assert_eq!(room.round.as_ref().unwrap().state, RoundState::Running);
+    }
+
+    #[test]
+    fn a_late_reader_does_not_join_a_running_round_and_reordering_applies_next() {
+        let mut room = room();
+        room.add_participant(Participant::owner("owner", "You"))
+            .unwrap();
+        room.ask("owner", ComposerChoice::AskEveryone, "first")
+            .unwrap();
+        room.add_participant(Participant::new(
+            "agent-d", "Late", "observer", "m", "Ollama", true,
+        ))
+        .unwrap();
+        room.reorder("agent-c", 0).unwrap();
+        let round = room.round.as_ref().unwrap();
+        assert_eq!(
+            round
+                .slots
+                .iter()
+                .map(|slot| slot.participant.as_str())
+                .collect::<Vec<_>>(),
+            ["agent-a", "agent-b", "agent-c"],
+            "a running roster is fixed; a late reader or reorder changes only the next round"
+        );
+        for id in ["agent-a", "agent-b", "agent-c"] {
+            room.commit_reply(id, "answer", None).unwrap();
+        }
+        room.ask("owner", ComposerChoice::AskEveryone, "second")
+            .unwrap();
+        let round = room.round.as_ref().unwrap();
+        assert_eq!(
+            round
+                .slots
+                .iter()
+                .map(|slot| slot.participant.as_str())
+                .collect::<Vec<_>>(),
+            ["agent-c", "agent-a", "agent-b", "agent-d"]
         );
     }
 

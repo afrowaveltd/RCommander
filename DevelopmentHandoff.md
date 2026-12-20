@@ -1,3 +1,12 @@
+## 2026-12-20 — Compression policy wired into room turns
+
+Resolved service-aware profiles drive optional economic room compaction; explicit
+Disabled skips only economic work, technical fit always remains. Roster reports
+mode/trigger; CHAT.2a.4 acceptance added for three-agent order, late reader,
+reorder, paused consensus, correction/dissent preservation. Not implemented:
+agent-to-human question protocol; no live three-route or interactive multilingual
+GUI pass. Workspace 4,002/0/34, all-targets 3,979/0/35.
+
 ## 2026-12-20 — Recommended-context reset and compression resolver
 
 Added **Use recommended context** to generation settings (clears only

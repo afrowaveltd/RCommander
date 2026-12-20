@@ -1046,6 +1046,13 @@ pub struct Agent {
     /// Preferences for exact inference bindings, optionally scoped to a task.
     #[serde(skip_serializing_if = "crate::generation::GenerationProfiles::is_empty")]
     pub generation_profiles: crate::generation::GenerationProfiles,
+    /// Editable economic-compression profiles (CHAT.2a.3a). Defaults are the factory table;
+    /// connection and provider overrides survive a factory update.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::compression::CompressionConfig::is_default"
+    )]
+    pub compression: crate::compression::CompressionConfig,
     /// Whether a request's data may be sent to a provider this device does not host.
     ///
     /// Off by default: a catalogue model counts as remote until its owner marks it local, and a
@@ -1122,6 +1129,7 @@ impl Default for Agent {
             capacity_warning_percent: Default::default(),
             rescue_model: None,
             generation_profiles: Default::default(),
+            compression: Default::default(),
             allow_remote_models: false,
             artifact_collision: crate::artifacts::CollisionPreference::Ask,
             mcp_servers: Vec::new(),

@@ -12,9 +12,13 @@ use rc_core::chat_room::{
     Audience, ComposerChoice, DigestEntry, Participant, ParticipantId, ParticipantKind, Room,
     RoomDigest, RoomError, RoomMessage,
 };
+use rc_core::compression::{
+    CompressionTrigger, EconomicMode, ProfileSource, ResolvedProfile, ServiceClass,
+    evaluate_compression, occupancy_percent,
+};
 use rc_core::generation::{GenerationBinding, GenerationTask};
 use rc_core::providers::{ProviderConnection, ProviderKind};
-use rc_llm::{ChatRequest, Message, StreamControl, StreamEvent};
+use rc_llm::{ChatRequest, Message, Provider, StreamControl, StreamEvent};
 use rc_runtime::chat_context::{WindowShare, framed_prompt_tokens};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -29,6 +33,21 @@ pub struct RoomTurnContext {
     pub compacted: bool,
     pub digest_version: Option<u64>,
     pub digest_covered_through: Option<u64>,
+    /// The economic-compression decision and its resolved profile, kept for inspection.
+    pub compression: RoomCompression,
+}
+
+/// What the compression policy decided for this turn, and whether technical fit also forced work.
+#[derive(Clone, Debug)]
+pub struct RoomCompression {
+    pub mode: EconomicMode,
+    pub mode_source: ProfileSource,
+    pub trigger: CompressionTrigger,
+    /// Occupancy after any compaction, rounded up.
+    pub occupancy_percent: u8,
+    pub target_percent: u8,
+    /// True when the mandatory technical fit shortened history even if economic work was disabled.
+    pub technical: bool,
 }
 
 /// One event from the worker thread of the current room speaker.
@@ -338,6 +357,8 @@ impl Model {
                 return;
             }
         };
+        let compression_profile =
+            compression_profile_for(self, provider.as_ref(), &connection, &binding);
         let binding_key = binding_fingerprint(&binding);
         let existing_digest = {
             let Some(session) = &mut self.room_session else {
@@ -447,7 +468,28 @@ impl Model {
                 }
             };
             let visible_prior = framed_prompt_tokens(&messages[1..current]);
-            if projection.share.history < visible_prior {
+            let technical_before = projection.share.history < visible_prior;
+            let covered = digest
+                .as_ref()
+                .map(|digest| digest.covered_through)
+                .unwrap_or(0);
+            let new_messages = view
+                .prior
+                .iter()
+                .filter(|line| line.message > covered)
+                .count() as u32;
+            let initial_occupancy =
+                occupancy_percent(projection.share.occupied(), projection.share.window);
+            let trigger =
+                evaluate_compression(&compression_profile, initial_occupancy, new_messages);
+            let economic = !technical_before
+                && matches!(
+                    trigger,
+                    CompressionTrigger::Occupancy | CompressionTrigger::Cadence
+                );
+            // Technical fit always runs. Economic compression is optional and never replaces the
+            // mandatory fit check; a Disabled profile only skips this second branch.
+            if technical_before || economic {
                 let next_version = digest
                     .as_ref()
                     .map(|current| current.version + 1)
@@ -471,12 +513,22 @@ impl Model {
                 }
             }
             let remaining_prior = framed_prompt_tokens(&messages[1..current]);
+            let technical = technical_before;
             let compacted = digest.is_some() || projection.share.history < remaining_prior;
+            let occupancy = occupancy_percent(projection.share.occupied(), projection.share.window);
             let _ = sender.send(RoomEvent::Context(Box::new(RoomTurnContext {
                 share: projection.share,
                 compacted,
                 digest_version: digest.as_ref().map(|digest| digest.version),
                 digest_covered_through: digest.as_ref().map(|digest| digest.covered_through),
+                compression: RoomCompression {
+                    mode: compression_profile.mode.value,
+                    mode_source: compression_profile.mode.source,
+                    trigger,
+                    occupancy_percent: occupancy,
+                    target_percent: compression_profile.target_percent.value,
+                    technical,
+                },
             })));
             let request = ChatRequest::new(request_model, projection.messages);
             let request = match &diagnostics {
@@ -1246,6 +1298,58 @@ fn connection_for(binding: &GenerationBinding) -> Option<ProviderConnection> {
     );
     connection.kind = kind;
     Some(connection)
+}
+
+/// Resolve the effective service from the connection kind and established locality evidence.
+///
+/// A loopback URL alone is not proof of local weights; an Ollama model behind a local bridge is
+/// still Ollama Cloud, and unclassified Strata stays Other rather than claiming local inference.
+fn service_class(
+    connection: &ProviderConnection,
+    provider: &dyn Provider,
+    model: &str,
+) -> ServiceClass {
+    let local_weights = || {
+        connection.looks_local()
+            && provider
+                .model_details(model)
+                .ok()
+                .flatten()
+                .is_some_and(|details| details.local_weights)
+    };
+    match connection.kind {
+        ProviderKind::DeepSeek => ServiceClass::DeepSeek,
+        ProviderKind::OllamaCloud => ServiceClass::OllamaCloud,
+        ProviderKind::Ollama => {
+            if local_weights() {
+                ServiceClass::OllamaLocal
+            } else {
+                ServiceClass::OllamaCloud
+            }
+        }
+        ProviderKind::Strata => {
+            if local_weights() {
+                ServiceClass::StrataLocal
+            } else {
+                ServiceClass::Other
+            }
+        }
+    }
+}
+
+fn compression_profile_for(
+    model: &Model,
+    provider: &dyn Provider,
+    connection: &ProviderConnection,
+    binding: &GenerationBinding,
+) -> ResolvedProfile {
+    let service = service_class(connection, provider, binding.name());
+    let connection_key = binding.connection().unwrap_or(binding.endpoint());
+    model
+        .settings
+        .agent
+        .compression
+        .resolve(service, connection_key)
 }
 
 #[cfg(test)]
@@ -2105,6 +2209,13 @@ mod tests {
             Ok(Vec::new())
         }
 
+        fn model_details(&self, _model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+            Ok(Some(rc_llm::ModelDetails {
+                capabilities: Vec::new(),
+                local_weights: true,
+            }))
+        }
+
         fn generation_capabilities(
             &self,
             model: &str,
@@ -2362,6 +2473,123 @@ mod tests {
     }
 
     #[test]
+    fn economic_compression_runs_on_occupancy_but_an_explicit_disabled_profile_skips_it() {
+        use rc_core::compression::{EconomicMode, Overrides};
+        use std::sync::atomic::AtomicBool;
+
+        for (mode, expected_trigger, expected_digest) in [
+            (EconomicMode::Light, CompressionTrigger::Occupancy, true),
+            (EconomicMode::Disabled, CompressionTrigger::Disabled, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let called = Arc::new(AtomicBool::new(false));
+            let mut model = model(dir.path());
+            model.set_ai_provider(Some(Arc::new(WindowedProvider {
+                windows: HashMap::from([("m1".to_string(), 4_000u64)]),
+                max_generated: 16,
+                seen: seen.clone(),
+                called: called.clone(),
+            })));
+            model.settings.agent.compression.connections.insert(
+                "http://127.0.0.1:11434".into(),
+                Overrides {
+                    mode: Some(mode),
+                    trigger_percent: Some(10),
+                    target_percent: Some(5),
+                    cadence_messages: Some(100),
+                    ..Overrides::default()
+                },
+            );
+            model.open_room();
+            let a = model
+                .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+                .unwrap();
+            model.room_session.as_mut().unwrap().bindings.insert(
+                a.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+            );
+            {
+                let room = model.room_mut().unwrap();
+                let text = "detail ".repeat(20);
+                for round in 0..9 {
+                    room.ask(
+                        "owner",
+                        ComposerChoice::PublicTo(a.clone()),
+                        format!("{round} {text}"),
+                    )
+                    .unwrap();
+                    room.commit_reply(&a, format!("{round} {text}"), None)
+                        .unwrap();
+                }
+            }
+            model
+                .room_send(ComposerChoice::PublicTo(a.clone()), "final question")
+                .unwrap();
+            settle_room(&mut model);
+            let usage = model.room_context(&a).expect("room usage").clone();
+            assert_eq!(usage.compression.mode, mode);
+            assert_eq!(usage.compression.trigger, expected_trigger);
+            assert_eq!(usage.digest_version.is_some(), expected_digest);
+            assert_eq!(usage.compacted, expected_digest);
+            assert!(!usage.compression.technical);
+        }
+    }
+
+    #[test]
+    fn three_agents_on_one_model_answer_in_roster_order_once_without_overlap() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(WindowedProvider {
+            windows: HashMap::from([("shared".to_string(), 100_000u64)]),
+            max_generated: 16,
+            seen: seen.clone(),
+            called,
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Reviewer", "reviewer", "shared", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Challenger", "challenger", "shared", "Ollama")
+            .unwrap();
+        let c = model
+            .room_add_agent("Scribe", "scribe", "shared", "Ollama")
+            .unwrap();
+        for id in [&a, &b, &c] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "shared").unwrap(),
+            );
+        }
+        model
+            .room_send(ComposerChoice::AskEveryone, "one round")
+            .unwrap();
+        settle_room(&mut model);
+        let replies: Vec<_> = model
+            .room()
+            .unwrap()
+            .messages
+            .iter()
+            .filter(|message| message.reply_to.is_some())
+            .map(|message| message.author.clone())
+            .collect();
+        assert_eq!(replies, [a, b, c]);
+        assert_eq!(
+            model.room().unwrap().round.as_ref().unwrap().state,
+            rc_core::chat_room::RoundState::Complete
+        );
+        assert_eq!(
+            seen.lock().unwrap().len(),
+            3,
+            "one provider call per slot, no extra call after the round returns"
+        );
+    }
+
+    #[test]
     fn a_digest_extract_keeps_numbers_constraints_and_source_references() {
         let prior: Vec<RoomPromptLine> = (1..=8)
             .map(|id| RoomPromptLine {
@@ -2395,6 +2623,45 @@ mod tests {
         assert!(text.starts_with("digest v3 through #"));
         assert!(text.contains("[#1 Anchor] "));
         assert!(text.contains("142"));
+    }
+
+    #[test]
+    fn a_digest_keeps_a_correction_and_the_original_dissent() {
+        let texts = [
+            "The deployment must use port 8080.",
+            "Correction: the deployment must use port 9090, not 8080.",
+            "Dissent: I still believe port 8080 was the approved value.",
+            "Plain background detail without any signal at all.",
+            "Another plain background detail.",
+            "Tail detail one.",
+            "Tail detail two.",
+            "Tail detail three.",
+            "Tail detail four.",
+        ];
+        let prior: Vec<RoomPromptLine> = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| RoomPromptLine {
+                message: index as u64 + 1,
+                author: "agent-1".into(),
+                author_name: "Anchor".into(),
+                self_authored: false,
+                text: (*text).to_string(),
+            })
+            .collect();
+        let view = RoomTurnView {
+            system: "system".into(),
+            prior,
+            active: Vec::new(),
+        };
+        let digest = build_room_digest(&view, "fingerprint", 1, 4000).expect("a digest");
+        let text = render_room_digest(&digest, "digest v{version} through #{through}", &view.prior);
+        assert!(text.contains("9090"), "the correction survives: {text}");
+        assert!(text.contains("Dissent"), "the objection survives: {text}");
+        assert!(
+            text.contains("8080"),
+            "the original number is citable: {text}"
+        );
     }
 
     #[test]
@@ -2784,6 +3051,14 @@ mod tests {
             called: called.clone(),
         })));
         model.open_room();
+        // An explicit Disabled profile skips optional economic work, never the technical fit.
+        model.settings.agent.compression.connections.insert(
+            "http://127.0.0.1:11434".into(),
+            rc_core::compression::Overrides {
+                mode: Some(rc_core::compression::EconomicMode::Disabled),
+                ..rc_core::compression::Overrides::default()
+            },
+        );
         let a = model
             .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
             .unwrap();

@@ -24,6 +24,17 @@ pub enum EconomicMode {
     Aggressive,
 }
 
+impl EconomicMode {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Disabled => "compression.mode.disabled",
+            Self::Light => "compression.mode.light",
+            Self::Balanced => "compression.mode.balanced",
+            Self::Aggressive => "compression.mode.aggressive",
+        }
+    }
+}
+
 /// The effective service used to select a factory profile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -182,6 +193,10 @@ impl Default for CompressionConfig {
 }
 
 impl CompressionConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
     /// Validate every factory profile and the effective value of every override.
     pub fn validate(&self) -> Result<(), PolicyError> {
         for profile in self.factory.values() {
@@ -377,6 +392,59 @@ fn check(trigger: u8, target: u8, cadence: u32, tail: u32) -> Result<(), PolicyE
         return Err(PolicyError::Tail(tail));
     }
     Ok(())
+}
+
+/// Why an economic-compression evaluation was triggered. Technical fit is independent: a
+/// Disabled profile never skips the mandatory fit check, it only skips optional economic work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompressionTrigger {
+    Disabled,
+    BelowThreshold,
+    Occupancy,
+    Cadence,
+}
+
+impl CompressionTrigger {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Disabled => "compression.trigger.disabled",
+            Self::BelowThreshold => "compression.trigger.below",
+            Self::Occupancy => "compression.trigger.occupancy",
+            Self::Cadence => "compression.trigger.cadence",
+        }
+    }
+}
+
+/// Decide whether optional economic compression should be evaluated before dispatch.
+///
+/// `occupancy_percent` is the projected request's occupancy of the real binding window, rounded
+/// up. The occupancy trigger fires at or above `trigger_percent`; the cadence trigger fires at or
+/// above `cadence_messages`. An explicit Disabled profile never fires. The caller still runs the
+/// technical fit check and keeps the exact source history regardless of this answer.
+pub fn evaluate_compression(
+    profile: &ResolvedProfile,
+    occupancy_percent: u8,
+    new_messages: u32,
+) -> CompressionTrigger {
+    if profile.mode.value == EconomicMode::Disabled {
+        return CompressionTrigger::Disabled;
+    }
+    if occupancy_percent >= profile.trigger_percent.value {
+        return CompressionTrigger::Occupancy;
+    }
+    if new_messages >= profile.cadence_messages.value {
+        return CompressionTrigger::Cadence;
+    }
+    CompressionTrigger::BelowThreshold
+}
+
+/// Occupancy of a window in whole percent, rounded up so an exact threshold is never missed.
+pub fn occupancy_percent(occupied: u64, window: u64) -> u8 {
+    if window == 0 {
+        return 100;
+    }
+    let percent = occupied.saturating_mul(100);
+    percent.div_ceil(window).min(255) as u8
 }
 
 /// The active and last valid configuration, so an invalid factory update can be refused and a
@@ -668,5 +736,76 @@ mod tests {
             decoded.resolve(ServiceClass::DeepSeek, "c").mode.value,
             EconomicMode::Disabled
         );
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+
+    #[test]
+    fn disabled_never_triggers_even_above_both_thresholds() {
+        let config = CompressionConfig::default();
+        let profile = config.resolve(ServiceClass::OllamaLocal, "local");
+        assert_eq!(
+            evaluate_compression(&profile, 99, 100),
+            CompressionTrigger::Disabled
+        );
+    }
+
+    #[test]
+    fn occupancy_and_cadence_trigger_at_their_exact_boundaries() {
+        let profile = CompressionConfig::default().resolve(ServiceClass::DeepSeek, "api");
+        assert_eq!(profile.mode.value, EconomicMode::Light);
+        assert_eq!(
+            evaluate_compression(&profile, 69, 9),
+            CompressionTrigger::BelowThreshold
+        );
+        assert_eq!(
+            evaluate_compression(&profile, 70, 0),
+            CompressionTrigger::Occupancy
+        );
+        assert_eq!(
+            evaluate_compression(&profile, 10, 10),
+            CompressionTrigger::Cadence
+        );
+        assert_eq!(
+            evaluate_compression(&profile, 10, 9),
+            CompressionTrigger::BelowThreshold
+        );
+    }
+
+    #[test]
+    fn occupancy_is_rounded_up_and_a_zero_window_is_never_free() {
+        assert_eq!(occupancy_percent(0, 100), 0);
+        assert_eq!(occupancy_percent(1, 100), 1);
+        assert_eq!(occupancy_percent(701, 1000), 71);
+        assert_eq!(occupancy_percent(700, 1000), 70);
+        assert_eq!(occupancy_percent(1, 0), 100);
+    }
+
+    #[test]
+    fn an_override_can_disable_or_retune_the_trigger_transparently() {
+        let mut config = CompressionConfig::default();
+        config.connections.insert(
+            "account-a".into(),
+            Overrides {
+                mode: Some(EconomicMode::Disabled),
+                trigger_percent: Some(90),
+                ..Overrides::default()
+            },
+        );
+        let a = config.resolve(ServiceClass::OllamaCloud, "account-a");
+        assert_eq!(
+            evaluate_compression(&a, 99, 100),
+            CompressionTrigger::Disabled
+        );
+        assert_eq!(a.trigger_percent.source, ProfileSource::Connection);
+        let b = config.resolve(ServiceClass::OllamaCloud, "account-b");
+        assert_eq!(
+            evaluate_compression(&b, 70, 0),
+            CompressionTrigger::Occupancy
+        );
+        assert_eq!(b.trigger_percent.source, ProfileSource::Factory);
     }
 }

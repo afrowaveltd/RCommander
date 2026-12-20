@@ -204,6 +204,25 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                                             if usage.compacted {
                                                 ui.weak(model.t("room.context_compacted"));
                                             }
+                                            ui.weak(
+                                                model.tf(
+                                                    "room.compression",
+                                                    &[
+                                                        (
+                                                            "mode",
+                                                            &model
+                                                                .t(usage.compression.mode.code())
+                                                                .to_string(),
+                                                        ),
+                                                        (
+                                                            "trigger",
+                                                            &model
+                                                                .t(usage.compression.trigger.code())
+                                                                .to_string(),
+                                                        ),
+                                                    ],
+                                                ),
+                                            );
                                             if let (Some(version), Some(through)) =
                                                 (usage.digest_version, usage.digest_covered_through)
                                             {
@@ -666,6 +685,14 @@ mod tests {
                 compacted: true,
                 digest_version: Some(2),
                 digest_covered_through: Some(12),
+                compression: crate::model::room::RoomCompression {
+                    mode: rc_core::compression::EconomicMode::Light,
+                    mode_source: rc_core::compression::ProfileSource::Factory,
+                    trigger: rc_core::compression::CompressionTrigger::Occupancy,
+                    occupancy_percent: 55,
+                    target_percent: 50,
+                    technical: true,
+                },
             },
         );
         let usage = model.tf("room.context_usage", &[("used", "550"), ("window", "1000")]);
@@ -673,6 +700,16 @@ mod tests {
         let digest = model.tf(
             "room.context_digest",
             &[("version", "2"), ("through", "12")],
+        );
+        let compression = model.tf(
+            "room.compression",
+            &[
+                ("mode", &model.t("compression.mode.light").to_string()),
+                (
+                    "trigger",
+                    &model.t("compression.trigger.occupancy").to_string(),
+                ),
+            ],
         );
         let mut harness = Harness::builder()
             .allow_missing_glyphs()
@@ -687,5 +724,6 @@ mod tests {
         harness.get_by_label(&usage);
         harness.get_by_label(&compacted);
         harness.get_by_label(&digest);
+        harness.get_by_label(&compression);
     }
 }

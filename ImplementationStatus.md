@@ -1,5 +1,48 @@
 # Implementation Status
 
+## 2026-12-20 — Compression policy drives room compaction and CHAT.2a.4 acceptance
+
+The compression resolver is now wired into the room turn. The effective service
+is classified from the connection kind and verified local weights (a loopback
+URL alone is not enough): local Ollama/Strata use the Disabled factory profile,
+Ollama Cloud (including a hosted model behind a local bridge) and DeepSeek use
+Light, and other/unknown stays Light. The per-connection/profile decision is
+resolved before dispatch and reported beside the projected window use.
+
+- Occupancy is measured at the real binding window and rounded up; occupancy at
+  or above the trigger or newly committed messages at the cadence trigger an
+  optional economic evaluation.
+- The digest is built for economic reasons only when it fits and the profile is
+  not Disabled. **Disabled never skips technical fit**: a request that does not
+  fit still compacts or is refused with the named component before any send.
+- The roster shows the mode, the trigger and the source of the decision. The
+  shared transcript and exact source messages stay intact; the digest is still
+  participant-private and binding bound.
+- The factory table remains versioned data in `Settings.agent.compression`;
+  connections and provider overrides cannot be overwritten by a factory update.
+
+**CHAT.2a.4 headless acceptance added.** Three agents on one model answer in
+exact roster order once with no extra provider call; a late reader or roster
+reorder does not change a running round and applies to the next; a paused member
+cannot signal readiness and cannot produce false consensus; a digest keeps an
+explicit correction and the original dissent with their source numbers; the
+existing private-marker request test still proves the other agent never receives
+it; explicit Disabled still enforces technical fit. Remaining outside this
+headless pass: an agent-to-human question protocol, a live three-route run, and
+the interactive EN/CS/AR room GUI pass. No production Ollama configuration was
+changed; the live multi-model attempt remains limited by the single-loaded-model
+behaviour recorded earlier.
+
+**Tests.** Compression decision tests **4**, room session/acceptance additions
+(economic + Disabled, technical fit under Disabled, three-agent order,
+correction/dissent), chat-room rules **23** (paused consensus, late reader/reorder).
+Workspace **4,002 / 0 / 34**, all-targets **3,979 / 0 / 35**; fmt, strict Clippy
+and release clean.
+
+**STAB.16** and **AAL.1–AAL.6** were added to the plan during this work; neither
+changes the current delivery order and neither is started here.
+
+
 ## 2026-12-20 — Return to recommended context and compression policy resolver
 
 **Return to recommended context.** Generation settings now offer **Use
