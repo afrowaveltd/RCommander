@@ -5,7 +5,8 @@ Disabled skips only economic work, technical fit always remains. Roster reports
 mode/trigger; CHAT.2a.4 acceptance added for three-agent order, late reader,
 reorder, paused consensus, correction/dissent preservation. Headless agent-to-human question protocol added
 (no GUI entry point yet); no live three-route or interactive multilingual GUI
-pass. Workspace 4,003/0/35, all-targets 3,980/0/35.
+pass. Workspace 4,003/0/35, all-targets 3,980/0/35. Quality gates 50637077044 success on
+`adade78` (Linux 12m15s, Windows 26m27s).
 
 ## 2026-12-20 — Recommended-context reset and compression resolver
 

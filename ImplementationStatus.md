@@ -39,7 +39,9 @@ behaviour recorded earlier.
 (economic + Disabled, technical fit under Disabled, three-agent order,
 correction/dissent), chat-room rules **24** (human question, paused consensus,
 late reader/reorder). Workspace **4,003 / 0 / 35**, all-targets **3,980 / 0 / 35**;
-fmt, strict Clippy and release clean.
+fmt, strict Clippy and release clean. [Quality gates
+50637077044](https://github.com/afrowaveltd/RCommander/actions/runs/50637077044)
+is **success** on `adade78` (Linux 12m15s, Windows 26m27s).
 
 **STAB.16** and **AAL.1–AAL.6** were added to the plan during this work; neither
 changes the current delivery order and neither is started here.
