@@ -31,7 +31,9 @@ compression or model call is performed by this slice.
 
 **Tests.** Two context-reset tests, one multi-model memory-fit test, eight
 compression policy tests. Workspace **3,993 / 0 / 35**, all-targets **3,970 / 0 /
-35**; fmt, strict Clippy and release clean.
+35**; fmt, strict Clippy and release clean. [Quality gates
+50630628747](https://github.com/afrowaveltd/RCommander/actions/runs/50630628747)
+is **success** on `44d80c6` (Linux 16m22s, Windows 26m19s).
 
 **AM.1–AM.4** (Adaptive Agent Memory) is recorded in the plan as future additive
 work; this slice neither starts it nor changes the current delivery order.

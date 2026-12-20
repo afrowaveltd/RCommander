@@ -8,7 +8,8 @@ under a factory update, per-field reset, invalid-update rollback, validation,
 JSON round trip). Multi-model fit covered by a deterministic reduced-memory
 test; live Ollama on this host keeps only one loaded model, so a two-model live
 measurement was not possible without changing server settings. Workspace
-3,993/0/35, all-targets 3,970/0/35.
+3,993/0/35, all-targets 3,970/0/35. Quality gates 50630628747 success on
+`44d80c6` (Linux 16m22s, Windows 26m19s).
 
 ## 2026-12-20 — Ollama chat context
 
