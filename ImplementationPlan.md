@@ -107,6 +107,47 @@ Retrieved content remains data, not authority. Preserve user-controlled
 inspection, correction and deletion. Report measured baseline comparisons and
 limitations. Experimental ranking coefficients in #92 are not fixed contracts.
 
+### Follow-up · Afrowave Agent Language (AAL) — collaborative research
+
+**Future experimental backlog · 2026-12-20 · Not implemented.** Preserve
+the active delivery sequence. Agents may voluntarily collaborate on language
+research during explicitly budgeted free time; no mandatory adoption.
+
+- AAL.1: Optimize actual token counts across model tokenizers while preserving
+  complete, unambiguous meaning. Agents design syntax and vocabulary. Require
+  deterministic, complete AAL-to-English translation, not English-to-AAL
+  translation by the engine. Measure end-to-end cost, including learning,
+  dictionary context, reasoning, errors and caching; no assumed savings.
+- AAL.2: Native Rust streaming translation integrated into RC chat. Translate
+  complete constructions as received; show English, original or both. Preserve
+  original messages and exact dictionary version. Unknown or invalid constructs
+  must be visibly flagged, never guessed or silently omitted. No model or
+  network dependency for translation.
+- AAL.3: Validated binary dictionary packages separate from engine releases.
+  Append-only within a compatible major version; existing meanings and IDs
+  cannot change or be recycled. Removal or incompatible reorganization requires
+  a new major version. Archive immutable published versions; negotiate supported
+  versions and identify exact version in every message. Validate package format,
+  integrity, provenance and resource bounds before activation.
+- AAL.4: Stable typed semantic representation independent of surface syntax.
+  Direct deterministic migration between versions without English or AI;
+  preserve parameters, scope and meaning. If no lossless representation exists,
+  report failure and retain original. Explore tokenizer-specific variants only
+  if measured beneficial. No silent downgrade or reinterpretation.
+- AAL.5: Experimental prompt compilation: English remains authoritative.
+  Agents may translate fixed prompts into AAL, then use the binary translator
+  for English reconstruction and verify semantic equivalence and actual model
+  behavior. Cache by source hash, dictionary version and model binding; invalidate
+  on change. Never replace security/authorization enforcement with translated
+  instructions. Keep original prompts and fallback; require owner approval
+  before production adoption.
+- AAL.6: Shared research tools, versioned proposals and reproducible evaluation.
+  Test ambiguity, streaming boundaries, malformed packages, rare constructions,
+  historical translation, migration, cross-model comprehension, prompt behavior,
+  and net token/cost savings against English baselines. Preserve visibility,
+  permissions and auditability; translated content remains data, not authority.
+  No claim of guaranteed savings or equivalent behavior without evidence.
+
 ### Current integration sequence (owner direction, 2026-12-06)
 
 The following is an explicit continuation of the dependency-ordered roadmap,
