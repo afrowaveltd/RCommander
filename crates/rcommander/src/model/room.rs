@@ -7,19 +7,32 @@
 
 use super::Model;
 use crate::model::chat::Speaker;
+use crate::model::chat::generation;
 use rc_core::chat_room::{
     Audience, ComposerChoice, Participant, ParticipantId, ParticipantKind, Room, RoomError,
+    RoomMessage,
 };
-use rc_core::generation::GenerationBinding;
+use rc_core::generation::{GenerationBinding, GenerationTask};
 use rc_core::providers::{ProviderConnection, ProviderKind};
 use rc_llm::{ChatRequest, Message, StreamControl, StreamEvent};
+use rc_runtime::chat_context::{WindowShare, framed_prompt_tokens};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+/// What one room turn actually spent inside its own binding's window.
+#[derive(Clone, Debug)]
+pub struct RoomTurnContext {
+    pub share: WindowShare,
+    /// True when older history did not fit and the projection shortened or omitted some.
+    pub compacted: bool,
+}
+
 /// One event from the worker thread of the current room speaker.
 pub enum RoomEvent {
+    /// The projected request's window use, before any text streams.
+    Context(Box<RoomTurnContext>),
     /// A piece of the answer as it arrives; only the current speaker ever sends these.
     Chunk(String),
     /// The turn ended, with the final reply or a provider error.
@@ -50,6 +63,8 @@ pub struct RoomSession {
     pub open: bool,
     /// The provider binding for an agent that came from the configured catalogue.
     pub(crate) bindings: HashMap<ParticipantId, GenerationBinding>,
+    /// The last projected window use for each participant that has answered in this session.
+    pub(crate) contexts: HashMap<ParticipantId, RoomTurnContext>,
     pub job: Option<RoomJob>,
     pub notice: Option<String>,
     /// True when the room came from disk and has not been resumed or replaced.
@@ -84,6 +99,7 @@ impl Model {
                     room,
                     open: true,
                     bindings,
+                    contexts: HashMap::new(),
                     job: None,
                     notice,
                     restored: true,
@@ -113,6 +129,7 @@ impl Model {
                     room,
                     open: true,
                     bindings,
+                    contexts: HashMap::new(),
                     job: None,
                     notice: None,
                     restored: false,
@@ -269,7 +286,7 @@ impl Model {
                 return;
             }
         }
-        let (participant, info, binding, transcript) = {
+        let (participant, binding, messages, current) = {
             let Some(session) = &self.room_session else {
                 return;
             };
@@ -283,22 +300,9 @@ impl Model {
             let Some(info) = session.room.participant(&participant).cloned() else {
                 return;
             };
-            let transcript = session
-                .room
-                .messages
-                .iter()
-                .filter(|message| message.audience.includes(&participant))
-                .map(|message| {
-                    let author = session
-                        .room
-                        .participant(&message.author)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| message.author.clone());
-                    format!("{author}: {}", message.text)
-                })
-                .collect::<Vec<_>>()
-                .join("\n");
-            (participant, info, binding, transcript)
+            let system = room_system_prompt(self, &info);
+            let (messages, current) = room_turn_messages(&session.room, &info, system);
+            (participant, binding, messages, current)
         };
         let Some(binding) = binding else {
             let message = self.tf("room.error.binding", &[("id", &participant)]);
@@ -344,15 +348,88 @@ impl Model {
             return;
         }
         self.persist_room();
-        let system = self.tf("room.system", &[("name", &info.name), ("role", &info.role)]);
-        let request = ChatRequest::new(
-            binding.name(),
-            vec![Message::system(system), Message::user(transcript)],
-        );
+        let request_model = binding.name().to_string();
+        let plan = generation::plan_for_binding(self, binding, GenerationTask::Chat);
+        let can_probe = connection.looks_local() || self.settings.agent.allow_remote_models;
+        let refusals = generation::ContextRefusalWords::new(self);
+        let unknown_context = self.t("room.context_unknown");
+        let generation_errors: HashMap<&'static str, String> = [
+            "ai.generation.unknown_reasoning",
+            "ai.generation.unsupported_reasoning",
+            "ai.generation.unknown_runtime",
+            "ai.generation.unsupported_runtime",
+            "ai.generation.budget_error",
+        ]
+        .into_iter()
+        .map(|key| (key, self.t(key)))
+        .collect();
         let control = StreamControl::default();
         let worker_control = control.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            let planned_limit = plan.working_context_limit();
+            let requested_output = plan.requested_output();
+            let diagnostics = match plan.resolve(
+                || {
+                    if can_probe {
+                        provider.generation_capabilities(&request_model)
+                    } else {
+                        Ok(Default::default())
+                    }
+                },
+                || {
+                    if can_probe {
+                        provider.model_context_tokens(&request_model).ok().flatten()
+                    } else {
+                        None
+                    }
+                },
+                provider.legacy_analysis_hint(),
+            ) {
+                Ok(diagnostics) => diagnostics,
+                Err(error) => {
+                    let key = generation::failure_key(&error);
+                    let message = generation_errors
+                        .get(key)
+                        .cloned()
+                        .unwrap_or_else(|| error.to_string());
+                    let _ = sender.send(RoomEvent::Done(Err(message)));
+                    return;
+                }
+            };
+            let budget = match (&diagnostics, planned_limit) {
+                (Some(diagnostic), _) => diagnostic
+                    .resolved
+                    .working_context
+                    .and_then(|_| diagnostic.projection_budget()),
+                (None, Some((window, source))) => Some(generation::ProjectionBudget::new(
+                    (window, source),
+                    requested_output.unwrap_or(1),
+                )),
+                _ => None,
+            };
+            let Some(budget) = budget else {
+                let _ = sender.send(RoomEvent::Done(Err(unknown_context)));
+                return;
+            };
+            let projection = match budget.project(&messages, current) {
+                Ok(projection) => projection,
+                Err(error) => {
+                    let _ = sender.send(RoomEvent::Done(Err(refusals.for_error(&error))));
+                    return;
+                }
+            };
+            let full_history = framed_prompt_tokens(&messages[1..current]);
+            let compacted = projection.share.history < full_history;
+            let _ = sender.send(RoomEvent::Context(Box::new(RoomTurnContext {
+                share: projection.share,
+                compacted,
+            })));
+            let request = ChatRequest::new(request_model, projection.messages);
+            let request = match &diagnostics {
+                Some(diagnostic) => diagnostic.direct(request),
+                None => request,
+            };
             let result = {
                 let mut on_event = |event: StreamEvent<'_>| {
                     if let StreamEvent::Text(text) = event {
@@ -380,6 +457,7 @@ impl Model {
     /// loop knows to keep redrawing while text streams. It never blocks.
     pub fn poll_room(&mut self) -> bool {
         let mut changed = false;
+        let mut received_context: Option<(ParticipantId, RoomTurnContext)> = None;
         let finished = {
             let Some(session) = &mut self.room_session else {
                 return false;
@@ -389,6 +467,10 @@ impl Model {
             };
             loop {
                 match job.receiver.try_recv() {
+                    Ok(RoomEvent::Context(context)) => {
+                        received_context = Some((job.participant.clone(), *context));
+                        changed = true;
+                    }
                     Ok(RoomEvent::Chunk(text)) => {
                         job.partial.push_str(&text);
                         changed = true;
@@ -411,6 +493,11 @@ impl Model {
                 }
             }
         };
+        if let Some(session) = &mut self.room_session
+            && let Some((owner, context)) = received_context
+        {
+            session.contexts.insert(owner, context);
+        }
         let Some((participant, partial, outcome)) = finished else {
             return changed;
         };
@@ -457,6 +544,13 @@ impl Model {
             .as_ref()
             .and_then(|session| session.job.as_ref())
             .map(|job| job.partial.as_str())
+    }
+
+    /// The last projected window use for this participant, after its turn was admitted.
+    pub fn room_context(&self, id: &str) -> Option<&RoomTurnContext> {
+        self.room_session
+            .as_ref()
+            .and_then(|session| session.contexts.get(id))
     }
 
     /// Stop the current stream and keep its partial text, labelled interrupted.
@@ -717,6 +811,81 @@ impl Model {
     }
 }
 
+/// The system prompt for one participant: the shared room rule plus its own instructions.
+fn room_system_prompt(model: &Model, participant: &Participant) -> String {
+    let mut system = model.tf(
+        "room.system",
+        &[("name", &participant.name), ("role", &participant.role)],
+    );
+    let instructions = participant.instructions.trim();
+    if !instructions.is_empty() {
+        system.push_str("\n\n");
+        system.push_str(&model.t("room.instructions_prefix"));
+        system.push('\n');
+        system.push_str(instructions);
+    }
+    system
+}
+
+/// One room message as a provider message: own messages are assistant turns, others are
+/// labelled user turns so a participant never mistakes another voice for its own.
+fn room_message_prompt(room: &Room, message: &RoomMessage, self_id: &str) -> Message {
+    if message.author == self_id {
+        Message::assistant(message.text.clone())
+    } else {
+        let author = room
+            .participant(&message.author)
+            .map(|participant| participant.name.as_str())
+            .unwrap_or(message.author.as_str());
+        Message::user(format!("{author}: {}", message.text))
+    }
+}
+
+/// Build this participant's own working view from the shared transcript.
+///
+/// Only messages this participant may read are considered. The current round's question and
+/// replies form the active turn; earlier visible messages are eligible history. A queued
+/// intervention that has not opened its round yet stays out of both until its turn.
+fn room_turn_messages(
+    room: &Room,
+    participant: &Participant,
+    system: String,
+) -> (Vec<Message>, usize) {
+    let visible: Vec<&RoomMessage> = room
+        .messages
+        .iter()
+        .filter(|message| message.audience.includes(&participant.id))
+        .collect();
+    let question = room.round.as_ref().map(|round| (round.id, round.question));
+    if let Some((round_id, question_id)) = question
+        && let Some(position) = visible.iter().position(|message| message.id == question_id)
+    {
+        let mut messages = vec![Message::system(system)];
+        for message in &visible[..position] {
+            messages.push(room_message_prompt(room, message, &participant.id));
+        }
+        let current = messages.len();
+        for message in &visible[position..] {
+            if message.id == question_id || message.round == Some(round_id) {
+                messages.push(room_message_prompt(room, message, &participant.id));
+            }
+        }
+        return (messages, current);
+    }
+    let transcript = visible
+        .iter()
+        .map(|message| {
+            let author = room
+                .participant(&message.author)
+                .map(|participant| participant.name.as_str())
+                .unwrap_or(message.author.as_str());
+            format!("{author}: {}", message.text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    (vec![Message::system(system), Message::user(transcript)], 1)
+}
+
 /// Map the binding's provider label to a connection the existing transport understands.
 fn connection_for(binding: &GenerationBinding) -> Option<ProviderConnection> {
     let kind = match binding.provider() {
@@ -744,6 +913,16 @@ mod tests {
     use rc_llm::{ChatReply, LlmError, Model as LlmModel, Provider};
     use std::sync::Arc;
 
+    fn room_capabilities() -> rc_core::generation::GenerationCapabilities {
+        rc_core::generation::GenerationCapabilities {
+            effective_context: Some(rc_core::generation::ContextCapacity {
+                tokens: std::num::NonZeroU64::new(8_192).unwrap(),
+                source: rc_core::generation::ContextSource::ProviderReported,
+            }),
+            ..Default::default()
+        }
+    }
+
     #[derive(Debug)]
     struct Echo;
 
@@ -758,6 +937,13 @@ mod tests {
 
         fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
             Ok(Vec::new())
+        }
+
+        fn generation_capabilities(
+            &self,
+            _model: &str,
+        ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+            Ok(room_capabilities())
         }
 
         fn chat(&self, request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
@@ -919,6 +1105,13 @@ mod tests {
 
         fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
             Ok(Vec::new())
+        }
+
+        fn generation_capabilities(
+            &self,
+            _model: &str,
+        ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+            Ok(room_capabilities())
         }
 
         fn chat(&self, request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
@@ -1124,6 +1317,13 @@ mod tests {
 
         fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
             Ok(Vec::new())
+        }
+
+        fn generation_capabilities(
+            &self,
+            _model: &str,
+        ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+            Ok(room_capabilities())
         }
 
         fn chat(&self, _request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
@@ -1535,5 +1735,276 @@ mod tests {
             message.author == b && message.reply_to.is_some() && message.text == "room answer"
         });
         assert!(answered, "Continue opened the queued round");
+    }
+
+    type SeenRequests = Arc<std::sync::Mutex<Vec<(String, Vec<rc_llm::Message>)>>>;
+
+    #[derive(Debug)]
+    struct WindowedProvider {
+        windows: HashMap<String, u64>,
+        max_generated: u64,
+        seen: SeenRequests,
+        called: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Provider for WindowedProvider {
+        fn kind(&self) -> &'static str {
+            "ollama"
+        }
+
+        fn base_url(&self) -> &str {
+            "http://127.0.0.1:11434"
+        }
+
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            Ok(Vec::new())
+        }
+
+        fn generation_capabilities(
+            &self,
+            model: &str,
+        ) -> Result<rc_core::generation::GenerationCapabilities, LlmError> {
+            let window = self.windows.get(model).copied();
+            Ok(rc_core::generation::GenerationCapabilities {
+                effective_context: window.map(|tokens| rc_core::generation::ContextCapacity {
+                    tokens: std::num::NonZeroU64::new(tokens).unwrap(),
+                    source: rc_core::generation::ContextSource::ProviderReported,
+                }),
+                max_generated: std::num::NonZeroU64::new(self.max_generated),
+                ..Default::default()
+            })
+        }
+
+        fn chat(&self, request: &rc_llm::ChatRequest) -> Result<ChatReply, LlmError> {
+            use std::sync::atomic::Ordering;
+            self.called.store(true, Ordering::Release);
+            self.seen
+                .lock()
+                .unwrap()
+                .push((request.model.clone(), request.messages.clone()));
+            Ok(ChatReply {
+                content: format!("reply from {}", request.model),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: None,
+                answer_tokens: None,
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    fn settle_room(model: &mut Model) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() || model.room_current_speaker().is_some() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the room turn settles"
+            );
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn each_participant_projects_the_shared_history_into_its_own_window() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Arc::new(AtomicBool::new(false));
+        let windows = HashMap::from([
+            ("small".to_string(), 260u64),
+            ("large".to_string(), 100_000u64),
+        ]);
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(WindowedProvider {
+            windows,
+            max_generated: 16,
+            seen: seen.clone(),
+            called: called.clone(),
+        })));
+        model.open_room();
+        let small = model
+            .room_add_agent("Anchor", "reviewer", "small", "Ollama")
+            .unwrap();
+        let large = model
+            .room_add_agent("Bridge", "challenger", "large", "Ollama")
+            .unwrap();
+        for (id, name) in [(&small, "small"), (&large, "large")] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", name).unwrap(),
+            );
+        }
+        if let Some(participant) = model
+            .room_mut()
+            .unwrap()
+            .participants
+            .iter_mut()
+            .find(|participant| participant.id == small)
+        {
+            participant.instructions = "Answer in three words.".into();
+        }
+        {
+            let room = model.room_mut().unwrap();
+            let question = "question ".repeat(12);
+            let answer = "answer ".repeat(12);
+            for round in 0..4 {
+                room.ask(
+                    "owner",
+                    ComposerChoice::PublicTo(small.clone()),
+                    format!("{round} {question}"),
+                )
+                .unwrap();
+                room.commit_reply(&small, format!("{round} {answer}"), None)
+                    .unwrap();
+            }
+        }
+        let history_count = model.room().unwrap().messages.len();
+        assert_eq!(history_count, 8);
+
+        model
+            .room_send(
+                ComposerChoice::PublicTo(small.clone()),
+                "Final small question",
+            )
+            .unwrap();
+        settle_room(&mut model);
+        assert_eq!(
+            model.room().unwrap().messages.len(),
+            history_count + 2,
+            "a projected turn never shrinks the shared room history"
+        );
+        let small_usage = model.room_context(&small).expect("small usage").clone();
+        assert_eq!(small_usage.share.window, 260);
+        assert!(small_usage.compacted);
+        assert!(small_usage.share.history > 0);
+        assert!(small_usage.share.occupied() <= small_usage.share.window);
+
+        model
+            .room_send(
+                ComposerChoice::PublicTo(large.clone()),
+                "Final large question",
+            )
+            .unwrap();
+        settle_room(&mut model);
+        let large_usage = model.room_context(&large).expect("large usage").clone();
+        assert_eq!(large_usage.share.window, 100_000);
+        assert!(!large_usage.compacted);
+        assert!(large_usage.share.history > small_usage.share.history);
+
+        let requests = seen.lock().unwrap();
+        let small_messages = &requests
+            .iter()
+            .find(|(model, _)| model == "small")
+            .unwrap()
+            .1;
+        let large_messages = &requests
+            .iter()
+            .find(|(model, _)| model == "large")
+            .unwrap()
+            .1;
+        assert!(
+            small_messages.len() < large_messages.len(),
+            "the smaller binding keeps a shorter working view"
+        );
+        let system = &small_messages[0];
+        assert_eq!(system.role, rc_llm::Role::System);
+        assert!(system.content.contains("room.instructions_prefix"));
+        assert!(system.content.contains("Answer in three words."));
+        assert!(
+            small_messages
+                .iter()
+                .any(|message| message.role == rc_llm::Role::Assistant
+                    && message.content.contains("answer")),
+            "own history stays assistant turns"
+        );
+        assert!(
+            large_messages
+                .iter()
+                .any(|message| message.content.starts_with("Anchor: 0 answer")),
+            "another participant appears as a labelled user turn"
+        );
+        assert_eq!(
+            large_messages.len(),
+            1 + history_count + 2 + 1,
+            "the larger binding keeps the whole visible history"
+        );
+        assert!(called.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn an_unknown_room_window_refuses_before_sending() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(WindowedProvider {
+            windows: HashMap::new(),
+            max_generated: 16,
+            seen: seen.clone(),
+            called: called.clone(),
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), "question")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(model.room_notice(), Some("room.context_unknown"));
+        assert!(!called.load(std::sync::atomic::Ordering::Acquire));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(model.room().unwrap().messages.len(), 1);
+        assert_eq!(model.room_current_speaker().as_deref(), Some(a.as_str()));
+        assert!(model.room_context(&a).is_none());
+    }
+
+    #[test]
+    fn a_room_question_that_cannot_fit_the_window_is_refused_before_sending() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(WindowedProvider {
+            windows: HashMap::from([("m1".to_string(), 8u64)]),
+            max_generated: 16,
+            seen: seen.clone(),
+            called: called.clone(),
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        model.room_session.as_mut().unwrap().bindings.insert(
+            a.clone(),
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+        );
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), "question")
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while model.room_job_running() {
+            assert!(std::time::Instant::now() < deadline);
+            model.poll_room();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(model.room_notice(), Some("ai.chat.context_turn_too_large"));
+        assert!(!called.load(std::sync::atomic::Ordering::Acquire));
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(model.room().unwrap().messages.len(), 1);
+        assert_eq!(model.room_current_speaker().as_deref(), Some(a.as_str()));
     }
 }

@@ -2666,3 +2666,8 @@ authors = ["RCommander contributors"]
 
 "room.error.private_intervention" = "Soukromou zprávu nelze zařadit do běžícího kola; nejdřív kolo dokončete nebo přerušte."
 "room.intervention_queued" = "Čeká na další tah: {count}"
+
+"room.instructions_prefix" = "Vaše vlastní pokyny z místnosti:"
+"room.context_usage" = "{used} z {window} tokenů v tomto požadavku"
+"room.context_compacted" = "starší historie zkrácena"
+"room.context_unknown" = "Kontextové okno modelu není známé, takže se nic neodeslalo. Nastavte pracovní kontext pro tento model v nastavení generování."

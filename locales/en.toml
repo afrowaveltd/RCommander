@@ -2671,3 +2671,8 @@ authors = ["RCommander contributors"]
 
 "room.error.private_intervention" = "A private message cannot be queued into a running round; finish or interrupt it first."
 "room.intervention_queued" = "Queued for the next turn: {count}"
+
+"room.instructions_prefix" = "Your own instructions from the room:"
+"room.context_usage" = "{used} of {window} tokens in this request"
+"room.context_compacted" = "older history shortened"
+"room.context_unknown" = "The model's context window is unknown, so nothing was sent. Set a working context for this model in Generation settings."

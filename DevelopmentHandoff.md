@@ -1,3 +1,16 @@
+## 2026-12-20 — Per-participant room working view
+
+Each room turn projects the speaker's own visible message list (room rule plus
+its instructions; own replies as assistant, others labelled) through the shared
+generation plan and `chat_context::project`. A smaller binding shortens only that
+agent's view; the transcript and other agents stay intact. Unknown windows and
+impossible fits send nothing with a localized notice; the roster shows last
+request token use and shortened history. Room rules 19, session 19, UI 4;
+workspace 3,970/0/35, all-targets 3,947/0/35; fmt, strict Clippy, release build and
+Windows cross-check clean. Live local Ollama: qwen3.8 answered inside a 4096
+window with the roster showing 1078/4096 tokens; a cold unknown flint refused
+before sending. Local verification only; hosted gates follow the push.
+
 ## 2026-12-20 — Queued public room intervention
 
 A public message sent while a round runs is recorded at once and saved in the

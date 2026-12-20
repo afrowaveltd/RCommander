@@ -528,3 +528,14 @@ question opens a fresh round ahead of the remaining agents; the window shows how
 many are waiting. A private message is not queued into a running round — finish
 or interrupt it first — so a private aside never silently changes the public
 goal.
+
+Each agent builds its own working view from the messages it may read: the shared
+rules plus that agent's own instructions, its prior replies as assistant turns
+and other participants labelled as user turns. Before a turn the room measures
+that binding's context window, keeps the current question and reserves room for
+the answer; older visible history is shortened or omitted for that agent only
+when it does not fit, never removed from the shared transcript or another
+agent's view. The roster shows the last request's token use against that model's
+window and marks shortened history. If the window is unknown, or the question
+and instructions cannot fit, nothing is sent and the room says why so the slot
+can be passed or the model configured.

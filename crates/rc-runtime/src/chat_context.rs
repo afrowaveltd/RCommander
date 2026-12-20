@@ -77,7 +77,8 @@ impl WindowShare {
         self.instructions.saturating_add(self.active_turn)
     }
 
-    fn occupied(&self) -> u64 {
+    /// Tokens this request actually spends inside the window, including the answer reserve.
+    pub fn occupied(&self) -> u64 {
         self.required()
             .saturating_add(self.reserved_output)
             .saturating_add(self.tool_schema)

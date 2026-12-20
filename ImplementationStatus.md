@@ -1,5 +1,36 @@
 # Implementation Status
 
+## 2026-12-20 — Each room participant gets its own measured working view
+
+Every room turn builds the current speaker's own message list from the shared
+transcript using the ordinary generation plan and `chat_context::project`: the
+system prompt adds that participant's own instructions, its prior replies are
+assistant turns and other speakers are labelled user turns. The current round's
+question and committed replies form the active turn; earlier visible messages
+are eligible history. When a binding's window is smaller, only that participant's
+working view is shortened or excerpted; the shared transcript and every other
+participant's view stay intact.
+
+Before sending, the worker resolves the binding's usable window through the same
+generation path as ordinary chat (preferences, catalogue evidence and a live
+provider report when allowed), reserves answer space and projects the request.
+An unknown window or a question that cannot fit sends nothing and shows a
+localized notice, leaving the slot ready to pass. The roster shows each
+participant's last request token use against its window and marks shortened
+history.
+
+**Tests.** Room rules **19**, room session **19** (per-participant window
+projection and instruction prompt, unknown window refusal, impossible-fit
+refusal), room UI **4** (usage and shortening lines). Workspace **3,970 / 0 / 35**,
+all-targets **3,947 / 0 / 35**; fmt, strict Clippy, release build and the Windows
+cross-check clean. Live local acceptance against real Ollama: with
+`qwen3.8:latest` loaded at a 4,096-token window a question streamed and committed
+its answer while the roster showed that request's token use; a cold
+`flint-1.1:40b-a2b-q4_K_M` with no known window was refused before any provider
+call with the localized notice. Local verification only; the hosted gate result
+is recorded in the handoff after the push.
+
+
 ## 2026-12-20 — A public intervention is queued for the next turn boundary
 
 While a room round is running, a public composer message (one agent, everyone or

@@ -193,6 +193,18 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                                             meta.push_str(&model.t("room.paused"));
                                         }
                                         ui.weak(meta);
+                                        if let Some(usage) = model.room_context(&participant.id) {
+                                            ui.weak(model.tf(
+                                                "room.context_usage",
+                                                &[
+                                                    ("used", &usage.share.occupied().to_string()),
+                                                    ("window", &usage.share.window.to_string()),
+                                                ],
+                                            ));
+                                            if usage.compacted {
+                                                ui.weak(model.t("room.context_compacted"));
+                                            }
+                                        }
                                     }
                                     ui.add_space(6.0);
                                 }
@@ -613,5 +625,49 @@ mod tests {
         harness.run();
         harness.get_by_label("queued next");
         harness.get_by_label(&queued);
+    }
+
+    #[test]
+    fn a_room_turn_shows_its_window_usage_and_shortening() {
+        let (_dir, mut model, state) = fixture();
+        let agent = model
+            .room()
+            .unwrap()
+            .participants
+            .iter()
+            .find(|participant| participant.kind == ParticipantKind::Agent)
+            .unwrap()
+            .id
+            .clone();
+        let share = rc_runtime::chat_context::WindowShare {
+            window: 1000,
+            reserved_output: 100,
+            tool_schema: 0,
+            tool_result_reserve: 0,
+            instructions: 300,
+            active_turn: 100,
+            history: 50,
+        };
+        model.room_session.as_mut().unwrap().contexts.insert(
+            agent,
+            crate::model::room::RoomTurnContext {
+                share,
+                compacted: true,
+            },
+        );
+        let usage = model.tf("room.context_usage", &[("used", "550"), ("window", "1000")]);
+        let compacted = model.t("room.context_compacted");
+        let mut harness = Harness::builder()
+            .allow_missing_glyphs()
+            .with_max_steps(32)
+            .build_ui_state(
+                move |ui: &mut egui::Ui, (model, state): &mut (Model, RoomUi)| {
+                    show(ui.ctx(), model, state);
+                },
+                (model, state),
+            );
+        harness.run();
+        harness.get_by_label(&usage);
+        harness.get_by_label(&compacted);
     }
 }

@@ -49,12 +49,12 @@ pub(crate) struct GenerationDiagnostics {
 /// evidence from an earlier observation, which a fresher live report may supersede. Keeping them
 /// apart is what stops an old provider measurement from permanently capping a model.
 #[derive(Clone, Copy, Debug, Default)]
-pub(super) struct CatalogueContext {
+pub(crate) struct CatalogueContext {
     pub owner: Option<NonZeroU64>,
     pub recorded: Option<NonZeroU64>,
 }
 
-pub(super) struct GenerationPlan {
+pub(crate) struct GenerationPlan {
     binding: GenerationBinding,
     task: GenerationTask,
     model: Option<GenerationPreferences>,
@@ -325,7 +325,7 @@ impl GenerationDiagnostics {
         })
     }
 
-    pub(super) fn projection_budget(&self) -> Option<ProjectionBudget> {
+    pub(crate) fn projection_budget(&self) -> Option<ProjectionBudget> {
         let window = self.resolved.working_context?.get();
         let source = self.resolved.working_context_source?;
         // Even when generation is entirely provider-managed, keep the prompt
@@ -338,7 +338,7 @@ impl GenerationDiagnostics {
         Some(ProjectionBudget::new((window, source), reserved))
     }
 
-    pub(super) fn direct(&self, mut request: ChatRequest) -> ChatRequest {
+    pub(crate) fn direct(&self, mut request: ChatRequest) -> ChatRequest {
         request = request.with_generation(&self.resolved);
         if self.legacy_direct {
             request = request.think(false);
@@ -393,6 +393,21 @@ pub(super) fn catalogue_context(
     (owner.is_some() || recorded.is_some()).then_some(CatalogueContext { owner, recorded })
 }
 
+/// Build the same generation plan an ordinary chat uses, for one binding and task.
+///
+/// A room participant resolves its own window and generation preferences here, so one
+/// participant's smaller window can never rewrite another participant's working view.
+pub(crate) fn plan_for_binding(
+    app: &Model,
+    binding: GenerationBinding,
+    task: GenerationTask,
+) -> GenerationPlan {
+    let entry = catalogue_model(app, &binding);
+    let context = entry.as_ref().and_then(catalogue_context);
+    let hard_output = entry.as_ref().and_then(|entry| entry.max_output_tokens);
+    GenerationPlan::new(app, binding, task, context, hard_output)
+}
+
 /// Numeric evidence from the most recent request projection. It carries no prompt text.
 #[derive(Clone, Debug)]
 pub(crate) struct RequestContextDiagnostics {
@@ -426,7 +441,7 @@ pub(crate) enum AnalysisStop {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct ProjectionBudget {
+pub(crate) struct ProjectionBudget {
     window: u64,
     source: WorkingContextSource,
     reserved: u64,
@@ -439,6 +454,15 @@ impl ProjectionBudget {
             source,
             reserved,
         }
+    }
+
+    /// Fit one room request into this binding's window without tools.
+    pub(crate) fn project(
+        &self,
+        messages: &[Message],
+        current: usize,
+    ) -> Result<rc_runtime::chat_context::Projection, ProjectionError> {
+        rc_runtime::chat_context::project(messages, current, self.window, self.reserved, &[])
     }
 }
 
@@ -676,7 +700,7 @@ impl Model {
     }
 }
 
-pub(super) fn failure_key(error: &GenerationError) -> &'static str {
+pub(crate) fn failure_key(error: &GenerationError) -> &'static str {
     match error {
         GenerationError::UnknownReasoning => "ai.generation.unknown_reasoning",
         GenerationError::UnsupportedReasoning => "ai.generation.unsupported_reasoning",
@@ -698,7 +722,7 @@ pub(super) fn context_refusal_shortfall(error: &ProjectionError) -> Option<Windo
 }
 
 /// The explanation key for a request that could not be built.
-pub(super) fn context_refusal_key(error: &ProjectionError) -> &'static str {
+pub(crate) fn context_refusal_key(error: &ProjectionError) -> &'static str {
     match context_refusal_shortfall(error) {
         None => "ai.chat.context_too_small",
         Some(WindowShortfall::Turn) => "ai.chat.context_turn_too_large",
@@ -712,7 +736,7 @@ pub(super) fn context_refusal_key(error: &ProjectionError) -> &'static str {
 /// A worker cannot translate while it holds the session, so the sentences are
 /// taken before it starts, the way this module already takes its other messages.
 #[derive(Clone, Debug)]
-pub(super) struct ContextRefusalWords {
+pub(crate) struct ContextRefusalWords {
     turn: String,
     answer_reserve: String,
     tool_schema: String,
@@ -720,7 +744,7 @@ pub(super) struct ContextRefusalWords {
 }
 
 impl ContextRefusalWords {
-    pub(super) fn new(model: &Model) -> Self {
+    pub(crate) fn new(model: &Model) -> Self {
         Self {
             turn: model.t("ai.chat.context_turn_too_large"),
             answer_reserve: model.t("ai.chat.context_reserve_too_large"),
@@ -729,7 +753,7 @@ impl ContextRefusalWords {
         }
     }
 
-    pub(super) fn for_error(&self, error: &ProjectionError) -> String {
+    pub(crate) fn for_error(&self, error: &ProjectionError) -> String {
         match context_refusal_shortfall(error) {
             None => self.unusable_request.clone(),
             Some(WindowShortfall::Turn) => self.turn.clone(),

@@ -2613,3 +2613,8 @@ authors = ["RCommander contributors"]
 
 "room.error.private_intervention" = "لا يمكن إدراج رسالة خاصة في جولة جارية؛ أنهِ الجولة أو قاطعها أولًا."
 "room.intervention_queued" = "في الانتظار للدور التالي: {count}"
+
+"room.instructions_prefix" = "تعليماتك الخاصة من الغرفة:"
+"room.context_usage" = "{used} من {window} رمزًا في هذا الطلب"
+"room.context_compacted" = "اختُصرت المحادثة الأقدم"
+"room.context_unknown" = "نافذة سياق النموذج غير معروفة، لذلك لم يُرسل شيء. اضبط سياق العمل لهذا النموذج في إعدادات التوليد."

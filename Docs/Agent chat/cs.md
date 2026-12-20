@@ -522,3 +522,14 @@ další hranici tahu: současné kolo se ukončí a vaše otázka otevře nové 
 zbývajícími agenty; okno ukazuje, kolik jich čeká. Soukromá zpráva se do běžícího
 kola nezařazuje — nejdřív kolo dokončete nebo přerušte — takže soukromá poznámka
 nikdy potichu nezmění veřejný cíl.
+
+Každý agent si staví vlastní pracovní pohled zpráv, které smí číst: společná
+pravidla plus vlastní pokyny agenta, jeho vlastní odpovědi jako assistant tahy a
+ostatní účastníci označení jako user tahy. Před tahem místnost změří kontextové
+okno dané vazby, ponechá aktuální otázku a rezervuje prostor na odpověď; starší
+viditelná historie se pro tohoto agenta jen zkrátí nebo vynechá, když se nevejde
+— nikdy se neodstraní ze sdíleného přepisu ani z pohledu jiného agenta. Seznam
+účastníků ukazuje využití tokenů posledního požadavku vůči oknu modelu a označí
+zkrácenou historii. Pokud okno není známé nebo se otázka s pokyny nevejdou, nic
+se neodešle a místnost řekne proč, takže je možné slot přeskočit nebo model
+nastavit.
