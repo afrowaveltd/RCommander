@@ -1140,6 +1140,8 @@ struct ChatJob {
     /// nothing did not happen and can be sent again; one that streamed half an answer, or ran a tool
     /// that changed a file, has already done work that must not be duplicated.
     produced_output: bool,
+    /// True when a tool round or workspace action already had a possible side effect.
+    side_effects: bool,
     usage: ChatUsage,
     workspace: Option<WorkspaceProcessing>,
     routed_worker: Option<std::thread::JoinHandle<()>>,
@@ -4018,6 +4020,7 @@ impl Model {
             prompt_tokens: routed_turn.as_ref().map_or(0, |turn| turn.prompt_tokens),
             max_output: routed_turn.as_ref().map_or(0, |turn| turn.max_output),
             produced_output: false,
+            side_effects: false,
             usage: ChatUsage::default(),
             workspace: active_workspace.then(WorkspaceProcessing::default),
             routed_worker,
@@ -6035,6 +6038,7 @@ impl Model {
                     // A tool round may already have changed a file: it is the strongest reason not to
                     // replay a request somewhere else.
                     job.produced_output = true;
+                    job.side_effects = true;
                     // A tool round says what happened in the transcript, named by its server.
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
@@ -6224,6 +6228,7 @@ impl Model {
                 };
             }
             let turn_failed = failure.is_some();
+            let had_unavailable = unavailable.is_some();
             let mut recovering = false;
             if let Some(mut message) = failure {
                 if self.chat_session.settle_failed_synthesis() {
@@ -6268,6 +6273,39 @@ impl Model {
                         self.record_chat_failure(&message, job.local_context);
                     }
                     changed = true;
+                }
+                // A text-only partial answer interrupted mid-stream may continue on another
+                // authorized route: the partial line stays, the new model receives the
+                // continuation boundary and never replays tool work (a tool round sets
+                // side_effects). Workspace turns stay on their own checkpoint path.
+                if turn_failed
+                    && !had_unavailable
+                    && job.produced_output
+                    && !job.side_effects
+                    && job.workspace.is_none()
+                    && !job.clipboard_turn
+                    && let Some(partial) = self.partial_model_text(&job)
+                    && let Some(attempt) = job.attempt.clone()
+                {
+                    if let Some(line) = self
+                        .chat_session
+                        .lines
+                        .iter_mut()
+                        .rev()
+                        .find(|line| line.speaker == Speaker::Model && line.streaming)
+                    {
+                        line.streaming = false;
+                    }
+                    let mut frozen = self.frozen_turn(&attempt, &job);
+                    frozen.continuation = true;
+                    frozen.input = rc_runtime::answer_continuation::continuation_instruction(
+                        &rc_runtime::answer_continuation::Boundary::of(&partial),
+                    );
+                    let _ = self.begin_provider_handover(attempt, frozen);
+                    if self.chat_recovery.is_some() {
+                        recovering = true;
+                        changed = true;
+                    }
                 }
             } else if done
                 && self
@@ -6324,6 +6362,17 @@ impl Model {
     /// chose its model, what it already tried, and the size it was routed with. The draft is not read:
     /// the owner may be typing a new question while the engine starts, and that new question must not
     /// become the answer to the old one.
+    /// The last streamed model text, when it has non-empty content, for a safe continuation.
+    fn partial_model_text(&self, job: &ChatJob) -> Option<String> {
+        self.chat_session
+            .lines
+            .iter()
+            .skip(job.turn_lines)
+            .rev()
+            .find(|line| line.speaker == Speaker::Model && !line.text.trim().is_empty())
+            .map(|line| line.text.clone())
+    }
+
     fn frozen_turn(
         &self,
         attempt: &super::chat_recovery::Attempt,
@@ -6340,6 +6389,7 @@ impl Model {
             tried: vec![attempt.model.clone()],
             prompt_tokens: job.prompt_tokens,
             max_output_tokens: job.max_output,
+            continuation: false,
         }
     }
 
@@ -12246,6 +12296,7 @@ mod tests {
             prompt_tokens: 0,
             max_output: 0,
             produced_output: false,
+            side_effects: false,
             usage: ChatUsage::default(),
             workspace: None,
             routed_worker: None,
@@ -12295,6 +12346,7 @@ mod tests {
                 prompt_tokens: 0,
                 max_output: 0,
                 produced_output: false,
+                side_effects: false,
                 usage: ChatUsage::default(),
                 workspace: None,
                 routed_worker: None,
@@ -12356,6 +12408,7 @@ mod tests {
             prompt_tokens: 0,
             max_output: 0,
             produced_output: false,
+            side_effects: false,
             usage: ChatUsage::default(),
             workspace: None,
             routed_worker: None,

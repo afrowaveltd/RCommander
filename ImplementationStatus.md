@@ -1,5 +1,35 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 mid-stream partial continuation and continuation queue safety
+
+A text-only answer interrupted mid-stream can now continue on the next authorized
+route. The partial model line is preserved and finalized, the new request carries
+the existing continuation boundary/instruction plus the original conversation
+history, and the failed route is excluded from retry. A tool round sets a
+`side_effects` marker on the turn, and workspace/clipboard turns stay on their
+own checkpoint paths, so a turn with completed operations is never replayed.
+
+Continuation requests are marked in `PendingRestart`; when no route is available
+they enter the durable queue with `previous_attempt_verified_clean = false`, and
+`resume_queued_handover` refuses to auto-resume them. The local provider recovery
+and the continuation path both now update the frozen request's binding to the new
+authorized route before sending, while preserving the original question text,
+placement, privacy flags and conversation identity.
+
+**Tests.** A scripted mid-stream failure on the first local model followed by a
+successful continuation on the second verifies exact call order (`tiny:1b` once,
+`backup:1b` once), presence of the partial text and original question in the new
+context, absence of the failure message as context, and both the partial and
+continued model lines. A continuation wait test verifies it is queued but never
+auto-resumed. Workspace **4,032 / 0 / 36**, all-targets **4,009 / 0 / 36**; fmt,
+strict Clippy and release clean.
+
+**CHAT.3 acceptance still open.** The live hard-limit before/mid-stream/after-write
+matrix, a live two-client restart race, live hosted-to-local transfer, and the
+unknown write-outcome verification path (existing workspace-checkpoint tests
+cover uncertainty, not this new handover path) are not yet exercised end to end.
+
+
 ## 2026-12-20 — CHAT.3 per-destination grants and durable waiting queue
 
 **Explicit per-destination grants.** `Settings.agent.handover_grants` stores

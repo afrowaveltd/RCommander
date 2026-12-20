@@ -1,3 +1,13 @@
+## 2026-12-20 — CHAT.3 mid-stream continuation
+
+Preserve text-only partial model output on mid-stream failure and continue on the
+next authorized route using the existing continuation boundary; tool rounds set
+side_effects and block this path, workspace/clipboard stay on checkpoints. Frozen
+request binding updates to the new route while text/flags stay frozen. Continuation
+waits enter the durable queue as not-auto-resumable. Tests: mid-stream failure ->
+second model call order/context/partial lines; continuation wait not auto-resumed.
+Workspace 4,032/0/36, all-targets 4,009/0/36; fmt/clippy/release green.
+
 ## 2026-12-20 — CHAT.3 grants and durable waiting queue
 
 Added per-destination stored handover grants with idempotent grant/revoke and

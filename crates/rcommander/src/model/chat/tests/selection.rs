@@ -649,3 +649,157 @@ fn a_queued_handover_is_independent_of_the_composer_and_resumes_once() {
         "a second client finds nothing to start"
     );
 }
+
+#[test]
+fn a_mid_stream_partial_answer_continues_on_another_route_without_replaying_tools() {
+    use std::sync::Mutex;
+    struct PartialThenContinue {
+        calls: Arc<Mutex<Vec<(String, String)>>>,
+    }
+    impl rc_runtime::Backend for PartialThenContinue {
+        fn has_local_weights(&self, _: &rc_core::providers::ResolvedModel) -> bool {
+            true
+        }
+        fn chat(
+            &self,
+            resolved: &rc_core::providers::ResolvedModel,
+            request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            let prompt = request
+                .messages
+                .iter()
+                .map(|message| message.content.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.calls
+                .lock()
+                .unwrap()
+                .push((resolved.provider_model.clone(), prompt));
+            if resolved.provider_model == "tiny:1b" {
+                return Err(LlmError::new("stream disconnected"));
+            }
+            Ok(ChatReply {
+                content: "continued safely".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(100),
+                answer_tokens: Some(10),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+        fn chat_stream(
+            &self,
+            resolved: &rc_core::providers::ResolvedModel,
+            request: &ChatRequest,
+            _: &rc_llm::StreamControl,
+            on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
+        ) -> Result<ChatReply, LlmError> {
+            if resolved.provider_model == "tiny:1b" {
+                let prompt = request
+                    .messages
+                    .iter()
+                    .map(|message| message.content.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.calls
+                    .lock()
+                    .unwrap()
+                    .push((resolved.provider_model.clone(), prompt));
+                on_event(rc_llm::StreamEvent::Activity);
+                on_event(rc_llm::StreamEvent::Text("Partial answer "));
+                return Err(LlmError::new("stream disconnected"));
+            }
+            self.chat(resolved, request)
+        }
+    }
+    let (mut model, _calls, _dir) = routed_model(true, 100_000);
+    {
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut backup = catalogue.models[0].clone();
+        backup.id = "backup".into();
+        backup.model_id = "backup:1b".into();
+        backup.connection_id = "default".into();
+        backup.context_tokens = Some(8_192);
+        backup.max_output_tokens = Some(256);
+        catalogue.models.push(backup);
+        catalogue.routes[0].model_ids.push("backup".into());
+    }
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    model.ai_backend = Some(Arc::new(PartialThenContinue {
+        calls: seen.clone(),
+    }));
+    model.chat().input = "Original question".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    if model.chat_recovery().is_some() {
+        let _ = model.recovery_service_ready("default");
+        settle(&mut model);
+    }
+    let calls = seen.lock().unwrap().clone();
+    assert_eq!(
+        calls
+            .iter()
+            .map(|(model, _)| model.as_str())
+            .collect::<Vec<_>>(),
+        ["tiny:1b", "backup:1b"],
+        "the failed route is not retried and the continuation runs once"
+    );
+    assert!(calls[1].1.contains("Partial answer "));
+    assert!(
+        calls[1].1.contains("Original question"),
+        "the continuation context still contains the original question"
+    );
+    assert!(
+        !calls[1].1.contains("stream disconnected"),
+        "the failure message is not fed back as context"
+    );
+    let lines: Vec<_> = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == Speaker::Model)
+        .map(|line| line.text.clone())
+        .collect();
+    assert!(lines.iter().any(|text| text.contains("Partial answer")));
+    assert!(lines.iter().any(|text| text.contains("continued safely")));
+}
+
+#[test]
+fn a_continuation_wait_is_queued_but_never_auto_resumed() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, calls, _dir) = routed_model(true, 100_000);
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Continue the interrupted answer");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.continuation = true;
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    let queued = model.queued_handovers();
+    assert_eq!(queued.len(), 1);
+    assert!(!queued[0].previous_attempt_verified_clean);
+    model.chat_recovery = None;
+    assert_eq!(model.resume_queued_handover(), CommandOutcome::None);
+    assert!(calls.lock().unwrap().is_empty());
+}

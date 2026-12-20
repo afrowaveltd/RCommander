@@ -528,7 +528,7 @@ impl Model {
         item.wait_reason = reason.code().to_string();
         // Only a verified no-output recovery reaches the handover path; a partial answer or an
         // unresolved operation never becomes an auto-resumable queue item.
-        item.previous_attempt_verified_clean = true;
+        item.previous_attempt_verified_clean = !request.continuation;
         let _ = self.handover_queue_store().enqueue(item);
     }
 
@@ -753,12 +753,31 @@ impl Model {
         failed: Attempt,
         request: PendingRestart,
     ) -> CommandOutcome {
+        self.begin_provider_recovery_with(failed, request, false)
+    }
+
+    /// Begin a handover after a partial streamed answer. The failed provider is not retried; the
+    /// next authorized route continues from the preserved partial text.
+    pub(crate) fn begin_provider_handover(
+        &mut self,
+        failed: Attempt,
+        request: PendingRestart,
+    ) -> CommandOutcome {
+        self.begin_provider_recovery_with(failed, request, true)
+    }
+
+    fn begin_provider_recovery_with(
+        &mut self,
+        failed: Attempt,
+        request: PendingRestart,
+        force_already_served: bool,
+    ) -> CommandOutcome {
         let label = failed.label();
         // A turn that fails again continues the recovery that is already under way. The preferred
         // provider stays the one the route picked first, every model already tried stays excluded, and
         // the steps so far stay for the report — restarting from scratch is precisely how a provider
         // that is down would be selected again and again.
-        let (preferred, tried, mut steps, already_served) = match &self.chat_recovery {
+        let (preferred, tried, mut steps, mut already_served) = match &self.chat_recovery {
             Some(previous) => (
                 previous.preferred.clone(),
                 previous.request.tried.clone(),
@@ -767,6 +786,7 @@ impl Model {
             ),
             None => (failed.clone(), Vec::new(), Vec::new(), false),
         };
+        already_served |= force_already_served;
         let mut request = request;
         if !request.tried.iter().any(|id| id == &failed.model) {
             request.tried.push(failed.model.clone());

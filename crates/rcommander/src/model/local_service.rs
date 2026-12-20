@@ -171,6 +171,9 @@ pub struct PendingRestart {
     pub prompt_tokens: u64,
     /// The output allowance it asked for, for the same reason.
     pub max_output_tokens: u64,
+    /// True when this frozen request continues an already streamed partial answer rather than a
+    /// question that produced nothing. Such a request is never auto-resumed from the queue.
+    pub continuation: bool,
 }
 
 impl PendingRestart {
@@ -187,6 +190,7 @@ impl PendingRestart {
             tried: Vec::new(),
             prompt_tokens: 0,
             max_output_tokens: 0,
+            continuation: false,
         }
     }
 }
