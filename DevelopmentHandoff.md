@@ -7,7 +7,8 @@ evidence. The frozen request and route_wait persist in the rolling recovery
 record; restart restores the draft/unfinished notice without auto-send or
 reconstructed grant. Three tests; workspace 4,020/0/36, all-targets 3,997/0/36.
 Remote automatic handover and the remaining live/restart-race acceptance are
-still open.
+still open. Quality gates 50661919885 success on `f3e6e6f` (Linux 14m4s,
+Windows 17m16s).
 
 ## 2026-12-20 — CHAT.3 headless handover policy
 

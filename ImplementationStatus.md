@@ -31,7 +31,9 @@ loop.
 **Tests.** Two model tests (handover moves to the next authorized local route;
 strict choice waits and reports evidence) and one recovery persistence test.
 Workspace **4,020 / 0 / 36**, all-targets **3,997 / 0 / 36**; fmt, strict Clippy
-and release clean.
+and release clean. [Quality gates
+50661919885](https://github.com/afrowaveltd/RCommander/actions/runs/50661919885)
+is **success** on `f3e6e6f` (Linux 14m4s, Windows 17m16s).
 
 **Still open for CHAT.3 acceptance.** A live hosted-to-local/remote authorized
 transfer, the full hard-limit-before/mid-stream/after-write matrix, the two-client
