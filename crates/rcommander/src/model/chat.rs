@@ -6282,7 +6282,28 @@ impl Model {
                 // side_effects). Workspace turns stay on their own checkpoint path.
                 if turn_failed
                     && !had_unavailable
+                    && !job.produced_output
+                    && Self::provider_transport_failure(&message)
+                    && self.chat_session.progressive.is_none()
+                    && !job.side_effects
+                    && job.workspace.is_none()
+                    && !job.clipboard_turn
+                    && let Some(attempt) = job.attempt.clone()
+                {
+                    let frozen = self.frozen_turn(&attempt, &job);
+                    // Nothing was streamed, so withdraw the placeholder and retry exactly once
+                    // on another authorized route; the failed route is in `tried`.
+                    self.chat_session.lines.truncate(job.turn_lines);
+                    let _ = self.begin_provider_handover(attempt, frozen);
+                    if self.chat_recovery.is_some() {
+                        recovering = true;
+                        changed = true;
+                    }
+                }
+                if turn_failed
+                    && !had_unavailable
                     && job.produced_output
+                    && self.chat_session.progressive.is_none()
                     && !job.side_effects
                     && job.workspace.is_none()
                     && !job.clipboard_turn
@@ -6368,6 +6389,23 @@ impl Model {
     /// the owner may be typing a new question while the engine starts, and that new question must not
     /// become the answer to the old one.
     /// The last streamed model text, when it has non-empty content, for a safe continuation.
+    fn provider_transport_failure(message: &str) -> bool {
+        let lower = message.to_ascii_lowercase();
+        [
+            "request failed",
+            "server answered",
+            "connection",
+            "timed out",
+            "timeout",
+            "transport",
+            "stream disconnected",
+            "worker disconnected",
+            "could not be reached",
+        ]
+        .iter()
+        .any(|needle| lower.contains(needle))
+    }
+
     fn partial_model_text(&self, job: &ChatJob) -> Option<String> {
         self.chat_session
             .lines
@@ -6750,6 +6788,7 @@ mod tests {
     mod context_choice_live;
     mod document_pages;
     mod live_editing;
+    mod live_handover;
     mod recovery_persist;
     mod remote_workspace;
     mod selection;

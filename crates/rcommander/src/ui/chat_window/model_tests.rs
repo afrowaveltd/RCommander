@@ -486,3 +486,26 @@ fn the_context_question_can_be_deferred_without_saving_a_window() {
         "a deferral is not saved as a window"
     );
 }
+
+#[test]
+fn a_waiting_handover_is_visible_and_can_be_cancelled_explicitly() {
+    let (dir, mut ui) = harness("en", false);
+    ui.state_mut().0.chat_session.conversation_id = "ui-wait".into();
+    let store = rc_core::handover_queue::HandoverQueueStore::new(dir.path().join("handover-queue"));
+    let mut item = rc_core::handover_queue::QueuedHandover::new("ui-wait", "Waiting question", 1);
+    item.previous_attempt_verified_clean = true;
+    store.enqueue(item).unwrap();
+    ui.run();
+    let cancel = ui.state().0.t("handover.cancel_action");
+    let queued = ui.state().0.t("handover.queued_kept");
+    assert!(
+        ui.query_all_by_label(&queued).next().is_some(),
+        "the kept waiting question is visible"
+    );
+    ui.get_by_label(&cancel).click();
+    ui.run();
+    assert!(
+        !ui.state().0.has_queued_handover(),
+        "the explicit cancel removed it"
+    );
+}

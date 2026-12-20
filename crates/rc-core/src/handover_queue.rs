@@ -333,6 +333,34 @@ impl HandoverLease {
             .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
             .is_some_and(|lease| lease.token == self.token)
     }
+
+    /// Extend this holder's lease while it is still the exact owner. Returns false after a
+    /// takeover or release; the caller must then stop any further work.
+    pub fn renew(&self, now: i64, ttl_seconds: i64) -> bool {
+        let Some(mut lease) = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
+            .filter(|lease| lease.token == self.token)
+        else {
+            return false;
+        };
+        lease.expires_at = now + ttl_seconds.max(1);
+        let Ok(encoded) = serde_json::to_vec(&lease) else {
+            return false;
+        };
+        let Ok(mut file) = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&self.path)
+        else {
+            return false;
+        };
+        use std::io::Write;
+        if file.write_all(&encoded).is_err() || file.sync_all().is_err() {
+            return false;
+        }
+        fs::read(&self.path).is_ok_and(|stored| stored == encoded)
+    }
 }
 
 impl Drop for HandoverLease {
@@ -445,7 +473,15 @@ mod tests {
         let old = store.acquire("chat-1", "client-old", 100, 60).unwrap();
         let new = store.acquire("chat-1", "client-new", 160, 60).unwrap();
         assert!(!old.is_still_owned());
+        assert!(!old.renew(170, 60), "a fenced holder cannot renew");
         assert!(new.is_still_owned());
+        assert!(new.renew(180, 60), "the live holder can extend its lease");
+        assert_eq!(
+            store
+                .acquire("chat-1", "client-third", 220, 60)
+                .unwrap_err(),
+            QueueError::Busy("chat-1".into())
+        );
         drop(old);
         assert!(
             new.is_still_owned(),

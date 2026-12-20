@@ -2715,3 +2715,4 @@ authors = ["RCommander contributors"]
 "handover.wait.unknown_write" = "Čeká se: předchozí zápis má neznámý výsledek a před pokračováním jinou route musí být ověřen."
 "handover.cancelled_visible" = "Čekající otázka byla vámi zrušena."
 "handover.queued_kept" = "Dříve čekající otázka zůstává ve frontě; explicitně ji zrušíte volbou Zrušit čekající práci."
+ "handover.cancel_action" = "Zrušit čekající práci"

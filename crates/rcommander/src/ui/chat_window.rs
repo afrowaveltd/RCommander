@@ -1150,7 +1150,22 @@ fn model_selector(
 }
 
 /// What provider recovery is doing, in one sentence, while it is doing it.
-fn recovery_line(ui: &mut egui::Ui, model: &Model, palette: &Palette) {
+fn recovery_line(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    if model.has_queued_handover() {
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(model.t("handover.queued_kept"))
+                        .small()
+                        .color(palette.warning),
+                )
+                .wrap(),
+            );
+            if ui.button(model.t("handover.cancel_action")).clicked() {
+                let _ = model.cancel_queued_handover();
+            }
+        });
+    }
     let Some(recovery) = model.chat_recovery() else {
         return;
     };

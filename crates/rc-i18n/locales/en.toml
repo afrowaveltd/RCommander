@@ -2720,3 +2720,4 @@ authors = ["RCommander contributors"]
 "handover.wait.unknown_write" = "Waiting: a previous write has an unknown outcome and must be verified before another route continues."
 "handover.cancelled_visible" = "The waiting question was cancelled by you."
 "handover.queued_kept" = "A previously waiting question is still queued; use Cancel waiting work to remove it explicitly."
+ "handover.cancel_action" = "Cancel waiting work"

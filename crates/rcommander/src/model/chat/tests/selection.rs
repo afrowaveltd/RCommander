@@ -1018,3 +1018,163 @@ fn an_unknown_write_outcome_waits_and_is_never_auto_resumed() {
     assert_eq!(model.resume_queued_handover(), CommandOutcome::None);
     assert!(calls.lock().unwrap().is_empty());
 }
+
+#[test]
+fn a_failure_before_output_hands_over_once_without_a_duplicate_question() {
+    struct FailBeforeOutput {
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    impl rc_runtime::Backend for FailBeforeOutput {
+        fn has_local_weights(&self, _: &rc_core::providers::ResolvedModel) -> bool {
+            true
+        }
+        fn chat(
+            &self,
+            resolved: &rc_core::providers::ResolvedModel,
+            request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(resolved.provider_model.clone());
+            if resolved.provider_model == "tiny:1b" {
+                return Err(LlmError::new("injected before-output failure"));
+            }
+            Ok(ChatReply {
+                content: "backup answer".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(50),
+                answer_tokens: Some(5),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+    let (mut model, _calls, _dir) = routed_model(true, 100_000);
+    {
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut backup = catalogue.models[0].clone();
+        backup.id = "backup".into();
+        backup.model_id = "backup:1b".into();
+        backup.connection_id = "default".into();
+        backup.context_tokens = Some(8_192);
+        backup.max_output_tokens = Some(256);
+        catalogue.models.push(backup);
+        catalogue.routes[0].model_ids.push("backup".into());
+    }
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    model.ai_backend = Some(Arc::new(FailBeforeOutput {
+        calls: seen.clone(),
+    }));
+    model.chat().input = "Only one question".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    if model.chat_recovery().is_some() {
+        let _ = model.recovery_service_ready("default");
+        settle(&mut model);
+    }
+    assert_eq!(seen.lock().unwrap().as_slice(), ["tiny:1b", "backup:1b"]);
+    let questions = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == Speaker::User && line.text.contains("Only one question"))
+        .count();
+    assert_eq!(
+        questions, 1,
+        "the withdrawn placeholder is retried exactly once"
+    );
+    assert!(
+        model
+            .chat_session
+            .lines
+            .iter()
+            .any(|line| line.text.contains("backup answer"))
+    );
+}
+
+#[test]
+fn two_actual_model_clients_race_for_one_queued_handover() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut first, calls_first, dir) = routed_model(true, 100_000);
+    let tiny = first.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Race waiting question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    first.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = first.recovery_declined();
+    assert_eq!(first.queued_handovers().len(), 1);
+    let conversation = first.chat_session.conversation_id.clone();
+    first.chat_recovery = None;
+    let (mut second, calls_second, _other_dir) = routed_model(true, 100_000);
+    second.config_dir_override = Some(dir.path().to_path_buf());
+    second.chat_session.conversation_id = conversation.clone();
+    {
+        let catalogue = &mut first.settings.agent.model_catalog;
+        let mut backup = catalogue.models[0].clone();
+        backup.id = "backup".into();
+        backup.model_id = "backup:1b".into();
+        backup.connection_id = "default".into();
+        backup.context_tokens = Some(8_192);
+        backup.max_output_tokens = Some(256);
+        catalogue.models.push(backup);
+        catalogue.routes[0].model_ids.push("backup".into());
+        second.settings.agent.model_catalog = catalogue.clone();
+    }
+    let barrier = Arc::new(std::sync::Barrier::new(2));
+    let barrier_a = barrier.clone();
+    let barrier_b = barrier;
+    let handle_a = std::thread::spawn(move || {
+        barrier_a.wait();
+        let outcome = first.resume_queued_handover();
+        (first, outcome)
+    });
+    let handle_b = std::thread::spawn(move || {
+        barrier_b.wait();
+        let outcome = second.resume_queued_handover();
+        (second, outcome)
+    });
+    let (mut first, outcome_a) = handle_a.join().unwrap();
+    let (mut second, outcome_b) = handle_b.join().unwrap();
+    settle(&mut first);
+    settle(&mut second);
+    let started = [&outcome_a, &outcome_b]
+        .iter()
+        .filter(|outcome| matches!(outcome, CommandOutcome::Ok))
+        .count();
+    assert_eq!(
+        started, 1,
+        "exactly one client starts the work: {outcome_a:?} {outcome_b:?}"
+    );
+    assert_eq!(
+        calls_first.lock().unwrap().len() + calls_second.lock().unwrap().len(),
+        1,
+        "the provider is called once across both clients"
+    );
+    let store = rc_core::handover_queue::HandoverQueueStore::new(dir.path().join("handover-queue"));
+    assert!(
+        store.get(&conversation).unwrap().is_none(),
+        "the winner removed the queue item"
+    );
+}
