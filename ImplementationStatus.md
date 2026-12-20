@@ -25,7 +25,9 @@ small-memory fit), one ordinary-chat test that asserts the request carries
 `num_ctx` 65,536 and projects into 65,536 (not 4,096), one room test that a
 provider turn asks for the model's window, and the updated UI context-choice test.
 Workspace **3,982 / 0 / 35**, all-targets **3,959 / 0 / 35**; fmt, strict Clippy
-and release clean.
+and release clean. [Quality gates
+50626452302](https://github.com/afrowaveltd/RCommander/actions/runs/50626452302)
+is **success** on `e0ead99` (Linux 13m53s, Windows 26m8s).
 
 
 ## 2026-12-20 — Each room participant keeps a source-linked memory digest

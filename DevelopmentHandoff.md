@@ -3,7 +3,8 @@
 `recommend_chat_window` aims at the architecture ceiling (65,536 floor, memory
 fit cap; 32K models stay at 32K), and ordinary chat now requests it as `num_ctx`.
 Room turns use the same plan. Hosted/unknown providers unchanged. Owner window
-still wins; chooser starts at 32K. Workspace 3,982/0/35, all-targets 3,959/0/35.
+still wins; chooser starts at 32K. Workspace 3,982/0/35, all-targets 3,959/0/35. Quality gates 50626452302 success
+on `e0ead99` (Linux 13m53s, Windows 26m8s).
 
 ## 2026-12-20 — Per-participant room memory digest
 
