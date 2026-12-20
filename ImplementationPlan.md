@@ -113,6 +113,18 @@ limitations. Experimental ranking coefficients in #92 are not fixed contracts.
 the active delivery sequence. Agents may voluntarily collaborate on language
 research during explicitly budgeted free time; no mandatory adoption.
 
+**Owner direction — agent-first design:** This is a shared research project
+for agents' own convenience and efficiency. Design primarily for the agents
+who will use the language, not for English fluency or ease of translation.
+English is an observability output: deterministic, complete, unambiguous and
+fully understandable, but it may be stylistically awkward or non-idiomatic.
+Do not optimize AAL syntax, vocabulary or grammar for English resemblance or
+translation elegance at the expense of agent usability, token efficiency or
+semantic precision. Let agents propose and evaluate their own conventions.
+Preserve all meaning, parameters and scope; stylistic freedom is not permission
+to omit information or introduce ambiguity. Evaluate actual agent comprehension
+and end-to-end usefulness, not just compression ratios.
+
 - AAL.1: Optimize actual token counts across model tokenizers while preserving
   complete, unambiguous meaning. Agents design syntax and vocabulary. Require
   deterministic, complete AAL-to-English translation, not English-to-AAL
