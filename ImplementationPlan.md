@@ -156,6 +156,49 @@ to serialize independent fixes. Reconcile open PRs #73, #75, #77, #78 against
 the current branch; do not blindly merge older work or duplicate delivered
 changes. Review any owner-reported failures even if mock tests are green.
 
+### STAB.16 — Universal panel view navigation and lifecycle (2026-12-20, planned)
+
+**Owner-reported usability defect; independent stabilization follow-up.**
+Opening the model list in one panel and model settings or an agent view in
+the other can leave the user without an obvious way back to file management.
+No panel-hosted view may trap the user. Extend existing panel/view ownership
+and detached-window services (14.8/14.9, 42.1–3, CHAT) rather than introduce
+a parallel lifecycle manager. Inspect actual code and reproduce the defect
+before implementation. Preserve the active chat delivery sequence.
+
+- Provide a consistent, always reachable header for every panel-hosted view,
+  including model management, agent/chat, settings, native tools and future
+  plugins. Offer return to files, switch among open views, minimize to
+  background, detach, maximize/restore and close, where applicable. Explain
+  unavailable operations; use localized tooltips and accessible keyboard
+  actions. Keep the return-to-files action available even when both panels
+  contain non-file views, including narrow windows.
+- Treat the file panel as a persistent underlying view. Opening or switching
+  tools must not discard its path, selection, scroll position or history.
+  Maintain independent view stacks per panel and a discoverable compact
+  list of open/minimized views. Restore the same instance and its draft,
+  selection and scroll state; do not silently create duplicates.
+- Distinguish minimize, close-view and stop-task. Hiding or detaching an agent
+  view must not cancel its task, lose streamed output or duplicate execution.
+  Reuse existing runtime/session ownership and explicit stop controls.
+  Closing a dirty editor/settings view must offer the existing save/discard/
+  cancel behavior; never silently lose changes. Detach/reattach preserves
+  identity, state and authorization. Maximize/restore preserves layout.
+- Implement shared host-level controls, not per-tool copies. Names such as
+  PanelViewHost/ViewManager are illustrative; reuse actual existing owners.
+  Keep ordinary two-pane use simple and preserve existing shortcuts.
+
+**DoD (test-first):** reproduce the reported two-panel dead end and prove
+one-action return to files from either side; exercise open/switch/minimize/
+restore/close/detach/reattach/maximize/restore with independent panel state,
+dirty drafts, focus and keyboard navigation. Verify running agent tasks and
+streaming survive view hiding/closing without duplicate execution or lost
+results; explicit stop remains distinct. Cover narrow layout, localization,
+plugin-hosted views and existing file navigation regressions. Run applicable
+workspace gates and native GUI acceptance on supported platforms; distinguish
+automated tests from actual GUI evidence. Record any unavailable checks.
+No implementation or verification is claimed by this planning entry.
+
 ### STAB.15 — Everyday tools for chat agents (2026-12-17, planned)
 
 **Next agent priority.** Start with STAB.15a, then deliver folder operations
