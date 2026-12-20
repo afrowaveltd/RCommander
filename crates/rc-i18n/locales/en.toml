@@ -2723,3 +2723,4 @@ authors = ["RCommander contributors"]
  "handover.cancel_action" = "Cancel waiting work"
  "handover.wait.in_flight" = "Waiting: an earlier client may already have sent this question; it will not be sent again automatically."
  "handover.wait.retry" = "Waiting to retry: the send did not start."
+ "handover.in_flight_visible" = "An earlier client may already have sent the waiting question. The outcome is unknown; it will not be repeated automatically. Check the conversation/provider result before cancelling it."

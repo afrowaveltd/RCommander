@@ -796,4 +796,92 @@ mod tests {
         assert_eq!(hash_file(&dir.path().join("nope")), None);
         assert_eq!(hash_bytes(b"").len(), 64);
     }
+
+    #[test]
+    #[ignore = "spawns a child process that is SIGKILLed during a real staged write"]
+    fn real_write_kill_helper() {
+        let Ok(target) = std::env::var("RCOMMANDER_WRITE_KILL_TARGET") else {
+            return;
+        };
+        let Ok(backup) = std::env::var("RCOMMANDER_WRITE_KILL_BACKUP") else {
+            return;
+        };
+        let target = std::path::PathBuf::from(target);
+        let old = std::fs::read(&target).unwrap();
+        let mut transaction = Transaction::new(backup, "real write crash");
+        let content = vec![b'N'; 512 * 1024 * 1024];
+        transaction.add(Change::write(&target, content).require_version(hash_bytes(&old)));
+        transaction.prepare().unwrap();
+        let _ = transaction.apply();
+    }
+
+    #[test]
+    #[ignore = "spawns a child process that is SIGKILLed during a real staged write"]
+    fn a_real_process_kill_during_file_publish_keeps_original_and_verified_backup() {
+        let directory = temp();
+        let target = directory.path().join("report.txt");
+        let original = b"original workspace bytes\n".to_vec();
+        std::fs::write(&target, &original).unwrap();
+        let backup = directory.path().join("tx");
+        let exe = std::env::current_exe().unwrap();
+        let mut child = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "transaction::tests::real_write_kill_helper",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("RCOMMANDER_WRITE_KILL_TARGET", &target)
+            .env("RCOMMANDER_WRITE_KILL_BACKUP", &backup)
+            .spawn()
+            .expect("spawn the real write child");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut partial_seen = false;
+        while std::time::Instant::now() < deadline {
+            let partial = std::fs::read_dir(directory.path())
+                .ok()
+                .is_some_and(|entries| {
+                    entries.flatten().any(|entry| {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        name.starts_with(".rc-replace-")
+                            && entry.metadata().is_ok_and(|metadata| metadata.len() > 0)
+                    })
+                });
+            if partial {
+                partial_seen = true;
+                break;
+            }
+            if child.try_wait().unwrap().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if child.try_wait().unwrap().is_none() {
+            let _ = std::process::Command::new("kill")
+                .arg("-9")
+                .arg(child.id().to_string())
+                .status();
+        }
+        let _ = child.wait();
+        assert!(
+            partial_seen,
+            "the child was killed while the staged target file existed"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            original,
+            "the original target is untouched while the staged write is interrupted"
+        );
+        let manifest = Manifest::load(&backup.join("manifest.toml"));
+        assert_eq!(manifest.files.len(), 1);
+        let backup_bytes = std::fs::read(manifest.files[0].backup.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            backup_bytes, original,
+            "the verified backup still holds the original bytes"
+        );
+        assert_eq!(
+            manifest.files[0].original_hash.as_deref(),
+            Some(hash_bytes(&original).as_str())
+        );
+    }
 }

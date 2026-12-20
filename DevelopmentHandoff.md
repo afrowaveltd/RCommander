@@ -1,3 +1,12 @@
+## 2026-12-20 — CHAT.3 closure
+
+Documented all 47 ignored tests (35→45 CHAT.3 delta + 2 real write-crash
+helpers), added real staged-write SIGKILL test, exposed in-flight unknown queue
+state with explicit cancel UI and test, recorded LFM quality observation and
+remaining audit limits in Docs/Chat3-Closure-2026-12-20.md. CHAT.3 closed as
+implementationally complete with explicit verification limits; next plan stage
+CHAT.4. Local gates 4,045/0/47 and 4,022/0/47, fmt/clippy/release clean.
+
 ## 2026-12-20 — CHAT.3 gap closure
 
 Closed cloud-to-cloud (owner preference preserved across review + known price

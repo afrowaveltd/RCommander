@@ -509,3 +509,27 @@ fn a_waiting_handover_is_visible_and_can_be_cancelled_explicitly() {
         "the explicit cancel removed it"
     );
 }
+
+#[test]
+fn an_in_flight_waiting_handover_is_identified_and_only_explicitly_discarded() {
+    let (dir, mut ui) = harness("en", false);
+    ui.state_mut().0.chat_session.conversation_id = "ui-inflight".into();
+    let store = rc_core::handover_queue::HandoverQueueStore::new(dir.path().join("handover-queue"));
+    let mut item =
+        rc_core::handover_queue::QueuedHandover::new("ui-inflight", "Possibly sent question", 1);
+    item.previous_attempt_verified_clean = true;
+    item.sending_token = Some("lease-token".into());
+    store.enqueue(item).unwrap();
+    ui.run();
+    let label = ui.state().0.t("handover.in_flight_visible");
+    let cancel = ui.state().0.t("handover.cancel_action");
+    assert!(
+        ui.query_all_by_label(&label).next().is_some(),
+        "the in-flight unknown state is visible to the owner"
+    );
+    assert!(ui.state().0.queued_handover_in_flight());
+    ui.get_by_label(&cancel).click();
+    ui.run();
+    ui.run();
+    assert!(!ui.state().0.has_queued_handover());
+}

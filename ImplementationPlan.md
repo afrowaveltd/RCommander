@@ -114,6 +114,17 @@ more than evidence supports.
   partial event; production Ollama configuration is never changed for these
   tests.
 
+### CHAT.3 closure (2026-12-20, additive)
+
+CHAT.3 is **implementationally complete** for its contract. The detailed
+verification limits, the skip/opt-in inventory (35 → 45 at review, 47 after the
+follow-up real write crash pair) and the independent audit checklist are in
+[Docs/Chat3-Closure-2026-12-20.md](Docs/Chat3-Closure-2026-12-20.md) and
+[Docs/Chat3-SkippedTests-2026-12-20.md](Docs/Chat3-SkippedTests-2026-12-20.md).
+The next dependency-ready roadmap stage is CHAT.4; no CHAT.3 code scope is
+expanded by these notes.
+
+
 ### Follow-up · Adaptive Agent Memory — usage-weighted retrieval and associative archive
 
 **Owner-approved roadmap addition · 2026-12-20 · Planned, not implemented.**

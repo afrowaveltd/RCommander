@@ -569,6 +569,19 @@ impl Model {
             .is_some()
     }
 
+    /// True when a previous client claimed the send and may have reached the provider; the
+    /// result is unknown and the item is never auto-repeated.
+    pub fn queued_handover_in_flight(&self) -> bool {
+        if self.chat_session.conversation_id.is_empty() {
+            return false;
+        }
+        self.handover_queue_store()
+            .get(&self.chat_session.conversation_id)
+            .ok()
+            .flatten()
+            .is_some_and(|item| item.sending_token.is_some())
+    }
+
     /// The waiting items in the durable queue, oldest first.
     pub fn queued_handovers(&self) -> Vec<QueuedHandover> {
         self.handover_queue_store()

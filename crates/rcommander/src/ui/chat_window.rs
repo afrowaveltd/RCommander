@@ -1153,17 +1153,17 @@ fn model_selector(
 fn recovery_line(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     if model.has_queued_handover() {
         ui.horizontal(|ui| {
-            ui.add(
-                egui::Label::new(
-                    RichText::new(model.t("handover.queued_kept"))
-                        .small()
-                        .color(palette.warning),
-                )
-                .wrap(),
-            );
+            let key = if model.queued_handover_in_flight() {
+                "handover.in_flight_visible"
+            } else {
+                "handover.queued_kept"
+            };
             if ui.button(model.t("handover.cancel_action")).clicked() {
                 let _ = model.cancel_queued_handover();
             }
+            ui.add(
+                egui::Label::new(RichText::new(model.t(key)).small().color(palette.warning)).wrap(),
+            );
         });
     }
     let Some(recovery) = model.chat_recovery() else {

@@ -1,5 +1,57 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 closure: skip inventory, real mutating-write crash test, in-flight lifecycle, audit limits
+
+**Skipped/opt-in inventory.** All **47** currently ignored tests are documented
+with purpose, skip reason and run conditions in
+`Docs/Chat3-SkippedTests-2026-12-20.md`. The growth from 35 to 45 was exactly
+CHAT.3's ten intentional opt-in entries: 1 three-model room acceptance, 5 live
+handover tests, 2 real workspace process-kill parent/helper tests and 2
+cross-process queue race parent/helper tests. The closure follow-up added 2 more
+(real file-publish crash parent/helper), giving 47. None is a silently skipped
+failure.
+
+**Analysis interruption vs real mutating write.** Existing
+`a_real_process_kill_during_workspace_analysis...` interrupts an in-flight ODT
+range analysis (read-only source, unknown inference response; original bytes
+untouched, interrupted record, uncertain section notice). The new
+`a_real_process_kill_during_file_publish_keeps_original_and_verified_backup`
+interrupts the actual `Transaction` publish path used by original promotion:
+a child writes a 512 MB staged replacement, the parent observes the
+`.rc-replace-*.partial` stage and sends SIGKILL, then verifies the original
+target bytes are unchanged and the recorded backup matches the original hash.
+This is real staged-write interruption; hardware power loss and multi-file
+promotion crash windows remain audit scenarios in the closure doc.
+
+**In-flight lifecycle after a crash.** `queued_handover_in_flight` and the new
+localized `handover.in_flight_visible` notice show that a previous client may
+have sent the question, that the outcome is unknown and that it will not be
+repeated automatically; **Cancel waiting work** is placed before the notice so
+a long message cannot push the control off-screen. The UI test
+`an_in_flight_waiting_handover_is_identified_and_only_explicitly_discarded`
+verifies visibility and explicit discard. Queue claims remain fenced and never
+auto-repeat; owner can inspect the frozen item through the queue/notice and
+decide.
+
+**Model quality observation (no CHAT.3 scope change).** The real two-local-model
+continuation run showed `lfm2.5:latest` echoing panel metadata/verbose
+self-referential reasoning despite receiving the preserved partial and correction
+permission. Recorded in `Docs/Chat3-Closure-2026-12-20.md` for future capability/
+quality-based model selection; CHAT.3 code/scope was not expanded.
+
+**Closure and audit.** `Docs/Chat3-Closure-2026-12-20.md` records remaining
+technical limits (provider exactly-once boundary, no paid quota/credit
+exhaustion, negative HTTP proxy cut, fixed lease TTL with heartbeat API, crash
+coverage boundaries) and an independent audit checklist. CHAT.3 is closed as
+implementationally complete with explicit verification limits; next roadmap
+stage is CHAT.4.
+
+**Evidence.** fmt/strict Clippy/release clean; workspace **4,045 / 0 / 47**,
+all-targets **4,022 / 0 / 47**. Real mutating-write crash test passed in
+0.47 s; in-flight UI test passed; live CHAT.3 tests were run on `892b655` as
+recorded above. Production Ollama configuration was not changed.
+
+
 ## 2026-12-20 — CHAT.3 gap closure: cloud-to-cloud, true partial continuation, fencing, crash test, provider taxonomy, native interaction
 
 **1. Cloud-to-cloud root cause and fix (positive).** Investigation of the

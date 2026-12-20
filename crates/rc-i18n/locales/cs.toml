@@ -2718,3 +2718,4 @@ authors = ["RCommander contributors"]
  "handover.cancel_action" = "Zrušit čekající práci"
  "handover.wait.in_flight" = "Čeká se: dřívější klient už mohl tuto otázku odeslat; nebude automaticky odeslána znovu."
  "handover.wait.retry" = "Čeká na opakování: odeslání se nezahájilo."
+ "handover.in_flight_visible" = "Dřívější klient už mohl čekající otázku odeslat. Výsledek je neznámý a nebude se automaticky opakovat. Před zrušením zkontrolujte výsledek v konverzaci nebo u poskytovatele."
