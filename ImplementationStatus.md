@@ -1,5 +1,95 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 live acceptance matrix against real Ollama and native Windows UI
+
+**Real provider output limit (positive, actual limit).** The live test
+`live_local_provider_output_limit_reports_length` sends a bounded request to the
+real local `granite4.1:8b` through `OllamaProvider` with `max_output_tokens = 8`
+and observes `done_reason = Some("length")` with four comma-separated words.
+This is a real provider hard limit, not injected; it confirms the provider-side
+limit boundary independently of transport injection. The turn-level hard-limit
+tests before output/mid-stream and the scripted partial continuation remain
+separate headless evidence.
+
+**Real cloud error to real local handover (positive).** The opt-in ignored live
+test `live_retired_cloud_error_to_local_handover` routes through the real retired
+cloud alias `glm-5:cloud`; the real provider returns HTTP 410 before output, the
+policy keeps the failed route out and the real local `granite4.1:8b` answers
+once. The question is not duplicated, the cloud error remains visible as the
+old provider notice (`provider.http_410`), and the answer is local. This is an
+actual provider failure, not a transport injection.
+
+**Cloud transport-boundary injection (negative partial detail).** The ignored
+live test `live_cloud_transport_injection_hands_over_to_local` sends a real
+`gemma4:31b-cloud` request through a local HTTP proxy that cuts the stream after
+real chunks. Observed result: the provider reported the failure before yielding
+a partial stream event, so the handover ran as a clean before-output retry, not
+as a mid-stream continuation (`midstream observed partial continuation: false`).
+The real local model still answered once and the question was not duplicated.
+The headless scripted mid-stream failure test (`a_mid_stream_partial_answer...`)
+covers the partial-continuation path; this live negative result is preserved as
+evidence that transport truncation alone is not a reliable mid-stream injector
+for this client.
+
+**Cloud-to-cloud handover (negative).** The ignored live test
+`live_retired_cloud_to_cloud_handover` attempts a real retired `glm-5:cloud`
+(HTTP 410) to a real second cloud model `gemma4:31b-cloud` with matching stored
+grants. Observed result: the second remote cloud model was not selected; the
+turn ended with the localized message that no local provider could answer and
+that the question is kept. No duplicate question was emitted and the failed
+cloud route was not silently reused. This is recorded as an unresolved
+cloud-to-cloud handover gap, not as success; the cloud-to-local path does work.
+
+**Two actual Model clients racing one queue item (positive).** The headless test
+`two_actual_model_clients_race_for_one_queued_handover` creates two independent
+`Model` instances sharing one profile queue, starts their `resume_queued_handover`
+calls on two threads at a barrier, and observes exactly one `Ok`, exactly one
+provider call across both clients and the queue item removed by the winner. The
+chat UI test `a_waiting_handover_is_visible_and_can_be_cancelled_explicitly`
+verifies the localized waiting notice and that the explicit **Cancel waiting
+work** button removes the item; a new question preserves the item and reports
+the kept notice.
+
+**Lease pause, expiry and fencing (positive + limit).** The queue tests verify
+that an expired lease can be taken over after its deadline, a live lease cannot,
+the old holder's `is_still_owned` becomes false, the old holder cannot renew or
+remove the new lease, the live holder can renew its lease, and a two-thread race
+has exactly one winner. The implementation still has a fixed 300 s lease TTL
+with no background heartbeat task; `HandoverLease::renew` is available for a
+caller that holds a long operation, and every resume rechecks exact-token
+ownership immediately before send and remove. A holder paused beyond TTL is
+fenced from acting after wake-up; the very narrow interval between the final
+ownership check and the async send start is not atomic.
+
+**Unknown write outcome (policy + limitation).** The handover policy returns
+`handover.wait.unknown_write` before any candidate is selected, and the queue
+stores `write_unknown = true` with `previous_attempt_verified_clean = false` so
+it is never auto-resumed; the model test drives zero sends. The existing
+workspace-checkpoint coverage continues to verify confirmed document sections
+after an interrupted write. A real live process-kill during a filesystem write
+was not executed in this run and is not claimed.
+
+**Native Windows UI (positive).** Windows VM built `7f93a40` release
+(`WINDOWS_BUILD_OK`) after terminating the previous running instance that
+blocked replacing `rcommander.exe` (os error 5). The latest executable was
+launched natively with the seeded room and chat profiles; screenshots confirm
+the room window with **Questions for you**, composer **Ask human**, and the
+chat window with restored recovery context render correctly. The new waiting
+handover notice/cancel button is covered by the headless egui UI test; the
+Windows run verifies native rendering of the app build, not an interactive
+click of that new button.
+
+**Evidence.** Local fmt, strict Clippy, workspace **4,041 / 0 / 40** and
+all-targets **4,018 / 0 / 40**, release green. [Quality gates
+50680590007](https://github.com/afrowaveltd/RCommander/actions/runs/50680590007)
+is **success** on `7f93a40` (Linux 15m39s, Windows 22m58s). Live ignored tests
+are opt-in (`RCOMMANDER_LIVE_HANDOVER=1`) and not part of CI; the earlier local
+failure of four analysis-budget tests was fixed by excluding progressive turns
+and bounded output-limit messages from automatic before-output handover before
+the green run. Production Ollama server configuration was not changed; cloud
+calls used existing local Ollama access.
+
+
 ## 2026-12-20 — CHAT.3 acceptance hardening and remaining matrix
 
 **Unknown write outcome.** `WriteOutcome::Unknown` is now a first-class handover

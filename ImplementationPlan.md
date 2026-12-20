@@ -89,15 +89,21 @@ more than evidence supports.
   preservation of waiting work on a new question; provider-ready callback
   re-evaluates queued work; continuing prompt permits correcting an incorrect
   earlier conclusion.
-- **Known limits / negative results to keep visible:** the live hard-limit
-  matrix before output, mid-stream and after write, live hosted-to-local
-  transfer, live two-client restart race, and live unknown write-outcome
-  verification were not completed in the available environment; the local
-  multi-route room run is recorded separately. Lease TTL is fixed (no heartbeat),
-  and the existing workspace-checkpoint uncertainty path is not yet unified with
-  the handover queue. Production Ollama configuration is never changed for these
-  tests. Old CI run 50666989652 failed on missing test fixture fields and was
-  fixed by a65be32; it is not evidence about the later green head.
+- **Live acceptance (2026-12-20, see ImplementationStatus for evidence):**
+  real local provider output limit (`max_output_tokens = 8` -> `done_reason =
+  length`); real retired cloud `glm-5:cloud` HTTP 410 -> real local
+  `granite4.1:8b` handover passed; two actual Model instances racing one queue
+  item passed with one provider call; lease renewal/ownership fencing tests
+  passed; native Windows UI rendered the room and restored chat windows on the
+  latest build. Negative/remaining results are retained explicitly: the live
+  cloud transport-cut test produced no partial stream event (handover happened
+  before output; scripted mid-stream coverage remains headless), cloud-to-cloud
+  handover to a second real cloud model was not selected and kept the question,
+  no live process-kill during a real workspace write was run, and the lease TTL
+  is fixed at 300 s with a renewal API but no background heartbeat. Production
+  Ollama configuration is never changed for these tests. Old CI run 50666989652
+  failed on missing test fixture fields and was fixed by a65be32; it is not
+  evidence about the later green head.
 
 ### Follow-up · Adaptive Agent Memory — usage-weighted retrieval and associative archive
 

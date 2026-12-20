@@ -1,3 +1,19 @@
+## 2026-12-20 — CHAT.3 live acceptance matrix
+
+Ran live opt-in tests against local Ollama (`granite4.1:8b`) and cloud models
+through the local Ollama endpoint (`glm-5:cloud` retired 410, `gemma4:31b-cloud`),
+plus a transport-injection proxy. Positive: real local output limit (`length`
+with max 8), real retired-cloud 410 to real local handover, two actual Model
+clients racing one queue item (one provider call), lease renewal/fencing, and
+native Windows UI screenshots of room + chat on 7f93a40. Negative/remaining:
+transport cut did not yield a partial event (clean before-output retry), real
+cloud-to-cloud handover did not select the second cloud model and kept the
+question, no live process-kill during a real workspace write, and no background
+lease heartbeat (fixed 300 s TTL with renew API + pre-send ownership check).
+Local gates: workspace 4,041/0/40, all-targets 4,018/0/40; fmt/clippy/release
+clean. Quality gates 50680590007 success on 7f93a40 (Linux 15m39s, Windows
+22m58s). Details in ImplementationStatus.md.
+
 ## 2026-12-20 — CHAT.3 acceptance hardening
 
 Added unknown-write VerifyWrite gate and queue flag, lease ownership checks and
