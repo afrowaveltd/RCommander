@@ -121,6 +121,32 @@ impl GenerationUi {
             .unwrap_or_default();
     }
 
+    /// Clear the context overrides only, keeping output, reserve and reasoning preferences.
+    /// Saving an empty context lets the automatic recommendation (or the next layer) apply.
+    fn reset_context_to_recommended(
+        &mut self,
+        model: &mut Model,
+        binding: &GenerationBinding,
+        task: GenerationTask,
+    ) {
+        self.form.working_context = None;
+        self.form.runtime_context = None;
+        match self.scope {
+            Scope::Next => {
+                model.chat_set_generation_override(binding.clone(), task, self.form.clone())
+            }
+            Scope::Model => {
+                model.chat_save_generation_preferences(binding.clone(), None, self.form.clone())
+            }
+            Scope::Task => model.chat_save_generation_preferences(
+                binding.clone(),
+                Some(task),
+                self.form.clone(),
+            ),
+        }
+        self.feedback = Some("ai.generation.recommended_restored");
+    }
+
     fn controls(
         &mut self,
         ui: &mut egui::Ui,
@@ -227,6 +253,7 @@ impl GenerationUi {
             ui.label(model.t(key));
         }
 
+        let mut reset_context = false;
         let ready = ui
             .add_enabled_ui(!model.chat_is_running(), |ui| {
                 token_field(
@@ -276,6 +303,15 @@ impl GenerationUi {
                     }
                     _ => false,
                 };
+                if ui
+                    .add_enabled(
+                        self.form.working_context.is_some() || self.form.runtime_context.is_some(),
+                        egui::Button::new(model.t("ai.generation.use_recommended")),
+                    )
+                    .clicked()
+                {
+                    reset_context = true;
+                }
                 let reasoning_supported =
                     reasoning(ui, model, capabilities, &mut self.form.reasoning);
                 if self.form.runtime_context.is_some() && !runtime_available {
@@ -287,6 +323,10 @@ impl GenerationUi {
                 reasoning_supported && (runtime_available || self.form.runtime_context.is_none())
             })
             .inner;
+        if reset_context {
+            self.reset_context_to_recommended(model, &binding, task);
+            return true;
+        }
         if ui
             .add_enabled(
                 ready && !model.chat_is_running(),
@@ -673,5 +713,78 @@ mod tests {
         assert_eq!(ui.feedback, Some("ai.generation.checked"));
         assert!(ui.probe.is_none());
         assert!(model.settings_dirty, "the recorded evidence is saved");
+    }
+
+    fn model(dir: &std::path::Path) -> Model {
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir),
+            Location::local(dir),
+        );
+        model.config_dir_override = Some(dir.to_path_buf());
+        model
+    }
+
+    #[test]
+    fn recommended_reset_clears_only_the_context_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        let binding =
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m").unwrap();
+        let preferences = GenerationPreferences {
+            working_context: NonZeroU64::new(4_096),
+            runtime_context: NonZeroU64::new(4_096),
+            max_generated: NonZeroU64::new(512),
+            ..GenerationPreferences::default()
+        };
+        model.chat_save_generation_preferences(
+            binding.clone(),
+            Some(GenerationTask::Chat),
+            preferences.clone(),
+        );
+        let mut ui = GenerationUi {
+            selection: Some(binding.clone()),
+            scope: Scope::Task,
+            task: Some(GenerationTask::Chat),
+            form: preferences,
+            ..GenerationUi::default()
+        };
+        ui.reset_context_to_recommended(&mut model, &binding, GenerationTask::Chat);
+        let saved = model
+            .settings
+            .agent
+            .generation_profiles
+            .get(&binding, Some(GenerationTask::Chat))
+            .expect("other preferences survive");
+        assert_eq!(saved.working_context, None);
+        assert_eq!(saved.runtime_context, None);
+        assert_eq!(saved.max_generated, NonZeroU64::new(512));
+        assert_eq!(ui.feedback, Some("ai.generation.recommended_restored"));
+    }
+
+    #[test]
+    fn recommended_reset_on_the_next_scope_drops_the_override_when_context_was_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        let binding =
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m").unwrap();
+        let preferences = GenerationPreferences {
+            working_context: NonZeroU64::new(4_096),
+            ..GenerationPreferences::default()
+        };
+        model.chat_set_generation_override(
+            binding.clone(),
+            GenerationTask::Chat,
+            preferences.clone(),
+        );
+        let mut ui = GenerationUi {
+            selection: Some(binding.clone()),
+            scope: Scope::Next,
+            task: Some(GenerationTask::Chat),
+            form: preferences,
+            ..GenerationUi::default()
+        };
+        ui.reset_context_to_recommended(&mut model, &binding, GenerationTask::Chat);
+        assert!(model.chat_generation_override().is_none());
     }
 }

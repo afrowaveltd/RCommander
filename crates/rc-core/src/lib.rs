@@ -23,6 +23,7 @@ pub mod checksum;
 pub mod command;
 pub mod comment;
 pub mod compare;
+pub mod compression;
 pub mod config;
 pub mod content_identity;
 pub mod context;

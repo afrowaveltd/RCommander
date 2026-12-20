@@ -933,3 +933,35 @@ fn a_chat_on_a_machine_without_room_shrinks_safely() {
         recommendation.reasons
     );
 }
+
+#[test]
+fn a_chat_shrinks_when_other_local_models_leave_less_memory() {
+    // Two models loaded at once reduce MemAvailable for this one. The fit term already sees that
+    // reduced memory; a recommendation must not promise the empty-machine window.
+    let (plenty_system, plenty_device) = plenteous();
+    let roomy = recommend_chat_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &plenty_system,
+        device: &plenty_device,
+        data_bytes: None,
+        can_request: true,
+    });
+    let busy_system = MemoryFacts::known(Some(gigabyte(8.0)), Some(gigabyte(16.0)));
+    let busy_device = DeviceMemoryFacts::unavailable("shared with the other loaded model");
+    let busy = recommend_chat_window(RecommendationInput {
+        architecture: Some(tokens(131_072)),
+        memory: granite_memory(),
+        system: &busy_system,
+        device: &busy_device,
+        data_bytes: None,
+        can_request: true,
+    });
+    assert_eq!(roomy.tokens, tokens(131_072));
+    assert!(
+        busy.tokens < roomy.tokens,
+        "the second model's memory must cap this one: {}",
+        busy.tokens
+    );
+    assert!(busy.tokens.get() >= 4_096);
+}

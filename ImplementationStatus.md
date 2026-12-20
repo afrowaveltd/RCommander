@@ -1,5 +1,42 @@
 # Implementation Status
 
+## 2026-12-20 — Return to recommended context and compression policy resolver
+
+**Return to recommended context.** Generation settings now offer **Use
+recommended context**. It clears only `working_context` and `runtime_context`
+for the selected scope (next request, model, or task), preserving output,
+reserve and reasoning preferences; saving an otherwise empty profile removes it.
+Two tests cover a task profile with retained output and a next-request override
+that disappears when context was its only field. The model-route dialog already
+offers **Auto** for the catalogue ceiling.
+
+**Memory fit with more than one local model.** A deterministic test drives the
+chat recommendation with a roomy machine and with reduced available memory (the
+state two loaded models create); the recommendation shrinks instead of promising
+the empty-machine window. Live check on this host: Ollama loaded
+`granite4.1:8b`, then a second request for `lfm2.5:latest` evicted the first
+(`/api/ps` held one model with `max_loaded_models` effectively one), so a
+two-loaded-model live measurement is not possible here without reconfiguring the
+server; both models were unloaded afterwards. No server setting was changed.
+
+**CHAT.2a.3a headless profile resolver.** `rc-core::compression` adds the
+versioned, validated compression policy table: six services (Ollama local,
+Ollama Cloud, Strata local, DeepSeek, OpenAI, other) resolve from connection
+override → user provider setting → factory profile → generic fallback, with the
+source of every field. Stable connection IDs keep two accounts independent; an
+explicit Disabled survives a factory update; a field can be reset to inherited;
+an invalid update changes nothing and rollback restores the last valid version;
+the configuration round-trips through JSON without credentials. No network,
+compression or model call is performed by this slice.
+
+**Tests.** Two context-reset tests, one multi-model memory-fit test, eight
+compression policy tests. Workspace **3,993 / 0 / 35**, all-targets **3,970 / 0 /
+35**; fmt, strict Clippy and release clean.
+
+**AM.1–AM.4** (Adaptive Agent Memory) is recorded in the plan as future additive
+work; this slice neither starts it nor changes the current delivery order.
+
+
 ## 2026-12-20 — Ordinary Ollama chat asks for the model's own window
 
 The 4,096-token default reported for ordinary chat was not a model limit: it was

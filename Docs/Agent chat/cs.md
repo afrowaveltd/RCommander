@@ -312,7 +312,9 @@ architektonický strop modelu, pokud ho tato paměť unese, s podlahou 65 536 to
 této možnosti použije okno, které hlásí nebo máte nastavené.
 
 Pracovní kontext je rozpočet, do kterého RCommander vkládá vstup a rezervu pro
-výstup. Při analýze souboru se řídí známým pracovním limitem. Při neznámé
+výstup. **Použít doporučený kontext** vymaže jen přepisy pracovního/přiděleného
+kontextu pro zvolený rozsah, ostatní nastavení výstupu, rezervy a uvažování
+zachová; znovu se pak uplatní automatické doporučení. Při analýze souboru se řídí známým pracovním limitem. Při neznámé
 kapacitě používá konzervativní rozpočet. Požadavek na přidělený kontext může
 vyvolat nové načtení modelu a vyžádat více paměti.
 

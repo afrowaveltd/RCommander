@@ -1,3 +1,15 @@
+## 2026-12-20 — Recommended-context reset and compression resolver
+
+Added **Use recommended context** to generation settings (clears only
+working/runtime context for the selected scope; preserves output/reserve/
+reasoning). Added `rc-core::compression` headless CHAT.2a.3a policy resolver
+(8 tests: factory table, layered overrides, two accounts, explicit Disabled
+under a factory update, per-field reset, invalid-update rollback, validation,
+JSON round trip). Multi-model fit covered by a deterministic reduced-memory
+test; live Ollama on this host keeps only one loaded model, so a two-model live
+measurement was not possible without changing server settings. Workspace
+3,993/0/35, all-targets 3,970/0/35.
+
 ## 2026-12-20 — Ollama chat context
 
 `recommend_chat_window` aims at the architecture ceiling (65,536 floor, memory

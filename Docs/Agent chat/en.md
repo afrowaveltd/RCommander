@@ -321,7 +321,9 @@ default; a provider without that control uses its reported or configured
 window.
 
 The working context is RCommander's budget for fitting the input and reserving
-output. File analysis uses the known working limit or a conservative allowance
+output. **Use recommended context** clears only the working/runtime context
+overrides for the chosen scope, keeping output, reserve and reasoning settings;
+the automatic recommendation then applies again. File analysis uses the known working limit or a conservative allowance
 when capacity is unknown. A requested runtime context can reload the model and
 consume more memory.
 
