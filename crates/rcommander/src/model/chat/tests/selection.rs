@@ -453,3 +453,199 @@ fn handover_policy_keeps_a_strict_choice_and_reports_when_no_route_waits() {
     assert_eq!(recovery.stage, RecoveryStage::Unavailable);
     assert_eq!(recovery.current.model, "tiny");
 }
+
+#[test]
+fn a_stored_destination_grant_allows_remote_handover_until_revoked() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    use rc_core::handover::RouteKey;
+    let (mut model, _calls, _profile) = routed_model(true, 100_000);
+    model.settings.agent.allow_remote_models = true;
+    {
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut remote = catalogue.models[0].clone();
+        remote.id = "remote".into();
+        remote.model_id = "remote:1b".into();
+        remote.connection_id = "default".into();
+        remote.local = false;
+        remote.locality_override = Some(rc_core::locality::OwnerLocality::Remote);
+        remote.context_tokens = Some(8_192);
+        remote.max_output_tokens = Some(256);
+        remote.prices = rc_core::model_catalog::TokenPrices {
+            input: Some(1_000_000),
+            cached_input: None,
+            output: Some(1_000_000),
+        };
+        catalogue.models.push(remote);
+        catalogue.routes[0].model_ids.push("remote".into());
+    }
+    let tiny = model.attempt_for("tiny").unwrap();
+    let make_recovery = |model: &mut Model| {
+        let mut request = PendingRestart::new("default", "Frozen remote question");
+        request.selection = ModelSelection::Automatic;
+        request.binding.clone_from(&tiny.binding);
+        request.tried = vec!["tiny".into()];
+        request.prompt_tokens = 100;
+        request.max_output_tokens = 256;
+        model.chat_recovery = Some(ChatRecovery {
+            request,
+            preferred: tiny.clone(),
+            current: tiny.clone(),
+            stage: RecoveryStage::Planning,
+            evidence: None,
+            steps: vec![RecoveryStep {
+                attempt: tiny.clone(),
+                outcome: AttemptOutcome::Failed,
+            }],
+            alternatives: Vec::new(),
+            resumed_once: false,
+        });
+    };
+
+    // No grant: the remote destination is explicitly unauthorized and waits.
+    make_recovery(&mut model);
+    let expected_unauthorized = model.t("handover.wait.unauthorized");
+    let _ = model.recovery_declined();
+    let recovery = model.chat_recovery().unwrap();
+    assert_eq!(recovery.stage, RecoveryStage::Unavailable);
+    assert_eq!(
+        recovery.evidence.as_deref(),
+        Some(expected_unauthorized.as_str())
+    );
+    assert_eq!(recovery.current.model, "tiny");
+
+    // One stored grant is enough; no second approval is requested.
+    model
+        .grant_handover(
+            RouteKey::new("default", "remote"),
+            "http://127.0.0.1:11434",
+            "default",
+        )
+        .unwrap();
+    assert!(
+        model
+            .handover_grant(
+                &RouteKey::new("default", "remote"),
+                "http://127.0.0.1:11434",
+                "default"
+            )
+            .is_some()
+    );
+    make_recovery(&mut model);
+    let expected_continue = model.tf(
+        "handover.continuing",
+        &[
+            ("provider", "Ollama"),
+            ("model", "remote"),
+            ("previous", "Ollama"),
+        ],
+    );
+    let _ = model.recovery_declined();
+    let recovery = model.chat_recovery().unwrap();
+    assert_eq!(recovery.current.model, "remote");
+    assert_eq!(
+        recovery.evidence.as_deref(),
+        Some(expected_continue.as_str())
+    );
+
+    // Revocation takes effect immediately for the next handover decision.
+    assert!(model.revoke_handover(
+        &RouteKey::new("default", "remote"),
+        "http://127.0.0.1:11434",
+        "default"
+    ));
+    make_recovery(&mut model);
+    let _ = model.recovery_declined();
+    let recovery = model.chat_recovery().unwrap();
+    assert_eq!(recovery.stage, RecoveryStage::Unavailable);
+    let revoked_expected = model.t("handover.wait.unauthorized");
+    assert_eq!(
+        recovery.evidence.as_deref(),
+        Some(revoked_expected.as_str())
+    );
+    model.chat_stop();
+}
+
+#[test]
+fn a_queued_handover_is_independent_of_the_composer_and_resumes_once() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    use rc_core::handover_queue::HandoverQueueStore;
+    let (mut model, calls, _dir) = routed_model(true, 100_000);
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Frozen queued question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    let queued = model.queued_handovers();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].input, "Frozen queued question");
+    assert!(queued[0].previous_attempt_verified_clean);
+    assert_eq!(queued[0].wait_reason, "handover.wait.unavailable");
+
+    // Another client holding the lease must not start it.
+    let store = HandoverQueueStore::new(model.config_dir().join("handover-queue"));
+    let conversation = model.chat_session.conversation_id.clone();
+    let lease = store
+        .acquire(
+            &conversation,
+            "other-client",
+            chrono::Local::now().timestamp(),
+            300,
+        )
+        .unwrap();
+    model.chat_recovery = None;
+    model.chat_session.input = "A newer unfinished draft".into();
+    assert_eq!(model.resume_queued_handover(), CommandOutcome::None);
+    assert!(calls.lock().unwrap().is_empty());
+    drop(lease);
+
+    // Make a second authorized local route available, then let the restart resume once.
+    {
+        let catalogue = &mut model.settings.agent.model_catalog;
+        let mut backup = catalogue.models[0].clone();
+        backup.id = "backup".into();
+        backup.model_id = "backup:1b".into();
+        backup.connection_id = "default".into();
+        backup.context_tokens = Some(8_192);
+        backup.max_output_tokens = Some(256);
+        catalogue.models.push(backup);
+        catalogue.routes[0].model_ids.push("backup".into());
+    }
+    assert!(matches!(model.resume_queued_handover(), CommandOutcome::Ok));
+    settle(&mut model);
+    let sent = calls.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "the queued question was sent once");
+    assert!(sent[0].contains("Frozen queued question"));
+    assert!(!sent[0].contains("A newer unfinished draft"));
+    assert!(model.queued_handovers().is_empty());
+    assert_eq!(
+        model.resume_queued_handover(),
+        CommandOutcome::None,
+        "a second client finds nothing to start"
+    );
+}

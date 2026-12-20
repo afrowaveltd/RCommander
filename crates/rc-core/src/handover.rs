@@ -51,6 +51,27 @@ pub struct DestinationAuthorization {
     pub revoked: bool,
 }
 
+impl DestinationAuthorization {
+    /// True when this grant authorizes exactly this route, endpoint and account.
+    pub fn active_for(&self, route: &RouteKey, endpoint: &str, account: &str) -> bool {
+        self.granted
+            && !self.revoked
+            && &self.route == route
+            && self.endpoint == endpoint
+            && self.account == account
+    }
+
+    pub fn grant(route: RouteKey, endpoint: impl Into<String>, account: impl Into<String>) -> Self {
+        Self {
+            route,
+            endpoint: endpoint.into(),
+            account: account.into(),
+            granted: true,
+            revoked: false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Selection {
     /// The route order decides; a compatible authorized route may continue automatically.
@@ -286,9 +307,13 @@ pub fn handover(request: &HandoverRequest) -> HandoverOutcome {
             Some(reason) => rejected.push((candidate.key.clone(), reason)),
         }
     }
+
+    let meaningful = rejected
+        .iter()
+        .find(|(key, _)| *key != request.failed && !request.tried.contains(key))
+        .or_else(|| rejected.first());
     wait(
-        rejected
-            .first()
+        meaningful
             .map(|(_, reason)| reject(*reason))
             .unwrap_or(WaitReason::NoCandidates),
         rejected,
@@ -354,6 +379,7 @@ fn candidate_rejection(
         RouteCost::Unknown if !candidate.local => return Some(WaitReason::UnknownPrice),
         RouteCost::Known(cost) => match request.budget.remaining() {
             Some(remaining) if cost <= remaining => {}
+            None if request.budget.limit.is_none() => {}
             _ => return Some(WaitReason::BudgetExceeded),
         },
         RouteCost::Unknown => {}
@@ -615,6 +641,34 @@ mod tests {
         };
         assert_eq!(reason, WaitReason::Unavailable);
         assert_eq!(rejected.len(), 1);
+    }
+
+    #[test]
+    fn a_grant_only_authorizes_its_exact_route_endpoint_and_account() {
+        let key = RouteKey::new("c-cloud", "m-paid");
+        let grant =
+            DestinationAuthorization::grant(key.clone(), "https://api.example.test", "account-1");
+        assert!(grant.active_for(&key, "https://api.example.test", "account-1"));
+        assert!(!grant.active_for(&key, "https://other.example.test", "account-1"));
+        assert!(!grant.active_for(&key, "https://api.example.test", "account-2"));
+        let other = RouteKey::new("c-cloud", "m-other");
+        assert!(!grant.active_for(&other, "https://api.example.test", "account-1"));
+        let mut revoked = grant.clone();
+        revoked.revoked = true;
+        assert!(!revoked.active_for(&key, "https://api.example.test", "account-1"));
+    }
+
+    #[test]
+    fn a_known_price_without_a_budget_cap_is_not_invented_as_over_budget() {
+        let failed = RouteKey::new("c-local", "m-old");
+        let mut paid = route("c-cloud", "m-paid", false);
+        paid.cost = RouteCost::Known(150);
+        let mut req = request(failed, vec![paid]);
+        req.budget = Budget {
+            limit: None,
+            spent: 0,
+        };
+        assert!(matches!(handover(&req), HandoverOutcome::Continue { .. }));
     }
 
     #[test]

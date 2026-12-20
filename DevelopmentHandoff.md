@@ -1,3 +1,14 @@
+## 2026-12-20 — CHAT.3 grants and durable waiting queue
+
+Added per-destination stored handover grants with idempotent grant/revoke and
+wired them into recovery candidate selection (remote allowed only with global
+remote permission and an exact active grant). Added rc-core::handover_queue:
+durable per-conversation waiting item independent of composer/GUI, read-back
+saves, lease-based double-start protection with expiry takeover, and one-time
+model resume after rechecking policy and authorization. Tests: 10 new; workspace
+4,030/0/36, all-targets 4,007/0/36; clippy/fmt/release green. Mid-stream partial
+continuation and the full CHAT.3 acceptance matrix remain.
+
 ## 2026-12-20 — CHAT.3 handover wired into chat recovery
 
 Recovery fallback now asks the shared handover policy for the next authorized

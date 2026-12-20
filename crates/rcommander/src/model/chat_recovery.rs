@@ -30,6 +30,7 @@ use rc_core::handover::{
     HandoverRequest, Organization, RouteCost, RouteKey, Selection, TurnRequirements, WaitReason,
     handover,
 };
+use rc_core::handover_queue::{HandoverQueueStore, QueueBinding, QueueSelection, QueuedHandover};
 use rc_core::providers::ProviderKind;
 use std::collections::HashMap;
 
@@ -486,6 +487,263 @@ impl Model {
         self.chat_session.job_attempt()
     }
 
+    fn handover_queue_store(&self) -> HandoverQueueStore {
+        HandoverQueueStore::new(self.config_dir().join("handover-queue"))
+    }
+
+    /// Save a frozen question waiting for a route, independent of the composer and GUI lifecycle.
+    fn queue_handover_wait(
+        &mut self,
+        request: &PendingRestart,
+        failed: &Attempt,
+        reason: WaitReason,
+    ) {
+        self.chat_session.ensure_conversation_id();
+        let conversation = self.chat_session.conversation_id.clone();
+        let now = chrono::Local::now().timestamp();
+        let binding = request.binding.as_ref().map(|binding| QueueBinding {
+            connection: binding.connection().map(str::to_string),
+            provider: binding.provider().to_string(),
+            model: binding.name().to_string(),
+            endpoint: binding.endpoint().to_string(),
+            local: failed.local,
+        });
+        let selection = match &request.selection {
+            ModelSelection::Automatic => QueueSelection::Automatic,
+            ModelSelection::Prefer(id) => QueueSelection::Prefer(id.clone()),
+            ModelSelection::Only(id) => QueueSelection::Only(id.clone()),
+        };
+        let mut item = QueuedHandover::new(&conversation, &request.input, now);
+        item.placement = request.placement.map(|side| match side {
+            super::Side::Left => "left".into(),
+            super::Side::Right => "right".into(),
+        });
+        item.local_only = request.local_only;
+        item.local_context = request.local_context;
+        item.selection = selection;
+        item.binding = binding;
+        item.prompt_tokens = request.prompt_tokens;
+        item.max_output_tokens = request.max_output_tokens;
+        item.tried_models = request.tried.clone();
+        item.wait_reason = reason.code().to_string();
+        // Only a verified no-output recovery reaches the handover path; a partial answer or an
+        // unresolved operation never becomes an auto-resumable queue item.
+        item.previous_attempt_verified_clean = true;
+        let _ = self.handover_queue_store().enqueue(item);
+    }
+
+    /// Drop a queued wait for this conversation when a new question or a resume supersedes it.
+    pub(crate) fn clear_queued_handover(&mut self) {
+        if self.chat_session.conversation_id.is_empty() {
+            return;
+        }
+        let conversation = self.chat_session.conversation_id.clone();
+        let _ = self.handover_queue_store().remove(&conversation);
+    }
+
+    /// The waiting items in the durable queue, oldest first.
+    pub fn queued_handovers(&self) -> Vec<QueuedHandover> {
+        self.handover_queue_store()
+            .load()
+            .map(|queue| queue.items)
+            .unwrap_or_default()
+    }
+
+    fn queued_request(item: &QueuedHandover) -> Option<(PendingRestart, Attempt)> {
+        let mut request = PendingRestart::new(
+            item.binding
+                .as_ref()
+                .and_then(|binding| binding.connection.clone())
+                .unwrap_or_else(|| "previous".into()),
+            item.input.clone(),
+        );
+        request.placement = item.placement.as_deref().and_then(|code| match code {
+            "left" => Some(super::Side::Left),
+            "right" => Some(super::Side::Right),
+            _ => None,
+        });
+        request.local_only = item.local_only;
+        request.local_context = item.local_context;
+        request.selection = match &item.selection {
+            QueueSelection::Automatic => ModelSelection::Automatic,
+            QueueSelection::Prefer(id) => ModelSelection::Prefer(id.clone()),
+            QueueSelection::Only(id) => ModelSelection::Only(id.clone()),
+        };
+        request.binding = item.binding.as_ref().and_then(|binding| {
+            rc_core::generation::GenerationBinding::new(
+                binding.connection.as_deref(),
+                &binding.provider,
+                &binding.endpoint,
+                &binding.model,
+            )
+            .ok()
+        });
+        request.prompt_tokens = item.prompt_tokens;
+        request.max_output_tokens = item.max_output_tokens;
+        request.tried = item.tried_models.clone();
+        let failed_model = item
+            .tried_models
+            .last()
+            .cloned()
+            .or_else(|| item.binding.as_ref().map(|binding| binding.model.clone()))
+            .unwrap_or_default();
+        let engine = match item
+            .binding
+            .as_ref()
+            .map(|binding| binding.provider.as_str())
+            .unwrap_or("")
+        {
+            "deepseek" => "DeepSeek",
+            "strata" => "Strata",
+            "ollama-cloud" => "Ollama Cloud",
+            _ => "Ollama",
+        };
+        let failed = Attempt {
+            model: failed_model,
+            connection: item
+                .binding
+                .as_ref()
+                .and_then(|binding| binding.connection.clone())
+                .unwrap_or_else(|| "previous".into()),
+            engine,
+            local: item.binding.as_ref().is_some_and(|binding| binding.local),
+            binding: request.binding.clone(),
+        };
+        Some((request, failed))
+    }
+
+    /// Resume one queued question when a compatible authorized route is available.
+    ///
+    /// A per-conversation lease prevents a second client or a restart race from starting the same
+    /// work. The item is removed only when the frozen send starts; a false or unverified previous
+    /// attempt is never resumed.
+    pub fn resume_queued_handover(&mut self) -> CommandOutcome {
+        if self.chat_is_running() || self.chat_recovery.is_some() {
+            return CommandOutcome::None;
+        }
+        self.chat_session.ensure_conversation_id();
+        let conversation = self.chat_session.conversation_id.clone();
+        let store = self.handover_queue_store();
+        let Ok(Some(item)) = store.get(&conversation) else {
+            return CommandOutcome::None;
+        };
+        if !item.previous_attempt_verified_clean {
+            return CommandOutcome::None;
+        }
+        let now = chrono::Local::now().timestamp();
+        let Ok(_lease) = store.acquire(
+            &conversation,
+            &format!("client-{}", std::process::id()),
+            now,
+            300,
+        ) else {
+            return CommandOutcome::None;
+        };
+        // Re-read under the lease: another client may have completed it just before our acquire.
+        let Ok(Some(item)) = store.get(&conversation) else {
+            return CommandOutcome::None;
+        };
+        let Some((request, failed)) = Self::queued_request(&item) else {
+            return CommandOutcome::None;
+        };
+        let next = match self.recovery_handover_next(&request, &failed) {
+            Ok(Some(next)) => next,
+            Ok(None) | Err(WaitReason::ExplicitOnly) => return CommandOutcome::None,
+            Err(reason) => {
+                let mut updated = item;
+                updated.wait_reason = reason.code().to_string();
+                updated.updated_at = chrono::Local::now().timestamp();
+                let _ = store.enqueue(updated);
+                return CommandOutcome::None;
+            }
+        };
+        // The frozen question keeps its text, but the destination binding belongs to the new
+        // authorized route, not the failed one.
+        let mut request = request;
+        request.connection = next.connection.clone();
+        request.binding = next.binding.clone();
+        let outcome = self.chat_send_frozen(request, next.model.clone());
+        if matches!(outcome, CommandOutcome::Ok) {
+            let _ = store.remove(&conversation);
+        }
+        outcome
+    }
+
+    /// Give an explicit grant for one provider route, endpoint and account (CHAT.3).
+    ///
+    /// The grant is stored in settings and covers only that exact destination. Re-granting the
+    /// same destination updates the existing record instead of creating repeated approvals.
+    pub fn grant_handover(
+        &mut self,
+        route: RouteKey,
+        endpoint: &str,
+        account: &str,
+    ) -> Result<(), String> {
+        let endpoint = endpoint.trim();
+        let account = account.trim();
+        if route.connection_id.is_empty()
+            || route.model.is_empty()
+            || endpoint.is_empty()
+            || account.is_empty()
+        {
+            return Err(self.t("handover.error.invalid_grant"));
+        }
+        let grant = DestinationAuthorization::grant(route, endpoint, account);
+        if let Some(existing) = self
+            .settings
+            .agent
+            .handover_grants
+            .iter_mut()
+            .find(|existing| {
+                existing.route == grant.route
+                    && existing.endpoint == grant.endpoint
+                    && existing.account == grant.account
+            })
+        {
+            *existing = grant;
+        } else {
+            self.settings.agent.handover_grants.push(grant);
+        }
+        self.mark_settings_dirty();
+        Ok(())
+    }
+
+    /// Revoke the exact destination grant, if one exists. Returns true when a grant was revoked.
+    pub fn revoke_handover(&mut self, route: &RouteKey, endpoint: &str, account: &str) -> bool {
+        let endpoint = endpoint.trim();
+        let account = account.trim();
+        let mut revoked = false;
+        for grant in &mut self.settings.agent.handover_grants {
+            if grant.route == *route
+                && grant.endpoint == endpoint
+                && grant.account == account
+                && !grant.revoked
+            {
+                grant.revoked = true;
+                revoked = true;
+            }
+        }
+        if revoked {
+            self.mark_settings_dirty();
+        }
+        revoked
+    }
+
+    /// The active stored grant for this exact destination, if any.
+    pub fn handover_grant(
+        &self,
+        route: &RouteKey,
+        endpoint: &str,
+        account: &str,
+    ) -> Option<DestinationAuthorization> {
+        self.settings
+            .agent
+            .handover_grants
+            .iter()
+            .find(|grant| grant.active_for(route, endpoint, account))
+            .cloned()
+    }
+
     /// Begin recovering the turn that failed on `failed`.
     ///
     /// Called with the provider whose connection failed. The request is frozen first, so every later
@@ -629,6 +887,7 @@ impl Model {
         };
         recovery.stage = RecoveryStage::Cancelled;
         self.chat_recovery = None;
+        self.clear_queued_handover();
     }
 
     /// Repair the provider being tried: resume if it is up, start it if it is not.
@@ -660,12 +919,33 @@ impl Model {
         };
         // A strict selection uses one model and nothing else, so a fallback would contradict it.
         if !snapshot.request.selection.allows_fallback() {
+            self.queue_handover_wait(
+                &snapshot.request,
+                &snapshot.current,
+                WaitReason::ExplicitOnly,
+            );
             return self.recovery_exhausted();
         }
         let next = match self.recovery_handover_next(&snapshot.request, &snapshot.current) {
             Ok(Some(next)) => next,
-            Ok(None) | Err(WaitReason::ExplicitOnly) => return self.recovery_exhausted(),
+            Ok(None) => {
+                self.queue_handover_wait(
+                    &snapshot.request,
+                    &snapshot.current,
+                    WaitReason::NoCandidates,
+                );
+                return self.recovery_exhausted();
+            }
+            Err(WaitReason::ExplicitOnly) => {
+                self.queue_handover_wait(
+                    &snapshot.request,
+                    &snapshot.current,
+                    WaitReason::ExplicitOnly,
+                );
+                return self.recovery_exhausted();
+            }
             Err(reason) => {
+                self.queue_handover_wait(&snapshot.request, &snapshot.current, reason);
                 let evidence = self.t(reason.code());
                 if let Some(recovery) = &mut self.chat_recovery {
                     recovery.evidence = Some(evidence);
@@ -677,9 +957,19 @@ impl Model {
         let engine = next.label();
         let model = next.model.clone();
         let connection = next.connection.clone();
+        let previous = snapshot.current.label();
+        let notice = self.tf(
+            "handover.continuing",
+            &[
+                ("provider", &engine),
+                ("model", &model),
+                ("previous", &previous),
+            ],
+        );
         if let Some(recovery) = &mut self.chat_recovery {
             recovery.current = next.clone();
             recovery.stage = RecoveryStage::Planning;
+            recovery.evidence = Some(notice.clone());
             recovery.steps.push(RecoveryStep {
                 attempt: next.clone(),
                 outcome: AttemptOutcome::Skipped("trying"),
@@ -691,6 +981,7 @@ impl Model {
             "recovery.falling_back",
             &[("engine", &engine), ("model", &next.model)],
         ));
+        self.report(notice);
         // Nothing starts merely because a service exists: the engine is asked for through the same
         // reviewed-start path the preferred provider used, and only when this request needs it.
         self.recovery_start_current()
@@ -761,20 +1052,22 @@ impl Model {
         let Some(ledger) = self.quota_ledger().ok().flatten() else {
             return Err(WaitReason::NoCandidates);
         };
-        let workload = rc_core::routing::Workload::text(
+        let mut workload = rc_core::routing::Workload::text(
             "chat",
             request.prompt_tokens,
             request.max_output_tokens,
         );
+        workload.allow_remote = self.settings.agent.allow_remote_models;
         let now = chrono::Local::now().timestamp();
         let guard = ledger.try_lock().map_err(|_| WaitReason::Unauthorized)?;
         let eligible = rc_core::routing::candidates(&catalogue, &guard, &workload, now);
         let mut attempts = HashMap::new();
         let mut candidates = Vec::new();
         for candidate in eligible {
-            if !candidate.local || !candidate.admission.is_admitted() {
+            if !candidate.admission.is_admitted() {
                 continue;
             }
+            let local = candidate.local;
             let Some(attempt) = self.attempt_for(&candidate.model_id) else {
                 continue;
             };
@@ -785,42 +1078,67 @@ impl Model {
             else {
                 continue;
             };
-            let connection = candidate
+            let connection_id = candidate
                 .connection_id
                 .clone()
                 .unwrap_or_else(|| attempt.connection.clone());
-            let key = RouteKey::new(connection.clone(), candidate.model_id.clone());
+            let key = RouteKey::new(connection_id.clone(), candidate.model_id.clone());
             let endpoint = attempt
                 .binding
                 .as_ref()
                 .map(|binding| binding.endpoint().to_string())
                 .unwrap_or_default();
-            let account = connection.clone();
-            let authorization = DestinationAuthorization {
-                route: key.clone(),
-                endpoint: endpoint.clone(),
-                account: account.clone(),
-                granted: true,
-                revoked: false,
+            let account = catalogue
+                .connections
+                .iter()
+                .find(|connection| connection.id == connection_id)
+                .and_then(|connection| connection.account.clone())
+                .filter(|account| !account.trim().is_empty())
+                .unwrap_or_else(|| connection_id.clone());
+            let authorization = if local {
+                self.handover_grant(&key, &endpoint, &account).or_else(|| {
+                    Some(DestinationAuthorization::grant(
+                        key.clone(),
+                        endpoint.clone(),
+                        account.clone(),
+                    ))
+                })
+            } else if self.settings.agent.allow_remote_models {
+                self.handover_grant(&key, &endpoint, &account)
+            } else {
+                None
             };
             let context_tokens = entry
                 .context_tokens
                 .or(entry.provider_context_tokens)
                 .unwrap_or(u64::MAX);
+            let cost = if local {
+                RouteCost::Free
+            } else {
+                entry
+                    .prices_at(now)
+                    .estimate(request.prompt_tokens, 0, request.max_output_tokens)
+                    .map(RouteCost::Known)
+                    .unwrap_or(RouteCost::Unknown)
+            };
             candidates.push(CandidateRoute {
                 key: key.clone(),
                 provider: attempt.label(),
-                local: true,
-                organization: Organization::Afrowave,
+                local,
+                organization: if local {
+                    Organization::Afrowave
+                } else {
+                    Organization::External
+                },
                 endpoint,
                 account,
-                authorization: Some(authorization),
+                authorization,
                 available: true,
                 context_tokens,
                 tools: Vec::new(),
                 supports_reasoning: true,
                 languages: vec!["en".into(), "cs".into(), "ar".into()],
-                cost: RouteCost::Free,
+                cost,
             });
             attempts.insert(key, attempt);
         }
@@ -917,6 +1235,8 @@ impl Model {
         {
             return self.chat_binding_unavailable();
         }
+        request.connection = recovery.current.connection.clone();
+        request.binding = recovery.current.binding.clone();
         if !request.tried.iter().any(|id| id == target) {
             request.tried.push(target.to_string());
         }
@@ -925,7 +1245,11 @@ impl Model {
         }
         self.chat_recovery = None;
         self.report(self.tf("recovery.sending", &[("model", target)]));
-        self.chat_send_frozen(request, target.to_string())
+        let outcome = self.chat_send_frozen(request, target.to_string());
+        if matches!(outcome, CommandOutcome::Ok) {
+            self.clear_queued_handover();
+        }
+        outcome
     }
 }
 

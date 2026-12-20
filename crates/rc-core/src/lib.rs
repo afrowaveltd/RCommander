@@ -41,6 +41,7 @@ pub mod font;
 pub mod format;
 pub mod generation;
 pub mod handover;
+pub mod handover_queue;
 pub mod hardware;
 pub mod history;
 pub mod hotlist;

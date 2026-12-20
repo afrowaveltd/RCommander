@@ -1,0 +1,452 @@
+//! Durable queue of work waiting for an approved handover route (CHAT.3).
+//!
+//! The queue is deliberately independent of the composer and of a GUI session: a frozen question
+//! waiting for another route is written to the profile directory as plain data, with no
+//! credentials, grants or provider reasoning. A short-lived per-conversation lease prevents two
+//! clients (or a restart) from starting the same queued question at once. The lease expires and can
+//! be taken over only after its deadline; a released lease can be acquired immediately.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const QUEUE_VERSION: u32 = 1;
+const LEASE_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueueBinding {
+    pub connection: Option<String>,
+    pub provider: String,
+    pub model: String,
+    pub endpoint: String,
+    pub local: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueueSelection {
+    Automatic,
+    Prefer(String),
+    Only(String),
+}
+
+/// One frozen question waiting for an authorized route. It carries only the fields needed to
+/// resend that question safely: no API key, no grant and no model reasoning.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedHandover {
+    pub version: u32,
+    /// Stable key; one waiting item per conversation.
+    pub conversation: String,
+    pub input: String,
+    pub placement: Option<String>,
+    pub local_only: bool,
+    pub local_context: bool,
+    pub selection: QueueSelection,
+    pub binding: Option<QueueBinding>,
+    pub prompt_tokens: u64,
+    pub max_output_tokens: u64,
+    pub tried_models: Vec<String>,
+    /// Localized/stable wait code recorded for the UI; never interpreted as permission.
+    pub wait_reason: String,
+    /// True only when the previous attempt was verified to have produced no output and no
+    /// unresolved side effect. A false value must never be auto-resumed.
+    pub previous_attempt_verified_clean: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+impl QueuedHandover {
+    pub fn new(conversation: impl Into<String>, input: impl Into<String>, now: i64) -> Self {
+        Self {
+            version: QUEUE_VERSION,
+            conversation: conversation.into(),
+            input: input.into(),
+            placement: None,
+            local_only: false,
+            local_context: false,
+            selection: QueueSelection::Automatic,
+            binding: None,
+            prompt_tokens: 0,
+            max_output_tokens: 0,
+            tried_models: Vec::new(),
+            wait_reason: "handover.wait.none".into(),
+            previous_attempt_verified_clean: false,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HandoverQueue {
+    pub version: u32,
+    pub items: Vec<QueuedHandover>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum QueueError {
+    #[error("the handover queue could not be read or written: {0}")]
+    Io(String),
+    #[error("the handover queue is invalid: {0}")]
+    Invalid(String),
+    #[error("another client already holds the handover lease for {0}")]
+    Busy(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct HandoverQueueStore {
+    root: PathBuf,
+}
+
+impl HandoverQueueStore {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn queue_path(&self) -> PathBuf {
+        self.root.join("queue.json")
+    }
+
+    fn leases_dir(&self) -> PathBuf {
+        self.root.join("leases")
+    }
+
+    fn lease_path(&self, conversation: &str) -> PathBuf {
+        let digest = Sha256::digest(conversation.as_bytes());
+        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        self.leases_dir().join(format!("{hex}.lease"))
+    }
+
+    pub fn load(&self) -> Result<HandoverQueue, QueueError> {
+        let path = self.queue_path();
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(HandoverQueue {
+                    version: QUEUE_VERSION,
+                    items: Vec::new(),
+                });
+            }
+            Err(error) => return Err(QueueError::Io(error.to_string())),
+        };
+        let queue: HandoverQueue =
+            serde_json::from_str(&text).map_err(|error| QueueError::Invalid(error.to_string()))?;
+        if queue.version != QUEUE_VERSION {
+            return Err(QueueError::Invalid(format!(
+                "unsupported queue version {}",
+                queue.version
+            )));
+        }
+        Ok(queue)
+    }
+
+    pub fn save(&self, queue: &HandoverQueue) -> Result<(), QueueError> {
+        if queue.version != QUEUE_VERSION {
+            return Err(QueueError::Invalid(format!(
+                "unsupported queue version {}",
+                queue.version
+            )));
+        }
+        fs::create_dir_all(&self.root).map_err(|error| QueueError::Io(error.to_string()))?;
+        let path = self.queue_path();
+        let temporary = self.root.join(format!("queue-{}.tmp", std::process::id()));
+        let encoded =
+            serde_json::to_vec(queue).map_err(|error| QueueError::Io(error.to_string()))?;
+        {
+            let mut file =
+                fs::File::create(&temporary).map_err(|error| QueueError::Io(error.to_string()))?;
+            file.write_all(&encoded)
+                .map_err(|error| QueueError::Io(error.to_string()))?;
+            file.sync_all()
+                .map_err(|error| QueueError::Io(error.to_string()))?;
+        }
+        if fs::rename(&temporary, &path).is_err() {
+            // Windows cannot replace an existing file with rename; remove and retry, keeping the
+            // temporary file if the final rename still fails.
+            let _ = fs::remove_file(&path);
+            fs::rename(&temporary, &path).map_err(|error| QueueError::Io(error.to_string()))?;
+        }
+        // Read back the exact file so a silent partial write is reported rather than assumed.
+        let stored = fs::read(&path).map_err(|error| QueueError::Io(error.to_string()))?;
+        if stored != encoded {
+            return Err(QueueError::Io(
+                "queue read-back differed from the written bytes".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Insert or update one waiting conversation. The queue holds at most one item per
+    /// conversation; the frozen question is preserved when only its wait state changes.
+    pub fn enqueue(&self, item: QueuedHandover) -> Result<(), QueueError> {
+        if item.conversation.trim().is_empty() || item.input.trim().is_empty() {
+            return Err(QueueError::Invalid(
+                "a queued item needs a conversation and input".into(),
+            ));
+        }
+        if item.version != QUEUE_VERSION {
+            return Err(QueueError::Invalid(
+                "unsupported queued item version".into(),
+            ));
+        }
+        let mut queue = self.load()?;
+        if let Some(existing) = queue
+            .items
+            .iter_mut()
+            .find(|existing| existing.conversation == item.conversation)
+        {
+            let created_at = existing.created_at;
+            *existing = item;
+            existing.created_at = created_at;
+        } else {
+            queue.items.push(item);
+        }
+        self.save(&queue)
+    }
+
+    pub fn remove(&self, conversation: &str) -> Result<bool, QueueError> {
+        let mut queue = self.load()?;
+        let before = queue.items.len();
+        queue.items.retain(|item| item.conversation != conversation);
+        let removed = queue.items.len() != before;
+        if removed {
+            self.save(&queue)?;
+        }
+        Ok(removed)
+    }
+
+    pub fn get(&self, conversation: &str) -> Result<Option<QueuedHandover>, QueueError> {
+        Ok(self
+            .load()?
+            .items
+            .into_iter()
+            .find(|item| item.conversation == conversation))
+    }
+
+    /// Acquire the exclusive lease for one conversation. A live lease returns `Busy`; an expired
+    /// lease is taken over once, after re-reading it to avoid removing a freshly renewed lease.
+    pub fn acquire(
+        &self,
+        conversation: &str,
+        owner: &str,
+        now: i64,
+        ttl_seconds: i64,
+    ) -> Result<HandoverLease, QueueError> {
+        fs::create_dir_all(self.leases_dir()).map_err(|error| QueueError::Io(error.to_string()))?;
+        let path = self.lease_path(conversation);
+        let token = lease_token();
+        for attempt in 0..2 {
+            let lease = LeaseFile {
+                version: LEASE_VERSION,
+                conversation: conversation.to_string(),
+                owner: owner.to_string(),
+                token: token.clone(),
+                expires_at: now + ttl_seconds.max(1),
+            };
+            let encoded =
+                serde_json::to_vec(&lease).map_err(|error| QueueError::Io(error.to_string()))?;
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    file.write_all(&encoded)
+                        .map_err(|error| QueueError::Io(error.to_string()))?;
+                    file.sync_all()
+                        .map_err(|error| QueueError::Io(error.to_string()))?;
+                    return Ok(HandoverLease { path, token });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let existing = fs::read_to_string(&path)
+                        .ok()
+                        .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok());
+                    if existing
+                        .as_ref()
+                        .is_some_and(|lease| lease.expires_at > now)
+                    {
+                        return Err(QueueError::Busy(conversation.to_string()));
+                    }
+                    if attempt == 0 {
+                        // Re-read before unlinking so we do not delete a lease renewed in between.
+                        let again = fs::read_to_string(&path)
+                            .ok()
+                            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok());
+                        if again.as_ref().is_some_and(|lease| lease.expires_at <= now) {
+                            let _ = fs::remove_file(&path);
+                            continue;
+                        }
+                        return Err(QueueError::Busy(conversation.to_string()));
+                    }
+                    return Err(QueueError::Busy(conversation.to_string()));
+                }
+                Err(error) => return Err(QueueError::Io(error.to_string())),
+            }
+        }
+        Err(QueueError::Busy(conversation.to_string()))
+    }
+
+    pub fn lease_is_live(&self, conversation: &str, now: i64) -> bool {
+        fs::read_to_string(self.lease_path(conversation))
+            .ok()
+            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
+            .is_some_and(|lease| lease.expires_at > now)
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct LeaseFile {
+    version: u32,
+    conversation: String,
+    owner: String,
+    token: String,
+    expires_at: i64,
+}
+
+/// Held while one client may start the queued conversation. Dropping it releases the exact token
+/// it acquired; a lease taken over after expiry is never released by the older holder.
+#[derive(Debug)]
+pub struct HandoverLease {
+    path: PathBuf,
+    token: String,
+}
+
+impl HandoverLease {
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+impl Drop for HandoverLease {
+    fn drop(&mut self) {
+        let Some(current) = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
+        else {
+            return;
+        };
+        if current.token == self.token {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+fn lease_token() -> String {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(conversation: &str, input: &str, now: i64) -> QueuedHandover {
+        let mut item = QueuedHandover::new(conversation, input, now);
+        item.previous_attempt_verified_clean = true;
+        item.wait_reason = "handover.wait.unavailable".into();
+        item
+    }
+
+    #[test]
+    fn a_frozen_question_survives_restart_without_credentials_or_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HandoverQueueStore::new(dir.path());
+        let item = item("chat-1", "Keep this exact question", 10);
+        store.enqueue(item.clone()).unwrap();
+
+        let restarted = HandoverQueueStore::new(dir.path());
+        assert_eq!(restarted.get("chat-1").unwrap(), Some(item));
+        let text = fs::read_to_string(dir.path().join("queue.json")).unwrap();
+        assert!(!text.contains("api_key"));
+        assert!(!text.contains("authorization"));
+        assert!(!text.contains("reasoning"));
+    }
+
+    #[test]
+    fn one_conversation_has_at_most_one_waiting_item() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HandoverQueueStore::new(dir.path());
+        store
+            .enqueue(item("chat-1", "first frozen text", 10))
+            .unwrap();
+        let mut updated = item("chat-1", "first frozen text", 20);
+        updated.wait_reason = "handover.wait.unauthorized".into();
+        store.enqueue(updated).unwrap();
+        let queue = store.load().unwrap();
+        assert_eq!(queue.items.len(), 1);
+        assert_eq!(queue.items[0].wait_reason, "handover.wait.unauthorized");
+        assert_eq!(queue.items[0].created_at, 10);
+        assert_eq!(queue.items[0].updated_at, 20);
+    }
+
+    #[test]
+    fn two_clients_cannot_hold_the_same_lease_and_release_allows_the_next_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = HandoverQueueStore::new(dir.path());
+        let second = HandoverQueueStore::new(dir.path());
+        let lease = first.acquire("chat-1", "client-a", 100, 60).unwrap();
+        assert_eq!(
+            second.acquire("chat-1", "client-b", 100, 60).unwrap_err(),
+            QueueError::Busy("chat-1".into())
+        );
+        assert!(first.lease_is_live("chat-1", 120));
+        drop(lease);
+        assert!(!first.lease_is_live("chat-1", 120));
+        let _next = second.acquire("chat-1", "client-b", 120, 60).unwrap();
+    }
+
+    #[test]
+    fn an_expired_lease_can_be_taken_over_but_a_live_one_cannot() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HandoverQueueStore::new(dir.path());
+        let lease = store.acquire("chat-1", "client-a", 100, 60).unwrap();
+        assert_eq!(
+            store.acquire("chat-1", "client-b", 159, 60).unwrap_err(),
+            QueueError::Busy("chat-1".into())
+        );
+        // At the deadline the old lease has expired and may be replaced.
+        let next = store.acquire("chat-1", "client-b", 160, 60).unwrap();
+        drop(lease); // The older holder must not remove the new lease.
+        assert!(store.lease_is_live("chat-1", 190));
+        drop(next);
+        assert!(!store.lease_is_live("chat-1", 161));
+    }
+
+    #[test]
+    fn removing_a_waiting_item_is_durable_and_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HandoverQueueStore::new(dir.path());
+        store.enqueue(item("chat-1", "question", 10)).unwrap();
+        assert!(store.remove("chat-1").unwrap());
+        assert!(!store.remove("chat-1").unwrap());
+        assert!(store.load().unwrap().items.is_empty());
+    }
+
+    #[test]
+    fn empty_or_malformed_queue_is_refused_rather_than_guessed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HandoverQueueStore::new(dir.path());
+        assert_eq!(
+            store.enqueue(item("", "question", 10)),
+            Err(QueueError::Invalid(
+                "a queued item needs a conversation and input".into()
+            ))
+        );
+        fs::create_dir_all(dir.path()).unwrap();
+        fs::write(dir.path().join("queue.json"), b"{ not json").unwrap();
+        assert!(matches!(store.load(), Err(QueueError::Invalid(_))));
+    }
+}

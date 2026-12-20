@@ -1904,6 +1904,8 @@ impl Model {
         if self.chat_session.pending_remote.is_some() {
             return CommandOutcome::None;
         }
+        // A new question supersedes an older queued handover for this conversation.
+        self.clear_queued_handover();
         // The first recovery record is a safety gate: a turn whose work cannot be recovered must
         // not start, especially when it would disclose anything to a remote provider. Later saves
         // are best effort; once one readable generation exists, a failed update is reported but

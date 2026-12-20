@@ -2715,3 +2715,5 @@ authors = ["RCommander contributors"]
 "handover.wait.unknown_price" = "Waiting: the price of the next route is unknown, so spending cannot be checked."
 "handover.wait.budget" = "Waiting: the next route would exceed the remaining budget."
 "handover.wait.none" = "Waiting: no other route is available for this task."
+"handover.error.invalid_grant" = "A handover grant needs a route, endpoint and account."
+"handover.continuing" = "Continuing with {provider} · {model}; {previous} could not serve this request."

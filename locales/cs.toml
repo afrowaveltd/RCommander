@@ -2710,3 +2710,5 @@ authors = ["RCommander contributors"]
 "handover.wait.unknown_price" = "Čeká se: cena další route není známá, takže nelze ověřit výdaj."
 "handover.wait.budget" = "Čeká se: další route by překročila zbývající rozpočet."
 "handover.wait.none" = "Čeká se: pro tento úkol není dostupná žádná další route."
+"handover.error.invalid_grant" = "Oprávnění předání potřebuje route, endpoint a účet."
+"handover.continuing" = "Pokračuje se s {provider} · {model}; {previous} nemohl tento požadavek obsloužit."

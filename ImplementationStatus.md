@@ -1,5 +1,38 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.3 per-destination grants and durable waiting queue
+
+**Explicit per-destination grants.** `Settings.agent.handover_grants` stores
+`DestinationAuthorization` records for one exact route, endpoint and account.
+`grant_handover` is idempotent for the same destination and `revoke_handover`
+takes effect immediately. The recovery candidate builder now includes remote
+routes when remote use is enabled and an active grant matches that exact
+destination; local routes keep their implicit on-device authorization. A known
+price without a configured cap is allowed while unknown prices and over-budget
+costs still wait. The handover waiting outcome now surfaces the first
+non-failed candidate's reason, so a missing remote grant reports
+`handover.wait.unauthorized` instead of the already-tried local route.
+
+**Durable handover queue independent of the composer/GUI.** `rc-core::handover_queue`
+stores one frozen waiting item per conversation in the profile directory:
+question, placement, privacy flags, selection, binding, token reservation,
+tried models, wait reason and a verified-clean marker, with no credentials,
+grants or reasoning. Saves are read back; a per-conversation lease file created
+with `create_new` prevents double claims; leases expire and can be taken over
+only after the deadline. Recovery waiting paths enqueue, resume/cancel/new
+question supersede the item, and `resume_queued_handover` claims the lease,
+re-reads the queue, rechecks the handover policy against current route
+availability/authorization, and starts the frozen question exactly once. The
+frozen text survives a different composer draft; a second client finds nothing
+to claim after the first removes the item.
+
+**Tests.** Two core grant/price tests, one model remote-grant/revoke test, six
+queue store tests (restart, one item per conversation, no secrets, race lease,
+expiry takeover, corruption refusal) and one model queue restart/resume/lease
+test. Workspace **4,030 / 0 / 36**, all-targets **4,007 / 0 / 36**; fmt, strict
+Clippy and release clean.
+
+
 ## 2026-12-20 — CHAT.3 handover wired into chat recovery and waiting persistence
 
 The handover policy now drives real chat provider recovery. On a recoverable

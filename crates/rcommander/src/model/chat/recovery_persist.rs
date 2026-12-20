@@ -524,6 +524,7 @@ impl Model {
             }
         }
         self.chat_recovery_store = Some(store);
+        let _ = self.resume_queued_handover();
     }
 
     /// Write a recovery point when enough has changed, or unconditionally when asked.

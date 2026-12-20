@@ -2657,3 +2657,5 @@ authors = ["RCommander contributors"]
 "handover.wait.unknown_price" = "الانتظار: سعر المسار التالي غير معروف، لذا لا يمكن التحقق من الإنفاق."
 "handover.wait.budget" = "الانتظار: المسار التالي سيتجاوز الميزانية المتبقية."
 "handover.wait.none" = "الانتظار: لا يوجد مسار آخر متاح لهذه المهمة."
+"handover.error.invalid_grant" = "تفويض التسليم يحتاج إلى مسار ونقطة نهاية وحساب."
+"handover.continuing" = "المتابعة مع {provider} · {model}؛ تعذّر على {previous} خدمة هذا الطلب."

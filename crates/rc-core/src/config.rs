@@ -1053,6 +1053,10 @@ pub struct Agent {
         skip_serializing_if = "crate::compression::CompressionConfig::is_default"
     )]
     pub compression: crate::compression::CompressionConfig,
+    /// Explicit per-destination handover grants (CHAT.3). A grant covers one route, endpoint and
+    /// account; a different destination needs its own grant and revocation takes effect at once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub handover_grants: Vec<crate::handover::DestinationAuthorization>,
     /// Whether a request's data may be sent to a provider this device does not host.
     ///
     /// Off by default: a catalogue model counts as remote until its owner marks it local, and a
@@ -1130,6 +1134,7 @@ impl Default for Agent {
             rescue_model: None,
             generation_profiles: Default::default(),
             compression: Default::default(),
+            handover_grants: Vec::new(),
             allow_remote_models: false,
             artifact_collision: crate::artifacts::CollisionPreference::Ask,
             mcp_servers: Vec::new(),
