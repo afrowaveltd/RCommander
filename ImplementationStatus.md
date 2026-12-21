@@ -21,7 +21,9 @@ evidences pinned to the same commit and untrusted. Documentation:
 `Docs/Chat4PullRequestChecks-2026-12-20.md`.
 
 **Gates.** Local fmt/strict Clippy/release clean; workspace **4,054 / 0 / 48**,
-all-targets **4,031 / 0 / 48**.
+all-targets **4,031 / 0 / 48**; [Quality gates
+50885132883](https://github.com/afrowaveltd/RCommander/actions/runs/50885132883)
+**success** on `1def503` (Linux 14m19s, Windows 26m10s).
 
 **Status.** CHAT.4 is **partial**. Remaining: connection management UI and
 per-user wallet grants, issue creation and PR preparation with explicit mutation
