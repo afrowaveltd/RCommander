@@ -490,6 +490,12 @@ mod tests {
                             journal.lock().unwrap().push(target.clone());
                             let body = if target.ends_with("/repos/acme/widget") {
                                 r#"{"full_name":"acme/widget","default_branch":"main","description":"a widget","license":{"spdx_id":"Apache-2.0"}}"#
+                            } else if target == "/repos/acme/widget/pulls/7" {
+                                r#"{"number":7,"title":"Checks read","state":"open","head":{"ref":"feature","sha":"00112233445566778899aabbccddeeff00112233"},"base":{"ref":"main","sha":"4f9c8b1b7f1d2f3a4b5c6d7e8f90a1b2c3d4e5f6"}}"#
+                            } else if target.starts_with(
+                                "/repos/acme/widget/commits/00112233445566778899aabbccddeeff00112233/check-runs",
+                            ) {
+                                r#"{"total_count":1,"check_runs":[{"id":9,"name":"Linux workspace","status":"completed","conclusion":"success","app":{"slug":"github-actions"}}]}"#
                             } else {
                                 r#"{"message":"Not Found"}"#
                             };
@@ -662,6 +668,46 @@ mod tests {
             .call("web.fetch", &json!({"url": "https://example.test/x"}))
             .unwrap_err();
         assert!(error.contains("research.destination_denied"), "{error}");
+    }
+
+    #[test]
+    fn the_application_dispatches_pull_request_checks_through_the_approved_scope() {
+        let api = GitHubApi::start();
+        let directory = private_workspace();
+        let host = AppResearch::new(
+            &github_scope(&api, &["acme/widget"], None),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+            None,
+        )
+        .unwrap();
+        let answer = host
+            .call(
+                "github.pull_request_checks",
+                &json!({"repository": "acme/widget", "number": 7}),
+            )
+            .unwrap();
+        assert_eq!(answer["pull_request"]["number"], 7);
+        assert_eq!(answer["checks"][0]["conclusion"], "success");
+        assert_eq!(answer["checks_evidence"]["untrusted"], true);
+        assert_eq!(
+            answer["pull_request_evidence"]["resolved_commit"],
+            "00112233445566778899aabbccddeeff00112233"
+        );
+        assert_eq!(api.requests().len(), 2);
+        let error = host
+            .call(
+                "github.pull_request_checks",
+                &json!({"repository": "acme/widget", "number": 0}),
+            )
+            .unwrap_err();
+        assert!(error.contains("schema"), "{error}");
+        assert_eq!(
+            api.requests().len(),
+            2,
+            "invalid arguments never reach the API"
+        );
     }
 
     #[test]

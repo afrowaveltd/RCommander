@@ -9,9 +9,9 @@
 use super::GitHubError;
 use super::evidence::{RateLimit, RepositoryEvidence};
 use super::resource::{
-    ComparedCommit, ComparedFile, Comparison, DirectoryListing, IssueItem, LicenseInfo,
-    PullRequestItem, ReleaseItem, RepositoryFile, RepositoryMetadata, RepositoryTree, SourceLine,
-    TreeEntry, TreeKind,
+    CheckRunItem, ComparedCommit, ComparedFile, Comparison, DirectoryListing, IssueItem,
+    LicenseInfo, PullRequestDetail, PullRequestItem, ReleaseItem, RepositoryFile,
+    RepositoryMetadata, RepositoryTree, SourceLine, TreeEntry, TreeKind,
 };
 use rc_network::http::Headers;
 use serde_json::{Value, json};
@@ -484,32 +484,107 @@ pub fn pull_requests(
     value: &Value,
     max_items: usize,
 ) -> Result<(Vec<PullRequestItem>, bool, usize), GitHubError> {
-    page_items(
-        value,
-        |map| {
-            let head = map.get("head").and_then(Value::as_object);
-            let base = map.get("base").and_then(Value::as_object);
-            Ok(Some(PullRequestItem {
-                number: u64_field(map, "number"),
-                title: optional_string(map, "title").unwrap_or_default(),
-                state: optional_string(map, "state").unwrap_or_default(),
-                draft: bool_field(map, "draft"),
-                merged: map.get("merged").and_then(Value::as_bool).unwrap_or(false),
-                url: optional_string(map, "html_url"),
-                author: map
-                    .get("user")
-                    .and_then(Value::as_object)
-                    .and_then(|user| optional_string(user, "login")),
-                head_ref: head.and_then(|head| optional_string(head, "ref")),
-                head_sha: head.and_then(|head| optional_string(head, "sha")),
-                base_ref: base.and_then(|base| optional_string(base, "ref")),
-                base_sha: base.and_then(|base| optional_string(base, "sha")),
-                created_at: optional_string(map, "created_at"),
-                updated_at: optional_string(map, "updated_at"),
-            }))
-        },
-        max_items,
-    )
+    page_items(value, |map| Ok(Some(pull_request_fields(map))), max_items)
+}
+
+fn pull_request_fields(map: &serde_json::Map<String, Value>) -> PullRequestItem {
+    let head = map.get("head").and_then(Value::as_object);
+    let base = map.get("base").and_then(Value::as_object);
+    PullRequestItem {
+        number: u64_field(map, "number"),
+        title: optional_string(map, "title").unwrap_or_default(),
+        state: optional_string(map, "state").unwrap_or_default(),
+        draft: bool_field(map, "draft"),
+        merged: map.get("merged").and_then(Value::as_bool).unwrap_or(false),
+        url: optional_string(map, "html_url"),
+        author: map
+            .get("user")
+            .and_then(Value::as_object)
+            .and_then(|user| optional_string(user, "login")),
+        head_ref: head.and_then(|head| optional_string(head, "ref")),
+        head_sha: head.and_then(|head| optional_string(head, "sha")),
+        base_ref: base.and_then(|base| optional_string(base, "ref")),
+        base_sha: base.and_then(|base| optional_string(base, "sha")),
+        created_at: optional_string(map, "created_at"),
+        updated_at: optional_string(map, "updated_at"),
+    }
+}
+
+/// Decode one pull request detail answer.
+pub fn pull_request_detail(value: &Value) -> Result<PullRequestDetail, GitHubError> {
+    let map = object(value, "the pull request answer")?;
+    let item = pull_request_fields(map);
+    if item.number == 0 {
+        return Err(malformed("the pull request answer has no number"));
+    }
+    Ok(PullRequestDetail {
+        number: item.number,
+        title: item.title,
+        state: item.state,
+        draft: item.draft,
+        merged: item.merged,
+        url: item.url,
+        author: item.author,
+        head_ref: item.head_ref,
+        head_sha: item.head_sha,
+        base_ref: item.base_ref,
+        base_sha: item.base_sha,
+        created_at: item.created_at,
+        updated_at: item.updated_at,
+        body: optional_string(map, "body").map(|body| bounded(&body, BODY_LIMIT).0),
+    })
+}
+
+/// Decode one page of check runs and its reported total.
+pub fn check_runs(
+    value: &Value,
+    max_items: usize,
+) -> Result<(Vec<CheckRunItem>, u64, bool, usize), GitHubError> {
+    let map = object(value, "the check-runs answer")?;
+    let runs = map
+        .get("check_runs")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed("the check-runs answer has no check_runs list"))?;
+    let total = map
+        .get("total_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(runs.len() as u64);
+    let truncated = runs.len() > max_items;
+    let mut items = Vec::new();
+    let mut skipped = 0;
+    for run in runs.iter().take(max_items) {
+        let Some(run_map) = run.as_object() else {
+            skipped += 1;
+            continue;
+        };
+        let name = optional_string(run_map, "name").unwrap_or_default();
+        if name.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        let output = run_map.get("output").and_then(Value::as_object);
+        items.push(CheckRunItem {
+            id: u64_field(run_map, "id"),
+            name,
+            status: optional_string(run_map, "status").unwrap_or_else(|| "unknown".into()),
+            conclusion: optional_string(run_map, "conclusion"),
+            app: run_map
+                .get("app")
+                .and_then(Value::as_object)
+                .and_then(|app| optional_string(app, "slug")),
+            url: optional_string(run_map, "html_url"),
+            details_url: optional_string(run_map, "details_url"),
+            started_at: optional_string(run_map, "started_at"),
+            completed_at: optional_string(run_map, "completed_at"),
+            output_title: output
+                .and_then(|output| optional_string(output, "title"))
+                .map(|title| bounded(&title, BODY_LIMIT).0),
+            output_summary: output
+                .and_then(|output| optional_string(output, "summary"))
+                .map(|summary| bounded(&summary, BODY_LIMIT).0),
+        });
+    }
+    Ok((items, total, truncated, skipped))
 }
 
 /// Decode one page of the release endpoint.

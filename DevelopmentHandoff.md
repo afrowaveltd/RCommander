@@ -1,3 +1,12 @@
+## 2026-12-20 — CHAT.4 partial: read-only PR checks
+
+Added owner-scoped `github.pull_request_checks` (pinned head, check runs,
+evidence hashes/untrusted, wallet token, approved repo) to rc-research and
+research host; 4 mock tests + host dispatch pass; live read public
+rust-lang/rustlings PR #2477 (8 checks). No mutation authority added. CHAT.4
+remains partial; next slice connection management/wallet grants and mutation
+receipt boundary. Docs Docs/Chat4PullRequestChecks-2026-12-20.md.
+
 ## 2026-12-20 — Ollama Cloud reasoning allowance
 
 Fixed DeepSeek-through-Ollama-Cloud stopping with no visible answer after a 1M

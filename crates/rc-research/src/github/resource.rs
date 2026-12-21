@@ -174,6 +174,57 @@ pub struct PullRequestItem {
     pub updated_at: Option<String>,
 }
 
+/// One pull request's detail for the checks read, with its bounded untrusted body.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PullRequestDetail {
+    pub number: u64,
+    pub title: String,
+    pub state: String,
+    pub draft: bool,
+    pub merged: bool,
+    pub url: Option<String>,
+    pub author: Option<String>,
+    pub head_ref: Option<String>,
+    pub head_sha: Option<String>,
+    pub base_ref: Option<String>,
+    pub base_sha: Option<String>,
+    pub created_at: Option<String>,
+    pub updated_at: Option<String>,
+    /// Pull-request body, bounded and untrusted data.
+    pub body: Option<String>,
+}
+
+/// One check run reported for a pull request's head commit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CheckRunItem {
+    pub id: u64,
+    pub name: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub app: Option<String>,
+    pub url: Option<String>,
+    pub details_url: Option<String>,
+    pub started_at: Option<String>,
+    pub completed_at: Option<String>,
+    /// Check output title, bounded and untrusted data.
+    pub output_title: Option<String>,
+    /// Check output summary, bounded and untrusted data.
+    pub output_summary: Option<String>,
+}
+
+/// A pull request and the check runs on the exact head commit that answered.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PullRequestChecks {
+    pub pull_request: PullRequestDetail,
+    pub pull_request_evidence: RepositoryEvidence,
+    pub checks_evidence: RepositoryEvidence,
+    pub checks: Vec<CheckRunItem>,
+    pub total_count: u64,
+    pub pages_fetched: usize,
+    pub truncated: bool,
+    pub incomplete: Option<String>,
+}
+
 /// One release.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ReleaseItem {

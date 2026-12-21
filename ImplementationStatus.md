@@ -1,5 +1,35 @@
 # Implementation Status
 
+## 2026-12-20 — CHAT.4 partial: read-only pull request and checks tool
+
+**Slice.** `github.pull_request_checks` is published through the existing
+owner-scoped GitHub research connection. For an approved `owner/name` repository
+and positive pull request number it reads the PR, validates and pins its 40-hex
+head commit, reads check runs for that exact commit through the same egress
+grant, and returns PR details, check name/status/conclusion/app/bounded output,
+and two evidence records with content hashes and `untrusted: true`. Token
+remains a wallet account secret; unapproved repositories and invalid numbers are
+refused before network activity. No write/comment/merge/release/workflow tool is
+added.
+
+**Evidence.** 4 new mock-boundary tests in `rc-research` (pinned head/evidences,
+token non-disclosure, truncation/limit and missing head, unapproved repo, tool
+argument validation) passed; `rcommander` research-host dispatch test passed.
+Live read-only smoke (`RCOMMANDER_LIVE_GITHUB=1`) read public
+`rust-lang/rustlings` PR #2477 at `05d5ca52`: 8 check runs returned, both
+evidences pinned to the same commit and untrusted. Documentation:
+`Docs/Chat4PullRequestChecks-2026-12-20.md`.
+
+**Gates.** Local fmt/strict Clippy/release clean; workspace **4,054 / 0 / 48**,
+all-targets **4,031 / 0 / 48**.
+
+**Status.** CHAT.4 is **partial**. Remaining: connection management UI and
+per-user wallet grants, issue creation and PR preparation with explicit mutation
+receipts, separate merge permission, revocation during pending mutation and
+reconnect, two-user/room isolation, second connector fixture. Next ready slice is
+the connection/wallet grant foundation with mutation receipt boundary.
+
+
 ## 2026-12-20 — Ollama Cloud DeepSeek reasoning stop after a 1M window choice
 
 **Issue.** Ordinary chat through an Ollama Cloud DeepSeek alias asked for its

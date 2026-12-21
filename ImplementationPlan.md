@@ -125,6 +125,17 @@ The next dependency-ready roadmap stage is CHAT.4; no CHAT.3 code scope is
 expanded by these notes.
 
 
+### CHAT.4 implementation note — read-only pull-request checks (2026-12-20, partial)
+
+The first CHAT.4 vertical is delivered: owner-scoped `github.pull_request_checks`
+reads one approved repository's pull request and check runs on its exact head
+commit through the existing egress grant, repository allowlist and wallet token
+account. Evidence is pinned, hashed and marked untrusted; no mutation operation
+is added. See [Docs/Chat4PullRequestChecks-2026-12-20.md](Docs/Chat4PullRequestChecks-2026-12-20.md).
+CHAT.4 remains partial; the next slices are connection management/wallet grants,
+issue creation and PR preparation with mutation receipts, separate merge
+permission, revocation/reconnect and two-user/room isolation.
+
 ### Follow-up — Reasoning-chat output allowance after a 1M context choice (2026-12-20)
 
 An owner chose a 1M working context for DeepSeek through an Ollama Cloud alias,

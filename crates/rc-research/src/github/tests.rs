@@ -1472,3 +1472,172 @@ fn the_api_base_is_restricted_to_https_off_device() {
         );
     }
 }
+
+#[test]
+fn pull_request_checks_pin_the_head_and_return_both_evidences() {
+    let api = Api::start(|seen| {
+        if seen.target == "/repos/afrowaveltd/RCommander/pulls/7" {
+            return Some(Reply::json(format!(
+                r#"{{"number":7,"title":"Add checks read","state":"open","draft":false,"merged":false,"html_url":"https://github.com/afrowaveltd/RCommander/pull/7","body":"Closes a gap.","head":{{"ref":"feature/checks","sha":"{OTHER}"}},"base":{{"ref":"main","sha":"{COMMIT}"}},"created_at":"2026-12-20T10:00:00Z","updated_at":"2026-12-20T11:00:00Z","user":{{"login":"reviewer"}}}}"#
+            )));
+        }
+        if seen.target.starts_with(&format!(
+            "/repos/afrowaveltd/RCommander/commits/{OTHER}/check-runs?"
+        )) {
+            return Some(Reply::json(
+                r#"{"total_count":2,"check_runs":[
+                    {"id":11,"name":"Linux workspace","status":"completed","conclusion":"success","html_url":"https://github.com/afrowaveltd/RCommander/runs/11","details_url":"https://github.com/afrowaveltd/RCommander/actions/runs/11","started_at":"2026-12-20T10:01:00Z","completed_at":"2026-12-20T10:05:00Z","app":{"slug":"github-actions"}},
+                    {"id":12,"name":"Windows test build","status":"in_progress","conclusion":null,"html_url":"https://github.com/afrowaveltd/RCommander/runs/12","app":{"slug":"github-actions"}}
+                ]}"#,
+            ));
+        }
+        None
+    });
+    let secret = "github_pat_checks_secret_value";
+    let (github, _broker) = adapter_with(&api, &[WebOperation::Fetch], |github| {
+        github
+            .with_token(GitHubToken::new(secret))
+            .with_repositories(&[repo()])
+    });
+    let result = github
+        .pull_request_checks(&repo(), 7, &StreamControl::default())
+        .unwrap();
+    assert_eq!(result.pull_request.number, 7);
+    assert_eq!(
+        result.pull_request.head_ref.as_deref(),
+        Some("feature/checks")
+    );
+    assert_eq!(result.pull_request.head_sha.as_deref(), Some(OTHER));
+    assert_eq!(result.pull_request.base_sha.as_deref(), Some(COMMIT));
+    assert_eq!(result.pull_request.body.as_deref(), Some("Closes a gap."));
+    assert_eq!(result.checks.len(), 2);
+    assert_eq!(result.checks[0].name, "Linux workspace");
+    assert_eq!(result.checks[0].conclusion.as_deref(), Some("success"));
+    assert_eq!(result.checks[0].app.as_deref(), Some("github-actions"));
+    assert_eq!(result.checks[1].status, "in_progress");
+    assert_eq!(result.checks[1].conclusion, None);
+    assert_eq!(result.total_count, 2);
+    assert!(!result.truncated);
+    assert_eq!(result.pull_request_evidence.resolved_commit, OTHER);
+    assert!(!result.pull_request_evidence.reference_is_mutable);
+    assert_eq!(result.checks_evidence.resolved_commit, OTHER);
+    assert!(result.pull_request_evidence.untrusted);
+    assert!(result.checks_evidence.untrusted);
+    let rendered = serde_json::to_string(&result).unwrap();
+    assert!(
+        !rendered.contains(secret),
+        "a credential never enters the answer"
+    );
+    let seen = api.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        seen[0].header("authorization"),
+        Some("Bearer github_pat_checks_secret_value")
+    );
+    assert_eq!(
+        seen[1].header("authorization"),
+        Some("Bearer github_pat_checks_secret_value")
+    );
+}
+
+#[test]
+fn pull_request_checks_report_a_truncated_list_and_refuse_a_missing_head() {
+    let api = Api::start(|seen| {
+        if seen.target == "/repos/afrowaveltd/RCommander/pulls/8" {
+            return Some(Reply::json(format!(
+                r#"{{"number":8,"title":"Truncated","state":"open","head":{{"ref":"x","sha":"{OTHER}"}},"base":{{"ref":"main","sha":"{COMMIT}"}}}}"#
+            )));
+        }
+        if seen.target == "/repos/afrowaveltd/RCommander/pulls/9" {
+            return Some(Reply::json(
+                r#"{"number":9,"title":"No head","state":"open","head":{},"base":{}}"#,
+            ));
+        }
+        if seen.target.starts_with(&format!(
+            "/repos/afrowaveltd/RCommander/commits/{OTHER}/check-runs?"
+        )) {
+            return Some(Reply::json(
+                r#"{"total_count":2,"check_runs":[
+                    {"id":1,"name":"first","status":"queued","conclusion":null},
+                    {"id":2,"name":"second","status":"queued","conclusion":null}
+                ]}"#,
+            ));
+        }
+        None
+    });
+    let (github, _broker) = adapter_with(&api, &[WebOperation::Fetch], |github| {
+        github
+            .with_limits(GitHubLimits {
+                max_items: 1,
+                ..GitHubLimits::default()
+            })
+            .unwrap()
+    });
+    let result = github
+        .pull_request_checks(&repo(), 8, &StreamControl::default())
+        .unwrap();
+    assert_eq!(result.checks.len(), 1);
+    assert_eq!(result.total_count, 2);
+    assert!(result.truncated);
+    assert!(result.incomplete.is_some());
+    let error = github
+        .pull_request_checks(&repo(), 9, &StreamControl::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, GitHubError::MalformedResponse(_)),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn pull_request_checks_refuse_an_unapproved_repository_before_any_request() {
+    let api = Api::start(|_| None);
+    let (github, _broker) = adapter_with(&api, &[WebOperation::Fetch], |github| {
+        github.with_repositories(&[RepositoryRef::parse("other/project").unwrap()])
+    });
+    let error = github
+        .pull_request_checks(&repo(), 7, &StreamControl::default())
+        .unwrap_err();
+    assert!(matches!(error, GitHubError::RepositoryNotApproved { .. }));
+    assert_eq!(api.connections.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn pull_request_checks_tool_validates_its_arguments_and_returns_the_typed_answer() {
+    let api = Api::start(|seen| {
+        if seen.target == "/repos/afrowaveltd/RCommander/pulls/7" {
+            return Some(Reply::json(format!(
+                r#"{{"number":7,"title":"Add checks read","state":"open","head":{{"ref":"f","sha":"{OTHER}"}},"base":{{"ref":"main","sha":"{COMMIT}"}}}}"#
+            )));
+        }
+        if seen.target.starts_with(&format!(
+            "/repos/afrowaveltd/RCommander/commits/{OTHER}/check-runs?"
+        )) {
+            return Some(Reply::json(
+                r#"{"total_count":1,"check_runs":[{"id":1,"name":"CI","status":"completed","conclusion":"failure"}]}"#,
+            ));
+        }
+        None
+    });
+    let (github, _broker) = adapter(&api, &[WebOperation::Fetch]);
+    let answer = github
+        .call_tool(
+            "github.pull_request_checks",
+            &serde_json::json!({"repository": "afrowaveltd/RCommander", "number": 7}),
+        )
+        .unwrap();
+    assert_eq!(answer["pull_request"]["number"], 7);
+    assert_eq!(answer["checks"][0]["conclusion"], "failure");
+    assert_eq!(answer["pull_request_evidence"]["untrusted"], true);
+    let error = github
+        .call_tool(
+            "github.pull_request_checks",
+            &serde_json::json!({"repository": "afrowaveltd/RCommander", "number": 0}),
+        )
+        .unwrap_err();
+    assert!(
+        error.contains("invalid_request") || error.contains("number"),
+        "{error}"
+    );
+    assert_eq!(api.seen.lock().unwrap().len(), 2);
+}

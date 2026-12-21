@@ -65,6 +65,7 @@ impl ResearchTransport {
             "readme",
             "issues",
             "pull_requests",
+            "pull_request_checks",
             "releases",
             "compare",
             "license",
@@ -143,7 +144,7 @@ mod tests {
         assert!(ResearchTransport::owns_name("github.file"));
         assert!(ResearchTransport::owns_name("web.fetch"));
         assert!(!ResearchTransport::owns_name("list_directory"));
-        assert_eq!(ResearchTransport::github_tools().len(), 9);
+        assert_eq!(ResearchTransport::github_tools().len(), 10);
         assert_eq!(ResearchTransport::danger("compare"), Some(Danger::ReadOnly));
         assert!(ResearchTransport::reaches_network("license"));
         assert!(!ResearchTransport::requires_publication("file"));

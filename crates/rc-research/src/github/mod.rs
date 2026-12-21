@@ -58,9 +58,10 @@ pub use reference::{
     CommitId, GitReference, LineRange, LineWindow, RepositoryRef, encode_repository_path,
 };
 pub use resource::{
-    ComparedCommit, ComparedFile, Comparison, DirectoryListing, GitHubLimits, IssueItem,
-    LicenseInfo, Page, PullRequestItem, ReleaseItem, RepositoryFile, RepositoryMetadata,
-    RepositoryTree, ResolvedReference, SourceLine, TreeEntry, TreeKind,
+    CheckRunItem, ComparedCommit, ComparedFile, Comparison, DirectoryListing, GitHubLimits,
+    IssueItem, LicenseInfo, Page, PullRequestChecks, PullRequestDetail, PullRequestItem,
+    ReleaseItem, RepositoryFile, RepositoryMetadata, RepositoryTree, ResolvedReference, SourceLine,
+    TreeEntry, TreeKind,
 };
 
 use crate::contracts::ResearchLimits;
@@ -924,6 +925,123 @@ impl GitHubResearch {
         })
     }
 
+    /// Read one pull request and the check runs on its current head commit.
+    ///
+    /// The head commit is resolved from the pull-request answer and validated as a
+    /// 40-hex commit id before it is used in the check-runs URL, so both answers
+    /// carry the same immutable revision. Both exchanges go through the same
+    /// egress grant and approved-repository check as every other read.
+    pub fn pull_request_checks(
+        &self,
+        repository: &RepositoryRef,
+        number: u64,
+        control: &StreamControl,
+    ) -> Result<PullRequestChecks, GitHubError> {
+        self.check_repository(repository)?;
+        if number == 0 {
+            return Err(GitHubError::InvalidRequest(
+                "a pull request number must be a positive integer".to_string(),
+            ));
+        }
+        let api_path = format!("/repos/{}/pulls/{number}", repository.as_str());
+        let pull_reply = self.request(&api_path, None, control)?;
+        let pull_request = parse::pull_request_detail(&decode_json(&pull_reply)?)?;
+        let head_text = pull_request.head_sha.clone().ok_or_else(|| {
+            GitHubError::MalformedResponse("the pull request has no head commit".into())
+        })?;
+        let head = CommitId::parse(&head_text).map_err(|_| {
+            GitHubError::MalformedResponse("the pull request head is not a commit id".into())
+        })?;
+        let mut pull_request_evidence = self.describe(
+            repository,
+            format!("pull:{number}"),
+            head.as_str().to_string(),
+            false,
+            &pull_reply,
+        );
+        pull_request_evidence.note(format!(
+            "pull request head is pinned to {}",
+            short_commit(head.as_str())
+        ));
+        let checks_path = format!(
+            "/repos/{}/commits/{}/check-runs",
+            repository.as_str(),
+            head.as_str()
+        );
+        let mut checks = Vec::new();
+        let mut pages = 0usize;
+        let mut truncated = false;
+        let mut incomplete = None;
+        let mut skipped = 0usize;
+        let (last_reply, total_count) = loop {
+            let page = pages + 1;
+            let reply = self.request(
+                &checks_path,
+                Some(&format!("per_page={PER_PAGE}&page={page}")),
+                control,
+            )?;
+            pages += 1;
+            let (mut decoded, total, cut, missed) = parse::check_runs(
+                &decode_json(&reply)?,
+                self.limits.max_items.saturating_sub(checks.len()),
+            )?;
+            skipped += missed;
+            let decoded_len = decoded.len();
+            checks.append(&mut decoded);
+            if cut {
+                truncated = true;
+                incomplete = Some("the check list was cut by the item limit".to_string());
+                break (reply, total);
+            }
+            if checks.len() as u64 >= total && decoded_len < PER_PAGE {
+                break (reply, total);
+            }
+            if checks.len() as u64 >= total {
+                break (reply, total);
+            }
+            if pages >= self.limits.max_pages {
+                truncated = true;
+                incomplete = Some(format!(
+                    "more checks are available; the {pages}-page limit was reached"
+                ));
+                break (reply, total);
+            }
+            if parse::next_page(&reply.headers).is_none() && decoded_len < PER_PAGE {
+                truncated = true;
+                incomplete =
+                    Some("the service reported more checks without a next page".to_string());
+                break (reply, total);
+            }
+        };
+        let mut checks_evidence = self.describe(
+            repository,
+            format!("pull:{number}:checks"),
+            head.as_str().to_string(),
+            false,
+            &last_reply,
+        );
+        checks_evidence.note(format!("{pages} page(s) were read"));
+        if skipped > 0 {
+            truncated = true;
+            incomplete.get_or_insert_with(|| {
+                format!("{skipped} check-run entr(ies) could not be decoded")
+            });
+        }
+        if truncated {
+            checks_evidence.note("more checks exist than this answer contains");
+        }
+        Ok(PullRequestChecks {
+            pull_request,
+            pull_request_evidence,
+            checks_evidence,
+            checks,
+            total_count,
+            pages_fetched: pages,
+            truncated,
+            incomplete,
+        })
+    }
+
     /// One page-set of releases.
     pub fn releases(
         &self,
@@ -1140,6 +1258,18 @@ impl GitHubResearch {
                 let repository = repository_arg(arguments)?;
                 let state = state_arg(arguments)?;
                 to_json(self.pull_requests(&repository, state, control)?)
+            }
+            "pull_request_checks" => {
+                let repository = repository_arg(arguments)?;
+                let number = arguments
+                    .get("number")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| {
+                        GitHubError::InvalidRequest(
+                            "`number` must be a positive pull request number".to_string(),
+                        )
+                    })?;
+                to_json(self.pull_request_checks(&repository, number, control)?)
             }
             "releases" => {
                 let repository = repository_arg(arguments)?;

@@ -20,7 +20,9 @@ use rc_network::egress::{
     CallerScope, CallerSession, EgressBroker, EgressGrant, OriginScope, WebOperation, Zone,
 };
 use rc_network::http::{ProxySettings, StreamControl};
-use rc_research::{CommitId, GitHubResearch, GitReference, RepositoryRef, ResearchLimits};
+use rc_research::{
+    CommitId, GitHubResearch, GitReference, IssueState, RepositoryRef, ResearchLimits,
+};
 use std::sync::Arc;
 
 /// Read one public repository and assert only what the adapter itself promises.
@@ -54,8 +56,8 @@ fn live_github_reads_a_public_repository_read_only() {
                     .expect("an exact origin"),
             )
             .zones(&[Zone::Public])
-            .requests(16)
-            .total_bytes(8 * 1024 * 1024),
+            .requests(32)
+            .total_bytes(16 * 1024 * 1024),
         )
         .expect("the grant is valid");
     let caller: CallerSession =
@@ -126,5 +128,52 @@ fn live_github_reads_a_public_repository_read_only() {
             .spdx
             .clone()
             .unwrap_or_else(|| "no license detected".to_string())
+    );
+
+    // A public pull request and its checks, pinned to the exact head commit.
+    let pulls = github
+        .pull_requests(&repository, IssueState::Closed, &control)
+        .expect("pull requests are readable");
+    let mut checked = None;
+    for pull in pulls.items.iter().take(5) {
+        let Ok(checks) = github.pull_request_checks(&repository, pull.number, &control) else {
+            continue;
+        };
+        if !checks.checks.is_empty() {
+            checked = Some(checks);
+            break;
+        }
+    }
+    let checks = checked.expect("at least one recent public pull request has check runs");
+    assert!(!checks.pull_request_evidence.reference_is_mutable);
+    assert_eq!(
+        checks.pull_request_evidence.resolved_commit,
+        checks.checks_evidence.resolved_commit
+    );
+    assert_eq!(
+        checks.pull_request_evidence.resolved_commit,
+        checks.pull_request.head_sha.clone().unwrap()
+    );
+    assert!(checks.pull_request_evidence.untrusted);
+    assert!(checks.checks_evidence.untrusted);
+    assert_eq!(checks.pull_request_evidence.content_hash.len(), 64);
+    assert_eq!(checks.checks_evidence.content_hash.len(), 64);
+    assert!(!checks.checks.is_empty());
+    eprintln!(
+        "checks: PR #{} @{} -> {} check run(s) ({} total): {}",
+        checks.pull_request.number,
+        &checks.pull_request_evidence.resolved_commit[..8],
+        checks.checks.len(),
+        checks.total_count,
+        checks
+            .checks
+            .iter()
+            .map(|check| format!(
+                "{}={}",
+                check.name,
+                check.conclusion.as_deref().unwrap_or(&check.status)
+            ))
+            .collect::<Vec<_>>()
+            .join(", ")
     );
 }

@@ -50,8 +50,9 @@ pub use download::{
     suggested_name,
 };
 pub use github::{
-    CommitId, GitHubError, GitHubLimits, GitHubResearch, GitHubToken, GitReference, IssueState,
-    LineWindow, RepositoryEvidence, RepositoryRef,
+    CheckRunItem, CommitId, GitHubError, GitHubLimits, GitHubResearch, GitHubToken, GitReference,
+    IssueState, LineWindow, PullRequestChecks, PullRequestDetail, RepositoryEvidence,
+    RepositoryRef,
 };
 pub use service::{DEFAULT_FRESH_SECONDS, Freshness, ResearchService};
 pub use tools::{
