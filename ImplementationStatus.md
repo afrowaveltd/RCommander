@@ -27,7 +27,9 @@ paid/live provider call was made. Native Windows UI and live account revocation
 remain unverified.
 
 **Gates.** fmt/strict Clippy/release clean; workspace **4,064 / 0 / 48**,
-all-targets **4,041 / 0 / 48**.
+all-targets **4,041 / 0 / 48**; [Quality gates
+50898193212](https://github.com/afrowaveltd/RCommander/actions/runs/50898193212)
+**success** on `211c319` (Linux 18m20s, Windows 21m23s).
 
 **Status.** CHAT.4 remains **partial** and read-only. Next: issue creation and PR
 preparation with explicit mutation receipts, separate merge permission, room

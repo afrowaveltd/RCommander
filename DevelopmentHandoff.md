@@ -1,3 +1,17 @@
+### CHAT.3a.1 reconnaissance (2026-12-21, no code slice yet)
+
+`chat_recovery::recovery_handover_next` currently hardcodes participant
+`"chat"`, turn_id `0`, empty required tools, reasoning `false`, language
+`"en"`; candidate capabilities are filled with empty tools, `supports_reasoning:
+true` and languages `en/cs/ar`; context comes only from catalogue
+`context_tokens`/`provider_context_tokens` with `u64::MAX` for unknown; write
+outcome uses only the `write_unknown` flag. The new CHAT.3a.1 contract requires
+real participant/turn identity, language/reasoning/required-tool requirements,
+destination capability evidence and explicit unknown-window handling before a
+full-history transfer can be decided. Next slice starts with the planned
+recording-provider Czech project test and a headless inventory/fit decision,
+without changing the global history filter or reviewed-remote restrictions.
+
 ## 2026-12-21 — CHAT.4 managed read-only GitHub connection
 
 Added owner-scoped connection metadata/migration, headless add/inspect/edit/
@@ -6,7 +20,7 @@ fences pending reads and withholds revoked/replaced answers, live wallet token
 reload in research host, and thin Options → GitHub view (EN/CS/AR) persisted
 across restart. Tests: service ownership/validation/revocation; gate pending
 withholding and read refusal; host two-user isolation and zero-request after
-revoke; model migration/persistence/restart; Options render. Local workspace 4,064/0/48, all-targets 4,041/0/48. CHAT.4 remains
+revoke; model migration/persistence/restart; Options render. Local workspace 4,064/0/48, all-targets 4,041/0/48; CI 50898193212 success on 211c319 (Linux 18m20s, Windows 21m23s). CHAT.4 remains
 partial (read-only); next write receipts/merge permission/room isolation and
 native acceptance. Docs Docs/Chat4ReadOnlyConnectionManagement-2026-12-21.md.
 
