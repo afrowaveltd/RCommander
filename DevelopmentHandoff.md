@@ -5,7 +5,7 @@ window choice: routed chat default output was 1,024 and spent on hidden
 reasoning. Reasoning-capable chat now defaults to min(16,384, window/4), with
 reviewed remote path using catalogue Reasoning capability; explicit owner limits
 unchanged. Live real test passed (visible 2,350-char answer, no error) plus three
-recording tests. Details Docs/OllamaCloudReasoningAllowance-2026-12-20.md. Local gates 4,049/0/48 and 4,026/0/48, fmt/clippy/release clean.
+recording tests. Details Docs/OllamaCloudReasoningAllowance-2026-12-20.md. Local gates 4,049/0/48 and 4,026/0/48, fmt/clippy/release clean; CI 50693719346 success on 18a75c3. Proxy UI committed in d664d3b.
 
 ## 2026-12-20 — Proxy configuration UI
 

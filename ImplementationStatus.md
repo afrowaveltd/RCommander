@@ -26,7 +26,9 @@ Non-reasoning routed chat keeps 1,024.
 passed against `deepseek-v4.1-flash:cloud`: visible 2,350-char answer, no error,
 1M window. Recording tests cover 1M, 4K window and reviewed remote paths. Local gates:
 workspace **4,049 / 0 / 48**, all-targets **4,026 / 0 / 48**, fmt/strict
-Clippy/release clean. Detail: `Docs/OllamaCloudReasoningAllowance-2026-12-20.md`;
+Clippy/release clean; [Quality gates
+50693719346](https://github.com/afrowaveltd/RCommander/actions/runs/50693719346)
+**success** on `18a75c3`. Detail: `Docs/OllamaCloudReasoningAllowance-2026-12-20.md`;
 skipped-test inventory now 48 (35→45 + 2 write crash + 1 live reasoning).
 
 
