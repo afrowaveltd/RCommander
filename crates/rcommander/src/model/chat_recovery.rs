@@ -527,6 +527,11 @@ impl Model {
         item.tried_models = request.tried.clone();
         item.wait_reason = reason.code().to_string();
         item.write_unknown = request.write_unknown;
+        item.participant = request.participant.clone();
+        item.turn_id = request.turn_id;
+        item.language = request.language.clone();
+        item.thinking = request.reasoning;
+        item.required_tools = request.required_tools.clone();
         // Partial continuations and unknown write outcomes are never auto-resumable.
         item.previous_attempt_verified_clean = !request.continuation && !request.write_unknown;
         let _ = self.handover_queue_store().enqueue(item);
@@ -623,6 +628,11 @@ impl Model {
         request.max_output_tokens = item.max_output_tokens;
         request.tried = item.tried_models.clone();
         request.write_unknown = item.write_unknown;
+        request.participant = item.participant.clone();
+        request.turn_id = item.turn_id;
+        request.language = item.language.clone();
+        request.reasoning = item.thinking;
+        request.required_tools = item.required_tools.clone();
         let failed_model = item
             .tried_models
             .last()
@@ -1245,10 +1255,13 @@ impl Model {
             } else {
                 None
             };
-            let context_tokens = entry
-                .context_tokens
-                .or(entry.provider_context_tokens)
-                .unwrap_or(u64::MAX);
+            // An unknown effective window stays unknown; it is never treated as unlimited.
+            let context_tokens = entry.effective_context_tokens();
+            let capabilities = entry.effective_capabilities();
+            let supports_tools =
+                capabilities.contains(&rc_core::model_catalog::Capability::ToolCalling);
+            let supports_reasoning =
+                capabilities.contains(&rc_core::model_catalog::Capability::Reasoning);
             let cost = if local {
                 RouteCost::Free
             } else {
@@ -1272,9 +1285,13 @@ impl Model {
                 authorization,
                 available: true,
                 context_tokens,
-                tools: Vec::new(),
-                supports_reasoning: true,
-                languages: vec!["en".into(), "cs".into(), "ar".into()],
+                tools: if supports_tools {
+                    request.required_tools.clone()
+                } else {
+                    Vec::new()
+                },
+                supports_reasoning,
+                languages: Vec::new(),
                 cost,
             });
             attempts.insert(key, attempt);
@@ -1296,15 +1313,25 @@ impl Model {
                     .map(|attempt| RouteKey::new(attempt.connection, model.clone()))
             })
             .collect();
+        let participant = if request.participant.trim().is_empty() {
+            self.chat_session.participant_identity()
+        } else {
+            request.participant.clone()
+        };
+        let language = if request.language.trim().is_empty() {
+            self.settings.language.clone()
+        } else {
+            request.language.clone()
+        };
         let requirements = TurnRequirements {
-            participant: "chat".into(),
-            turn_id: 0,
-            required_tools: Vec::new(),
+            participant,
+            turn_id: request.turn_id,
+            required_tools: request.required_tools.clone(),
             context_tokens: request
                 .prompt_tokens
                 .saturating_add(request.max_output_tokens),
-            reasoning: false,
-            language: "en".into(),
+            reasoning: request.reasoning,
+            language,
             policy: if request.local_only || request.local_context {
                 DestinationPolicy::LocalOnly
             } else {

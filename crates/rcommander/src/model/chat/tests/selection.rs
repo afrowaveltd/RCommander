@@ -1178,3 +1178,152 @@ fn two_actual_model_clients_race_for_one_queued_handover() {
         "the winner removed the queue item"
     );
 }
+
+#[test]
+fn handover_keeps_frozen_czech_identity_reasoning_tools_and_rejects_unknown_window() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, _calls, _profile) = routed_model(true, 100_000);
+    model.settings.language = "cs".into();
+    let catalogue = &mut model.settings.agent.model_catalog;
+    for profile in &mut catalogue.models {
+        profile
+            .capabilities
+            .insert(rc_core::model_catalog::Capability::ToolCalling);
+        profile
+            .capabilities
+            .insert(rc_core::model_catalog::Capability::Reasoning);
+    }
+    let mut backup = catalogue.models[0].clone();
+    backup.id = "backup".into();
+    backup.model_id = "backup:1b".into();
+    backup.connection_id = "default".into();
+    backup.context_tokens = Some(8_192);
+    backup.max_output_tokens = Some(256);
+    catalogue.models.push(backup);
+    catalogue.routes[0].model_ids.push("backup".into());
+
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Opravte částku na 1 250 Kč");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    request.tried = vec!["tiny".into()];
+    request.prompt_tokens = 100;
+    request.max_output_tokens = 256;
+    request.participant = "cz-project".into();
+    request.turn_id = 4;
+    request.language = "cs".into();
+    request.reasoning = true;
+    request.required_tools = vec!["files.write".into()];
+    model.chat_recovery = Some(ChatRecovery {
+        request: request.clone(),
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny.clone(),
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    assert!(matches!(model.recovery_declined(), CommandOutcome::Ok));
+    let recovery = model.chat_recovery().expect("recovery remains active");
+    assert_eq!(recovery.current.model, "backup");
+    assert_eq!(recovery.request.participant, "cz-project");
+    assert_eq!(recovery.request.turn_id, 4);
+    assert_eq!(recovery.request.language, "cs");
+    assert!(recovery.request.reasoning);
+    assert_eq!(recovery.request.required_tools, vec!["files.write"]);
+    model.chat_stop();
+
+    // An unknown destination window must not be treated as unlimited: it cannot be selected.
+    let backup_profile = model
+        .settings
+        .agent
+        .model_catalog
+        .models
+        .iter_mut()
+        .find(|model| model.id == "backup")
+        .unwrap();
+    backup_profile.context_tokens = None;
+    backup_profile.provider_context_tokens = None;
+    backup_profile.observed = None;
+    let tiny = model.attempt_for("tiny").unwrap();
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Planning,
+        evidence: None,
+        steps: vec![RecoveryStep {
+            attempt: tiny,
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    let _ = model.recovery_declined();
+    let recovery = model.chat_recovery().expect("unknown window keeps waiting");
+    assert_eq!(
+        recovery.current.model, "tiny",
+        "unknown window is not unlimited"
+    );
+    assert_eq!(recovery.stage, RecoveryStage::Unavailable);
+    model.chat_stop();
+}
+
+#[test]
+fn a_czech_turn_with_reasoning_and_offered_tools_freezes_real_handover_requirements() {
+    use rc_core::generation::{GenerationPreferences, ReasoningSetting};
+    let (mut model, _calls, _profile) = routed_model(true, 100_000);
+    model.settings.language = "cs".into();
+    model.chat_session.conversation_id = "cz-project".into();
+    let binding = model.chat_generation_bindings().remove(0);
+    model.settings.agent.generation_profiles.set(
+        binding,
+        None,
+        GenerationPreferences {
+            reasoning: Some(ReasoningSetting::On),
+            ..GenerationPreferences::default()
+        },
+    );
+    let catalogue = &mut model.settings.agent.model_catalog;
+    let tiny = &mut catalogue.models[0];
+    tiny.capabilities
+        .insert(rc_core::model_catalog::Capability::ToolCalling);
+    tiny.capabilities
+        .insert(rc_core::model_catalog::Capability::Reasoning);
+    model.chat().input = "Opravte částku na 1 250 Kč".into();
+    assert!(matches!(model.chat_send_from(None), CommandOutcome::Ok));
+    let attempt = model.attempt_for("tiny").unwrap();
+    let job = model
+        .chat_session
+        .job
+        .as_ref()
+        .expect("the admitted turn has a running job");
+    assert!(
+        job.reasoning,
+        "the requested reasoning preference is recorded"
+    );
+    assert!(
+        !job.required_tools.is_empty(),
+        "the offered tool catalogue is recorded"
+    );
+    let frozen = model.frozen_turn(&attempt, job);
+    assert_eq!(frozen.participant, "cz-project");
+    assert!(frozen.turn_id >= 1);
+    assert_eq!(frozen.language, "cs");
+    assert!(frozen.reasoning);
+    assert!(
+        frozen.required_tools.is_empty(),
+        "a clean turn requires no tool"
+    );
+    assert_ne!(frozen.participant, "chat");
+    model.chat_stop();
+}

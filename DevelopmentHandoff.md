@@ -1,3 +1,19 @@
+## 2026-12-21 — CHAT.3a.1 partial: headless inventory/fit + real frozen requirements
+
+Added `rc-runtime::project_transfer` (audience-scoped revisioned inventory,
+included/reference/redacted/unavailable evidence, essential-source block,
+complete-request fit via chat_context::project, explicit unknown-window pause,
+ExcerptOnly denial, identity/delegation/language/reasoning/tools/cost gates,
+ReducedContextWithLookup and mandatory-overflow pause) and wired recovery/queue
+to real frozen participant identity, turn sequence, language, requested
+reasoning and offered tools. Handover candidate window is now Option<u64> with
+`handover.wait.context_unknown`; no fixed participant/turn/English/reasoning/
+tools/language list/u64::MAX context fallback. Tests: 5 project_transfer, 1
+handover_queue restart, 2 rcommander Czech turn/handover. Next: preview and
+consent UI, dispatch with stale-preview/history-change rejection, indexed
+lookup retrieval with per-read permission, destination profile resolution and
+live recording-provider acceptance. Local workspace 4,077/0/48, all-targets 4,054/0/48; fmt/clippy/release clean. Docs: Docs/Chat3a1HeadlessInventory-2026-12-21.md.
+
 ## 2026-12-21 — CHAT.4 independent-review fixes (before CHAT.3a.1)
 
 `GitHubScope.reads` is `Option<Vec<GitHubRead>>`: missing legacy key normalizes

@@ -30,6 +30,8 @@ fn job_model() -> (tempfile::TempDir, Model, std::sync::mpsc::Sender<ChatEvent>)
         local_only: false,
         prompt_tokens: 0,
         max_output: 0,
+        reasoning: false,
+        required_tools: Vec::new(),
         produced_output: false,
         side_effects: false,
         usage: ChatUsage::default(),

@@ -276,6 +276,8 @@ pub struct ChatSession {
     turn_input: String,
     /// Stable identity of this conversation's rolling recovery record; empty until first saved.
     pub(crate) conversation_id: String,
+    /// Monotonic turn number for this conversation, preserved across handover.
+    pub(crate) turn_sequence: u64,
     turn_placement: Option<Side>,
     /// The routed turn that is being started: which provider it goes to and how big it is.
     ///
@@ -389,6 +391,8 @@ struct TurnRoute {
     pin: Pin,
     prompt_tokens: u64,
     max_output: u64,
+    reasoning: bool,
+    required_tools: Vec<String>,
 }
 
 struct ChatResponse {
@@ -409,6 +413,16 @@ enum ResponseTarget {
 }
 
 impl ChatSession {
+    /// Stable participant identity for an ordinary chat: the conversation id when available,
+    /// otherwise the owner's default identity. It is never a hardcoded `chat` label.
+    pub(crate) fn participant_identity(&self) -> String {
+        if self.conversation_id.trim().is_empty() {
+            "owner".into()
+        } else {
+            self.conversation_id.clone()
+        }
+    }
+
     /// The latest answer's copy target. Original analysis uses its current accepted evidence
     /// even when the transcript fragment that displayed it is withdrawn.
     pub(crate) fn response_fragments(&self) -> impl Iterator<Item = &str> {
@@ -1134,6 +1148,8 @@ struct ChatJob {
     prompt_tokens: u64,
     /// The output allowance it asked for, for the same reason.
     max_output: u64,
+    reasoning: bool,
+    required_tools: Vec<String>,
     /// True once the provider produced anything at all: an answer fragment or a tool round.
     ///
     /// This is what decides whether a failed turn may be retried elsewhere. A turn that produced
@@ -3382,6 +3398,7 @@ impl Model {
         if !continuing {
             self.chat_session.turn_input.clone_from(&input);
             self.chat_session.turn_placement = placement;
+            self.chat_session.turn_sequence = self.chat_session.turn_sequence.saturating_add(1);
             let user_line = self.chat_session.push(Speaker::User, input.clone());
             if clipboard_turn {
                 self.chat_session
@@ -4021,6 +4038,11 @@ impl Model {
             },
             prompt_tokens: routed_turn.as_ref().map_or(0, |turn| turn.prompt_tokens),
             max_output: routed_turn.as_ref().map_or(0, |turn| turn.max_output),
+            reasoning: routed_turn.as_ref().is_some_and(|turn| turn.reasoning),
+            required_tools: routed_turn
+                .as_ref()
+                .map(|turn| turn.required_tools.clone())
+                .unwrap_or_default(),
             produced_output: false,
             side_effects: false,
             usage: ChatUsage::default(),
@@ -4557,6 +4579,8 @@ impl Model {
             pin: Pin::routed(&resolved, false),
             prompt_tokens,
             max_output,
+            reasoning: false,
+            required_tools: Vec::new(),
         });
         let estimate_key = catalogue
             .connections
@@ -4598,6 +4622,15 @@ impl Model {
             self.tool_round_for_binding(Some(&GenerationBinding::routed(&resolved)))
         });
         round.model.clone_from(&entry.model_id);
+        let reasoning_requested = generation_plan.requested_reasoning();
+        if let Some(turn) = self.chat_session.pending_turn.as_mut() {
+            turn.reasoning = reasoning_requested;
+            turn.required_tools = round
+                .tools
+                .iter()
+                .map(|tool| tool.offered_name.clone())
+                .collect();
+        }
         if history.local_only_task {
             round.tools.retain(|tool| !tool.reaches_network);
         }
@@ -6437,6 +6470,17 @@ impl Model {
             max_output_tokens: job.max_output,
             continuation: false,
             write_unknown: false,
+            participant: self.chat_session.participant_identity(),
+            turn_id: self.chat_session.turn_sequence,
+            language: self.settings.language.clone(),
+            reasoning: job.reasoning,
+            // Only tools that were actually needed (a side-effecting tool round) are required
+            // for handover; merely offered tools do not block a tool-less fallback route.
+            required_tools: if job.side_effects {
+                job.required_tools.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 
@@ -12343,6 +12387,8 @@ mod tests {
             local_only: false,
             prompt_tokens: 0,
             max_output: 0,
+            reasoning: false,
+            required_tools: Vec::new(),
             produced_output: false,
             side_effects: false,
             usage: ChatUsage::default(),
@@ -12393,6 +12439,8 @@ mod tests {
                 local_only: false,
                 prompt_tokens: 0,
                 max_output: 0,
+                reasoning: false,
+                required_tools: Vec::new(),
                 produced_output: false,
                 side_effects: false,
                 usage: ChatUsage::default(),
@@ -12455,6 +12503,8 @@ mod tests {
             local_only: false,
             prompt_tokens: 0,
             max_output: 0,
+            reasoning: false,
+            required_tools: Vec::new(),
             produced_output: false,
             side_effects: false,
             usage: ChatUsage::default(),

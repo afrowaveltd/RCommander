@@ -1,5 +1,25 @@
 # Implementation Status
 
+## 2026-12-21 — CHAT.3a.1 partial: headless project inventory, fit and dynamic frozen requirements
+
+Delivered the pure `rc_runtime::project_transfer` module: revisioned
+audience-scoped inventory with original ids/revisions/authors/partial markers,
+distinction between included/reference/redacted/unavailable evidence, essential
+source blocking, complete-request fit via `chat_context::project`, explicit
+unknown-window pause, ExcerptOnly denial, destination identity/delegation/
+language/reasoning/tool/price/budget gates, ReducedContextWithLookup index and
+mandatory-overflow pause. `rc_core::handover` now treats a candidate window as
+`Option<u64>` (unknown waits with `handover.wait.context_unknown`) and does not
+invent a fixed language list. Recovery/queue freezes real participant identity,
+turn sequence, language, requested reasoning and offered tools; handover uses
+effective catalogue window/capabilities, no `u64::MAX` context fallback and no
+hardcoded participant/turn/language/reasoning/tools. Tests (mock/recording):
+5 project-transfer, 1 queue restart, 2 rcommander frozen Czech turn/handover;
+no paid calls. Preview/consent/dispatch, indexed lookup retrieval, stale
+preview/history-change rejection and live end-to-end acceptance remain;
+Local workspace **4,077 / 0 / 48**, all-targets **4,054 / 0 / 48**; fmt/strict Clippy/release clean. CHAT.3a.1 is partial. Details: `Docs/Chat3a1HeadlessInventory-2026-12-21.md`.
+
+
 ## 2026-12-21 — CHAT.4 review fixes: empty reads, operation revision pinning, wallet atomicity
 
 Fixed three independent-review findings. Explicit `reads = []` is preserved as

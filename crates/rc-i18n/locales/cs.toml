@@ -2780,3 +2780,4 @@ authors = ["RCommander contributors"]
 "connections.github.read.compare" = "Porovnání revizí"
 "connections.github.read.license" = "Licence"
 "connections.github.status.no_reads" = "Žádná oprávnění ke čtení"
+"handover.wait.context_unknown" = "Okno kontextu není známé"

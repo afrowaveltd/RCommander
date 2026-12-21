@@ -140,6 +140,20 @@ the existing remote grant, recovery and no-replay boundaries. The
 [contract and acceptance cases](Docs/ChatContinuity-2026-12-18.md#chat3a1--full-context-for-an-active-project)
 cover manual and authorized automatic changes. This is new work.
 
+### CHAT.3a.1 implementation note — headless inventory and fit decision (2026-12-21, partial)
+
+The pure `ProjectInventory`/`decide_transfer` module now builds audience-scoped
+revisioned project history, measures the complete authorized request with
+`chat_context::project`, and returns FullHistory, ReducedContextWithLookup or a
+typed pause. Unknown windows are explicit, excerpt-only grants cannot become
+full-history permission, and essential unavailable evidence pauses. Recovery
+handover now freezes real participant identity, turn sequence, language,
+requested reasoning and offered tools, and rejects candidates with unknown
+context windows instead of `u64::MAX`. See
+[Docs/Chat3a1HeadlessInventory-2026-12-21.md](Docs/Chat3a1HeadlessInventory-2026-12-21.md).
+Preview/consent/dispatch, indexed retrieval and live end-to-end acceptance
+remain; CHAT.3a.1 stays partial.
+
 ### CHAT.4 implementation note — managed read-only connection and revocation (2026-12-21, partial)
 
 Owner-scoped read-only GitHub connection metadata and live grant gate are now

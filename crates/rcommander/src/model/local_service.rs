@@ -177,6 +177,13 @@ pub struct PendingRestart {
     /// True when a write/side effect from the previous attempt has an unknown outcome and must be
     /// verified before any handover.
     pub write_unknown: bool,
+    /// The frozen participant identity and turn number for this request.
+    pub participant: String,
+    pub turn_id: u64,
+    /// The owner's requested language, reasoning setting and tools for this turn.
+    pub language: String,
+    pub reasoning: bool,
+    pub required_tools: Vec<String>,
 }
 
 impl PendingRestart {
@@ -195,6 +202,11 @@ impl PendingRestart {
             max_output_tokens: 0,
             continuation: false,
             write_unknown: false,
+            participant: "owner".into(),
+            turn_id: 0,
+            language: String::new(),
+            reasoning: false,
+            required_tools: Vec::new(),
         }
     }
 }

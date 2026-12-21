@@ -267,7 +267,8 @@ pub struct CandidateRoute {
     /// A grant issued for this exact destination, endpoint and account.
     pub authorization: Option<DestinationAuthorization>,
     pub available: bool,
-    pub context_tokens: u64,
+    /// `None` means the destination window is unknown; it is never unlimited.
+    pub context_tokens: Option<u64>,
     pub tools: Vec<String>,
     pub supports_reasoning: bool,
     pub languages: Vec<String>,
@@ -290,10 +291,12 @@ impl CandidateRoute {
             account: "local".into(),
             authorization: None,
             available: true,
-            context_tokens: 65_536,
+            context_tokens: Some(65_536),
             tools: Vec::new(),
             supports_reasoning: false,
-            languages: vec!["en".into(), "cs".into(), "ar".into()],
+            // Empty means no verified language restriction; callers only reject an
+            // explicitly known mismatch instead of inventing a fixed language list.
+            languages: Vec::new(),
             cost: if local {
                 RouteCost::Free
             } else {
@@ -355,6 +358,7 @@ pub enum WaitReason {
     Unavailable,
     MissingTool,
     ContextTooSmall,
+    ContextUnknown,
     ReasoningUnsupported,
     LanguageUnsupported,
     UnknownPrice,
@@ -375,6 +379,7 @@ impl WaitReason {
             Self::Unavailable => "handover.wait.unavailable",
             Self::MissingTool => "handover.wait.missing_tool",
             Self::ContextTooSmall => "handover.wait.context",
+            Self::ContextUnknown => "handover.wait.context_unknown",
             Self::ReasoningUnsupported => "handover.wait.reasoning",
             Self::LanguageUnsupported => "handover.wait.language",
             Self::UnknownPrice => "handover.wait.unknown_price",
@@ -520,16 +525,19 @@ fn candidate_rejection(
     {
         return Some(WaitReason::MissingTool);
     }
-    if candidate.context_tokens < requirements.context_tokens {
-        return Some(WaitReason::ContextTooSmall);
+    match candidate.context_tokens {
+        Some(tokens) if tokens >= requirements.context_tokens => {}
+        Some(_) => return Some(WaitReason::ContextTooSmall),
+        None => return Some(WaitReason::ContextUnknown),
     }
     if requirements.reasoning && !candidate.supports_reasoning {
         return Some(WaitReason::ReasoningUnsupported);
     }
-    if !candidate
-        .languages
-        .iter()
-        .any(|language| language == &requirements.language)
+    if !candidate.languages.is_empty()
+        && !candidate
+            .languages
+            .iter()
+            .any(|language| language == &requirements.language)
     {
         return Some(WaitReason::LanguageUnsupported);
     }
@@ -667,7 +675,7 @@ mod tests {
                 WaitReason::ContextTooSmall,
                 |req: &mut HandoverRequest, c: &mut CandidateRoute| {
                     req.requirements.context_tokens = 200_000;
-                    c.context_tokens = 65_536;
+                    c.context_tokens = Some(65_536);
                 },
             ),
             (

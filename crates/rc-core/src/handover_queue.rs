@@ -59,6 +59,19 @@ pub struct QueuedHandover {
     /// True when a write/side effect from the previous attempt has an unknown outcome.
     #[serde(default)]
     pub write_unknown: bool,
+    /// Frozen participant identity required by the handover policy; never a fixed label.
+    #[serde(default)]
+    pub participant: String,
+    #[serde(default)]
+    pub turn_id: u64,
+    #[serde(default)]
+    pub language: String,
+    /// Owner-requested reasoning mode, as a boolean setting only; provider reasoning text
+    /// is never stored in the queue.
+    #[serde(default)]
+    pub thinking: bool,
+    #[serde(default)]
+    pub required_tools: Vec<String>,
     /// A client that claimed the send writes its exact lease token here. A claim present means
     /// an attempt may have reached the provider; no other client may auto-repeat it.
     #[serde(default)]
@@ -84,6 +97,11 @@ impl QueuedHandover {
             wait_reason: "handover.wait.none".into(),
             previous_attempt_verified_clean: false,
             write_unknown: false,
+            participant: "owner".into(),
+            turn_id: 0,
+            language: String::new(),
+            thinking: false,
+            required_tools: Vec::new(),
             sending_token: None,
             created_at: now,
             updated_at: now,
@@ -873,6 +891,36 @@ mod tests {
         assert!(
             store.get("chat-race").unwrap().is_none(),
             "the winner removed the item"
+        );
+    }
+}
+
+#[cfg(test)]
+mod frozen_identity_tests {
+    use super::*;
+
+    #[test]
+    fn requested_language_reasoning_identity_and_tools_survive_queue_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = HandoverQueueStore::new(dir.path());
+        let mut item = QueuedHandover::new("cz-project", "Opravte částku", 10);
+        item.participant = "cz-project".into();
+        item.turn_id = 4;
+        item.language = "cs".into();
+        item.thinking = true;
+        item.required_tools = vec!["files.write".into()];
+        store.enqueue(item.clone()).unwrap();
+        let restarted = HandoverQueueStore::new(dir.path());
+        let loaded = restarted.get("cz-project").unwrap().unwrap();
+        assert_eq!(loaded.participant, "cz-project");
+        assert_eq!(loaded.turn_id, 4);
+        assert_eq!(loaded.language, "cs");
+        assert!(loaded.thinking);
+        assert_eq!(loaded.required_tools, vec!["files.write"]);
+        let text = std::fs::read_to_string(dir.path().join("queue.json")).unwrap();
+        assert!(
+            !text.contains("PRIVATE REASONING"),
+            "no provider reasoning is stored"
         );
     }
 }

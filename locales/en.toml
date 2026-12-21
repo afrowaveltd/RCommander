@@ -2785,3 +2785,4 @@ authors = ["RCommander contributors"]
 "connections.github.read.compare" = "Compare revisions"
 "connections.github.read.license" = "License"
 "connections.github.status.no_reads" = "No read permissions"
+"handover.wait.context_unknown" = "Context window unknown"

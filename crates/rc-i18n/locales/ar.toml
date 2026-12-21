@@ -2727,3 +2727,4 @@ authors = ["RCommander contributors"]
 "connections.github.read.compare" = "مقارنة المراجعات"
 "connections.github.read.license" = "الترخيص"
 "connections.github.status.no_reads" = "لا توجد أذونات قراءة"
+"handover.wait.context_unknown" = "نافذة السياق غير معروفة"

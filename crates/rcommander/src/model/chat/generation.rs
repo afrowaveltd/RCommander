@@ -155,6 +155,32 @@ impl GenerationPlan {
         self.preferred_number(|prefs| prefs.working_context)
     }
 
+    /// Whether this turn's generation preference explicitly asks for reasoning. Unknown
+    /// or provider-default values are not turned into a fixed requirement.
+    pub fn requested_reasoning(&self) -> bool {
+        let setting = self
+            .next
+            .as_ref()
+            .and_then(|prefs| prefs.reasoning.as_ref())
+            .or_else(|| {
+                self.model_task
+                    .as_ref()
+                    .and_then(|prefs| prefs.reasoning.as_ref())
+            })
+            .or_else(|| {
+                self.model
+                    .as_ref()
+                    .and_then(|prefs| prefs.reasoning.as_ref())
+            });
+        matches!(
+            setting,
+            Some(rc_core::generation::ReasoningSetting::Automatic)
+                | Some(rc_core::generation::ReasoningSetting::On)
+                | Some(rc_core::generation::ReasoningSetting::Effort(_))
+                | Some(rc_core::generation::ReasoningSetting::Budget(_))
+        )
+    }
+
     /// Budget that can be used without querying the provider or changing its runtime.
     ///
     /// This is what a reviewed send uses: a review covers exactly one destination and its request,
