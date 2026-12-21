@@ -12,7 +12,7 @@ tools/language list/u64::MAX context fallback. Tests: 5 project_transfer, 1
 handover_queue restart, 2 rcommander Czech turn/handover. Next: preview and
 consent UI, dispatch with stale-preview/history-change rejection, indexed
 lookup retrieval with per-read permission, destination profile resolution and
-live recording-provider acceptance. Local workspace 4,077/0/48, all-targets 4,054/0/48; fmt/clippy/release clean. Docs: Docs/Chat3a1HeadlessInventory-2026-12-21.md.
+live recording-provider acceptance. Local workspace 4,077/0/48, all-targets 4,054/0/48; fmt/clippy/release clean; CI 50915492809 success on dc6a035 (Linux 16m22s, Windows 21m38s). Docs: Docs/Chat3a1HeadlessInventory-2026-12-21.md.
 
 ## 2026-12-21 — CHAT.4 independent-review fixes (before CHAT.3a.1)
 

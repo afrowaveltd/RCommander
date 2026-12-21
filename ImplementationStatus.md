@@ -17,7 +17,7 @@ hardcoded participant/turn/language/reasoning/tools. Tests (mock/recording):
 5 project-transfer, 1 queue restart, 2 rcommander frozen Czech turn/handover;
 no paid calls. Preview/consent/dispatch, indexed lookup retrieval, stale
 preview/history-change rejection and live end-to-end acceptance remain;
-Local workspace **4,077 / 0 / 48**, all-targets **4,054 / 0 / 48**; fmt/strict Clippy/release clean. CHAT.3a.1 is partial. Details: `Docs/Chat3a1HeadlessInventory-2026-12-21.md`.
+Local workspace **4,077 / 0 / 48**, all-targets **4,054 / 0 / 48**; fmt/strict Clippy/release clean; [Quality gates 50915492809](https://github.com/afrowaveltd/RCommander/actions/runs/50915492809) **success** on `dc6a035` (Linux 16m22s, Windows 21m38s). CHAT.3a.1 is partial. Details: `Docs/Chat3a1HeadlessInventory-2026-12-21.md`.
 
 
 ## 2026-12-21 — CHAT.4 review fixes: empty reads, operation revision pinning, wallet atomicity
