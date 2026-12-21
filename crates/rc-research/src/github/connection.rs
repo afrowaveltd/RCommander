@@ -45,6 +45,7 @@ pub enum ConnectionStatus {
     Disabled,
     Revoked,
     MissingToken,
+    NoReads,
 }
 
 impl ConnectionStatus {
@@ -54,6 +55,7 @@ impl ConnectionStatus {
             Self::Disabled => "connections.github.status.disabled",
             Self::Revoked => "connections.github.status.revoked",
             Self::MissingToken => "connections.github.status.missing_token",
+            Self::NoReads => "connections.github.status.no_reads",
         }
     }
 }
@@ -86,6 +88,10 @@ impl GitHubConnectionService {
     }
 
     fn validate(&self, scope: &GitHubScope) -> Result<(), String> {
+        self.validate_with_reads(scope, false)
+    }
+
+    fn validate_with_reads(&self, scope: &GitHubScope, allow_empty: bool) -> Result<(), String> {
         if scope.id.trim().is_empty() {
             return Err("a connection id is required".into());
         }
@@ -98,14 +104,11 @@ impl GitHubConnectionService {
         for repository in &scope.repositories {
             RepositoryRef::parse(repository).map_err(|error| error.to_string())?;
         }
-        if scope.reads.is_empty() {
+        let reads = scope.reads.as_deref().unwrap_or(&[]);
+        if !allow_empty && reads.is_empty() {
             return Err("a connection must allow at least one read operation".into());
         }
-        if scope
-            .reads
-            .iter()
-            .any(|read| !all_github_reads().contains(read))
-        {
+        if reads.iter().any(|read| !all_github_reads().contains(read)) {
             return Err("the connection contains an unknown read operation".into());
         }
         if let Some(account) = scope.token_account.as_deref()
@@ -123,7 +126,7 @@ impl GitHubConnectionService {
     pub fn adopt(&self, scope: &mut GitHubScope) -> Result<(), String> {
         normalize_github_scope(scope, &self.owner);
         self.check_owner(scope)?;
-        self.validate(scope)
+        self.validate_with_reads(scope, true)
     }
 
     /// Create a new scoped connection for this owner. The token reference is kept as a
@@ -151,11 +154,7 @@ impl GitHubConnectionService {
                 .token_account
                 .map(|account| account.trim().to_string())
                 .filter(|account| !account.is_empty()),
-            reads: if draft.reads.is_empty() {
-                all_github_reads()
-            } else {
-                draft.reads
-            },
+            reads: Some(draft.reads),
             enabled: true,
             revoked_at: None,
             revision: 1,
@@ -189,13 +188,11 @@ impl GitHubConnectionService {
             .token_account
             .map(|account| account.trim().to_string())
             .filter(|account| !account.is_empty());
-        next.reads = if draft.reads.is_empty() {
-            all_github_reads()
-        } else {
-            draft.reads
-        };
-        next.reads.sort();
-        next.reads.dedup();
+        next.reads = Some(draft.reads);
+        if let Some(reads) = &mut next.reads {
+            reads.sort();
+            reads.dedup();
+        }
         next.revision = scope.revision.saturating_add(1);
         self.validate(&next)?;
         *scope = next;
@@ -269,6 +266,7 @@ impl GitHubConnectionService {
         let mut normalized = scope.clone();
         normalize_github_scope(&mut normalized, &self.owner);
         self.check_owner(&normalized)?;
+        let reads = normalized.reads.clone().unwrap_or_default();
         let token_configured = normalized.token_account.as_deref().is_some_and(|account| {
             secrets
                 .and_then(|store| store.get(account).ok().flatten())
@@ -280,6 +278,8 @@ impl GitHubConnectionService {
             ConnectionStatus::Disabled
         } else if normalized.token_account.is_some() && !token_configured {
             ConnectionStatus::MissingToken
+        } else if reads.is_empty() {
+            ConnectionStatus::NoReads
         } else {
             ConnectionStatus::Active
         };
@@ -291,7 +291,7 @@ impl GitHubConnectionService {
                 .api_base
                 .unwrap_or_else(|| super::PUBLIC_API_BASE.to_string()),
             repositories: normalized.repositories,
-            reads: normalized.reads,
+            reads,
             token_account: normalized.token_account,
             token_configured,
             enabled: normalized.enabled,
@@ -360,7 +360,7 @@ impl GitHubConnectionGate {
             enabled: normalized.enabled,
             revoked_at: normalized.revoked_at,
             repositories,
-            reads: normalized.reads,
+            reads: normalized.reads.unwrap_or_default(),
             api_base: normalized.api_base,
             token_account: normalized.token_account,
         };
@@ -445,11 +445,42 @@ impl GitHubConnectionGate {
         repository: &RepositoryRef,
         read: GitHubRead,
     ) -> Result<(), GitHubError> {
+        self.check_read_version(repository, read).map(|_| ())
+    }
+
+    /// Check the grant and permission for one operation and return the exact revision
+    /// that every request in a multi-step operation must stay on.
+    pub fn check_read_version(
+        &self,
+        repository: &RepositoryRef,
+        read: GitHubRead,
+    ) -> Result<u64, GitHubError> {
         let state = self
             .state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Self::check_state(&state, None, repository)?;
+        let revision = Self::check_state(&state, None, repository)?;
+        Self::check_read_in_state(&state, read)?;
+        Ok(revision)
+    }
+
+    /// Verify a later request in the same operation still has the same revision and
+    /// permission. Any edit, account replacement or revoke is rejected.
+    pub fn check_read_at(
+        &self,
+        revision: u64,
+        repository: &RepositoryRef,
+        read: GitHubRead,
+    ) -> Result<(), GitHubError> {
+        let state = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Self::check_state(&state, Some(revision), repository)?;
+        Self::check_read_in_state(&state, read)
+    }
+
+    fn check_read_in_state(state: &GateState, read: GitHubRead) -> Result<(), GitHubError> {
         if !state.reads.contains(&read) {
             return Err(GitHubError::ReadNotPermitted {
                 connection: state.id.clone(),

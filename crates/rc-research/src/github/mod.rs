@@ -81,7 +81,7 @@ use rc_network::http::{Headers, HttpErrorKind, ProxySettings, RequestOptions, St
 use rc_network::proxy::Environment;
 use reference::LineWindow as Window;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The public GitHub REST endpoint.
@@ -365,6 +365,13 @@ impl ApiBase {
 }
 
 /// A read-only GitHub research adapter over one authorized caller.
+#[derive(Clone)]
+struct GrantTicket {
+    revision: u64,
+    repository: RepositoryRef,
+    read: GitHubRead,
+}
+
 pub struct GitHubResearch {
     broker: Arc<EgressBroker>,
     session: CallerSession,
@@ -375,6 +382,7 @@ pub struct GitHubResearch {
     token: Option<GitHubToken>,
     repositories: Option<Vec<RepositoryRef>>,
     connection_gate: Option<Arc<GitHubConnectionGate>>,
+    operation: Mutex<Option<GrantTicket>>,
     clock: Clock,
 }
 
@@ -415,6 +423,7 @@ impl GitHubResearch {
             token: None,
             repositories: None,
             connection_gate: None,
+            operation: Mutex::new(None),
             clock: system_clock(),
         })
     }
@@ -474,9 +483,18 @@ impl GitHubResearch {
         repository: &RepositoryRef,
         read: GitHubRead,
     ) -> Result<(), GitHubError> {
-        if let Some(gate) = &self.connection_gate {
-            gate.check_read(repository, read)?;
-        }
+        let revision = match &self.connection_gate {
+            Some(gate) => gate.check_read_version(repository, read)?,
+            None => 0,
+        };
+        *self
+            .operation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(GrantTicket {
+            revision,
+            repository: repository.clone(),
+            read,
+        });
         Ok(())
     }
 
@@ -517,15 +535,22 @@ impl GitHubResearch {
     /// One authorized GET against the API origin.
     fn request(
         &self,
-        repository: &RepositoryRef,
+        _repository: &RepositoryRef,
         path: &str,
         query: Option<&str>,
         control: &StreamControl,
     ) -> Result<ApiReply, GitHubError> {
-        let grant_revision = match &self.connection_gate {
-            Some(gate) => Some(gate.check(repository)?),
-            None => None,
-        };
+        let ticket = self
+            .operation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        if let Some(gate) = &self.connection_gate {
+            let ticket = ticket.as_ref().ok_or_else(|| {
+                GitHubError::InvalidRequest("a GitHub read started without a grant check".into())
+            })?;
+            gate.check_read_at(ticket.revision, &ticket.repository, ticket.read)?;
+        }
         let destination = self.api.destination(path, query)?;
         let request = EgressRequest::parse(WebOperation::Fetch, &destination.normalized())
             .map_err(|error| GitHubError::InvalidRequest(error.to_string()))?
@@ -566,8 +591,11 @@ impl GitHubResearch {
             retrieved_at: self.now(),
         };
         self.classify(&reply, path)?;
-        if let (Some(gate), Some(revision)) = (&self.connection_gate, grant_revision) {
-            gate.recheck(revision, repository)?;
+        if let Some(gate) = &self.connection_gate {
+            let ticket = ticket.as_ref().ok_or_else(|| {
+                GitHubError::InvalidRequest("a GitHub read started without a grant check".into())
+            })?;
+            gate.check_read_at(ticket.revision, &ticket.repository, ticket.read)?;
         }
         Ok(reply)
     }
@@ -814,7 +842,6 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<DirectoryListing, GitHubError> {
         self.check_repository(repository)?;
-        self.require_read(repository, GitHubRead::Tree)?;
         self.require_read(repository, GitHubRead::Tree)?;
         let encoded = reference::encode_repository_path(path)?;
         let api_path = format!("/repos/{}/contents/{encoded}", repository.as_str());

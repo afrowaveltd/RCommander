@@ -2784,3 +2784,4 @@ authors = ["RCommander contributors"]
 "connections.github.read.releases" = "Releases"
 "connections.github.read.compare" = "Compare revisions"
 "connections.github.read.license" = "License"
+"connections.github.status.no_reads" = "No read permissions"

@@ -144,44 +144,52 @@ impl Model {
         token: Option<&str>,
     ) -> Result<ConnectionView, String> {
         let service = GitHubConnectionService::new(self.github_connections.owner());
-        let owner = self.github_connections.owner().to_string();
         let existing = self
             .settings
             .agent
             .research
-            .as_mut()
-            .and_then(|research| research.github.as_mut());
-        let scope = match existing {
-            Some(scope) => {
-                service.adopt(scope)?;
-                service.update(scope, draft)?;
-                scope.clone()
+            .as_ref()
+            .and_then(|research| research.github.clone());
+        // Build and validate a candidate first. Nothing in settings or the live gate changes
+        // until the wallet write succeeds, so a failed token save cannot widen permissions or
+        // advance the revision.
+        let (candidate, is_new) = match existing {
+            Some(mut scope) => {
+                service.adopt(&mut scope)?;
+                service.update(&mut scope, draft)?;
+                (scope, false)
             }
-            None => {
-                let scope = service.create(draft)?;
-                let research = self
-                    .settings
-                    .agent
-                    .research
-                    .get_or_insert_with(|| ResearchScope {
-                        urls: Vec::new(),
-                        zone: "public".into(),
-                        workspace: None,
-                        github: None,
-                    });
-                research.github = Some(scope.clone());
-                scope
-            }
+            None => (service.create(draft)?, true),
         };
-        if let Some(account) = scope.token_account.as_deref()
+        if let Some(account) = candidate.token_account.as_deref()
             && let Some(token) = token.map(str::trim).filter(|token| !token.is_empty())
         {
             service.store_token(account, token, &mut *self.secrets)?;
         }
-        let _ = owner;
+        if is_new {
+            let research = self
+                .settings
+                .agent
+                .research
+                .get_or_insert_with(|| ResearchScope {
+                    urls: Vec::new(),
+                    zone: "public".into(),
+                    workspace: None,
+                    github: None,
+                });
+            research.github = Some(candidate.clone());
+        } else if let Some(scope) = self
+            .settings
+            .agent
+            .research
+            .as_mut()
+            .and_then(|research| research.github.as_mut())
+        {
+            *scope = candidate.clone();
+        }
         self.github_connections.ensure_gate(&mut self.settings)?;
         self.mark_settings_dirty();
-        service.inspect(&scope, Some(&*self.secrets))
+        service.inspect(&candidate, Some(&*self.secrets))
     }
 
     /// Revoke the connection and fence pending reads immediately.
@@ -229,6 +237,9 @@ impl Model {
         }
         if view.status == rc_research::ConnectionStatus::MissingToken {
             return Err("the GitHub connection has no token in the wallet".into());
+        }
+        if view.status == rc_research::ConnectionStatus::NoReads {
+            return Err("the GitHub connection has no permitted read operations".into());
         }
         Ok(view)
     }
@@ -397,5 +408,232 @@ mod tests {
         assert!(service.revoke(&mut stolen, 5).is_err());
         assert_eq!(stolen.owner, "alice");
         assert_eq!(scope.token_account.as_deref(), Some("github/work"));
+    }
+}
+
+#[cfg(test)]
+mod finding_tests {
+    use super::*;
+    use rc_core::config::{GitHubScope, ResearchScope, Settings};
+    use rc_core::github_connection::{GitHubRead, all_github_reads};
+    use rc_core::location::Location;
+    use rc_core::secrets::{MemoryStore, SecretSource, SecretStore};
+    use rc_research::{ConnectionDraft, ConnectionStatus, GitHubConnectionService};
+
+    fn model_with_owner(owner: &str) -> (tempfile::TempDir, Model) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        model.github_connections = GitHubConnections::new(owner.into());
+        (dir, model)
+    }
+
+    fn draft(repositories: &[&str], reads: Vec<GitHubRead>) -> ConnectionDraft {
+        ConnectionDraft {
+            label: "Work GitHub".into(),
+            api_base: Some("https://github.example/api".into()),
+            repositories: repositories.iter().map(|s| s.to_string()).collect(),
+            reads,
+            token_account: Some("github/work".into()),
+        }
+    }
+
+    #[test]
+    fn explicitly_empty_reads_are_rejected_on_create_and_edit_and_survive_restart() {
+        let service = GitHubConnectionService::new("alice");
+        let empty = draft(&["acme/widget"], Vec::new());
+        assert!(service.create(empty.clone()).is_err());
+        let mut scope = service
+            .create(draft(&["acme/widget"], vec![GitHubRead::Repository]))
+            .unwrap();
+        let before = scope.clone();
+        assert!(service.update(&mut scope, empty).is_err());
+        assert_eq!(scope, before);
+        assert_eq!(scope.reads, Some(vec![GitHubRead::Repository]));
+
+        // An explicit empty read set already on disk is never expanded; it is a deny-all
+        // connection with status NoReads and survives serialization and restart.
+        let directory = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.agent.research = Some(ResearchScope {
+            urls: Vec::new(),
+            zone: "public".into(),
+            workspace: None,
+            github: Some(GitHubScope {
+                id: "github".into(),
+                owner: "alice".into(),
+                label: "GitHub".into(),
+                repositories: vec!["acme/widget".into()],
+                api_base: Some("https://github.example/api".into()),
+                token_account: Some("github/work".into()),
+                reads: Some(Vec::new()),
+                enabled: true,
+                revoked_at: None,
+                revision: 3,
+            }),
+        });
+        let saved = settings.to_toml().unwrap();
+        assert!(saved.contains("reads = []"), "{saved}");
+        let loaded = Settings::from_toml(&saved).unwrap();
+        assert_eq!(
+            loaded
+                .agent
+                .research
+                .as_ref()
+                .unwrap()
+                .github
+                .as_ref()
+                .unwrap()
+                .reads,
+            Some(Vec::new())
+        );
+        let mut model = Model::for_test(
+            loaded,
+            Location::local(directory.path()),
+            Location::local(directory.path()),
+        );
+        model.config_dir_override = Some(directory.path().to_path_buf());
+        model.github_connections = GitHubConnections::new("alice".into());
+        let mut store = MemoryStore::new();
+        store.set("github/work", "ghp_empty_reads").unwrap();
+        model.secrets = Box::new(store);
+        let view = model.github_connection_view().unwrap().unwrap();
+        assert!(view.reads.is_empty());
+        assert_eq!(view.status, ConnectionStatus::NoReads);
+        assert_eq!(view.revision, 3);
+        assert!(model.github_connection_check().is_err());
+        let gate = model.github_connection_gate().unwrap();
+        let repo = rc_research::RepositoryRef::parse("acme/widget").unwrap();
+        for read in all_github_reads() {
+            assert!(matches!(
+                gate.check_read_version(&repo, read),
+                Err(rc_research::GitHubError::ReadNotPermitted { .. })
+            ));
+        }
+        // Saving a new draft that leaves reads empty is still refused.
+        assert!(
+            model
+                .github_connection_save(draft(&["acme/widget"], Vec::new()), Some("ghp_new"),)
+                .is_err()
+        );
+        assert_eq!(
+            model
+                .settings
+                .agent
+                .research
+                .as_ref()
+                .unwrap()
+                .github
+                .as_ref()
+                .unwrap()
+                .reads,
+            Some(Vec::new())
+        );
+    }
+
+    struct FailingStore {
+        existing_account: String,
+        existing_secret: String,
+    }
+
+    impl SecretStore for FailingStore {
+        fn get(&self, account: &str) -> rc_core::CoreResult<Option<String>> {
+            Ok((account == self.existing_account).then(|| self.existing_secret.clone()))
+        }
+        fn set(&mut self, _account: &str, _secret: &str) -> rc_core::CoreResult<()> {
+            Err(rc_core::CoreError::Config(
+                "simulated wallet write failure".into(),
+            ))
+        }
+        fn delete(&mut self, _account: &str) -> rc_core::CoreResult<()> {
+            Err(rc_core::CoreError::Config(
+                "simulated wallet write failure".into(),
+            ))
+        }
+        fn source(&self) -> SecretSource {
+            SecretSource::EncryptedFile
+        }
+        fn accounts(&self) -> Vec<String> {
+            vec![self.existing_account.clone()]
+        }
+    }
+
+    #[test]
+    fn a_failed_wallet_write_leaves_settings_and_active_permissions_unchanged() {
+        let (_dir, mut model) = model_with_owner("alice");
+        let first = model
+            .github_connection_save(
+                draft(&["acme/old"], vec![GitHubRead::Repository]),
+                Some("ghp_old"),
+            )
+            .unwrap();
+        let old_settings = model.settings.to_toml().unwrap();
+        let old_gate = model.github_connection_gate().unwrap();
+        let old_revision = old_gate.revision();
+        let old_repo = rc_research::RepositoryRef::parse("acme/old").unwrap();
+        let new_repo = rc_research::RepositoryRef::parse("acme/new").unwrap();
+        assert!(
+            old_gate
+                .check_read_version(&old_repo, GitHubRead::Repository)
+                .is_ok()
+        );
+
+        model.secrets = Box::new(FailingStore {
+            existing_account: "github/work".into(),
+            existing_secret: "ghp_old".into(),
+        });
+        let error = model
+            .github_connection_save(
+                ConnectionDraft {
+                    token_account: Some("github/new".into()),
+                    ..draft(
+                        &["acme/new"],
+                        vec![GitHubRead::Repository, GitHubRead::Checks],
+                    )
+                },
+                Some("ghp_new"),
+            )
+            .unwrap_err();
+        assert!(error.contains("could not store the token"), "{error}");
+        assert_eq!(model.settings.to_toml().unwrap(), old_settings);
+        let gate = model.github_connection_gate().unwrap();
+        assert_eq!(gate.revision(), old_revision);
+        assert!(
+            gate.check_read_version(&old_repo, GitHubRead::Repository)
+                .is_ok()
+        );
+        assert!(matches!(
+            gate.check_read_version(&new_repo, GitHubRead::Repository),
+            Err(rc_research::GitHubError::RepositoryNotApproved { .. })
+        ));
+        let view = model.github_connection_view().unwrap().unwrap();
+        assert_eq!(view.revision, first.revision);
+        assert_eq!(view.status, ConnectionStatus::Active);
+        assert_eq!(view.repositories, vec!["acme/old"]);
+        assert_eq!(view.reads, vec![GitHubRead::Repository]);
+        assert_eq!(view.token_account.as_deref(), Some("github/work"));
+    }
+
+    #[test]
+    fn a_failed_wallet_write_for_a_new_connection_creates_no_configuration_or_gate() {
+        let (_dir, mut model) = model_with_owner("alice");
+        model.secrets = Box::new(FailingStore {
+            existing_account: String::new(),
+            existing_secret: String::new(),
+        });
+        let error = model
+            .github_connection_save(
+                draft(&["acme/new"], vec![GitHubRead::Repository]),
+                Some("ghp_new"),
+            )
+            .unwrap_err();
+        assert!(error.contains("could not store the token"), "{error}");
+        assert!(model.settings.agent.research.is_none());
+        assert!(model.github_connection_gate().is_none());
+        assert!(model.github_connection_view().unwrap().is_none());
     }
 }

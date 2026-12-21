@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-21 — CHAT.4 review fixes: empty reads, operation revision pinning, wallet atomicity
+
+Fixed three independent-review findings. Explicit `reads = []` is preserved as
+deny-all and never expanded (legacy missing key still becomes all reads);
+create/edit with empty reads is rejected; create/edit/serialization/restart
+regression tests added. Multi-step reads are pinned to one grant revision and
+check the exact read permission before each request and after each answer;
+a permission edit, replacement or revoke withholds the answer and blocks the
+next request. Wallet token storage now happens before settings/gate commit, so
+a failed write leaves settings, revision and active grants unchanged and a new
+connection creates nothing. Local workspace **4,069 / 0 / 48**, all-targets **4,046 / 0 / 48**;
+fmt/strict Clippy/release clean. Updated `Docs/Chat4ReadOnlyConnectionManagement-2026-12-21.md`.
+CHAT.3a.1 remains the next slice.
+
+
 ## 2026-12-21 — CHAT.4 partial: managed read-only GitHub connection, ownership and revocation
 
 **Delivered.** Owner-scoped `GitHubScope` metadata (`id`, `owner`, `label`,

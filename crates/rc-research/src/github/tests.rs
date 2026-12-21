@@ -1728,11 +1728,11 @@ fn revocation_and_account_replacement_fence_pending_reads_and_withhold_answers()
         owner: "alice".into(),
         label: "GitHub".into(),
         repositories: vec!["afrowaveltd/RCommander".into()],
-        reads: vec![
+        reads: Some(vec![
             GitHubRead::Repository,
             GitHubRead::PullRequests,
             GitHubRead::Checks,
-        ],
+        ]),
         enabled: true,
         revision: 1,
         ..GitHubScope::default()
@@ -1805,7 +1805,10 @@ fn revocation_and_account_replacement_fence_pending_reads_and_withhold_answers()
     gate.sync_scope(&scope).unwrap();
     let old_revision = gate.revision();
     let repositories = scope.repositories.clone();
-    let reads = scope.reads.clone();
+    let reads = scope
+        .reads
+        .clone()
+        .unwrap_or_else(rc_core::github_connection::all_github_reads);
     service
         .update(
             &mut scope,
@@ -1836,7 +1839,7 @@ fn a_connection_that_does_not_permit_checks_refuses_that_read_before_any_request
         owner: "alice".into(),
         label: "GitHub".into(),
         repositories: vec!["afrowaveltd/RCommander".into()],
-        reads: vec![GitHubRead::Repository],
+        reads: Some(vec![GitHubRead::Repository]),
         enabled: true,
         revision: 1,
         ..GitHubScope::default()
@@ -1855,4 +1858,77 @@ fn a_connection_that_does_not_permit_checks_refuses_that_read_before_any_request
         "{error:?}"
     );
     assert_eq!(api.connections.load(Ordering::Acquire), 0);
+}
+
+#[test]
+fn a_permission_edit_during_a_multi_step_read_withholds_the_answer_and_blocks_the_next_step() {
+    use rc_core::github_connection::GitHubRead;
+
+    let mut scope = GitHubScope {
+        id: "github".into(),
+        owner: "alice".into(),
+        label: "GitHub".into(),
+        repositories: vec!["afrowaveltd/RCommander".into()],
+        reads: Some(vec![
+            GitHubRead::Repository,
+            GitHubRead::PullRequests,
+            GitHubRead::Checks,
+        ]),
+        enabled: true,
+        revision: 1,
+        ..GitHubScope::default()
+    };
+    let gate = Arc::new(GitHubConnectionGate::from_scope(&scope).unwrap());
+    let router_gate = Arc::clone(&gate);
+    let edited = {
+        let mut next = scope.clone();
+        next.reads = Some(vec![GitHubRead::Repository, GitHubRead::PullRequests]);
+        next.revision = 2;
+        next
+    };
+    let api = Api::start(move |seen| {
+        if seen.target == "/repos/afrowaveltd/RCommander/pulls/7" {
+            router_gate.sync_scope(&edited).unwrap();
+            return Some(Reply::json(format!(
+                r#"{{"number":7,"title":"Permission edit","state":"open","head":{{"ref":"f","sha":"{OTHER}"}},"base":{{"ref":"main","sha":"{COMMIT}"}}}}"#
+            )));
+        }
+        None
+    });
+    let (github, _broker) = adapter_with(&api, &[WebOperation::Fetch], |github| {
+        github
+            .with_repositories(&[repo()])
+            .with_connection_gate(Arc::clone(&gate))
+    });
+    let error = github
+        .pull_request_checks(&repo(), 7, &StreamControl::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, GitHubError::GrantRevoked { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        api.seen.lock().unwrap().len(),
+        1,
+        "checks request never left"
+    );
+    // The old revision cannot continue the operation; the new permission set denies checks.
+    assert!(matches!(
+        gate.check_read_at(1, &repo(), GitHubRead::Checks),
+        Err(GitHubError::GrantRevoked { .. })
+    ));
+    assert!(matches!(
+        gate.check_read_version(&repo(), GitHubRead::Checks),
+        Err(GitHubError::ReadNotPermitted { .. })
+    ));
+    // An explicitly empty permission set is a deny-all gate, never all reads.
+    scope.reads = Some(Vec::new());
+    scope.revision = 3;
+    gate.sync_scope(&scope).unwrap();
+    for read in rc_core::github_connection::all_github_reads() {
+        assert!(matches!(
+            gate.check_read_version(&repo(), read),
+            Err(GitHubError::ReadNotPermitted { .. })
+        ));
+    }
 }

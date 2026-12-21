@@ -350,9 +350,9 @@ impl AppResearch {
             .and_then(Value::as_str)
             .ok_or_else(|| "the repository argument is required".to_string())?;
         let repository = RepositoryRef::parse(repository).map_err(|error| error.to_string())?;
-        runtime
+        let revision = runtime
             .gate
-            .check_read(&repository, read)
+            .check_read_version(&repository, read)
             .map_err(|error| rc_research::github::error_json(&error))?;
         let api_base = runtime
             .gate
@@ -390,7 +390,12 @@ impl AppResearch {
             }
             github = github.with_token(GitHubToken::new(secret));
         }
-        github.call_tool(tool, arguments)
+        let result = github.call_tool(tool, arguments)?;
+        runtime
+            .gate
+            .check_read_at(revision, &repository, read)
+            .map_err(|error| rc_research::github::error_json(&error))?;
+        Ok(result)
     }
 }
 
@@ -925,7 +930,7 @@ mod tests {
             repositories: vec!["acme/widget".into()],
             api_base: None,
             token_account: None,
-            reads: rc_core::github_connection::all_github_reads(),
+            reads: Some(rc_core::github_connection::all_github_reads()),
             enabled: true,
             revoked_at: None,
             revision: 1,

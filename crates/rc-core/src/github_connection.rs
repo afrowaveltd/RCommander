@@ -104,11 +104,16 @@ pub fn normalize_github_scope(scope: &mut crate::config::GitHubScope, fallback_o
     if scope.label.trim().is_empty() {
         scope.label = "GitHub".to_string();
     }
-    if scope.reads.is_empty() {
-        scope.reads = all_github_reads();
+    match &mut scope.reads {
+        None => scope.reads = Some(all_github_reads()),
+        Some(reads) if reads.is_empty() => {
+            // Explicitly empty is a real (deny-all) permission set, never legacy default.
+        }
+        Some(reads) => {
+            reads.sort();
+            reads.dedup();
+        }
     }
-    scope.reads.sort();
-    scope.reads.dedup();
     if scope.revision == 0 {
         scope.revision = 1;
     }
@@ -155,8 +160,32 @@ mod tests {
         assert_eq!(scope.label, "GitHub");
         assert_eq!(scope.token_account.as_deref(), Some("github/legacy"));
         assert_eq!(scope.repositories, vec!["owner/repo"]);
-        assert_eq!(scope.reads, all_github_reads());
+        assert_eq!(scope.reads.as_deref(), Some(all_github_reads().as_slice()));
         assert!(scope.enabled);
         assert_eq!(scope.revision, 1);
+    }
+}
+
+#[cfg(test)]
+mod explicit_empty_tests {
+    use super::*;
+
+    #[test]
+    fn an_explicit_empty_read_set_is_preserved_and_not_expanded() {
+        let mut scope: crate::config::GitHubScope =
+            serde_json::from_str(r#"{"repositories":["owner/repo"],"reads":[],"enabled":true}"#)
+                .unwrap();
+        normalize_github_scope(&mut scope, "alice");
+        assert_eq!(scope.reads, Some(Vec::new()));
+        let encoded = serde_json::to_string(&scope).unwrap();
+        assert!(encoded.contains("\"reads\":[]"), "{encoded}");
+        let reloaded: crate::config::GitHubScope = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(reloaded.reads, Some(Vec::new()));
+
+        let mut legacy: crate::config::GitHubScope =
+            serde_json::from_str(r#"{"repositories":["owner/repo"]}"#).unwrap();
+        assert_eq!(legacy.reads, None);
+        normalize_github_scope(&mut legacy, "alice");
+        assert_eq!(legacy.reads, Some(all_github_reads()));
     }
 }

@@ -2231,13 +2231,7 @@ impl OptionsState {
             .as_ref()
             .and_then(|research| research.github.as_ref());
         let github_reads = github
-            .map(|scope| {
-                if scope.reads.is_empty() {
-                    rc_core::github_connection::all_github_reads()
-                } else {
-                    scope.reads.clone()
-                }
-            })
+            .and_then(|scope| scope.reads.clone())
             .unwrap_or_else(rc_core::github_connection::all_github_reads)
             .into_iter()
             .collect();

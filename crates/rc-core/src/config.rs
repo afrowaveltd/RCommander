@@ -1186,9 +1186,11 @@ pub struct GitHubScope {
     /// Account id in the existing secret store that holds a token, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_account: Option<String>,
-    /// Permitted read-only operations. Missing in legacy files means all legacy reads.
-    #[serde(default = "crate::github_connection::all_github_reads")]
-    pub reads: Vec<crate::github_connection::GitHubRead>,
+    /// Permitted read-only operations. `None` is a legacy file with no reads key and
+    /// normalizes to all reads; `Some(vec![])` is an explicitly empty permission set and
+    /// is never expanded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reads: Option<Vec<crate::github_connection::GitHubRead>>,
     /// Enabled connections may be used; revoked connections stay visible until reconnected.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
@@ -1213,7 +1215,7 @@ impl Default for GitHubScope {
             repositories: Vec::new(),
             api_base: None,
             token_account: None,
-            reads: crate::github_connection::all_github_reads(),
+            reads: Some(crate::github_connection::all_github_reads()),
             enabled: true,
             revoked_at: None,
             revision: 0,

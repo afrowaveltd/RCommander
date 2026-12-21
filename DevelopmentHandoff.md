@@ -1,3 +1,17 @@
+## 2026-12-21 — CHAT.4 independent-review fixes (before CHAT.3a.1)
+
+`GitHubScope.reads` is `Option<Vec<GitHubRead>>`: missing legacy key normalizes
+to all reads; explicit `reads = []` stays deny-all, renders `NoReads`, fails
+`Check configuration`, refuses every gate read and survives serialization/restart.
+Create/edit drafts with empty reads are refused. Every multi-step GitHub
+operation captures one revision and rechecks exact revision and read permission
+before each request and after each answer (adapter ticket + host final recheck);
+mid-operation permission edit/account replacement/revoke withholds answers and
+blocks later requests. `github_connection_save` writes the wallet token before
+committing settings/gate, so a failed wallet write leaves the old configuration,
+revision and active permissions unchanged (or creates nothing for a new one).
+Tests added for all three; local workspace 4,069/0/48, all-targets 4,046/0/48; fmt/strict Clippy/release clean; CI recorded after the run.
+
 ### CHAT.3a.1 reconnaissance (2026-12-21, no code slice yet)
 
 `chat_recovery::recovery_handover_next` currently hardcodes participant

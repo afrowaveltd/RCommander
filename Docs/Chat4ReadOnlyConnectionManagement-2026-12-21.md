@@ -39,3 +39,26 @@ and a real account revocation against a live connector were not exercised in thi
   restart, revoke/reconnect and wrong-owner refusal; Options tab renders (EN/CS/AR keys).
 - Next: issue/PR write receipt boundary, merge as separate permission, room participant
   isolation and native Windows/UI acceptance. CHAT.4 remains partial.
+
+
+## Review follow-up (2026-12-21)
+
+- `GitHubScope.reads` is now `Option<Vec<GitHubRead>>`: a missing legacy key
+  normalizes to all reads, while an explicit empty set (`reads = []`) remains a
+  real deny-all permission set across serialization and restart. Create/edit
+  drafts with no reads are refused instead of expanded; such a stored
+  connection shows `NoReads`, `Check configuration` refuses it, and its gate
+  returns `read_not_permitted` for every read.
+- Every request in a multi-step operation is pinned to the revision captured by
+  that operation and rechecks the exact read permission before sending and after
+  the answer; permission edits, account replacement or revocation mid-operation
+  withhold the answer and stop later requests at both the adapter and host
+  boundary.
+- `github_connection_save` builds and validates a candidate and writes the
+  wallet token before changing settings or the live gate. A failed wallet write
+  leaves settings, revision and active permissions unchanged; a new connection
+  creates no configuration or gate.
+
+Regression tests cover create/edit rejection of empty reads, explicit-empty
+serialization/restart and deny-all gate, multi-step permission edit withholding,
+and failed wallet writes for existing and new connections.
