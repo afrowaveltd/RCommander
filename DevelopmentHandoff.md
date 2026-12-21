@@ -10,7 +10,7 @@ mid-operation permission edit/account replacement/revoke withholds answers and
 blocks later requests. `github_connection_save` writes the wallet token before
 committing settings/gate, so a failed wallet write leaves the old configuration,
 revision and active permissions unchanged (or creates nothing for a new one).
-Tests added for all three; local workspace 4,069/0/48, all-targets 4,046/0/48; fmt/strict Clippy/release clean; CI recorded after the run.
+Tests added for all three; local workspace 4,069/0/48, all-targets 4,046/0/48; fmt/strict Clippy/release clean; CI 50905895777 success on cd97c89 (Linux 14m42s, Windows 22m45s).
 
 ### CHAT.3a.1 reconnaissance (2026-12-21, no code slice yet)
 
