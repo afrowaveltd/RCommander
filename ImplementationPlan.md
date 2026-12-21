@@ -125,6 +125,28 @@ The next dependency-ready roadmap stage is CHAT.4; no CHAT.3 code scope is
 expanded by these notes.
 
 
+### Follow-up — Reasoning-chat output allowance after a 1M context choice (2026-12-20)
+
+An owner chose a 1M working context for DeepSeek through an Ollama Cloud alias,
+then ordinary chat stopped with hidden reasoning at the app's 1,024-token routed
+default (`done_reason = length`, no visible answer). The default output reserve
+now scales for reasoning-capable chat models to `min(16,384, window / 4)` when
+the owner has not set a maximum; explicit owner and continuation limits remain
+hard caps, and reviewed remote chat uses the catalogue's observed Reasoning
+capability without probing. Details and real/live evidence:
+[Docs/OllamaCloudReasoningAllowance-2026-12-20.md](Docs/OllamaCloudReasoningAllowance-2026-12-20.md).
+
+### Follow-up — HTTP proxy configuration and system default (2026-12-20)
+
+RCommander already had the shared `rc-core::network::ProxySettings` model and
+transport wiring; the missing user-facing configuration surface is added as an
+Options → **Proxy** page (System default, Environment, Direct, Manual address and
+bypass). System mode uses the platform's static settings (Windows WinHTTP and
+IE/WinINET static proxy; environment fallback elsewhere); PAC/WPAD scripts are
+deliberately not executed, and credentialed proxy URLs are rejected. See
+[Docs/ProxyConfiguration-2026-12-20.md](Docs/ProxyConfiguration-2026-12-20.md).
+This is an additive network follow-up and does not change the CHAT.4 roadmap.
+
 ### Follow-up · Adaptive Agent Memory — usage-weighted retrieval and associative archive
 
 **Owner-approved roadmap addition · 2026-12-20 · Planned, not implemented.**

@@ -20,6 +20,29 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
 
+/// Application default output allowance for a reasoning-capable routed chat when the
+/// owner has not set a generation ceiling. Four times the old 1,024 reserve, capped by a
+/// quarter of the working window. Explicit owner limits still win and are never raised.
+pub(super) const REASONING_DEFAULT_OUTPUT_TOKENS: u64 = 16_384;
+
+/// Default output allowance for an ordinary chat when the owner did not choose one.
+/// Reasoning-capable catalogue entries get a scaled reserve, capped at a quarter of the
+/// known working window so small local windows still leave room for the prompt.
+pub(super) fn chat_default_output(
+    entry: &rc_core::model_catalog::ModelProfile,
+    window: Option<u64>,
+    baseline: u64,
+) -> u64 {
+    if !entry
+        .effective_capabilities()
+        .contains(&rc_core::model_catalog::Capability::Reasoning)
+    {
+        return baseline;
+    }
+    let window = window.unwrap_or(REASONING_DEFAULT_OUTPUT_TOKENS);
+    REASONING_DEFAULT_OUTPUT_TOKENS.min((window / 4).max(1))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GenerationOverride {
     pub binding: GenerationBinding,
@@ -267,8 +290,28 @@ impl GenerationPlan {
                 .then(|| NonZeroU64::new(rc_runtime::original_analysis::FALLBACK_CONTEXT).unwrap()),
             // Routed chat has a reserved allowance. Direct chat can use the
             // provider default when there is no configured or reported cap.
-            default_max_generated: (!original && self.binding.connection().is_some())
-                .then(|| NonZeroU64::new(rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS).unwrap()),
+            //
+            // A thinking model spends output tokens on hidden reasoning before it can
+            // write a visible answer. A fixed 1,024-token reserve is exhausted by that
+            // reasoning after a few turns (DeepSeek through an Ollama Cloud alias is one
+            // observed case), leaving an empty answer with `done_reason = length`. Scale
+            // the application default with the working window, but never take more than
+            // a quarter of it, so a small local window keeps room for the prompt.
+            default_max_generated: (!original && self.binding.connection().is_some()).then(|| {
+                let default = if matches!(capabilities.reasoning, Support::Available(_)) {
+                    let window = self
+                        .requested_working_context()
+                        .or_else(|| self.configured_context.map(NonZeroU64::get))
+                        .or_else(|| capabilities.effective_context.map(|c| c.tokens.get()))
+                        .or_else(|| capabilities.architecture_context.map(NonZeroU64::get))
+                        .or_else(|| self.recorded_context.map(NonZeroU64::get))
+                        .unwrap_or(REASONING_DEFAULT_OUTPUT_TOKENS);
+                    REASONING_DEFAULT_OUTPUT_TOKENS.min((window / 4).max(1))
+                } else {
+                    rc_runtime::dispatch::DEFAULT_MAX_OUTPUT_TOKENS
+                };
+                NonZeroU64::new(default).unwrap()
+            }),
             direct_answers: original,
             // A document operation decides how much window it needs and asks the engine for it. The
             // capability is what authorises the question: a hosted alias reports no per-request

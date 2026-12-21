@@ -1,3 +1,21 @@
+## 2026-12-20 — Ollama Cloud reasoning allowance
+
+Fixed DeepSeek-through-Ollama-Cloud stopping with no visible answer after a 1M
+window choice: routed chat default output was 1,024 and spent on hidden
+reasoning. Reasoning-capable chat now defaults to min(16,384, window/4), with
+reviewed remote path using catalogue Reasoning capability; explicit owner limits
+unchanged. Live real test passed (visible 2,350-char answer, no error) plus three
+recording tests. Details Docs/OllamaCloudReasoningAllowance-2026-12-20.md. Local gates 4,049/0/48 and 4,026/0/48, fmt/clippy/release clean.
+
+## 2026-12-20 — Proxy configuration UI
+
+Added Options → Proxy (System default / Environment / Direct / Manual endpoint
+and bypass) with static system/environment reports, PAC/WPAD warning, validation
+and no credential echo. Shared transport already applies settings.proxy to
+DeepSeek and other hosted providers; docs in Docs/ProxyConfiguration-2026-12-20.md.
+Tests: proxy options validation and all Options tabs render. Next: full local
+gates and Windows native check if desired.
+
 ## 2026-12-20 — CHAT.3 closure
 
 Documented all 47 ignored tests (35→45 CHAT.3 delta + 2 real write-crash

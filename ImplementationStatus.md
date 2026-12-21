@@ -1,5 +1,55 @@
 # Implementation Status
 
+## 2026-12-20 — Ollama Cloud DeepSeek reasoning stop after a 1M window choice
+
+**Issue.** Ordinary chat through an Ollama Cloud DeepSeek alias asked for its
+unknown context window; the owner chose 1M, but after a few turns the app
+reported the reasoning generation limit (`done_reason = length`) and produced no
+visible answer.
+
+**Cause.** The 1M context choice was saved correctly. The routed chat default
+output allowance remained 1,024 tokens, and DeepSeek's default `high` thinking
+spends that budget before emitting any visible text; the reviewed remote path
+also skipped capability resolution. Direct probe: `num_predict = 1024` gave 0
+visible chars / 4,075 reasoning chars with `done_reason = length`; 16,384 gave
+`done_reason = stop`, 2,603 generated tokens and a 3,539-char answer.
+
+**Fix.** Reasoning-capable routed chat without an owner output limit now gets a
+default allowance `min(16,384, working_window / 4)` (16,384 for 1M, 1,024 for a
+4K window); explicit owner output ceilings and continuation allowances remain
+hard caps; reviewed remote chat applies the same default from the catalogue's
+observed `Reasoning` capability plus the planned context, without discovery.
+Non-reasoning routed chat keeps 1,024.
+
+**Evidence.** Real live test
+`live_cloud_reasoning_uses_a_scaled_allowance_after_a_million_token_window_choice`
+passed against `deepseek-v4.1-flash:cloud`: visible 2,350-char answer, no error,
+1M window. Recording tests cover 1M, 4K window and reviewed remote paths. Local gates:
+workspace **4,049 / 0 / 48**, all-targets **4,026 / 0 / 48**, fmt/strict
+Clippy/release clean. Detail: `Docs/OllamaCloudReasoningAllowance-2026-12-20.md`;
+skipped-test inventory now 48 (35→45 + 2 write crash + 1 live reasoning).
+
+
+## 2026-12-20 — Proxy configuration UI and default system proxy path
+
+The shared proxy transport was already wired through hosted chat (including
+DeepSeek), discovery, diagnostics, MCP and plugins; the missing piece was a
+user-facing way to configure it. Options → **Proxy** now exposes:
+**System settings (default)** (Windows static WinHTTP and browser/IE/WinINET
+settings, environment fallback elsewhere), **Environment variables**, **Direct**
+and **Manual** (`host:port`/`http://host:port` + bypass list). The page shows a
+sanitized static system report, environment report, PAC/WPAD warning, accepts
+only unauthenticated HTTP proxy endpoints (malformed or credentialed URLs are
+refused without echoing credentials), and a **Check configuration** action that
+validates the choice without sending user content. Manual settings are committed
+only when valid; Cancel keeps the previous profile.
+
+Tests: `proxy_options_default_to_system_and_validate_manual_endpoints_without_echoing_credentials`
+and the existing every-configuration-tab UI render test pass. Documentation:
+`Docs/ProxyConfiguration-2026-12-20.md`. Production Ollama configuration was
+not changed.
+
+
 ## 2026-12-20 — CHAT.3 closure: skip inventory, real mutating-write crash test, in-flight lifecycle, audit limits
 
 **Skipped/opt-in inventory.** All **47** currently ignored tests are documented

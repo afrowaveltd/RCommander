@@ -942,3 +942,130 @@ fn live_confirmed_partial_local_output_continues_on_second_local() {
     // assertions above are the acceptance evidence.
     eprintln!("confirmed-partial final notice: {:?}", model.last_error);
 }
+
+/// A real reasoning model through an Ollama Cloud alias, with the owner answering the
+/// unknown-window question with 1M. The model must reach a visible answer instead of spending
+/// the app's old 1,024-token default reserve on hidden reasoning (`done_reason = length`).
+#[test]
+#[ignore = "live: contacts a real Ollama endpoint and may incur provider charge; opt in with RCOMMANDER_LIVE_HANDOVER=1"]
+fn live_cloud_reasoning_uses_a_scaled_allowance_after_a_million_token_window_choice() {
+    if !enabled() {
+        eprintln!("skipped: set {SWITCH}=1 to run the live reasoning acceptance");
+        return;
+    }
+    let url = std::env::var("RCOMMANDER_LIVE_HANDOVER_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:11434".into());
+    let cloud_model = std::env::var("RCOMMANDER_LIVE_REASONING_MODEL")
+        .unwrap_or_else(|_| "deepseek-v4.1-flash:cloud".into());
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.agent.allow_remote_models = true;
+    settings.agent.model = cloud_model.clone();
+    settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection {
+            id: "live".into(),
+            kind: ProviderKind::Ollama,
+            base_url: url.clone(),
+            ..ProviderConnection::default()
+        }],
+        models: vec![ModelProfile {
+            id: "cloud".into(),
+            connection_id: "live".into(),
+            model_id: cloud_model.clone(),
+            enabled: true,
+            local: false,
+            locality_override: Some(rc_core::locality::OwnerLocality::Remote),
+            max_output_tokens: None,
+            capabilities: [Capability::Text, Capability::Reasoning]
+                .into_iter()
+                .collect(),
+            ..ModelProfile::default()
+        }],
+        routes: vec![RoutingPreference {
+            task: "chat".into(),
+            model_ids: vec!["cloud".into()],
+            ..RoutingPreference::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "en");
+    let mut model = Model::boot(
+        settings,
+        Box::new(strings),
+        Location::local(workspace.path()),
+        Location::local(workspace.path()),
+    );
+    model.config_dir_override = Some(profile.path().to_path_buf());
+    model.settings.agent.profile = "user".into();
+    model.refresh_policy();
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    model.ai_backend = Some(Arc::new(LiveBackend {
+        provider: OllamaProvider::new(url.clone())
+            .with_timeout(std::time::Duration::from_secs(300)),
+        fail_cloud: Arc::new(AtomicUsize::new(0)),
+        calls: calls.clone(),
+        prompts: Arc::new(std::sync::Mutex::new(Vec::new())),
+        cloud_model: cloud_model.clone(),
+    }));
+    model.chat_session.context_free = true;
+    model.chat_session.remote_model_selected = true;
+    model.chat_session.input =
+        "Write a short Python script that renames PDFs in a folder by their creation date and writes a CSV summary. Keep the explanation brief.".into();
+    assert_eq!(
+        model.chat_send(),
+        CommandOutcome::Ok,
+        "send starts: {:?}",
+        model.last_error
+    );
+    if model.chat_remote_review().is_some() {
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    }
+    settle(&mut model);
+    assert!(
+        model.chat_context_choice().is_some(),
+        "the cloud alias asks for its unreported working window first (last_error: {:?})",
+        model.last_error
+    );
+    assert_eq!(model.chat_choose_context(1_048_576), CommandOutcome::Ok);
+    if model.chat_remote_review().is_some() {
+        assert_eq!(
+            model.chat_confirm_remote_review(),
+            CommandOutcome::Ok,
+            "the resumed reviewed turn: {:?}",
+            model.last_error
+        );
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(420);
+    while model.chat_is_running() && std::time::Instant::now() < deadline {
+        model.poll_chat();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    model.poll_chat();
+    let calls = calls.lock().unwrap().clone();
+    eprintln!("live reasoning calls: {calls:?}");
+    eprintln!("live reasoning error: {:?}", model.last_error);
+    let answer = model
+        .chat_session
+        .lines
+        .iter()
+        .filter(|line| line.speaker == Speaker::Model)
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    eprintln!("live reasoning answer chars: {}", answer.chars().count());
+    let _ = &calls;
+    assert!(
+        !answer.trim().is_empty(),
+        "the model produced a visible answer"
+    );
+    assert!(
+        model.last_error.is_none(),
+        "no reasoning-limit or context failure: {:?}",
+        model.last_error
+    );
+    let context = model.chat_request_context().expect("a projected request");
+    assert_eq!(context.share.window, 1_048_576);
+    assert!(context.share.reserved_output > 1_024);
+}

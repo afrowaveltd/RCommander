@@ -4483,9 +4483,16 @@ impl Model {
                 .as_ref()
                 .and_then(ProgressiveSession::source_bytes),
         );
+        let planned_context = generation_plan.working_context_limit();
         let max_output = generation_plan
             .requested_output()
-            .unwrap_or(baseline_output)
+            .unwrap_or_else(|| {
+                generation::chat_default_output(
+                    &entry,
+                    planned_context.map(|(window, _)| window),
+                    baseline_output,
+                )
+            })
             .min(hard_output.unwrap_or(u64::MAX));
         let mut context = None;
         if progressive.is_none()
@@ -4762,7 +4769,6 @@ impl Model {
             // consumed by the resolution below. An explicit limit is a decision, and a continuation
             // must not quietly overrule it.
             let owner_limited = generation_plan.requested_output().is_some();
-            let planned_context = generation_plan.working_context_limit();
             let generation = match if reviewed.is_some() {
                 Ok(None)
             } else {
@@ -4909,12 +4915,22 @@ impl Model {
                 };
                 one.messages = projected;
                 if let Some(generation) = &generation {
-                    one.max_output_tokens = generation
-                        .resolved
-                        .max_generated
-                        .map_or(one.max_output_tokens, |cap| {
-                            cap.get().min(one.max_output_tokens)
-                        });
+                    // A thinking model needs more room than the conservative baseline even
+                    // when the owner only stated a context window. An explicit owner output
+                    // ceiling or a continuation allowance remains a hard cap; the app's
+                    // scaled default may raise the baseline for this resolved model.
+                    let fixed = owner_limited || output.is_some();
+                    one.max_output_tokens =
+                        generation
+                            .resolved
+                            .max_generated
+                            .map_or(one.max_output_tokens, |cap| {
+                                if fixed {
+                                    cap.get().min(one.max_output_tokens)
+                                } else {
+                                    cap.get()
+                                }
+                            });
                     generation.emit(&worker_sender, Some(one.max_output_tokens));
                     one = generation.routed(one);
                 }

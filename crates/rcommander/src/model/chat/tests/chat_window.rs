@@ -671,3 +671,158 @@ fn a_window_too_small_for_the_offered_tools_refuses_before_any_send() {
     );
     assert_eq!(context.share.window, 600);
 }
+
+#[test]
+fn a_chosen_million_token_window_gives_a_reasoning_model_room_to_reach_a_visible_answer() {
+    // The reported case: DeepSeek through an Ollama Cloud alias, owner answers the unknown
+    // window question with 1M, then a few turns later the model stopped with no visible answer.
+    // The provider metadata says 1M context and advertises thinking with no per-request runtime
+    // control; the old routed default output reserve was 1,024 tokens, which DeepSeek spent on
+    // hidden reasoning (`done_reason = length`, empty content).
+    let capabilities = GenerationCapabilities {
+        architecture_context: Some(NonZeroU64::new(1_048_576).unwrap()),
+        reasoning: rc_core::generation::Support::Available(rc_core::generation::ReasoningOptions {
+            off: false,
+            on: true,
+            efforts: vec!["low".into(), "high".into(), "max".into()],
+            lowest_effort: Some("low".into()),
+            default: Some(rc_core::generation::ReasoningControl::Effort("high".into())),
+            budget: None,
+        }),
+        ..GenerationCapabilities::default()
+    };
+    let (_dir, mut model, backend) = routed_fixture(
+        ProviderKind::Ollama,
+        true,
+        None,
+        None,
+        capabilities.clone(),
+        "http://127.0.0.1:11434",
+    );
+    model.settings.agent.model_catalog.models[0].max_output_tokens = None;
+    model.chat_session.context_free = true;
+    model.chat_session.input = "Napíšu ti zadání a ty připravíš skript.".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(
+        model.chat_context_choice().is_some(),
+        "the 1M answer is asked first"
+    );
+    assert_eq!(model.chat_choose_context(1_048_576), CommandOutcome::Ok);
+    settle(&mut model);
+
+    assert_eq!(
+        calls(&backend),
+        1,
+        "one answer after choosing the window: {:?}",
+        model.last_error
+    );
+    let sent = request(&backend, 0);
+    let output = sent
+        .max_output_tokens
+        .expect("the request reserves an answer allowance");
+    assert_eq!(
+        output, 16_384,
+        "a 1M window gives a thinking model a usable default reserve"
+    );
+    assert!(
+        output > 1_024,
+        "the old fixed reserve is too small for hidden reasoning"
+    );
+    let context = model.chat_request_context().expect("a projected request");
+    assert_eq!(context.share.window, 1_048_576);
+    assert_eq!(context.source, WorkingContextSource::Owner);
+    assert_eq!(context.share.reserved_output, 16_384);
+    assert_eq!(model.last_error, None);
+}
+
+#[test]
+fn a_small_reasoning_window_keeps_at_least_a_quarter_for_the_prompt() {
+    let capabilities = GenerationCapabilities {
+        architecture_context: Some(NonZeroU64::new(1_048_576).unwrap()),
+        reasoning: rc_core::generation::Support::Available(rc_core::generation::ReasoningOptions {
+            off: false,
+            on: true,
+            efforts: vec!["high".into()],
+            lowest_effort: Some("high".into()),
+            default: Some(rc_core::generation::ReasoningControl::Effort("high".into())),
+            budget: None,
+        }),
+        ..GenerationCapabilities::default()
+    };
+    let (_dir, mut model, backend) = routed_fixture(
+        ProviderKind::Ollama,
+        true,
+        None,
+        None,
+        capabilities,
+        "http://127.0.0.1:11434",
+    );
+    model.settings.agent.model_catalog.models[0].max_output_tokens = None;
+    model.settings.agent.generation_profiles.set(
+        binding(&model),
+        Some(GenerationTask::Chat),
+        GenerationPreferences {
+            working_context: NonZeroU64::new(4_096),
+            ..GenerationPreferences::default()
+        },
+    );
+    model.chat_session.context_free = true;
+    model.chat_session.input = "Short question".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    settle(&mut model);
+    assert_eq!(calls(&backend), 1);
+    let sent = request(&backend, 0);
+    assert_eq!(
+        sent.max_output_tokens,
+        Some(1_024),
+        "the default is scaled from the window so a 4K model still has room for its prompt"
+    );
+}
+
+#[test]
+fn a_reviewed_remote_reasoning_chat_scales_its_default_allowance_after_a_million_token_choice() {
+    // The reviewed path deliberately skips provider discovery, so it cannot see live
+    // generation capabilities. The catalogue's observed Reasoning capability and the chosen
+    // 1M window must still give a thinking model enough default output room.
+    let wire = super::ReviewedWire::start_for_model(std::time::Duration::ZERO, "tiny:1b");
+    let (_dir, mut model, _backend) = routed_fixture(
+        ProviderKind::OllamaCloud,
+        false,
+        None,
+        None,
+        unknown_window(),
+        &wire.url,
+    );
+    model.settings.agent.model_catalog.models[0]
+        .capabilities
+        .insert(Capability::Reasoning);
+    model.settings.agent.model_catalog.models[0].max_output_tokens = None;
+    model.chat_session.input = "Napíšu ti zadání a ty připravíš skript.".into();
+    assert_eq!(remote_send(&mut model), CommandOutcome::Ok);
+    settle(&mut model);
+    assert!(model.chat_context_choice().is_some());
+    assert_eq!(wire.count(), 0);
+
+    assert_eq!(model.chat_choose_context(1_048_576), CommandOutcome::Ok);
+    if model.chat_remote_review().is_some() {
+        assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    }
+    settle(&mut model);
+
+    assert_eq!(
+        wire.count(),
+        1,
+        "one reviewed request: {:?}",
+        model.last_error
+    );
+    let sent: serde_json::Value = serde_json::from_str(&wire.bodies()[0]).expect("JSON request");
+    assert_eq!(
+        sent["options"]["num_predict"], 16_384,
+        "the reviewed reasoning request gets the scaled default, not 1,024"
+    );
+    let context = model.chat_request_context().expect("a projected request");
+    assert_eq!(context.share.window, 1_048_576);
+    assert_eq!(context.source, WorkingContextSource::Owner);
+    assert_eq!(model.last_error, None);
+}

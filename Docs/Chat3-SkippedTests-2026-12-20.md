@@ -1,5 +1,5 @@
 # CHAT.3 — skipped and opt-in test inventory (2026-12-20)
-At the CHAT.3 review point the workspace test suite reported **45 ignored tests**; the follow-up real file-write crash test added one parent test and one child helper, so the current total is **47 ignored tests**. These are intentional opt-in/live/helper tests, not silently skipped failures. The authoritative hosted gate is `.github/workflows/quality-gates.yml`; live/provider tests are separate evidence and are not run in CI.
+At the CHAT.3 review point the workspace test suite reported **45 ignored tests**; the follow-up real file-write crash test added one parent test and one child helper, so the current total at CHAT.3 closure was **47 ignored tests**; the follow-up live Ollama Cloud reasoning test adds one opt-in entry, giving **48** at the present revision. These are intentional opt-in/live/helper tests, not silently skipped failures. The authoritative hosted gate is `.github/workflows/quality-gates.yml`; live/provider tests are separate evidence and are not run in CI.
 ## Why the count grew from 35 to 45 (+10)
 | Added | Count | Purpose |
 |---|---:|---|
@@ -9,7 +9,8 @@ At the CHAT.3 review point the workspace test suite reported **45 ignored tests*
 | Cross-process queue race pair (`handover_queue.rs`) | 2 | Parent race test plus child helper; two real OS processes. |
 | **Total** | **10** | 35 baseline + 10 = 45 at the review point. |
 | Closure follow-up: real file-publish crash parent + child helper (`transaction.rs`) | 2 | Real SIGKILL during a staged 512 MB write; verifies original untouched and backup verified. |
-| **Current total** | **47** | 45 + 2 closure crash-test entries. |
+| Closure follow-up: live Ollama Cloud reasoning allowance (`live_cloud_reasoning_uses_a_scaled_allowance_after_a_million_token_window_choice`) | 1 | Real DeepSeek cloud reasoning with a chosen 1M window; checks a visible answer and no reasoning-limit stop. |
+| **Current total** | **48** | 45 + 2 closure crash-test entries + 1 live reasoning entry. |
 ## Inventory grouped by suite
 ### rc-remote — live OpenSSH fixture
 | Test | Purpose | Why skipped / how to run |
@@ -128,3 +129,9 @@ cargo test --locked -p rc-core --lib two_processes_race_for_one_queue_item -- --
 |---|---|---|
 | `a_real_process_kill_during_file_publish_keeps_original_and_verified_backup` | Child writes a 512 MB staged replacement; parent sees `.rc-replace-*.partial` and sends SIGKILL, then verifies the original target bytes are unchanged and the recorded backup matches the original. | Explicit `--ignored`; temporary directory; Unix `kill -9`; run `cargo test --locked -p rc-core --lib a_real_process_kill_during_file_publish -- --ignored --nocapture`. |
 | `real_write_kill_helper` | Child helper for the real write crash test; not standalone. | Spawned by its parent test. |
+
+### rcommander — live reasoning allowance (follow-up, +1)
+
+| Test | Purpose | Why skipped / how to run |
+|---|---|---|
+| `live_cloud_reasoning_uses_a_scaled_allowance_after_a_million_token_window_choice` | Real Ollama Cloud reasoning model (default `deepseek-v4.1-flash:cloud`) is asked for its unknown window, the owner chooses 1M, and the resumed request must reach a visible answer without the 1,024-token reasoning stop. | `RCOMMANDER_LIVE_HANDOVER=1 cargo test --locked -p rcommander --lib live_cloud_reasoning_uses_a_scaled_allowance -- --ignored --nocapture`; contacts Ollama Cloud through local Ollama and may incur normal provider charge. |
