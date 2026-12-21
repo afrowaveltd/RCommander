@@ -40,6 +40,7 @@ pub mod executor;
 pub mod font;
 pub mod format;
 pub mod generation;
+pub mod github_connection;
 pub mod handover;
 pub mod handover_queue;
 pub mod hardware;

@@ -474,6 +474,8 @@ pub enum OptionsTab {
     Agent,
     /// System, environment, direct or manual HTTP proxy for outbound providers (network).
     Proxy,
+    /// Owner-scoped read-only GitHub connection and wallet reference.
+    GitHub,
     /// Capability policy, stored pre-approvals and the audit trail (Phase 16.0d).
     Security,
     /// The prompt catalogue and its editor (Phase 16.17b).
@@ -490,7 +492,7 @@ pub enum OptionsTab {
 }
 
 impl OptionsTab {
-    pub fn all() -> [OptionsTab; 16] {
+    pub fn all() -> [OptionsTab; 17] {
         [
             OptionsTab::Display,
             OptionsTab::Language,
@@ -501,6 +503,7 @@ impl OptionsTab {
             OptionsTab::Ftp,
             OptionsTab::Agent,
             OptionsTab::Proxy,
+            OptionsTab::GitHub,
             OptionsTab::Security,
             OptionsTab::Prompts,
             OptionsTab::Plugins,
@@ -522,6 +525,7 @@ impl OptionsTab {
             OptionsTab::Ftp => "dialog.config.ftp",
             OptionsTab::Agent => "dialog.config.agent",
             OptionsTab::Proxy => "dialog.config.proxy",
+            OptionsTab::GitHub => "dialog.config.github",
             OptionsTab::Security => "dialog.config.security",
             OptionsTab::Prompts => "dialog.config.prompts",
             OptionsTab::Plugins => "dialog.config.plugins",
@@ -2186,6 +2190,15 @@ pub struct OptionsState {
     pub proxy_endpoint: String,
     pub proxy_bypass: String,
     pub proxy_status: String,
+    /// GitHub connection editor; the token field is write-only and cleared after saving.
+    pub github_label: String,
+    pub github_api_base: String,
+    pub github_repositories: String,
+    pub github_token_account: String,
+    pub github_token: String,
+    pub github_reads: std::collections::BTreeSet<rc_core::github_connection::GitHubRead>,
+    pub github_status: String,
+    pub github_view: Option<rc_research::ConnectionView>,
     /// Confirmation typed by the owner before raising MCP trust.
     pub mcp_confirmation: String,
 }
@@ -2212,6 +2225,22 @@ impl OptionsState {
                 (ProxyMode::Manual, endpoint.to_string(), bypass.clone())
             }
         };
+        let github = settings
+            .agent
+            .research
+            .as_ref()
+            .and_then(|research| research.github.as_ref());
+        let github_reads = github
+            .map(|scope| {
+                if scope.reads.is_empty() {
+                    rc_core::github_connection::all_github_reads()
+                } else {
+                    scope.reads.clone()
+                }
+            })
+            .unwrap_or_else(rc_core::github_connection::all_github_reads)
+            .into_iter()
+            .collect();
         OptionsState {
             tab,
             draft: settings.clone(),
@@ -2227,6 +2256,22 @@ impl OptionsState {
             proxy_endpoint,
             proxy_bypass,
             proxy_status: String::new(),
+            github_label: github
+                .map(|scope| scope.label.clone())
+                .unwrap_or_else(|| "GitHub".into()),
+            github_api_base: github
+                .and_then(|scope| scope.api_base.clone())
+                .unwrap_or_default(),
+            github_repositories: github
+                .map(|scope| scope.repositories.join("\n"))
+                .unwrap_or_default(),
+            github_token_account: github
+                .and_then(|scope| scope.token_account.clone())
+                .unwrap_or_default(),
+            github_token: String::new(),
+            github_reads,
+            github_status: String::new(),
+            github_view: None,
             mcp_confirmation: String::new(),
         }
     }
@@ -2671,7 +2716,7 @@ mod tests {
             o.draft.shortcuts.get("f9").map(|s| s.as_str()),
             Some("cm_Test")
         );
-        assert_eq!(OptionsTab::all().len(), 16, "a new page must be counted");
+        assert_eq!(OptionsTab::all().len(), 17, "a new page must be counted");
         assert!(
             OptionsTab::all().contains(&OptionsTab::Security),
             "the security page is reachable"

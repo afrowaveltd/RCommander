@@ -140,6 +140,18 @@ the existing remote grant, recovery and no-replay boundaries. The
 [contract and acceptance cases](Docs/ChatContinuity-2026-12-18.md#chat3a1--full-context-for-an-active-project)
 cover manual and authorized automatic changes. This is new work.
 
+### CHAT.4 implementation note — managed read-only connection and revocation (2026-12-21, partial)
+
+Owner-scoped read-only GitHub connection metadata and live grant gate are now
+shared by the headless service, research host and Options → GitHub page:
+add/edit/inspect/check/revoke/reconnect, typed permitted reads, wallet reference
+(no secret in settings/UI/evidence), legacy `research.github` migration, owner
+isolation, and pre-request/post-answer revision checks that withhold revoked or
+replaced pending answers. See [Docs/Chat4ReadOnlyConnectionManagement-2026-12-21.md](Docs/Chat4ReadOnlyConnectionManagement-2026-12-21.md).
+Issue creation/PR preparation receipts, separate merge permission, room
+participant isolation and native Windows acceptance remain open. CHAT.4 stays
+partial and read-only.
+
 ### CHAT.4 implementation note — read-only pull-request checks (2026-12-20, partial)
 
 The first CHAT.4 vertical is delivered: owner-scoped `github.pull_request_checks`

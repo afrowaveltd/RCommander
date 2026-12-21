@@ -31,26 +31,34 @@ pub fn serve_streams<R: std::io::BufRead, W: std::io::Write>(
     input: R,
     output: W,
 ) -> Result<(), String> {
-    let research = model.settings.agent.research.as_ref().and_then(|config| {
-        let audit = rc_core::audit::AuditLog::new(
-            crate::research_host::audit_path(&model.config_dir()),
-            model.settings.agent.audit,
-        );
-        match crate::research_host::AppResearch::new(
-            config,
-            model.policy().clone(),
-            model.settings.proxy.clone(),
-            audit,
-            Some(&*model.secrets),
-        ) {
-            Ok(host) => Some(Arc::new(host) as Arc<dyn rc_agent::ResearchHost>),
-            Err(error) => {
-                eprintln!("rcommander: research registration failed: {error}");
-                None
-            }
-        }
-    });
     let shared: SharedModel = Arc::new(Mutex::new(model));
+    let research = {
+        let current = lock(&shared);
+        current.settings.agent.research.clone().and_then(|config| {
+            let audit = rc_core::audit::AuditLog::new(
+                crate::research_host::audit_path(&current.config_dir()),
+                current.settings.agent.audit,
+            );
+            let secrets: Arc<dyn rc_core::secrets::SecretStore> = Arc::new(ModelSecrets {
+                model: shared.clone(),
+            });
+            match crate::research_host::AppResearch::new_for_owner_with_gate(
+                &config,
+                current.policy().clone(),
+                current.settings.proxy.clone(),
+                audit,
+                Some(secrets),
+                current.github_connection_owner(),
+                current.github_connection_gate(),
+            ) {
+                Ok(host) => Some(Arc::new(host) as Arc<dyn rc_agent::ResearchHost>),
+                Err(error) => {
+                    eprintln!("rcommander: research registration failed: {error}");
+                    None
+                }
+            }
+        })
+    };
     let host = Arc::new(HostBridge {
         model: shared.clone(),
     });
@@ -74,6 +82,39 @@ pub fn serve_streams<R: std::io::BufRead, W: std::io::Write>(
         server.set_confirmer(Some(confirmer));
     }
     server.serve_stdio(input, output).map_err(|e| e.to_string())
+}
+
+/// A read-through wallet accessor for the research host, so an account replacement or
+/// revocation takes effect without rebuilding the MCP server. Writes go through Model's
+/// wallet UI/service, never through this read-only accessor.
+struct ModelSecrets {
+    model: SharedModel,
+}
+
+impl rc_core::secrets::SecretStore for ModelSecrets {
+    fn get(&self, account: &str) -> rc_core::CoreResult<Option<String>> {
+        lock(&self.model).secrets.get(account)
+    }
+
+    fn set(&mut self, _account: &str, _secret: &str) -> rc_core::CoreResult<()> {
+        Err(rc_core::CoreError::Config(
+            "the research host wallet accessor is read-only".into(),
+        ))
+    }
+
+    fn delete(&mut self, _account: &str) -> rc_core::CoreResult<()> {
+        Err(rc_core::CoreError::Config(
+            "the research host wallet accessor is read-only".into(),
+        ))
+    }
+
+    fn source(&self) -> rc_core::secrets::SecretSource {
+        lock(&self.model).secrets.source()
+    }
+
+    fn accounts(&self) -> Vec<String> {
+        lock(&self.model).secrets.accounts()
+    }
 }
 
 /// Bridge between the MCP tool calls and the application model.

@@ -1164,9 +1164,18 @@ pub struct ResearchScope {
 /// It is deliberately narrower than the general research scope: an explicit list
 /// of repositories, no write capability, and an optional token *account name*
 /// rather than a token. The secret stays in the existing secret store.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GitHubScope {
+    /// Stable connection id owned by this profile.
+    #[serde(default)]
+    pub id: String,
+    /// Profile/user that owns this connection. Empty in legacy files and filled on normalize.
+    #[serde(default)]
+    pub owner: String,
+    /// Human label shown in settings, never a secret.
+    #[serde(default)]
+    pub label: String,
     /// Approved repositories, each `owner/name`.
     pub repositories: Vec<String>,
     /// API origin. The default is `https://api.github.com`; another value must
@@ -1177,6 +1186,39 @@ pub struct GitHubScope {
     /// Account id in the existing secret store that holds a token, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub token_account: Option<String>,
+    /// Permitted read-only operations. Missing in legacy files means all legacy reads.
+    #[serde(default = "crate::github_connection::all_github_reads")]
+    pub reads: Vec<crate::github_connection::GitHubRead>,
+    /// Enabled connections may be used; revoked connections stay visible until reconnected.
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    /// Unix seconds when the owner revoked this connection; absent when active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_at: Option<i64>,
+    /// Monotonic grant revision; edits, revoke, reconnect and account replacement bump it.
+    #[serde(default)]
+    pub revision: u64,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+impl Default for GitHubScope {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            owner: String::new(),
+            label: String::new(),
+            repositories: Vec::new(),
+            api_base: None,
+            token_account: None,
+            reads: crate::github_connection::all_github_reads(),
+            enabled: true,
+            revoked_at: None,
+            revision: 0,
+        }
+    }
 }
 
 /// Configuration of an MCP server the built-in client may connect to.

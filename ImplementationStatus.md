@@ -1,5 +1,40 @@
 # Implementation Status
 
+## 2026-12-21 — CHAT.4 partial: managed read-only GitHub connection, ownership and revocation
+
+**Delivered.** Owner-scoped `GitHubScope` metadata (`id`, `owner`, `label`,
+endpoint, repository allowlist, typed `GitHubRead` permissions, wallet
+`token_account`, enabled/revoked, monotonic revision) with legacy migration
+that preserves the secret reference and repository scope. Headless
+`GitHubConnectionService` supports add/inspect/edit/revoke/reconnect and
+write-only wallet token storage without secret readback or secret in settings.
+`GitHubConnectionGate` is shared by Model and the research host: every request
+checks connection/repository/read before sending and rechecks the exact revision
+after the answer arrives; revoked/replaced pending answers are withheld and
+further requests blocked. Model owns a thin Options → **GitHub** view (owner,
+status/revision, label, endpoint, repositories, wallet reference, write-only
+token, permitted reads, Save, Check configuration, Revoke, Reconnect, GitHub
+attribution) localized EN/CS/AR and persisted across restart. Research host
+reloads the wallet token live from the model store, so account replacement does
+not leave an old token active.
+
+**Evidence (mock/unit).** New tests cover connection service ownership,
+validation, revoke/reconnect and token non-leak; gate revocation/replacement
+fencing and read refusal; host-level two-user isolation, pending-read revocation
+and post-revocation zero-request blocking; model legacy migration, persistence,
+restart, revoke/reconnect and wrong-owner refusal; Options tab render. No
+paid/live provider call was made. Native Windows UI and live account revocation
+remain unverified.
+
+**Gates.** fmt/strict Clippy/release clean; workspace **4,064 / 0 / 48**,
+all-targets **4,041 / 0 / 48**.
+
+**Status.** CHAT.4 remains **partial** and read-only. Next: issue creation and PR
+preparation with explicit mutation receipts, separate merge permission, room
+participant isolation, second connector fixture and native acceptance. Detail:
+`Docs/Chat4ReadOnlyConnectionManagement-2026-12-21.md`.
+
+
 ## 2026-12-21 — Active project takeover and CHAT.4 handoff
 
 [CHAT.3a.1](Docs/ChatContinuity-2026-12-18.md#chat3a1--full-context-for-an-active-project)

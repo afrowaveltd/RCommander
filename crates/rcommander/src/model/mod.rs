@@ -28,6 +28,7 @@ pub mod dialogs;
 pub mod egress;
 pub mod fonts;
 pub mod git;
+pub mod github_connections;
 pub mod install;
 pub mod local_service;
 pub mod mcpservers;
@@ -683,6 +684,8 @@ pub struct Model {
     /// Where connection credentials are kept. Defaults to an in-memory store, so
     /// nothing is written to disk until the user unlocks the encrypted file.
     pub secrets: Box<dyn SecretStore>,
+    /// Owner-scoped GitHub connection state shared with the research host.
+    pub github_connections: github_connections::GitHubConnections,
     /// Master passphrase of the encrypted store, kept in memory for this session
     /// only so newly remembered passwords can be written out immediately.
     pub secret_passphrase: Option<String>,
@@ -996,6 +999,9 @@ impl Model {
             clipboard: Vec::new(),
             settings_dirty: false,
             secrets: Box::new(MemoryStore::new()),
+            github_connections: github_connections::GitHubConnections::new(
+                github_connections::profile_owner(),
+            ),
             secret_passphrase: None,
             pending_secrets: Vec::new(),
             secrets_path_override: None,
@@ -1078,6 +1084,9 @@ impl Model {
             settings_audit_enabled(&model),
         ));
         model.refresh_policy();
+        model
+            .github_connections
+            .refresh_from_settings(&model.settings);
         model.status = model.strings.get("status.ready");
         model
     }

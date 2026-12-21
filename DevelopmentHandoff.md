@@ -1,3 +1,15 @@
+## 2026-12-21 — CHAT.4 managed read-only GitHub connection
+
+Added owner-scoped connection metadata/migration, headless add/inspect/edit/
+revoke/reconnect service with wallet reference, shared live revision gate that
+fences pending reads and withholds revoked/replaced answers, live wallet token
+reload in research host, and thin Options → GitHub view (EN/CS/AR) persisted
+across restart. Tests: service ownership/validation/revocation; gate pending
+withholding and read refusal; host two-user isolation and zero-request after
+revoke; model migration/persistence/restart; Options render. Local workspace 4,064/0/48, all-targets 4,041/0/48. CHAT.4 remains
+partial (read-only); next write receipts/merge permission/room isolation and
+native acceptance. Docs Docs/Chat4ReadOnlyConnectionManagement-2026-12-21.md.
+
 ## 2026-12-21 — Hermes next steps
 
 **Assignment.** Continue RCommander from current main. Deliver a user-managed

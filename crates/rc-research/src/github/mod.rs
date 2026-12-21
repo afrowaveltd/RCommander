@@ -45,6 +45,7 @@
 //! verified here against a local mock only; the opt-in live smoke test in
 //! `tests/live_github.rs` is the only check against the real service.
 
+pub mod connection;
 pub mod evidence;
 pub mod parse;
 pub mod reference;
@@ -53,6 +54,10 @@ pub mod resource;
 #[cfg(test)]
 mod tests;
 
+pub use connection::{
+    ConnectionDraft, ConnectionStatus, ConnectionView, GitHubConnectionGate,
+    GitHubConnectionService,
+};
 pub use evidence::{RateLimit, RepositoryEvidence, short_commit};
 pub use reference::{
     CommitId, GitReference, LineRange, LineWindow, RepositoryRef, encode_repository_path,
@@ -66,6 +71,7 @@ pub use resource::{
 
 use crate::contracts::ResearchLimits;
 use evidence::{RepositoryEvidence as Evidence, evidence_for};
+use rc_core::github_connection::GitHubRead;
 use rc_network::egress::LogicalDestination;
 use rc_network::egress::{
     CallerSession, DenialReason, EgressBroker, EgressDenial, EgressError, EgressRequest,
@@ -180,6 +186,10 @@ pub enum GitHubError {
     },
     /// The repository is outside the approved research scope.
     RepositoryNotApproved { repository: String },
+    /// The connection was revoked, edited or replaced while a read was in progress.
+    GrantRevoked { connection: String, reason: String },
+    /// The connection does not permit this read operation.
+    ReadNotPermitted { connection: String, read: String },
     /// The answer is incomplete and says why.
     Incomplete(String),
     /// The caller cancelled before or during the exchange.
@@ -201,6 +211,8 @@ impl GitHubError {
             GitHubError::MalformedResponse(_) => "github.malformed_response",
             GitHubError::FileTooLarge { .. } => "github.file_too_large",
             GitHubError::RepositoryNotApproved { .. } => "github.repository_not_approved",
+            GitHubError::GrantRevoked { .. } => "github.grant_revoked",
+            GitHubError::ReadNotPermitted { .. } => "github.read_not_permitted",
             GitHubError::Incomplete(_) => "github.incomplete",
             GitHubError::Cancelled => "research.cancelled",
         }
@@ -270,6 +282,15 @@ impl std::fmt::Display for GitHubError {
             }
             GitHubError::RepositoryNotApproved { repository } => {
                 write!(f, "{repository} is outside the approved research scope")
+            }
+            GitHubError::GrantRevoked { connection, reason } => {
+                write!(
+                    f,
+                    "GitHub connection `{connection}` is no longer usable: {reason}"
+                )
+            }
+            GitHubError::ReadNotPermitted { connection, read } => {
+                write!(f, "GitHub connection `{connection}` does not permit {read}")
             }
             GitHubError::Incomplete(reason) => write!(f, "the answer is incomplete: {reason}"),
             GitHubError::Cancelled => f.write_str("the research action was cancelled"),
@@ -353,6 +374,7 @@ pub struct GitHubResearch {
     limits: GitHubLimits,
     token: Option<GitHubToken>,
     repositories: Option<Vec<RepositoryRef>>,
+    connection_gate: Option<Arc<GitHubConnectionGate>>,
     clock: Clock,
 }
 
@@ -392,6 +414,7 @@ impl GitHubResearch {
             limits,
             token: None,
             repositories: None,
+            connection_gate: None,
             clock: system_clock(),
         })
     }
@@ -438,6 +461,25 @@ impl GitHubResearch {
         self
     }
 
+    /// Attach a live owner-scoped connection grant. Every request checks it before
+    /// sending and rechecks the exact revision after the answer arrives, so a revoked or
+    /// replaced connection cannot disclose a pending answer.
+    pub fn with_connection_gate(mut self, gate: Arc<GitHubConnectionGate>) -> Self {
+        self.connection_gate = Some(gate);
+        self
+    }
+
+    fn require_read(
+        &self,
+        repository: &RepositoryRef,
+        read: GitHubRead,
+    ) -> Result<(), GitHubError> {
+        if let Some(gate) = &self.connection_gate {
+            gate.check_read(repository, read)?;
+        }
+        Ok(())
+    }
+
     /// Replace the item, page and size limits.
     pub fn with_limits(mut self, limits: GitHubLimits) -> Result<Self, GitHubError> {
         limits.validate().map_err(GitHubError::InvalidRequest)?;
@@ -475,10 +517,15 @@ impl GitHubResearch {
     /// One authorized GET against the API origin.
     fn request(
         &self,
+        repository: &RepositoryRef,
         path: &str,
         query: Option<&str>,
         control: &StreamControl,
     ) -> Result<ApiReply, GitHubError> {
+        let grant_revision = match &self.connection_gate {
+            Some(gate) => Some(gate.check(repository)?),
+            None => None,
+        };
         let destination = self.api.destination(path, query)?;
         let request = EgressRequest::parse(WebOperation::Fetch, &destination.normalized())
             .map_err(|error| GitHubError::InvalidRequest(error.to_string()))?
@@ -519,6 +566,9 @@ impl GitHubResearch {
             retrieved_at: self.now(),
         };
         self.classify(&reply, path)?;
+        if let (Some(gate), Some(revision)) = (&self.connection_gate, grant_revision) {
+            gate.recheck(revision, repository)?;
+        }
         Ok(reply)
     }
 
@@ -587,8 +637,9 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<RepositoryMetadata, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::Repository)?;
         let path = format!("/repos/{}", repository.as_str());
-        let reply = self.request(&path, None, control)?;
+        let reply = self.request(repository, &path, None, control)?;
         let evidence = self.describe(
             repository,
             "default".to_string(),
@@ -630,7 +681,7 @@ impl GitHubResearch {
             GitReference::Commit(_) => unreachable!("handled above"),
             GitReference::Default => {
                 let path = format!("/repos/{}", repository.as_str());
-                let reply = self.request(&path, None, control)?;
+                let reply = self.request(repository, &path, None, control)?;
                 requests += 1;
                 let value = decode_json(&reply)?;
                 let branch = value
@@ -688,7 +739,7 @@ impl GitHubResearch {
             repository.as_str(),
             reference::encode_reference(name)
         );
-        let reply = self.request(&path, None, control)?;
+        let reply = self.request(repository, &path, None, control)?;
         parse::commit_sha(&decode_json(&reply)?)
     }
 
@@ -705,7 +756,7 @@ impl GitHubResearch {
             repository.as_str(),
             reference::encode_reference(name)
         );
-        let reply = self.request(&path, None, control)?;
+        let reply = self.request(repository, &path, None, control)?;
         let (kind, sha) = parse::reference_object(&decode_json(&reply)?)?;
         if kind == "commit" {
             return parse::commit_sha(&json!({ "sha": sha })).or(Ok(sha));
@@ -717,7 +768,7 @@ impl GitHubResearch {
             ));
         }
         let path = format!("/repos/{}/git/tags/{sha}", repository.as_str());
-        let reply = self.request(&path, None, control)?;
+        let reply = self.request(repository, &path, None, control)?;
         let value = decode_json(&reply)?;
         let commit = value
             .get("object")
@@ -743,7 +794,7 @@ impl GitHubResearch {
             repository.as_str(),
             resolved.commit.as_str()
         );
-        let reply = self.request(&path, Some("recursive=1"), control)?;
+        let reply = self.request(repository, &path, Some("recursive=1"), control)?;
         let evidence = self.describe(
             repository,
             resolved.requested_reference.clone(),
@@ -763,9 +814,12 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<DirectoryListing, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::Tree)?;
+        self.require_read(repository, GitHubRead::Tree)?;
         let encoded = reference::encode_repository_path(path)?;
         let api_path = format!("/repos/{}/contents/{encoded}", repository.as_str());
         let reply = self.request(
+            repository,
             &api_path,
             Some(&format!("ref={}", commit.as_str())),
             control,
@@ -796,9 +850,11 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<RepositoryFile, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::File)?;
         let encoded = reference::encode_repository_path(path)?;
         let api_path = format!("/repos/{}/contents/{encoded}", repository.as_str());
         let reply = self.request(
+            repository,
             &api_path,
             Some(&format!("ref={}", commit.as_str())),
             control,
@@ -846,8 +902,10 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<RepositoryFile, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::Readme)?;
         let api_path = format!("/repos/{}/readme", repository.as_str());
         let reply = self.request(
+            repository,
             &api_path,
             Some(&format!("ref={}", commit.as_str())),
             control,
@@ -887,6 +945,7 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<Page<IssueItem>, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::Issues)?;
         let (items, evidence, pages, incomplete, skipped) =
             self.collect(repository, "issues", state, control, parse::issues)?;
         let mut evidence = evidence;
@@ -911,6 +970,7 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<Page<PullRequestItem>, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::PullRequests)?;
         let (items, evidence, pages, incomplete, skipped) =
             self.collect(repository, "pulls", state, control, parse::pull_requests)?;
         let mut evidence = evidence;
@@ -938,13 +998,14 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<PullRequestChecks, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::Checks)?;
         if number == 0 {
             return Err(GitHubError::InvalidRequest(
                 "a pull request number must be a positive integer".to_string(),
             ));
         }
         let api_path = format!("/repos/{}/pulls/{number}", repository.as_str());
-        let pull_reply = self.request(&api_path, None, control)?;
+        let pull_reply = self.request(repository, &api_path, None, control)?;
         let pull_request = parse::pull_request_detail(&decode_json(&pull_reply)?)?;
         let head_text = pull_request.head_sha.clone().ok_or_else(|| {
             GitHubError::MalformedResponse("the pull request has no head commit".into())
@@ -976,6 +1037,7 @@ impl GitHubResearch {
         let (last_reply, total_count) = loop {
             let page = pages + 1;
             let reply = self.request(
+                repository,
                 &checks_path,
                 Some(&format!("per_page={PER_PAGE}&page={page}")),
                 control,
@@ -1049,6 +1111,7 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<Page<ReleaseItem>, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::Releases)?;
         let api_path = format!("/repos/{}/releases", repository.as_str());
         let mut items = Vec::new();
         let mut pages = 0;
@@ -1056,6 +1119,7 @@ impl GitHubResearch {
         let reply = loop {
             let page = pages + 1;
             let reply = self.request(
+                repository,
                 &api_path,
                 Some(&format!("per_page={PER_PAGE}&page={page}")),
                 control,
@@ -1104,13 +1168,14 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<Comparison, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::Compare)?;
         let api_path = format!(
             "/repos/{}/compare/{}...{}",
             repository.as_str(),
             base.as_str(),
             head.as_str()
         );
-        let reply = self.request(&api_path, None, control)?;
+        let reply = self.request(repository, &api_path, None, control)?;
         let evidence = self.describe(
             repository,
             format!("commit:{}", base.as_str()),
@@ -1131,8 +1196,9 @@ impl GitHubResearch {
         control: &StreamControl,
     ) -> Result<LicenseInfo, GitHubError> {
         self.check_repository(repository)?;
+        self.require_read(repository, GitHubRead::License)?;
         let api_path = format!("/repos/{}/license", repository.as_str());
-        let reply = match self.request(&api_path, None, control) {
+        let reply = match self.request(repository, &api_path, None, control) {
             Ok(reply) => reply,
             Err(GitHubError::NotFound { .. }) => {
                 let mut evidence =
@@ -1176,6 +1242,7 @@ impl GitHubResearch {
         let mut page = 1_u32;
         let reply = loop {
             let reply = self.request(
+                repository,
                 &api_path,
                 Some(&format!(
                     "state={}&per_page={PER_PAGE}&page={page}",

@@ -1,16 +1,19 @@
 //! Owner-scoped research registration for the application's stdio MCP server.
 use rc_agent::{ResearchHost, ToolDescriptor};
+use rc_core::github_connection::GitHubRead;
+use rc_core::secrets::SecretStore;
 use rc_core::{
     audit::AuditLog,
     config::{GitHubScope, ResearchScope},
     policy::Policy,
 };
 use rc_network::egress::{
-    CallerScope, DownloadEffect, EgressBroker, EgressGrant, LogicalDestination, OriginScope,
-    WebOperation, Zone,
+    CallerScope, CallerSession, DownloadEffect, EgressBroker, EgressGrant, LogicalDestination,
+    OriginScope, WebOperation, Zone,
 };
 use rc_research::{
-    RepositoryRef, ResearchLimits, ResearchService, github_tool_descriptions, tool_descriptions,
+    GitHubConnectionGate, GitHubConnectionService, GitHubResearch, GitHubToken, RepositoryRef,
+    ResearchLimits, ResearchService, github_tool_descriptions, tool_descriptions,
 };
 use rc_runtime::{ResearchTransport, ToolTransport};
 use serde_json::{Value, json};
@@ -24,15 +27,61 @@ pub(crate) struct AppResearch {
     transport: ResearchTransport,
     approved: Vec<LogicalDestination>,
     tools: Vec<ToolDescriptor>,
+    github: Option<GitHubRuntime>,
+}
+
+struct GitHubRuntime {
+    gate: Arc<GitHubConnectionGate>,
+    broker: Arc<EgressBroker>,
+    caller: CallerSession,
+    proxy: rc_core::network::ProxySettings,
+    secrets: Option<Arc<dyn SecretStore>>,
+}
+
+struct GitHubRuntimeInputs<'a> {
+    scope: &'a GitHubScope,
+    owner: &'a str,
+    broker: &'a Arc<EgressBroker>,
+    caller: &'a CallerSession,
+    proxy: rc_core::network::ProxySettings,
+    zone: Zone,
+    secrets: Option<Arc<dyn SecretStore>>,
+    gate: Option<Arc<GitHubConnectionGate>>,
+}
+
+#[cfg(test)]
+fn default_owner() -> String {
+    rc_core::github_connection::profile_owner()
 }
 
 impl AppResearch {
+    #[cfg(test)]
     pub(crate) fn new(
         config: &ResearchScope,
         policy: Policy,
         proxy: rc_core::network::ProxySettings,
         audit: AuditLog,
-        secrets: Option<&dyn rc_core::secrets::SecretStore>,
+        secrets: Option<Arc<dyn SecretStore>>,
+    ) -> Result<Self, String> {
+        Self::new_for_owner_with_gate(
+            config,
+            policy,
+            proxy,
+            audit,
+            secrets,
+            &default_owner(),
+            None,
+        )
+    }
+
+    pub(crate) fn new_for_owner_with_gate(
+        config: &ResearchScope,
+        policy: Policy,
+        proxy: rc_core::network::ProxySettings,
+        audit: AuditLog,
+        secrets: Option<Arc<dyn SecretStore>>,
+        owner: &str,
+        gate: Option<Arc<GitHubConnectionGate>>,
     ) -> Result<Self, String> {
         use rc_core::policy::Operation;
         if !rc_runtime::broker::profile_offers(policy.profile, Operation::Network) {
@@ -63,16 +112,19 @@ impl AppResearch {
             EgressBroker::new(Arc::new(policy), Arc::new(rc_network::dns::SystemResolver))
                 .with_audit(audit),
         );
-        Self::register(config, proxy, approved, zone, broker, secrets)
+        Self::register(config, proxy, approved, zone, broker, secrets, owner, gate)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register(
         config: &ResearchScope,
         proxy: rc_core::network::ProxySettings,
         approved: Vec<LogicalDestination>,
         zone: Zone,
         broker: Arc<EgressBroker>,
-        secrets: Option<&dyn rc_core::secrets::SecretStore>,
+        secrets: Option<Arc<dyn SecretStore>>,
+        owner: &str,
+        gate: Option<Arc<GitHubConnectionGate>>,
     ) -> Result<Self, String> {
         let operations = if config.workspace.is_some() {
             vec![WebOperation::Fetch, WebOperation::Download]
@@ -113,10 +165,20 @@ impl AppResearch {
                 !tool.publishes_query && (tool.name != "web.download" || config.workspace.is_some())
             })
             .collect();
+        let mut github = None;
         if let Some(scope) = config.github.as_ref() {
-            let github = Self::github(scope, &broker, &caller, proxy, zone, secrets)?;
-            service = service.with_github(Arc::new(github));
+            let runtime = Self::github_runtime(GitHubRuntimeInputs {
+                scope,
+                owner,
+                broker: &broker,
+                caller: &caller,
+                proxy: proxy.clone(),
+                zone,
+                secrets: secrets.clone(),
+                gate: gate.clone(),
+            })?;
             tools.extend(github_tool_descriptions());
+            github = Some(runtime);
         }
         let tools: Vec<ToolDescriptor> = tools
             .into_iter()
@@ -139,6 +201,7 @@ impl AppResearch {
             transport: ResearchTransport::new(Arc::new(service)),
             approved,
             tools,
+            github,
         })
     }
 }
@@ -185,34 +248,32 @@ impl ResearchHost for AppResearch {
         let (server, tool) = name
             .split_once('.')
             .ok_or_else(|| "research capability names need a namespace".to_string())?;
+        if server == "github" {
+            return self.call_github(tool, arguments);
+        }
         self.transport.call(server, tool, arguments)
     }
 }
 
 impl AppResearch {
-    /// Build the read-only GitHub adapter for the owner's repository list.
-    ///
-    /// The adapter gets its own grant for the exact API origin, so it cannot read
-    /// any other destination, and it is restricted to the approved repositories.
-    /// A token is read from the existing secret store by account id; it never
-    /// appears in the configuration file.
-    fn github(
-        scope: &GitHubScope,
-        broker: &Arc<EgressBroker>,
-        caller: &rc_network::egress::CallerSession,
-        proxy: rc_core::network::ProxySettings,
-        zone: Zone,
-        secrets: Option<&dyn rc_core::secrets::SecretStore>,
-    ) -> Result<rc_research::GitHubResearch, String> {
-        if scope.repositories.is_empty() {
-            return Err("approve at least one GitHub repository as owner/name".into());
-        }
-        let repositories = scope
-            .repositories
-            .iter()
-            .map(|text| RepositoryRef::parse(text).map_err(|error| error.to_string()))
-            .collect::<Result<Vec<_>, String>>()?;
-        let api_base = scope
+    /// Build the live owner-scoped GitHub connection runtime. The scope is normalized
+    /// (migrating legacy entries without touching their wallet reference) and the gate
+    /// carries the current revision so revocation and replacement fence pending reads.
+    fn github_runtime(inputs: GitHubRuntimeInputs<'_>) -> Result<GitHubRuntime, String> {
+        let GitHubRuntimeInputs {
+            scope,
+            owner,
+            broker,
+            caller,
+            proxy,
+            zone,
+            secrets,
+            gate,
+        } = inputs;
+        let service = GitHubConnectionService::new(owner);
+        let mut normalized = scope.clone();
+        service.adopt(&mut normalized)?;
+        let api_base = normalized
             .api_base
             .clone()
             .unwrap_or_else(|| rc_research::github::PUBLIC_API_BASE.to_string());
@@ -242,18 +303,8 @@ impl AppResearch {
                 .total_bytes(256 * 1024 * 1024),
             )
             .map_err(|error| error.to_string())?;
-        let mut github = rc_research::GitHubResearch::new(
-            Arc::clone(broker),
-            caller.clone(),
-            proxy,
-            ResearchLimits::default(),
-        )
-        .map_err(|error| error.to_string())?
-        .with_api_base(&api_base)
-        .map_err(|error| error.to_string())?
-        .with_repositories(&repositories);
-        if let Some(account) = scope.token_account.as_deref() {
-            let store = secrets.ok_or_else(|| {
+        if let Some(account) = normalized.token_account.as_deref() {
+            let store = secrets.as_ref().ok_or_else(|| {
                 "a GitHub token account is configured but no secret store is available".to_string()
             })?;
             let secret = store
@@ -262,9 +313,84 @@ impl AppResearch {
                 .ok_or_else(|| {
                     "the configured GitHub token account has no stored secret".to_string()
                 })?;
-            github = github.with_token(rc_research::GitHubToken::new(secret));
+            if secret.trim().is_empty() {
+                return Err("the configured GitHub token account has no stored secret".to_string());
+            }
         }
-        Ok(github)
+        let gate = match gate {
+            Some(gate) => {
+                if gate.owner() != normalized.owner {
+                    return Err("the GitHub connection belongs to another owner".into());
+                }
+                gate.sync_scope(&normalized)?;
+                gate
+            }
+            None => Arc::new(GitHubConnectionGate::from_scope(&normalized)?),
+        };
+        Ok(GitHubRuntime {
+            gate,
+            broker: Arc::clone(broker),
+            caller: caller.clone(),
+            proxy,
+            secrets,
+        })
+    }
+
+    /// Read a GitHub tool using the current gate snapshot. The token is read fresh from
+    /// the wallet, so replacing the account reference cannot leave an old token active.
+    fn call_github(&self, tool: &str, arguments: &Value) -> Result<Value, String> {
+        let runtime = self
+            .github
+            .as_ref()
+            .ok_or_else(|| "github research is not configured".to_string())?;
+        let read = GitHubRead::from_tool(tool)
+            .ok_or_else(|| format!("unknown GitHub research tool `github.{tool}`"))?;
+        let repository = arguments
+            .get("repository")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "the repository argument is required".to_string())?;
+        let repository = RepositoryRef::parse(repository).map_err(|error| error.to_string())?;
+        runtime
+            .gate
+            .check_read(&repository, read)
+            .map_err(|error| rc_research::github::error_json(&error))?;
+        let api_base = runtime
+            .gate
+            .api_base()
+            .unwrap_or_else(|| rc_research::github::PUBLIC_API_BASE.to_string());
+        let repositories: Vec<RepositoryRef> = runtime
+            .gate
+            .repositories()
+            .iter()
+            .map(|text| RepositoryRef::parse(text).map_err(|error| error.to_string()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut github = GitHubResearch::new(
+            Arc::clone(&runtime.broker),
+            runtime.caller.clone(),
+            runtime.proxy.clone(),
+            ResearchLimits::default(),
+        )
+        .map_err(|error| error.to_string())?
+        .with_api_base(&api_base)
+        .map_err(|error| error.to_string())?
+        .with_repositories(&repositories)
+        .with_connection_gate(Arc::clone(&runtime.gate));
+        if let Some(account) = runtime.gate.token_account() {
+            let store = runtime.secrets.as_ref().ok_or_else(|| {
+                "a GitHub token account is configured but no secret store is available".to_string()
+            })?;
+            let secret = store
+                .get(&account)
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| {
+                    "the configured GitHub token account has no stored secret".to_string()
+                })?;
+            if secret.trim().is_empty() {
+                return Err("the configured GitHub token account has no stored secret".to_string());
+            }
+            github = github.with_token(GitHubToken::new(secret));
+        }
+        github.call_tool(tool, arguments)
     }
 }
 
@@ -332,6 +458,8 @@ mod tests {
             vec![allowed],
             Zone::Loopback,
             broker.clone(),
+            None,
+            "local",
             None,
         )
         .unwrap();
@@ -444,6 +572,8 @@ mod tests {
         assert!(names.iter().any(|name| name == "web.fetch"), "{names:?}");
     }
 
+    type RequestHook = Arc<dyn Fn(&str) + Send + Sync>;
+
     /// A loopback GitHub API fixture: enough routes for a real dispatch.
     struct GitHubApi {
         port: u16,
@@ -454,6 +584,10 @@ mod tests {
 
     impl GitHubApi {
         fn start() -> GitHubApi {
+            GitHubApi::start_with_hook(None)
+        }
+
+        fn start_with_hook(hook: Option<RequestHook>) -> GitHubApi {
             use std::io::{BufRead, BufReader, Write};
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
@@ -488,6 +622,9 @@ mod tests {
                                 .unwrap_or_default()
                                 .to_string();
                             journal.lock().unwrap().push(target.clone());
+                            if let Some(hook) = &hook {
+                                hook(&target);
+                            }
                             let body = if target.ends_with("/repos/acme/widget") {
                                 r#"{"full_name":"acme/widget","default_branch":"main","description":"a widget","license":{"spdx_id":"Apache-2.0"}}"#
                             } else if target == "/repos/acme/widget/pulls/7" {
@@ -557,6 +694,7 @@ mod tests {
                     .collect(),
                 api_base: Some(api.base()),
                 token_account: token_account.map(str::to_string),
+                ..GitHubScope::default()
             }),
         }
     }
@@ -618,7 +756,7 @@ mod tests {
             Policy::for_user_profile(None),
             rc_core::network::ProxySettings::Direct,
             AuditLog::new(directory.path().join("audit.log"), false),
-            Some(&store),
+            Some(Arc::new(store)),
         )
         .unwrap();
         let metadata = host
@@ -638,7 +776,7 @@ mod tests {
             Policy::for_user_profile(None),
             rc_core::network::ProxySettings::Direct,
             AuditLog::new(std::env::temp_dir().join("rc-audit.log"), false),
-            Some(&store),
+            Some(Arc::new(store)),
         )
         .err()
         .expect("a missing token account must fail registration");
@@ -708,6 +846,133 @@ mod tests {
             2,
             "invalid arguments never reach the API"
         );
+    }
+
+    #[test]
+    fn two_isolated_users_cannot_read_each_others_account_or_repository() {
+        let api = GitHubApi::start();
+        let directory = private_workspace();
+        let alice_store = Arc::new(rc_core::secrets::MemoryStore::new());
+        let bob_store = Arc::new(rc_core::secrets::MemoryStore::new());
+        let alice = AppResearch::new_for_owner_with_gate(
+            &github_scope(&api, &["acme/widget"], None),
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("alice-audit.log"), false),
+            Some(alice_store),
+            "alice",
+            None,
+        )
+        .unwrap();
+        let bob_scope = ResearchScope {
+            urls: vec![api.base()],
+            zone: "loopback".into(),
+            workspace: None,
+            github: Some(GitHubScope {
+                repositories: vec!["bob/project".into()],
+                api_base: Some(api.base()),
+                ..GitHubScope::default()
+            }),
+        };
+        let bob = AppResearch::new_for_owner_with_gate(
+            &bob_scope,
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("bob-audit.log"), false),
+            Some(bob_store),
+            "bob",
+            None,
+        )
+        .unwrap();
+        let alice_read = alice
+            .call("github.repository", &json!({"repository": "acme/widget"}))
+            .unwrap();
+        assert_eq!(alice_read["full_name"], "acme/widget");
+        let before = api.requests().len();
+        let error = bob
+            .call("github.repository", &json!({"repository": "acme/widget"}))
+            .unwrap_err();
+        assert!(error.contains("github.repository_not_approved"), "{error}");
+        assert_eq!(
+            api.requests().len(),
+            before,
+            "Bob sends no request for Alice's repository"
+        );
+
+        // A host built for Bob cannot adopt Alice's connection scope at all.
+        let mut alice_scope = github_scope(&api, &["acme/widget"], None);
+        alice_scope.github.as_mut().unwrap().owner = "alice".into();
+        let error = AppResearch::new_for_owner_with_gate(
+            &alice_scope,
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("bob-audit.log"), false),
+            Some(Arc::new(rc_core::secrets::MemoryStore::new())),
+            "bob",
+            None,
+        )
+        .err()
+        .expect("another owner's scope must be refused");
+        assert!(error.contains("another owner"), "{error}");
+    }
+
+    #[test]
+    fn revocation_at_the_host_boundary_withholds_a_pending_read_and_blocks_further_requests() {
+        let mut scope = GitHubScope {
+            id: "github".into(),
+            owner: "alice".into(),
+            label: "GitHub".into(),
+            repositories: vec!["acme/widget".into()],
+            api_base: None,
+            token_account: None,
+            reads: rc_core::github_connection::all_github_reads(),
+            enabled: true,
+            revoked_at: None,
+            revision: 1,
+        };
+        let gate = Arc::new(GitHubConnectionGate::from_scope(&scope).unwrap());
+        let hook_gate = Arc::clone(&gate);
+        let api = GitHubApi::start_with_hook(Some(Arc::new(move |target: &str| {
+            if target == "/repos/acme/widget/pulls/7" {
+                hook_gate.revoke(55);
+            }
+        })));
+        scope.api_base = Some(api.base());
+        let directory = private_workspace();
+        let scope = ResearchScope {
+            urls: vec![api.base()],
+            zone: "loopback".into(),
+            workspace: None,
+            github: Some(scope),
+        };
+        let host = AppResearch::new_for_owner_with_gate(
+            &scope,
+            Policy::for_user_profile(None),
+            rc_core::network::ProxySettings::Direct,
+            AuditLog::new(directory.path().join("audit.log"), false),
+            Some(Arc::new(rc_core::secrets::MemoryStore::new())),
+            "alice",
+            Some(Arc::clone(&gate)),
+        )
+        .unwrap();
+        let error = host
+            .call(
+                "github.pull_request_checks",
+                &json!({"repository": "acme/widget", "number": 7}),
+            )
+            .unwrap_err();
+        assert!(error.contains("github.grant_revoked"), "{error}");
+        assert_eq!(
+            api.requests().len(),
+            1,
+            "checks request never left after revocation"
+        );
+        let before = api.requests().len();
+        let error = host
+            .call("github.repository", &json!({"repository": "acme/widget"}))
+            .unwrap_err();
+        assert!(error.contains("github.grant_revoked"), "{error}");
+        assert_eq!(api.requests().len(), before, "no request after revocation");
     }
 
     #[test]

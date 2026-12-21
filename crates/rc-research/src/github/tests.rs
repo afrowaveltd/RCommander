@@ -14,6 +14,7 @@
 use super::*;
 use crate::contracts::ResearchLimits;
 use crate::service::ResearchService;
+use rc_core::config::GitHubScope;
 use rc_core::policy::Policy;
 use rc_network::dns::LookupPool;
 use rc_network::egress::{
@@ -1640,4 +1641,218 @@ fn pull_request_checks_tool_validates_its_arguments_and_returns_the_typed_answer
         "{error}"
     );
     assert_eq!(api.seen.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_connection_service_enforces_owner_reads_wallet_reference_and_revision() {
+    use rc_core::github_connection::GitHubRead;
+    use rc_core::secrets::{MemoryStore, SecretStore};
+
+    let service = GitHubConnectionService::new("alice");
+    let draft = ConnectionDraft {
+        label: "Work GitHub".into(),
+        api_base: Some("https://github.example/api".into()),
+        repositories: vec!["acme/widget".into()],
+        reads: vec![GitHubRead::Repository, GitHubRead::Checks],
+        token_account: Some("github/work".into()),
+    };
+    let mut scope = service.create(draft.clone()).unwrap();
+    assert_eq!(scope.owner, "alice");
+    assert_eq!(scope.revision, 1);
+    assert_eq!(scope.token_account.as_deref(), Some("github/work"));
+    let mut store = MemoryStore::new();
+    let view = service.inspect(&scope, Some(&store)).unwrap();
+    assert_eq!(view.status, ConnectionStatus::MissingToken);
+    assert!(!view.token_configured);
+    service
+        .store_token("github/work", "ghp_service_secret", &mut store)
+        .unwrap();
+    let view = service.inspect(&scope, Some(&store)).unwrap();
+    assert_eq!(view.status, ConnectionStatus::Active);
+    assert!(view.token_configured);
+    assert_eq!(view.repositories, vec!["acme/widget"]);
+    assert_eq!(view.reads, vec![GitHubRead::Repository, GitHubRead::Checks]);
+    assert!(!format!("{view:?}").contains("ghp_service_secret"));
+
+    // Another owner cannot inspect, edit or revoke Alice's connection.
+    let bob = GitHubConnectionService::new("bob");
+    assert!(bob.inspect(&scope, Some(&store)).is_err());
+    assert!(bob.update(&mut scope, draft.clone()).is_err());
+    assert!(bob.revoke(&mut scope, 100).is_err());
+    assert_eq!(scope.owner, "alice");
+
+    // Editing bumps the revision and preserves the wallet reference when asked.
+    let revision = scope.revision;
+    service
+        .update(
+            &mut scope,
+            ConnectionDraft {
+                label: "Work GitHub edited".into(),
+                repositories: vec!["acme/widget".into(), "acme/other".into()],
+                reads: vec![GitHubRead::Repository],
+                ..draft.clone()
+            },
+        )
+        .unwrap();
+    assert_eq!(scope.revision, revision + 1);
+    assert_eq!(scope.repositories.len(), 2);
+
+    // Revoke is immediate and visible; reconnect requires the wallet secret.
+    let revoked_at = service.revoke(&mut scope, 200).unwrap();
+    assert!(revoked_at > revision);
+    assert_eq!(
+        service.inspect(&scope, Some(&store)).unwrap().status,
+        ConnectionStatus::Revoked
+    );
+    let mut empty = MemoryStore::new();
+    assert!(service.reconnect(&mut scope, Some(&empty)).is_err());
+    assert_eq!(
+        service.inspect(&scope, Some(&store)).unwrap().status,
+        ConnectionStatus::Revoked
+    );
+    service.reconnect(&mut scope, Some(&store)).unwrap();
+    assert_eq!(
+        service.inspect(&scope, Some(&store)).unwrap().status,
+        ConnectionStatus::Active
+    );
+    assert!(empty.get("github/work").unwrap().is_none());
+    let _ = empty.set("unused", "x");
+}
+
+#[test]
+fn revocation_and_account_replacement_fence_pending_reads_and_withhold_answers() {
+    use rc_core::github_connection::GitHubRead;
+
+    let mut scope = GitHubScope {
+        id: "github".into(),
+        owner: "alice".into(),
+        label: "GitHub".into(),
+        repositories: vec!["afrowaveltd/RCommander".into()],
+        reads: vec![
+            GitHubRead::Repository,
+            GitHubRead::PullRequests,
+            GitHubRead::Checks,
+        ],
+        enabled: true,
+        revision: 1,
+        ..GitHubScope::default()
+    };
+    let gate = Arc::new(GitHubConnectionGate::from_scope(&scope).unwrap());
+    let router_gate = Arc::clone(&gate);
+    let api = Api::start(move |seen| {
+        if seen.target == "/repos/afrowaveltd/RCommander/pulls/7" {
+            // Revoke while the PR request is pending; its answer must be withheld.
+            router_gate.revoke(100);
+            return Some(Reply::json(format!(
+                r#"{{"number":7,"title":"Pending read","state":"open","head":{{"ref":"f","sha":"{OTHER}"}},"base":{{"ref":"main","sha":"{COMMIT}"}}}}"#
+            )));
+        }
+        if seen
+            .target
+            .starts_with("/repos/afrowaveltd/RCommander/commits/")
+        {
+            return Some(Reply::json(
+                r#"{"total_count":1,"check_runs":[{"id":1,"name":"CI","status":"completed","conclusion":"success"}]}"#,
+            ));
+        }
+        None
+    });
+    let (github, _broker) = adapter_with(&api, &[WebOperation::Fetch], |github| {
+        github
+            .with_repositories(&[repo()])
+            .with_connection_gate(Arc::clone(&gate))
+    });
+    let error = github
+        .pull_request_checks(&repo(), 7, &StreamControl::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, GitHubError::GrantRevoked { .. }),
+        "{error:?}"
+    );
+    assert_eq!(api.seen.lock().unwrap().len(), 1);
+    let before = api.connections.load(Ordering::Acquire);
+    let error = github
+        .repository(&repo(), &StreamControl::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, GitHubError::GrantRevoked { .. }),
+        "{error:?}"
+    );
+    assert_eq!(
+        api.connections.load(Ordering::Acquire),
+        before,
+        "a revoked connection sends no further request"
+    );
+
+    // Between two internal requests: the old revision fails the recheck after a revoke.
+    let revision = gate.revision();
+    let token = gate.check(&repo()).unwrap_or(revision);
+    gate.revoke(200);
+    assert!(matches!(
+        gate.recheck(token, &repo()),
+        Err(GitHubError::GrantRevoked { .. })
+    ));
+    assert!(matches!(
+        gate.check_read(&repo(), GitHubRead::Checks),
+        Err(GitHubError::GrantRevoked { .. })
+    ));
+
+    // Account replacement bumps the revision; an old adapter cannot use or disclose it.
+    let service = GitHubConnectionService::new("alice");
+    scope.revoked_at = None;
+    scope.enabled = true;
+    scope.revision = 10;
+    gate.sync_scope(&scope).unwrap();
+    let old_revision = gate.revision();
+    let repositories = scope.repositories.clone();
+    let reads = scope.reads.clone();
+    service
+        .update(
+            &mut scope,
+            ConnectionDraft {
+                label: "GitHub".into(),
+                repositories,
+                reads,
+                token_account: Some("github/replacement".into()),
+                api_base: None,
+            },
+        )
+        .unwrap();
+    gate.sync_scope(&scope).unwrap();
+    assert!(old_revision < gate.revision());
+    assert!(matches!(
+        gate.recheck(old_revision, &repo()),
+        Err(GitHubError::GrantRevoked { .. })
+    ));
+}
+
+#[test]
+fn a_connection_that_does_not_permit_checks_refuses_that_read_before_any_request() {
+    use rc_core::github_connection::GitHubRead;
+
+    let api = Api::start(|_| None);
+    let scope = GitHubScope {
+        id: "github".into(),
+        owner: "alice".into(),
+        label: "GitHub".into(),
+        repositories: vec!["afrowaveltd/RCommander".into()],
+        reads: vec![GitHubRead::Repository],
+        enabled: true,
+        revision: 1,
+        ..GitHubScope::default()
+    };
+    let gate = Arc::new(GitHubConnectionGate::from_scope(&scope).unwrap());
+    let (github, _broker) = adapter_with(&api, &[WebOperation::Fetch], |github| {
+        github
+            .with_repositories(&[repo()])
+            .with_connection_gate(Arc::clone(&gate))
+    });
+    let error = github
+        .pull_request_checks(&repo(), 7, &StreamControl::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, GitHubError::ReadNotPermitted { .. }),
+        "{error:?}"
+    );
+    assert_eq!(api.connections.load(Ordering::Acquire), 0);
 }

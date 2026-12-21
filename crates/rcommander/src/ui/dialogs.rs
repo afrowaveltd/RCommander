@@ -3800,6 +3800,253 @@ fn settings_buttons(ui: &mut egui::Ui, model: &Model, keys: SettingsKeys) -> (bo
     (ok || enter, cancel || escape)
 }
 
+fn github_draft(state: &OptionsState) -> rc_research::ConnectionDraft {
+    let repositories = state
+        .github_repositories
+        .split(['\n', ',', ';'])
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(str::to_string)
+        .collect();
+    let api_base = state.github_api_base.trim();
+    let token_account = state.github_token_account.trim();
+    rc_research::ConnectionDraft {
+        label: state.github_label.trim().to_string(),
+        api_base: (!api_base.is_empty()).then(|| api_base.to_string()),
+        repositories,
+        reads: state.github_reads.iter().copied().collect(),
+        token_account: (!token_account.is_empty()).then(|| token_account.to_string()),
+    }
+}
+
+fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+    let palette = crate::theme::Palette::for_model(model);
+    if state.github_view.is_none()
+        && let Ok(view) = model.github_connection_view()
+    {
+        state.github_view = view;
+        state
+            .draft
+            .agent
+            .research
+            .clone_from(&model.settings.agent.research);
+    }
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.t("connections.github.hint"))
+                .small()
+                .color(palette.hidden),
+        )
+        .wrap(),
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(model.tf(
+                "connections.github.owner",
+                &[("owner", model.github_connection_owner())],
+            ))
+            .small(),
+        );
+        if let Some(view) = &state.github_view {
+            let status = model.t(view.status.key());
+            ui.label(
+                RichText::new(model.tf(
+                    "connections.github.status_line",
+                    &[
+                        ("status", &status),
+                        ("revision", &view.revision.to_string()),
+                    ],
+                ))
+                .small(),
+            );
+        }
+    });
+    egui::Grid::new("github_connection_grid")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label(model.t("connections.github.label"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.github_label)
+                    .hint_text("GitHub")
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+            ui.label(model.t("connections.github.endpoint"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.github_api_base)
+                    .hint_text("https://api.github.com")
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+            ui.label(model.t("connections.github.repositories"));
+            ui.add(
+                egui::TextEdit::multiline(&mut state.github_repositories)
+                    .hint_text("owner/repository")
+                    .desired_rows(3)
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+            ui.label(model.t("connections.github.token_account"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.github_token_account)
+                    .hint_text("github/work")
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+            ui.label(model.t("connections.github.token"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.github_token)
+                    .password(true)
+                    .hint_text(model.t("connections.github.token_hint"))
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+        });
+    ui.label(model.t("connections.github.permitted_reads"));
+    ui.horizontal_wrapped(|ui| {
+        for read in rc_core::github_connection::GitHubRead::ALL {
+            let mut checked = state.github_reads.contains(&read);
+            if ui.checkbox(&mut checked, model.t(read.key())).changed() {
+                if checked {
+                    state.github_reads.insert(read);
+                } else {
+                    state.github_reads.remove(&read);
+                }
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("connections.github.save")).clicked() {
+            state
+                .draft
+                .agent
+                .research
+                .clone_from(&model.settings.agent.research);
+            model.settings.agent.research = state.draft.agent.research.clone();
+            let draft = github_draft(state);
+            let token =
+                (!state.github_token.trim().is_empty()).then_some(state.github_token.as_str());
+            state.github_status = match model.github_connection_save(draft, token) {
+                Ok(view) => {
+                    state.github_token.clear();
+                    state.github_view = Some(view);
+                    state
+                        .draft
+                        .agent
+                        .research
+                        .clone_from(&model.settings.agent.research);
+                    model.t("connections.github.saved").to_string()
+                }
+                Err(error) => error,
+            };
+        }
+        if ui.button(model.t("connections.github.check")).clicked() {
+            state
+                .draft
+                .agent
+                .research
+                .clone_from(&model.settings.agent.research);
+            model.settings.agent.research = state.draft.agent.research.clone();
+            state.github_status = match model.github_connection_check() {
+                Ok(view) => {
+                    state.github_view = Some(view);
+                    model.t("connections.github.checked").to_string()
+                }
+                Err(error) => error,
+            };
+        }
+        let can_revoke = state
+            .github_view
+            .as_ref()
+            .is_some_and(|view| view.status != rc_research::ConnectionStatus::Revoked);
+        if ui
+            .add_enabled(
+                can_revoke,
+                egui::Button::new(model.t("connections.github.revoke")),
+            )
+            .clicked()
+        {
+            let now = chrono::Local::now().timestamp();
+            state.github_status = match model.github_connection_revoke(now) {
+                Ok(view) => {
+                    state.github_view = Some(view);
+                    state
+                        .draft
+                        .agent
+                        .research
+                        .clone_from(&model.settings.agent.research);
+                    model.t("connections.github.revoked").to_string()
+                }
+                Err(error) => error,
+            };
+        }
+        let can_reconnect = state
+            .github_view
+            .as_ref()
+            .is_some_and(|view| view.status == rc_research::ConnectionStatus::Revoked);
+        if ui
+            .add_enabled(
+                can_reconnect,
+                egui::Button::new(model.t("connections.github.reconnect")),
+            )
+            .clicked()
+        {
+            state.github_status = match model.github_connection_reconnect() {
+                Ok(view) => {
+                    state.github_view = Some(view);
+                    state
+                        .draft
+                        .agent
+                        .research
+                        .clone_from(&model.settings.agent.research);
+                    model.t("connections.github.reconnected").to_string()
+                }
+                Err(error) => error,
+            };
+        }
+    });
+    if let Some(view) = &state.github_view {
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.tf(
+                    "connections.github.details",
+                    &[
+                        ("account", view.token_account.as_deref().unwrap_or("-")),
+                        ("token", if view.token_configured { "✓" } else { "-" }),
+                        ("revision", &view.revision.to_string()),
+                    ],
+                ))
+                .small(),
+            )
+            .wrap(),
+        );
+        if let Some(revoked_at) = view.revoked_at {
+            ui.label(
+                RichText::new(model.tf(
+                    "connections.github.revoked_at",
+                    &[("time", &revoked_at.to_string())],
+                ))
+                .small()
+                .color(palette.warning),
+            );
+        }
+    }
+    if !state.github_status.is_empty() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(&state.github_status)
+                    .small()
+                    .color(palette.warning),
+            )
+            .wrap(),
+        );
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("connections.github.attribution")).small());
+        ui.hyperlink_to("GitHub", "https://github.com/");
+    });
+}
+
 fn proxy_page(ui: &mut egui::Ui, model: &Model, state: &mut OptionsState) {
     let palette = crate::theme::Palette::for_model(model);
     ui.add(
@@ -4141,6 +4388,9 @@ fn options(
         }
         OptionsTab::Proxy => {
             proxy_page(ui, model, state);
+        }
+        OptionsTab::GitHub => {
+            github_page(ui, model, state);
         }
         OptionsTab::Security => {
             security_page(ui, model, state);
