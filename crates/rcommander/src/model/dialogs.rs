@@ -472,6 +472,8 @@ pub enum OptionsTab {
     Packer,
     Ftp,
     Agent,
+    /// System, environment, direct or manual HTTP proxy for outbound providers (network).
+    Proxy,
     /// Capability policy, stored pre-approvals and the audit trail (Phase 16.0d).
     Security,
     /// The prompt catalogue and its editor (Phase 16.17b).
@@ -488,7 +490,7 @@ pub enum OptionsTab {
 }
 
 impl OptionsTab {
-    pub fn all() -> [OptionsTab; 15] {
+    pub fn all() -> [OptionsTab; 16] {
         [
             OptionsTab::Display,
             OptionsTab::Language,
@@ -498,6 +500,7 @@ impl OptionsTab {
             OptionsTab::Packer,
             OptionsTab::Ftp,
             OptionsTab::Agent,
+            OptionsTab::Proxy,
             OptionsTab::Security,
             OptionsTab::Prompts,
             OptionsTab::Plugins,
@@ -518,6 +521,7 @@ impl OptionsTab {
             OptionsTab::Packer => "dialog.config.packer",
             OptionsTab::Ftp => "dialog.config.ftp",
             OptionsTab::Agent => "dialog.config.agent",
+            OptionsTab::Proxy => "dialog.config.proxy",
             OptionsTab::Security => "dialog.config.security",
             OptionsTab::Prompts => "dialog.config.prompts",
             OptionsTab::Plugins => "dialog.config.plugins",
@@ -2135,6 +2139,27 @@ impl ProgressState {
     }
 }
 
+/// The proxy choice edited on the Proxy page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProxyMode {
+    #[default]
+    System,
+    Environment,
+    Direct,
+    Manual,
+}
+
+impl ProxyMode {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::System => "settings.proxy.mode.system",
+            Self::Environment => "settings.proxy.mode.environment",
+            Self::Direct => "settings.proxy.mode.direct",
+            Self::Manual => "settings.proxy.mode.manual",
+        }
+    }
+}
+
 /// Options dialog state: the settings are edited in a copy so Cancel works.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionsState {
@@ -2156,6 +2181,11 @@ pub struct OptionsState {
     pub theme_status: String,
     /// Result of the last model-routing action (discovery, a refused edit).
     pub routing_status: String,
+    /// Proxy selection being edited; committed into `draft.proxy` on OK.
+    pub proxy_mode: ProxyMode,
+    pub proxy_endpoint: String,
+    pub proxy_bypass: String,
+    pub proxy_status: String,
     /// Confirmation typed by the owner before raising MCP trust.
     pub mcp_confirmation: String,
 }
@@ -2168,6 +2198,20 @@ impl OptionsState {
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         shortcuts_edit.sort();
+        let (proxy_mode, proxy_endpoint, proxy_bypass) = match &settings.proxy {
+            rc_core::network::ProxySettings::System => {
+                (ProxyMode::System, String::new(), String::new())
+            }
+            rc_core::network::ProxySettings::Environment => {
+                (ProxyMode::Environment, String::new(), String::new())
+            }
+            rc_core::network::ProxySettings::Direct => {
+                (ProxyMode::Direct, String::new(), String::new())
+            }
+            rc_core::network::ProxySettings::Manual { endpoint, bypass } => {
+                (ProxyMode::Manual, endpoint.to_string(), bypass.clone())
+            }
+        };
         OptionsState {
             tab,
             draft: settings.clone(),
@@ -2179,8 +2223,29 @@ impl OptionsState {
             theme_name: settings.colors.theme.clone(),
             theme_status: String::new(),
             routing_status: String::new(),
+            proxy_mode,
+            proxy_endpoint,
+            proxy_bypass,
+            proxy_status: String::new(),
             mcp_confirmation: String::new(),
         }
+    }
+
+    /// Validate and write the edited proxy choice into the draft settings. Invalid manual
+    /// endpoints never leave the old valid choice in place while pretending the new one saved.
+    pub fn commit_proxy(&mut self) -> Result<(), &'static str> {
+        self.draft.proxy = match self.proxy_mode {
+            ProxyMode::System => rc_core::network::ProxySettings::System,
+            ProxyMode::Environment => rc_core::network::ProxySettings::Environment,
+            ProxyMode::Direct => rc_core::network::ProxySettings::Direct,
+            ProxyMode::Manual => rc_core::network::ProxySettings::manual(
+                self.proxy_endpoint.trim(),
+                self.proxy_bypass.trim(),
+            )
+            .map_err(|_| "settings.proxy.invalid")?,
+        };
+        self.proxy_status.clear();
+        Ok(())
     }
 
     /// Write the shortcut table back into the draft settings.
@@ -2606,7 +2671,7 @@ mod tests {
             o.draft.shortcuts.get("f9").map(|s| s.as_str()),
             Some("cm_Test")
         );
-        assert_eq!(OptionsTab::all().len(), 15, "a new page must be counted");
+        assert_eq!(OptionsTab::all().len(), 16, "a new page must be counted");
         assert!(
             OptionsTab::all().contains(&OptionsTab::Security),
             "the security page is reachable"
@@ -2655,5 +2720,43 @@ mod tests {
         let h = HotlistState::default();
         assert!(h.selected.is_none());
         assert!(!h.adding);
+    }
+
+    #[test]
+    fn proxy_options_default_to_system_and_validate_manual_endpoints_without_echoing_credentials() {
+        let settings = rc_core::config::Settings::default();
+        let mut state = OptionsState::new(&settings, OptionsTab::Proxy);
+        assert_eq!(state.proxy_mode, ProxyMode::System);
+        state.commit_proxy().unwrap();
+        assert_eq!(state.draft.proxy, rc_core::network::ProxySettings::System);
+
+        state.proxy_mode = ProxyMode::Manual;
+        state.proxy_endpoint = "http://proxy.company.test:8080".into();
+        state.proxy_bypass = ".internal.test,localhost".into();
+        state.commit_proxy().unwrap();
+        assert_eq!(
+            state.draft.proxy,
+            rc_core::network::ProxySettings::manual(
+                "http://proxy.company.test:8080",
+                ".internal.test,localhost"
+            )
+            .unwrap()
+        );
+
+        state.proxy_endpoint = "http://user:topsecret@proxy.company.test:8080".into();
+        assert_eq!(state.commit_proxy(), Err("settings.proxy.invalid"));
+        assert!(
+            !format!("{:?}", state.draft.proxy).contains("topsecret"),
+            "a failed manual endpoint leaves the previous valid choice and never exposes it"
+        );
+        state.proxy_mode = ProxyMode::Environment;
+        state.commit_proxy().unwrap();
+        assert_eq!(
+            state.draft.proxy,
+            rc_core::network::ProxySettings::Environment
+        );
+        state.proxy_mode = ProxyMode::Direct;
+        state.commit_proxy().unwrap();
+        assert_eq!(state.draft.proxy, rc_core::network::ProxySettings::Direct);
     }
 }

@@ -3800,6 +3800,182 @@ fn settings_buttons(ui: &mut egui::Ui, model: &Model, keys: SettingsKeys) -> (bo
     (ok || enter, cancel || escape)
 }
 
+fn proxy_page(ui: &mut egui::Ui, model: &Model, state: &mut OptionsState) {
+    let palette = crate::theme::Palette::for_model(model);
+    ui.add(
+        egui::Label::new(
+            RichText::new(model.t("settings.proxy.hint"))
+                .small()
+                .color(palette.hidden),
+        )
+        .wrap(),
+    );
+    egui::ComboBox::from_label(model.t("settings.proxy.mode"))
+        .selected_text(model.t(state.proxy_mode.key()))
+        .show_ui(ui, |ui| {
+            for mode in [
+                crate::model::dialogs::ProxyMode::System,
+                crate::model::dialogs::ProxyMode::Environment,
+                crate::model::dialogs::ProxyMode::Direct,
+                crate::model::dialogs::ProxyMode::Manual,
+            ] {
+                ui.selectable_value(&mut state.proxy_mode, mode, model.t(mode.key()));
+            }
+        });
+    if state.proxy_mode == crate::model::dialogs::ProxyMode::Manual {
+        egui::Grid::new("proxy_grid").num_columns(2).show(ui, |ui| {
+            ui.label(model.t("settings.proxy.endpoint"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.proxy_endpoint)
+                    .hint_text("http://proxy.company:8080")
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+            ui.label(model.t("settings.proxy.bypass"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.proxy_bypass)
+                    .hint_text("localhost, .internal.company")
+                    .desired_width(320.0),
+            );
+            ui.end_row();
+        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(model.t("settings.proxy.manual_note"))
+                    .small()
+                    .color(palette.hidden),
+            )
+            .wrap(),
+        );
+    }
+    ui.separator();
+    ui.label(
+        RichText::new(model.t("settings.proxy.system_status"))
+            .strong()
+            .color(palette.accent),
+    );
+    match rc_network::proxy::inspect_system() {
+        Ok(report) => {
+            let auto = match report.auto {
+                rc_network::proxy::AutoProxy::None => model.t("settings.proxy.auto.none"),
+                rc_network::proxy::AutoProxy::PacConfigured => model.t("settings.proxy.auto.pac"),
+                rc_network::proxy::AutoProxy::WpadEnabled => model.t("settings.proxy.auto.wpad"),
+            };
+            let http = report
+                .http
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| model.t("settings.proxy.none"));
+            let https = report
+                .https
+                .as_ref()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| model.t("settings.proxy.none"));
+            ui.label(
+                RichText::new(model.tf(
+                    "settings.proxy.system_values",
+                    &[
+                        ("http", &http),
+                        ("https", &https),
+                        ("auto", &auto),
+                        ("bypass", &report.bypass),
+                    ],
+                ))
+                .small(),
+            );
+            for note in &report.notes {
+                ui.add(egui::Label::new(RichText::new(note).small()).wrap());
+            }
+        }
+        Err(error) => {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(model.tf(
+                        "settings.proxy.system_unavailable",
+                        &[("detail", &error.to_string())],
+                    ))
+                    .small()
+                    .color(palette.warning),
+                )
+                .wrap(),
+            );
+        }
+    }
+    if let Ok(environment) = rc_network::proxy::Environment::current() {
+        let report = environment.report();
+        if !report.is_empty() {
+            let http = report
+                .http
+                .unwrap_or_else(|| model.t("settings.proxy.none"));
+            let https = report
+                .https
+                .unwrap_or_else(|| model.t("settings.proxy.none"));
+            ui.label(
+                RichText::new(model.tf(
+                    "settings.proxy.environment_values",
+                    &[
+                        ("http", &http),
+                        ("https", &https),
+                        ("bypass", &report.bypass),
+                    ],
+                ))
+                .small(),
+            );
+            if !report.valid {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(model.t("settings.proxy.environment_invalid"))
+                            .small()
+                            .color(palette.warning),
+                    )
+                    .wrap(),
+                );
+            }
+        }
+    }
+    if !state.proxy_status.is_empty() {
+        ui.add(
+            egui::Label::new(
+                RichText::new(&state.proxy_status)
+                    .small()
+                    .color(palette.warning),
+            )
+            .wrap(),
+        );
+    }
+    if ui
+        .button(model.t("settings.proxy.test"))
+        .on_hover_text(model.t("settings.proxy.test_hint"))
+        .clicked()
+    {
+        let probe = match state.proxy_mode {
+            crate::model::dialogs::ProxyMode::Manual => rc_core::network::ProxySettings::manual(
+                state.proxy_endpoint.trim(),
+                state.proxy_bypass.trim(),
+            ),
+            crate::model::dialogs::ProxyMode::System => Ok(rc_core::network::ProxySettings::System),
+            crate::model::dialogs::ProxyMode::Environment => {
+                Ok(rc_core::network::ProxySettings::Environment)
+            }
+            crate::model::dialogs::ProxyMode::Direct => Ok(rc_core::network::ProxySettings::Direct),
+        };
+        state.proxy_status = match probe {
+            Err(_) => model.t("settings.proxy.invalid").to_string(),
+            Ok(settings) => match rc_network::proxy::inspect_system() {
+                Ok(report) if settings == rc_core::network::ProxySettings::System => {
+                    let endpoint = report
+                        .https
+                        .or(report.http)
+                        .map(|endpoint| endpoint.to_string())
+                        .unwrap_or_else(|| model.t("settings.proxy.none"));
+                    model.tf("settings.proxy.test_result", &[("target", &endpoint)])
+                }
+                _ => model.t("settings.proxy.test_ready").to_string(),
+            },
+        };
+    }
+}
+
 fn options(
     ui: &mut egui::Ui,
     model: &mut Model,
@@ -3963,6 +4139,9 @@ fn options(
                     .prefix(format!("{} ", model.t("ftp.port"))),
             );
         }
+        OptionsTab::Proxy => {
+            proxy_page(ui, model, state);
+        }
         OptionsTab::Security => {
             security_page(ui, model, state);
         }
@@ -4004,6 +4183,11 @@ fn options(
         return DialogAction::Close;
     }
     if ok {
+        if let Err(key) = state.commit_proxy() {
+            state.proxy_status = model.t(key).to_string();
+            state.tab = OptionsTab::Proxy;
+            return DialogAction::None;
+        }
         if let Err(issue) = state.draft.agent.model_catalog.validate() {
             state.routing_status = model.tf("ai.route.issue", &[("reason", &format!("{issue:?}"))]);
             state.tab = OptionsTab::Models;
