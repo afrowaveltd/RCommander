@@ -1,5 +1,22 @@
 # Implementation Status
 
+## 2026-12-21 — Active project takeover and CHAT.4 handoff
+
+[CHAT.3a.1](Docs/ChatContinuity-2026-12-18.md#chat3a1--full-context-for-an-active-project)
+adds a planned full-history transfer for continuing projects. The previous
+CHAT.3 closure remains scoped to its original contract. The new
+[Hermes assignment](DevelopmentHandoff.md) starts with CHAT.4 read-only
+connection ownership and revocation, then verifies takeover before mutations.
+
+Reviewed main at `deda974`. Its change from `1def503` is status evidence only.
+[Run 50885132883](https://github.com/afrowaveltd/RCommander/actions/runs/50885132883)
+checked out `1def503` on Linux. Workspace results total 4,054 passed, 0 failed
+and 48 ignored. Both Linux and Windows required jobs passed. The optional
+SFTP, snapshot and Windows artifact jobs were skipped. The previous live smoke
+was not repeated. Documentation only, no new runtime verification or phase
+completion. The fixed handover inputs identified in the handoff are review
+targets pending request-level tests.
+
 ## 2026-12-20 — CHAT.4 partial: read-only pull request and checks tool
 
 **Slice.** `github.pull_request_checks` is published through the existing

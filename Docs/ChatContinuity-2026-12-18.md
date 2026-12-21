@@ -342,7 +342,9 @@ data sent to a prohibited route. Test an unknown write outcome independently.
 ### CHAT.3a — Capacity and handover across providers
 
 Apply [the compression policy](#chat2a3a--provider-compression-policy) to
-each destination of a normal chat. Use the existing 25.11 capacity readers,
+each destination of a normal chat. For an active project takeover, apply
+[CHAT.3a.1](#chat3a1--full-context-for-an-active-project) before any
+economic reduction. Use the existing 25.11 capacity readers,
 quota ledger, recovery boundary and 39.10 eligibility rules. Keep one
 accounting record per actual request, including helper calls. Shared quota
 pools apply across all agents on the account. Do not infer that two accounts
@@ -368,6 +370,85 @@ share capacity from a common provider name.
   one effect, the new profile, no cross-audience data, no silent increase in
   spending and a recoverable wait when no route qualifies. A scored Phase 45
   attempt stays pinned to its original configuration.
+
+#### CHAT.3a.1 — Full context for an active project
+
+**Planned extension · 21 December 2026.** The 20 December CHAT.3 closure
+covers the earlier contract. This extension covers a manual model switch,
+a provider change, delegation to a different agent and automatic failover
+while continuing the same project. Preserve the conversation and task IDs.
+Record both identities on delegation and keep authorship intact. Opening a
+new independent task is a separate, explicit action.
+
+**Default to the full authorized project history.** Start from retained
+originals even when the previous agent used a compressed view. Preserve the
+ordered exchanges, initial requirements and corrections, decisions and
+rationale, rejected approaches, failed attempts, test results, exact artifact
+revisions, open questions, confirmed effects and pending operations. Include
+the current workspace and branch revision, requested language, reasoning
+setting and required tools. Preserve confirmed partial text as partial.
+Verify changed files before relying on old evidence.
+
+Build a revisioned inventory for the receiving participant, account, endpoint
+and model. Check audience, retention and disclosure before selecting content.
+Keep original message IDs, revisions and attachment references. Distinguish
+included content from references, redactions and unavailable evidence. A link
+alone cannot establish that its contents were read. Exclude credentials,
+hidden reasoning, unrelated conversations and other participants' private
+messages. Prior grants and receipts describe past actions. Revalidate actual
+permissions independently. A missing essential source blocks continuation
+until the owner resolves it. An excerpt-only remote review cannot silently
+become permission to send project history.
+
+**Before sending**
+
+1. Resolve the effective destination window and remeasure the complete
+   authorized request using that destination's tokenizer or a labelled
+   estimate. Reserve instructions, tool schemas, required results, answer
+   and reasoning space without double counting. Keep an unknown window
+   explicit and use the existing window-choice flow.
+2. When it fits, send the complete authorized history in order. Disable
+   economic compaction for this transfer, including Adaptive Economy and
+   Aggressive defaults. Re-evaluate the normal profile on subsequent turns.
+3. When it cannot fit, show the shortfall. Offer a larger eligible route
+   or technical compaction with indexed access to the authorized originals.
+   Keep mandatory facts exact and give the receiving agent a way to retrieve
+   adjacent passages and cite revisions. Check permission on every read.
+   Label this mode **Reduced context with look-up**. Pause if essential
+   material or recall cannot be supplied. Preserve the source and checkpoint.
+4. Preview the old and new agent, model, provider, account and destination,
+   data categories and omissions. Show stored history size, current working
+   context, projected outgoing tokens, usable space and estimated cost
+   separately. Show unknowns honestly. After dispatch, record actual usage
+   or charges only where reported. A cached prompt can affect billing.
+5. For manual transfer offer **Continue with full context**, an available
+   technical fallback when needed and **Cancel**. Warn before a large send.
+   Require explicit approval for a new provider or expanded disclosure.
+   A remembered preference for a route pair never grants access. Automatic
+   takeover can proceed only within a matching pre-approved scope, transfer
+   mode and budget. Otherwise checkpoint and request review. Refusal leaves
+   the source conversation, chosen model, draft and queue intact.
+6. Recheck the approved revision, destination, grants, budget and single
+   writer claim immediately before sending. Invalidate stale previews. Drain
+   the previous attempt and fence late output. Preserve CHAT.3 restrictions
+   on uncertain writes, in-flight claims and partial continuations. Transfer
+   receipts as evidence without replaying the actions they describe.
+
+**Acceptance with recording adapters**
+
+- Seed over 300,000 synthetic history tokens, a Czech correction near the
+  beginning, a rejected approach, two artifact revisions and a write receipt.
+  Start from a compressed view. For a large enough window and Aggressive
+  target, compare every authorized ID, revision, order and content with
+  the captured request. Check exact fit and one token over after reserves.
+- With a smaller window, prove indexed rereading of the correction and the
+  failed attempt after restart. Show a reduced transfer, keep originals
+  intact and block a required reference that cannot be retrieved.
+- Test same-provider switching, cross-provider review, another room agent,
+  automatic failover and a queue resumed by two clients. Include a private
+  marker, changed account, revoked grant, stale price, unknown capacity,
+  changed history during review and cancellation. Require zero unauthorized
+  sends, no duplicate effect and accurate preview versus recorded payload.
 
 ## CHAT.4 — User connections and agent rooms
 

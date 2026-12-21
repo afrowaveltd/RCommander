@@ -65,7 +65,10 @@ extend the existing services. Use these IDs for tests, commits and handoffs.
 | 6 · WEB.3–4 | 16, 25, 39.9, 42, working rule 8 | Synchronized desktop and full web Commander, two-screen agent activity, low-data mobile access, fair queues and Afrowave/External processing labels. |
 | Follow-up · LAB.1 | 26, 41, 45, [#91](https://github.com/afrowaveltd/RCommander/issues/91) | Compare runtimes on repeatable tasks and track worktree ownership through main integration. Use [45.1a Maximum Capability](#451a--maximum-capability) for model quality. |
 
-Start with a recorded failing or missing CHAT.1 case on the current revision.
+For current work start with the [21 December handoff](DevelopmentHandoff.md).
+Keep CHAT.4 connection management first. The new
+[CHAT.3a.1](Docs/ChatContinuity-2026-12-18.md#chat3a1--full-context-for-an-active-project)
+extends project takeover independently of the earlier CHAT.3 closure.
 Use test fixtures before authorized live acceptance. Keep PR, hosted checks
 and workstation results separate. Automatic routing never expands a grant,
 overrides an explicit single-model choice or sends data to a new destination
@@ -124,6 +127,18 @@ follow-up real write crash pair) and the independent audit checklist are in
 The next dependency-ready roadmap stage is CHAT.4; no CHAT.3 code scope is
 expanded by these notes.
 
+
+### CHAT.3a.1 — Active project takeover (2026-12-21, planned)
+
+When work continues under another model, agent or provider, transfer the
+full authorized project history by default. Reconstruct it from originals
+and suspend economic compression during the transfer. Preview disclosure,
+capacity and cost before dispatch. If the destination window is too small,
+offer a larger eligible route or technical compaction with verified access
+to original passages. Pause when required evidence is unavailable. Preserve
+the existing remote grant, recovery and no-replay boundaries. The
+[contract and acceptance cases](Docs/ChatContinuity-2026-12-18.md#chat3a1--full-context-for-an-active-project)
+cover manual and authorized automatic changes. This is new work.
 
 ### CHAT.4 implementation note — read-only pull-request checks (2026-12-20, partial)
 
@@ -11264,7 +11279,9 @@ reports the version it checked.
 
 For chat, [CHAT.3a](Docs/ChatContinuity-2026-12-18.md#chat3a--capacity-and-handover-across-providers)
 applies this contract to each connection and shared quota pool. Recheck
-disclosure and rebuild context under the destination profile on handover.
+disclosure and rebuild the authorized view for the destination. Apply
+CHAT.3a.1 to active projects before resuming the destination's ordinary
+economic policy on later turns.
 A pinned Phase 45 attempt must suspend instead of changing the candidate.
 
 Default threshold: **10 percent remaining**, configurable through the owner's

@@ -1,3 +1,86 @@
+## 2026-12-21 — Hermes next steps
+
+**Assignment.** Continue RCommander from current main. Deliver a user-managed
+read-only GitHub connection first. Then address
+[full-context project takeover](Docs/ChatContinuity-2026-12-18.md#chat3a1--full-context-for-an-active-project)
+before extending write authority. Keep these changes in separate verified
+commits. If another worker has completed a step, inspect its evidence and
+continue with the first uncovered case.
+
+### 1. Establish the baseline
+
+Read AGENTS.md, the current roadmap, status and
+[CHAT.4 evidence](Docs/Chat4PullRequestChecks-2026-12-20.md).
+Fetch origin, inspect branch, HEAD, status, diffs, active PRs and ownership
+before editing. Preserve concurrent work. The last reviewed implementation
+is `1def503` with evidence at `deda974`. The PR checks tool already works
+through the research host. Verify it as a regression guard. Use temporary
+profiles, fake wallet entries and recording transports. No paid calls, real
+account changes, external mutations or deployment are part of this assignment.
+
+### 2. CHAT.4 — Manage a read-only connection
+
+- First reproduce a missing ownership or revocation check at the application
+  boundary. Configure two isolated users and two agents sharing one room.
+  Prove the wrong user or participant cannot access another's account,
+  approved repositories, cached results or secrets. Count outbound requests.
+- Trace `crates/rcommander/src/research_host.rs`, `rc-research`, the runtime
+  research adapter, wallet, settings and broker. Reuse existing owners.
+  Preserve `research.github.token_account` as a reference. Migrate existing
+  configurations without duplicating secrets or silently broadening scope.
+- Provide a headless connection service and a thin settings view to add,
+  inspect, edit, test, revoke and reconnect a scoped account. Show owner,
+  endpoint, repository allowlist, permitted reads and status. Keep secrets
+  out of UI readback, settings, error text, evidence and logs. Preserve
+  GitHub attribution. Cover EN, CS and AR and application restart.
+- Verify repository and grant scope at dispatch and before disclosing results.
+  Exercise a revoked pending read, revocation between PR and checks, account
+  replacement and stale callbacks. Block further requests and withhold stale
+  data. Confirm an authorized read still pins both evidence records to the
+  same head SHA. Use a second fake connector to check the shared boundary.
+- Keep this slice read-only. Plan issue creation and PR preparation with
+  explicit receipts and uncertain-outcome recovery separately. Merge is
+  independently authorized. A green check never grants a write.
+
+### 3. CHAT.3a.1 — Preserve the project across takeover
+
+Read [CHAT.3 closure](Docs/Chat3-Closure-2026-12-20.md). Start with a
+recording-provider test for a Czech project with reasoning enabled and a
+required tool. Trace the actual request through `model/chat_recovery.rs`
+(`recovery_handover_next` and queue restore), `model/chat.rs`,
+`model/chat/generation.rs`, `rc_core::handover` and
+`rc_runtime::chat_context::project`. Inspect the current fixed values for
+participant, turn ID, English, reasoning, required tools and candidate
+capabilities. Check how a missing window is treated. Verify effective
+settings and payloads at the destination before claiming a defect or fix.
+
+Implement the headless inventory and fit decision first, then the preview,
+consent and dispatch paths. Preserve existing restrictions on reviewed remote
+requests. Never remove the history filter globally. If the current grant
+covers only excerpts, require a distinct scope or wait. Verify a full transfer
+from compressed history, exact-fit boundaries, indexed technical fallback,
+denial, crash recovery and no duplicated writes against the linked contract.
+Keep automatic recovery within its approved scope. Record any unmet dependency.
+
+### 4. Verification and handoff
+
+Start with focused checks and add the new cases to the appropriate suites.
+
+```sh
+cargo test --locked -p rc-research pull_request_checks
+cargo test --locked -p rcommander --lib research_host
+cargo test --locked -p rc-core handover
+cargo test --locked -p rc-runtime --lib chat_context
+cargo test --locked -p rcommander --lib chat_recovery
+```
+
+Check test selection. Record red and green evidence, run applicable workspace
+gates from AGENTS.md, update status and handoff per slice, review the diff,
+commit and push. Verify CI against the exact code SHA. Report main integration,
+counts, ignored tests, unresolved work and mock versus live evidence.
+The entries below are historical.
+
+
 ## 2026-12-20 — CHAT.4 partial: read-only PR checks
 
 Added owner-scoped `github.pull_request_checks` (pinned head, check runs,
