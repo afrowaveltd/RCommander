@@ -1385,7 +1385,9 @@ fn lookup_neighbors<'a>(
         .position(|entry| std::ptr::eq(entry, target))
         .ok_or(LookupError::NotFound)?;
     let start = index.saturating_sub(before);
-    let end = (index + 1).saturating_add(after).min(inventory.entries.len());
+    let end = (index + 1)
+        .saturating_add(after)
+        .min(inventory.entries.len());
     Ok(inventory.entries[start..end]
         .iter()
         .filter(|entry| matches!(entry.access, EntryAccess::Included))

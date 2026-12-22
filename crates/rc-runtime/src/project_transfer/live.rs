@@ -31,7 +31,11 @@ fn load(path: &Path, conversation: &str) -> Result<Option<Record>, String> {
     let rec: Record = serde_json::from_slice(&data).map_err(|e| e.to_string())?;
     if rec.journal.version != TRANSFER_PROTOCOL_VERSION
         || rec.journal.receipts.is_empty()
-        || rec.journal.receipts.iter().any(|r| r.conversation_id != conversation)
+        || rec
+            .journal
+            .receipts
+            .iter()
+            .any(|r| r.conversation_id != conversation)
     {
         return Err("handover.invalid_journal".into());
     }
@@ -48,14 +52,18 @@ fn save(path: &Path, record: &Record, lease: &HandoverLease, now: i64) -> Result
     let data = serde_json::to_vec(record).map_err(|e| e.to_string())?;
     let mut file = std::fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
     let result = (|| -> Result<(), String> {
-        file.write_all(&data).and_then(|()| file.sync_all()).map_err(|e| e.to_string())?;
+        file.write_all(&data)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| e.to_string())?;
         drop(file);
         if !lease.owns_at(conversation, now) {
             return Err("handover.writer_lost".into());
         }
         std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
         #[cfg(unix)]
-        std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| e.to_string())?;
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| e.to_string())?;
         Ok(())
     })();
     if result.is_err() {
@@ -79,20 +87,39 @@ impl TransferSession {
     }
 
     /// Explicit owner reconciliation, pinned to the uncertain receipt. Never replay it.
-    pub fn reconcile(root: &Path, conversation: &str, digest: &str, completed: bool, now: i64) -> Result<(), String> {
+    pub fn reconcile(
+        root: &Path,
+        conversation: &str,
+        digest: &str,
+        completed: bool,
+        now: i64,
+    ) -> Result<(), String> {
         let lease = HandoverQueueStore::new(root.join("handover-queue"))
             .acquire(conversation, "transfer-review", now, 300)
             .map_err(|_| "handover.writer_busy")?;
         let path = path(root, conversation);
         let mut record = load(&path, conversation)?.ok_or("handover.missing")?;
-        if record.phase != Phase::Uncertain || record.journal.receipts.last().unwrap().preview_digest != digest {
+        if record.phase != Phase::Uncertain
+            || record.journal.receipts.last().unwrap().preview_digest != digest
+        {
             return Err("handover.stale_review".into());
         }
-        record.phase = if completed { Phase::Completed } else { Phase::Abandoned };
+        record.phase = if completed {
+            Phase::Completed
+        } else {
+            Phase::Abandoned
+        };
         save(&path, &record, &lease, now)
     }
 
-    pub fn open(root: &Path, request: &TransferRequest, prepared: &PreparedTransfer, consent: &TransferConsent, scopes: &[PreapprovedTransferScope], now: i64) -> Result<Self, String> {
+    pub fn open(
+        root: &Path,
+        request: &TransferRequest,
+        prepared: &PreparedTransfer,
+        consent: &TransferConsent,
+        scopes: &[PreapprovedTransferScope],
+        now: i64,
+    ) -> Result<Self, String> {
         let conversation = &request.inventory.conversation_id;
         let lease = HandoverQueueStore::new(root.join("handover-queue"))
             .acquire(conversation, &request.destination.participant, now, 300)
@@ -111,18 +138,38 @@ impl TransferSession {
             token: lease.token().into(),
             active: lease.owns_at(conversation, now),
         };
-        let plan = dispatch_transfer(request, prepared, Some(consent), scopes, Some(&claim), &mut record.journal, now)
-            .map_err(|e| format!("{e:?}"))?;
+        let plan = dispatch_transfer(
+            request,
+            prepared,
+            Some(consent),
+            scopes,
+            Some(&claim),
+            &mut record.journal,
+            now,
+        )
+        .map_err(|e| format!("{e:?}"))?;
         let expires = match consent {
             TransferConsent::Manual { .. } => None,
-            TransferConsent::Automatic { scope_id, .. } => scopes.iter().find(|s| &s.id == scope_id).and_then(|s| s.expires_at),
+            TransferConsent::Automatic { scope_id, .. } => scopes
+                .iter()
+                .find(|s| &s.id == scope_id)
+                .and_then(|s| s.expires_at),
         };
-        Ok(Self { path, record, messages: plan.messages, expires, heartbeat: None, lease })
+        Ok(Self {
+            path,
+            record,
+            messages: plan.messages,
+            expires,
+            heartbeat: None,
+            lease,
+        })
     }
 
     fn verify(&self, now: i64) -> Result<(), String> {
         let last = self.record.journal.receipts.last().unwrap();
-        if self.expires.is_some_and(|end| now >= end) || !self.lease.owns_at(&last.conversation_id, now) {
+        if self.expires.is_some_and(|end| now >= end)
+            || !self.lease.owns_at(&last.conversation_id, now)
+        {
             return Err("handover.writer_lost".into());
         }
         Ok(())
@@ -149,11 +196,22 @@ impl TransferSession {
     }
 
     /// The host must rebuild the currently permitted inventory for every lookup.
-    pub fn read(&self, authorize: impl FnOnce() -> Option<TransferRequest>, id: &str, revision: u64, before: usize, after: usize, now: i64) -> Result<Vec<ProjectEntry>, LookupError> {
-        self.verify(now).map_err(|_| LookupError::PermissionDenied)?;
+    pub fn read(
+        &self,
+        authorize: impl FnOnce() -> Option<TransferRequest>,
+        id: &str,
+        revision: u64,
+        before: usize,
+        after: usize,
+        now: i64,
+    ) -> Result<Vec<ProjectEntry>, LookupError> {
+        self.verify(now)
+            .map_err(|_| LookupError::PermissionDenied)?;
         let current = authorize().ok_or(LookupError::PermissionDenied)?;
         let receipt = self.record.journal.receipts.last().unwrap();
-        if self.heartbeat.is_none() || prepare_transfer(&current).record.digest != receipt.preview_digest {
+        if self.heartbeat.is_none()
+            || prepare_transfer(&current).record.digest != receipt.preview_digest
+        {
             return Err(LookupError::PermissionDenied);
         }
         let access = LookupAccess {
