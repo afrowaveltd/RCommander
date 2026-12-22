@@ -288,6 +288,42 @@ and end-to-end usefulness, not just compression ratios.
   permissions and auditability; translated content remains data, not authority.
   No claim of guaranteed savings or equivalent behavior without evidence.
 
+### Follow-up · Local inference engine lifecycle and updates
+
+**Future backlog · 2026-12-20 · Not implemented.** Preserve the active
+delivery sequence. Manage engine updates separately from model updates.
+
+- ENGUP.1: Provider-specific capability discovery and version checking.
+  Start with Ollama on Linux and Windows; extend to Strata and other engines
+  where supported. Identify installed/running versions, installation method,
+  stable available release and source, last check, and update eligibility.
+  Use official release metadata; distinguish unknown/unreachable from current.
+  Support manual checks and configurable periodic checks with notifications.
+- ENGUP.2: Shared engine-management UI with current/available version, active
+  workloads, update status and explicit owner-approved scheduling. Offer
+  update now when idle or after current work completes; never interrupt work
+  silently. Remote/shared engines are check-only unless explicitly authorized
+  and supported. No automatic privilege escalation or unattended installer
+  execution by default.
+- ENGUP.3: Coordinated maintenance: stop admitting new affected requests,
+  drain in-flight requests, persist verified checkpoints, and coordinate
+  concurrent RC sessions. Detect external workloads where supported; if
+  idleness cannot be established, disclose uncertainty and require approval.
+  Use installation-method-specific official update mechanisms, verify
+  provenance/integrity where available, and preserve models, settings and
+  credentials. Never run arbitrary provider-supplied commands.
+- ENGUP.4: Verify service health, actual running version and a bounded smoke
+  test before reopening admission and resuming queued work. Handle failure
+  with actionable diagnostics and supported rollback/recovery; never claim
+  rollback is available without verifying it. Persist maintenance state across
+  RC restarts; prevent concurrent updates and duplicate resumed requests.
+- Acceptance: test-first with mock installers and isolated services; version
+  comparison, offline/rate-limit handling, busy/idle scheduling, cancellation,
+  permission denial, external workload uncertainty, failed update, restart
+  recovery, configuration/model preservation and localization EN/CS/AR.
+  Live platform tests only with explicit authorization; do not modify
+  production inference services merely to satisfy acceptance.
+
 ### Current integration sequence (owner direction, 2026-12-06)
 
 The following is an explicit continuation of the dependency-ordered roadmap,
