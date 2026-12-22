@@ -18,6 +18,16 @@ pub const MAX_TEXT_BYTES: usize = 8192;
 /// The model-facing tool contract stays at [`MAX_TEXT_BYTES`].
 pub const MAX_ANALYSIS_RANGE_BYTES: usize = 128 * 1024;
 
+/// Hard safety ceiling for one application-owned whole-source analysis read.
+///
+/// CHAT.3b sends a complete authorized source in one request when the target model
+/// has room for it. The ordinary tool contract and per-range safety bound above stay
+/// in place; this larger ceiling applies only to the application's own read of one
+/// pinned source and is still finite so a mistaken path cannot exhaust memory. It is
+/// not a byte-based analysis decision: the context budget decides whether the whole
+/// source is sent in one request or split into adaptive progressive ranges.
+pub const MAX_ANALYSIS_SOURCE_BYTES: usize = 16 * 1024 * 1024;
+
 const ENCODING_SAMPLE_BYTES: u64 = 64 * 1024;
 
 /// The exact original selected for one turn, never a model-supplied arbitrary path.
@@ -30,7 +40,7 @@ pub struct TextTarget {
     encoding: Mutex<Option<Scent>>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, serde::Deserialize)]
 pub struct TextRead {
     pub text: String,
     /// The original encoding, which may differ from the UTF-8 prompt.
@@ -502,6 +512,25 @@ impl TextTarget {
         maximum_bytes: usize,
     ) -> Result<TextRead, String> {
         self.read_bounded(policy, now, offset, maximum_bytes, MAX_ANALYSIS_RANGE_BYTES)
+    }
+
+    /// Read the complete pinned source for an application-owned whole-source analysis.
+    ///
+    /// The ordinary [`MAX_TEXT_BYTES`] and [`MAX_ANALYSIS_RANGE_BYTES`] limits remain in
+    /// force for tools and progressive ranges. This method is only for the application's
+    /// own whole-source-first request and refuses anything above the finite safety ceiling
+    /// [`MAX_ANALYSIS_SOURCE_BYTES`]; the caller still measures the real context budget
+    /// before deciding whether the complete text is sent in one provider request.
+    pub fn read_analysis_source(&self, policy: &Policy, now: i64) -> Result<TextRead, String> {
+        self.validate(policy, now)?;
+        let total = self.total_bytes();
+        if total > MAX_ANALYSIS_SOURCE_BYTES as u64 {
+            return Err(
+                "The original exceeds the application whole-source read safety ceiling.".into(),
+            );
+        }
+        let maximum_bytes = (total as usize).max(4);
+        self.read_bounded(policy, now, 0, maximum_bytes, MAX_ANALYSIS_SOURCE_BYTES)
     }
 
     fn read_bounded(
@@ -1077,5 +1106,28 @@ mod tests {
         let refused = target.read_range(&policy, 0, 0, 64).err().unwrap();
         assert!(refused.contains("changed"), "{refused}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "OTHER record\n");
+    }
+    #[test]
+    fn whole_source_analysis_read_returns_over_1_mib_complete_with_safety_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("whole.txt");
+        let body = format!(
+            "BEGIN-ž🙂\n{}\nMIDDLE\n{}\nEND-س",
+            "a".repeat(700_000),
+            "b".repeat(700_000)
+        );
+        assert!(body.len() > 1024 * 1024);
+        std::fs::write(&path, &body).unwrap();
+        let policy = Policy::for_user_profile(None);
+        let target = TextTarget::capture(&path, &policy, 0).unwrap();
+        let whole = target.read_analysis_source(&policy, 0).unwrap();
+        assert!(whole.eof && !whole.truncated);
+        assert_eq!(whole.start_offset, 0);
+        assert_eq!(whole.next_offset, body.len() as u64);
+        assert!(whole.text.starts_with("BEGIN-ž🙂"));
+        assert!(whole.text.contains("MIDDLE"));
+        assert!(whole.text.ends_with("END-س"));
+        // The model-facing bounded reader still refuses to hand over more than 8 KiB.
+        assert!(target.read(&policy, 0).unwrap().truncated);
     }
 }

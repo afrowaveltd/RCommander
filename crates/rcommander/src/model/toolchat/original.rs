@@ -4,7 +4,9 @@ use std::collections::BTreeMap;
 
 use super::{OfferedTool, ToolRound};
 use rc_core::mcptools::{Danger, ToolDefinition, ToolTrust};
-use rc_core::original_text::{MAX_ANALYSIS_RANGE_BYTES, MAX_TEXT_BYTES, TextRead, TextTarget};
+use rc_core::original_text::{
+    MAX_ANALYSIS_RANGE_BYTES, MAX_ANALYSIS_SOURCE_BYTES, MAX_TEXT_BYTES, TextRead, TextTarget,
+};
 use rc_core::policy::Policy;
 use rc_llm::StreamControl;
 use rc_runtime::{ToolBroker, ToolCallRequest, ToolOutcome, ToolTransport};
@@ -60,7 +62,7 @@ impl OriginalReadTransport {
             document_targets: BTreeMap::new(),
             policy,
             include_source_bytes,
-            max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_RANGE_BYTES),
+            max_bytes: max_bytes.clamp(4, MAX_ANALYSIS_SOURCE_BYTES),
         }
     }
 
@@ -118,11 +120,32 @@ impl ToolTransport for OriginalReadTransport {
             .and_then(Value::as_str)
             .and_then(|path| self.targets.get(path))
             .ok_or("Only the exact selected originals may be read.")?;
+        let whole = args.get("whole").and_then(Value::as_bool).unwrap_or(false);
         if args
             .keys()
-            .any(|key| !matches!(key.as_str(), "path" | "offset" | "maximum_bytes"))
+            .any(|key| !matches!(key.as_str(), "path" | "offset" | "maximum_bytes" | "whole"))
+            || (whole && args.contains_key("offset"))
+            || (whole && args.contains_key("maximum_bytes"))
         {
             return Err("Unsupported selected-original range argument.".into());
+        }
+        if whole {
+            let now = chrono::Utc::now().timestamp();
+            let result = target.read_analysis_source(&self.policy, now)?;
+            let mut response = json!({
+                "path": target.path().to_str(),
+                "text": result.text,
+                "encoding": result.encoding,
+                "truncated": result.truncated,
+                "start_offset": result.start_offset,
+                "next_offset": result.next_offset,
+                "total_bytes": result.total_bytes,
+                "eof": result.eof,
+            });
+            if self.include_source_bytes {
+                response["source_bytes"] = json!(result.source_bytes);
+            }
+            return Ok(response);
         }
         let offset = match args.get("offset") {
             Some(value) => value.as_u64().ok_or("Invalid byte offset.")?,
@@ -330,6 +353,53 @@ impl ToolRound {
         // never part of a model-facing tool result.
         let transport =
             OriginalReadTransport::one(target.clone(), self.policy.clone(), true, max_bytes);
+        match ToolBroker::new(transport).call_controlled(
+            &self.policy,
+            &mut audit,
+            &request,
+            control,
+            || chrono::Utc::now().timestamp(),
+            || self.admit(control),
+        ) {
+            ToolOutcome::Ran { result, .. } => {
+                serde_json::from_value(result).map_err(|error| error.to_string())
+            }
+            ToolOutcome::Denied { denial, .. } => Err(denial.message),
+            ToolOutcome::NeedsApproval { question, .. } => Err(question),
+            ToolOutcome::Failed { error, .. } => Err(error),
+        }
+    }
+
+    /// Read the complete pinned source on the application's own behalf for whole-source-first
+    /// analysis. Goes through the same broker, audit, policy and pinned reader as a range; only the
+    /// application's finite whole-source safety ceiling is raised.
+    pub(in crate::model) fn read_original_source(
+        &self,
+        target: &Arc<TextTarget>,
+        connection: Option<&str>,
+        control: &StreamControl,
+    ) -> Result<TextRead, String> {
+        let mut request = ToolCallRequest::new(
+            format!(
+                "analysis-whole-{}-{}",
+                std::process::id(),
+                super::NEXT_TOOL_CALL.fetch_add(1, Ordering::Relaxed)
+            ),
+            SERVER,
+            TOOL,
+            json!({"path": target.path().to_str(), "whole": true}),
+        );
+        request.danger = Some(Danger::ReadOnly);
+        request.trust = ToolTrust::Allow;
+        request.model.clone_from(&self.model);
+        request.connection_id = connection.map(str::to_string);
+        let mut audit = self.audit.clone();
+        let transport = OriginalReadTransport::one(
+            target.clone(),
+            self.policy.clone(),
+            true,
+            MAX_ANALYSIS_SOURCE_BYTES,
+        );
         match ToolBroker::new(transport).call_controlled(
             &self.policy,
             &mut audit,

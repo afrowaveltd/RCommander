@@ -16,10 +16,17 @@ use crate::model::toolchat::{
     DocumentRangeError, RoundError, RoundReply, ToolRound, captured_document_format, run_tool_loop,
 };
 use rc_core::generation::WorkingContextSource;
-use rc_core::original_text::{TextRead, TextTarget};
+use rc_core::original_text::{
+    MAX_ANALYSIS_RANGE_BYTES, MAX_ANALYSIS_SOURCE_BYTES, TextRead, TextTarget,
+};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
 use rc_runtime::analysis_sources::{SourceId, SourceSnapshot, SourceUnit};
+use rc_runtime::context_budget::{
+    CapacitySource, ContextBudgetFacts, ContextBudgetService, MeasurementAccuracy,
+    estimate_message_tokens, estimate_messages_tokens, estimate_text_tokens,
+    serialized_request_bytes,
+};
 use rc_runtime::document_analysis::{UnitCheckpoint, UnitText, UnitTextSpan};
 use rc_runtime::original_analysis::{
     AnalysisCheckpoint, AnalysisError, RANGES_PER_PASS, SourceRef,
@@ -504,6 +511,9 @@ pub(super) struct ProgressiveSession {
     /// It is cleared only by an explicit *Not now* for this task; a confirmed owner window needs no
     /// flag because it resolves to a decided source.
     pub ask_unknown_context: bool,
+    /// Authorized local conversation history carried into a whole-source-first request (CHAT.3b).
+    /// Empty for reviewed/remote runs, where the existing reviewed source scope applies.
+    pub history: Vec<Message>,
 }
 
 impl ProgressiveSession {
@@ -588,6 +598,7 @@ impl ProgressiveSession {
             synthesis_partial: None,
             resume_fingerprints: None,
             ask_unknown_context: true,
+            history: Vec::new(),
         })
     }
 
@@ -1190,6 +1201,84 @@ impl ProgressivePass {
         let total_bytes = target.total_bytes();
         match &mut source.reader {
             SourceReader::Bytes(checkpoint) => {
+                // CHAT.3b: whole-source-first for a source larger than the ordinary range
+                // band that fits the real target window together with its mandatory history
+                // and reserves. Small sources keep the existing progressive schedule for now;
+                // a source that does not fit falls through to adaptive ranges below.
+                if checkpoint.next_offset() == 0
+                    && source.findings.is_empty()
+                    && total_bytes > MAX_ANALYSIS_RANGE_BYTES as u64
+                    && total_bytes <= MAX_ANALYSIS_SOURCE_BYTES as u64
+                    && let Ok(whole) =
+                        round.read_original_source(&target, self.connection.as_deref(), control)
+                    && whole.eof
+                    && !whole.truncated
+                    && whole.total_bytes == total_bytes
+                    && whole.start_offset == 0
+                    && whole.next_offset == total_bytes
+                {
+                    let request = rc_runtime::original_analysis::whole_source_request(
+                        prompt_ref,
+                        instructions,
+                        &objective,
+                        total_bytes,
+                        budget,
+                        output_tokens,
+                        &self.session.history,
+                        &whole,
+                    );
+                    let messages = request.messages().to_vec();
+                    let input_tokens = estimate_messages_tokens(&messages);
+                    let history_tokens = estimate_messages_tokens(&self.session.history);
+                    let instructions_tokens =
+                        messages.first().map(estimate_message_tokens).unwrap_or(0);
+                    let document_tokens = estimate_text_tokens(&whole.text);
+                    let active_turn_tokens = input_tokens
+                        .saturating_sub(
+                            instructions_tokens
+                                .saturating_add(history_tokens)
+                                .saturating_add(document_tokens),
+                        )
+                        .max(4);
+                    let remote_transport = self.session.remote.is_some();
+                    let facts = ContextBudgetFacts {
+                        max_context_tokens: Some(budget.context),
+                        capacity_source: if self.context_limit.is_some() {
+                            CapacitySource::ModelCatalogue
+                        } else {
+                            CapacitySource::ConservativeFallback
+                        },
+                        accuracy: MeasurementAccuracy::Estimated,
+                        instructions_tokens,
+                        history_tokens,
+                        document_tokens,
+                        active_turn_tokens,
+                        output_reserve_tokens: output_tokens,
+                        reasoning_reserve_tokens: budget.reasoning_reserve,
+                        reasoning_inside_output_budget: true,
+                        transport_limit_bytes: remote_transport
+                            .then_some(rc_network::egress::INFERENCE_REQUEST_BYTES),
+                        request_bytes: if remote_transport {
+                            serialized_request_bytes(&messages).map(|bytes| bytes + 1024)
+                        } else {
+                            None
+                        },
+                        ..ContextBudgetFacts::default()
+                    };
+                    let measured = ContextBudgetService::measure(&facts);
+                    if measured.whole_request_fits() {
+                        let range_budget = request.range_budget();
+                        return Ok(Attempt {
+                            messages: request.into_messages(),
+                            range_budget,
+                            output_ceiling: budget.output_cap,
+                            commit: AttemptCommit::Bytes {
+                                range: whole,
+                                total: total_bytes,
+                            },
+                        });
+                    }
+                }
                 let input = match checkpoint.prepare_measured(
                     prompt_ref,
                     instructions,

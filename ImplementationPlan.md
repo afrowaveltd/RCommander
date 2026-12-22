@@ -128,6 +128,51 @@ The next dependency-ready roadmap stage is CHAT.4; no CHAT.3 code scope is
 expanded by these notes.
 
 
+### CHAT.3b — Adaptive context management and whole-source analysis (2026-12-22, planned)
+
+Extend the shared context/analysis infrastructure so the application uses the real
+context capacity and current binding instead of fixed byte bands. A headless
+`ContextBudgetService` reports capacity, its source, measured tokens and accuracy
+(provider-reported, tokenizer-measured, calibrated estimate, estimated, unknown),
+all request components, output/reasoning reserves, remaining capacity, actual
+transport bytes and cumulative billed usage separately. Whole-source-first analysis
+sends the complete authorized source in one request with the needed history whenever
+it fits; safe history compression is used before splitting; adaptive progressive
+analysis remains the fallback when the source genuinely exceeds capacity or another
+demonstrated limit. Automatic technical compression (default enabled, 90% trigger,
+60% target) is separate from economic compression and protects the active request,
+mandatory evidence and current document. The UI shows per-agent context occupancy and
+components with cached/incremental updates; room agents keep independent budgets.
+Existing egress authorization, audit, source pinning/change detection, privacy and
+no-replay boundaries remain unchanged. Acceptance includes the 1M-window / 300k-token
+document / 100k-token history single serialized request test and the capacity matrix
+from the owner's CHAT.3b brief. Owner approval remains required for remote scope;
+no paid provider calls are used in tests.
+
+First implementation slice (recorded in ImplementationStatus/DevelopmentHandoff):
+shared headless context budget service and technical-compression policy, full-source
+analysis read ceiling for app-owned reads, and whole-source-first workspace analysis
+whose single provider request is verified against the serialized recording request.
+Remaining after that slice are wired automatic history compression, original-selection
+whole-source dispatch, document-container whole-source extraction, the live UI context
+indicator and full mandatory matrix coverage.
+
+### CHAT.3b implementation note — context budget and whole-source-first slice (2026-12-22, partial)
+
+`rc_runtime::context_budget` now owns capacity source, measurement accuracy, all
+request components, shared reasoning accounting, remaining tokens, occupancy,
+transport bytes and separate cumulative billed usage, with a privacy-preserving
+aggregate token calibration. `TechnicalCompressionSettings` is a separate persisted
+policy (default enabled 90%/60%). Application-owned whole-source reads may use
+`TextTarget::read_analysis_source` (finite 16 MiB safety ceiling), and workspace +
+large original-selection analysis send the complete source with authorized local
+history in one measured request when it fits; the 1M-window / 300k-token source /
+100k-token history recording-backend acceptance test passes. Automatic history
+compression wiring, small-source and document-container whole paths, exact remote
+serialized-body expansion, adaptive range resizing, the live UI indicator and full
+mandatory matrix remain; CHAT.3b stays partial. See
+[Docs/Chat3bContextBudget-2026-12-22.md](Docs/Chat3bContextBudget-2026-12-22.md).
+
 ### CHAT.3a.1 — Active project takeover (2026-12-21, planned)
 
 When work continues under another model, agent or provider, transfer the

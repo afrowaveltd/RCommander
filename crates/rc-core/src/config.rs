@@ -1053,6 +1053,13 @@ pub struct Agent {
         skip_serializing_if = "crate::compression::CompressionConfig::is_default"
     )]
     pub compression: crate::compression::CompressionConfig,
+    /// Automatic technical context-capacity protection (CHAT.3b), separate from the
+    /// economic-compression profiles above. Defaults to enabled at 90% -> 60%.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::compression::TechnicalCompressionSettings::is_default"
+    )]
+    pub technical_compression: crate::compression::TechnicalCompressionSettings,
     /// Explicit per-destination handover grants (CHAT.3). A grant covers one route, endpoint and
     /// account; a different destination needs its own grant and revocation takes effect at once.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1134,6 +1141,7 @@ impl Default for Agent {
             rescue_model: None,
             generation_profiles: Default::default(),
             compression: Default::default(),
+            technical_compression: Default::default(),
             handover_grants: Vec::new(),
             allow_remote_models: false,
             artifact_collision: crate::artifacts::CollisionPreference::Ask,

@@ -31,6 +31,7 @@ pub mod billing_view;
 pub mod broker;
 pub mod capacity;
 pub mod chat_context;
+pub mod context_budget;
 pub mod dispatch;
 pub mod document_analysis;
 pub mod document_draft;

@@ -739,6 +739,127 @@ mod tests {
     }
 }
 
+/// Technical context-capacity policy, independent of the provider's economic-compression profile.
+///
+/// Defaults are enabled, 90% trigger and 60% target. The threshold is a safe
+/// compression opportunity, not a provider maximum: a complete source that fits
+/// with its required reserves is never split solely because inserting it crosses it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TechnicalCompressionSettings {
+    pub enabled: bool,
+    pub trigger_percent: u8,
+    pub target_percent: u8,
+}
+
+impl Default for TechnicalCompressionSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            trigger_percent: 90,
+            target_percent: 60,
+        }
+    }
+}
+
+impl TechnicalCompressionSettings {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn validate(&self) -> Result<(), TechnicalCompressionError> {
+        if !(1..=100).contains(&self.trigger_percent) {
+            return Err(TechnicalCompressionError::TriggerRange(
+                self.trigger_percent,
+            ));
+        }
+        if !(1..=100).contains(&self.target_percent) {
+            return Err(TechnicalCompressionError::TargetRange(self.target_percent));
+        }
+        if self.target_percent >= self.trigger_percent {
+            return Err(TechnicalCompressionError::TargetNotBelowTrigger {
+                target: self.target_percent,
+                trigger: self.trigger_percent,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum TechnicalCompressionError {
+    #[error("technical trigger occupancy must be 1..=100, got {0}")]
+    TriggerRange(u8),
+    #[error("technical target occupancy must be 1..=100, got {0}")]
+    TargetRange(u8),
+    #[error("technical target occupancy {target}% must be below trigger {trigger}%")]
+    TargetNotBelowTrigger { target: u8, trigger: u8 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TechnicalCompressionTrigger {
+    /// Projected occupancy reached the configured trigger percentage.
+    Occupancy,
+    /// The next request would exceed the actual provider window.
+    PredictiveOverflow,
+}
+
+impl TechnicalCompressionTrigger {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Occupancy => "context.technical.trigger.occupancy",
+            Self::PredictiveOverflow => "context.technical.trigger.overflow",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TechnicalCompressionOutcome {
+    Disabled,
+    BelowThreshold,
+    Compress {
+        trigger: TechnicalCompressionTrigger,
+        trigger_percent: u8,
+        target_percent: u8,
+        current_percent: u8,
+        projected_percent: u8,
+    },
+}
+
+/// Decide whether the next request should first compress older history.
+///
+/// `current_tokens` is the current working context occupancy in the same unit as
+/// `window`; `additional_tokens` is the projected new request/document addition.
+/// Compression preserves the current source and mandatory evidence; callers must
+/// never split a whole source that fits the actual window with its reserves.
+pub fn evaluate_technical_compression(
+    settings: &TechnicalCompressionSettings,
+    current_tokens: u64,
+    additional_tokens: u64,
+    window: u64,
+) -> TechnicalCompressionOutcome {
+    if !settings.enabled {
+        return TechnicalCompressionOutcome::Disabled;
+    }
+    let current_percent = occupancy_percent(current_tokens, window);
+    let projected = current_tokens.saturating_add(additional_tokens);
+    let projected_percent = occupancy_percent(projected, window);
+    let trigger = if window == 0 || projected > window {
+        TechnicalCompressionTrigger::PredictiveOverflow
+    } else if projected_percent >= settings.trigger_percent {
+        TechnicalCompressionTrigger::Occupancy
+    } else {
+        return TechnicalCompressionOutcome::BelowThreshold;
+    };
+    TechnicalCompressionOutcome::Compress {
+        trigger,
+        trigger_percent: settings.trigger_percent,
+        target_percent: settings.target_percent,
+        current_percent,
+        projected_percent,
+    }
+}
+
 #[cfg(test)]
 mod decision_tests {
     use super::*;
@@ -807,5 +928,92 @@ mod decision_tests {
             CompressionTrigger::Occupancy
         );
         assert_eq!(b.trigger_percent.source, ProfileSource::Factory);
+    }
+}
+
+#[cfg(test)]
+mod technical_tests {
+    use super::*;
+
+    #[test]
+    fn technical_defaults_are_enabled_90_to_60_and_validate_ranges() {
+        let defaults = TechnicalCompressionSettings::default();
+        assert!(defaults.enabled);
+        assert_eq!(defaults.trigger_percent, 90);
+        assert_eq!(defaults.target_percent, 60);
+        assert!(defaults.validate().is_ok());
+        assert!(defaults.is_default());
+        let invalid = TechnicalCompressionSettings {
+            enabled: true,
+            trigger_percent: 60,
+            target_percent: 60,
+        };
+        assert_eq!(
+            invalid.validate(),
+            Err(TechnicalCompressionError::TargetNotBelowTrigger {
+                target: 60,
+                trigger: 60
+            })
+        );
+    }
+
+    #[test]
+    fn technical_threshold_89_90_above_and_predictive_overflow_are_exact() {
+        let settings = TechnicalCompressionSettings::default();
+        assert_eq!(
+            evaluate_technical_compression(&settings, 890, 0, 1000),
+            TechnicalCompressionOutcome::BelowThreshold
+        );
+        assert!(matches!(
+            evaluate_technical_compression(&settings, 900, 0, 1000),
+            TechnicalCompressionOutcome::Compress {
+                trigger: TechnicalCompressionTrigger::Occupancy,
+                ..
+            }
+        ));
+        assert!(matches!(
+            evaluate_technical_compression(&settings, 901, 0, 1000),
+            TechnicalCompressionOutcome::Compress {
+                trigger: TechnicalCompressionTrigger::Occupancy,
+                ..
+            }
+        ));
+        // Current 65% + next document 40% exceeds the window even below 90% now.
+        assert!(matches!(
+            evaluate_technical_compression(&settings, 650, 400, 1000),
+            TechnicalCompressionOutcome::Compress {
+                trigger: TechnicalCompressionTrigger::PredictiveOverflow,
+                ..
+            }
+        ));
+        let disabled = TechnicalCompressionSettings {
+            enabled: false,
+            ..settings
+        };
+        assert_eq!(
+            evaluate_technical_compression(&disabled, 999, 500, 1000),
+            TechnicalCompressionOutcome::Disabled
+        );
+    }
+
+    #[test]
+    fn economic_disabled_does_not_disable_technical_protection() {
+        let mut config = CompressionConfig::default();
+        config.connections.insert(
+            "local".into(),
+            Overrides {
+                mode: Some(EconomicMode::Disabled),
+                ..Overrides::default()
+            },
+        );
+        let profile = config.resolve(ServiceClass::OllamaCloud, "local");
+        assert_eq!(
+            evaluate_compression(&profile, 99, 0),
+            CompressionTrigger::Disabled
+        );
+        assert!(matches!(
+            evaluate_technical_compression(&TechnicalCompressionSettings::default(), 920, 0, 1000),
+            TechnicalCompressionOutcome::Compress { .. }
+        ));
     }
 }

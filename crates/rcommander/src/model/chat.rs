@@ -3219,6 +3219,22 @@ impl Model {
                 .iter()
                 .map(|source| source.target.clone())
                 .collect();
+            // Authorized local history accompanies a whole-source-first request when the
+            // selected window has room for the complete document and its reserve. Reviewed
+            // remote runs keep their separate reviewed source scope (no implicit history).
+            let mut pass = pass;
+            if remote.is_none() {
+                for line in &self.chat_session.lines {
+                    if line.text.is_empty() || line.streaming {
+                        continue;
+                    }
+                    match line.speaker {
+                        Speaker::User => pass.history.push(Message::user(line.text.clone())),
+                        Speaker::Model => pass.history.push(Message::assistant(line.text.clone())),
+                        Speaker::System => {}
+                    }
+                }
+            }
             // The application delivers every approved original through the bounded range reader.
             progressive = Some(pass);
             Some(self.tool_round().with_original_readers(handles))
@@ -7042,7 +7058,10 @@ mod tests {
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
-    use rc_llm::{ChatReply, ChatRequest, LlmError, Model as LlmModel, Provider};
+    use rc_llm::{
+        ChatReply, ChatRequest, LlmError, Message, Model as LlmModel, Provider, StreamControl,
+        StreamEvent,
+    };
     use std::sync::{Arc, Mutex};
     use std::time::Instant;
 
@@ -13676,6 +13695,215 @@ mod tests {
                 .is_some_and(|message| message.content.contains(&continuation)),
             "the continuation is the follow-up, not a second copy of the request"
         );
+    }
+    type CapturedRequests = Arc<Mutex<Vec<(Vec<u8>, Vec<Message>)>>>;
+
+    #[derive(Debug)]
+    struct SerializedRecordingBackend {
+        calls: CapturedRequests,
+    }
+
+    impl rc_runtime::Backend for SerializedRecordingBackend {
+        fn has_local_weights(&self, _resolved: &rc_core::providers::ResolvedModel) -> bool {
+            true
+        }
+
+        fn chat(
+            &self,
+            resolved: &rc_core::providers::ResolvedModel,
+            request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            self.chat_stream(resolved, request, &StreamControl::default(), &mut |_| {})
+        }
+
+        fn chat_stream(
+            &self,
+            _resolved: &rc_core::providers::ResolvedModel,
+            request: &ChatRequest,
+            _control: &StreamControl,
+            _on_event: &mut dyn FnMut(StreamEvent<'_>),
+        ) -> Result<ChatReply, LlmError> {
+            let body = serde_json::json!({
+                "model": request.model,
+                "messages": request.messages,
+                "temperature": request.temperature,
+                "max_output_tokens": request.max_output_tokens,
+                "think": request.think,
+                "tools": request.tools,
+            });
+            let bytes = serde_json::to_vec(&body).unwrap();
+            self.calls
+                .lock()
+                .unwrap()
+                .push((bytes, request.messages.clone()));
+            Ok(ChatReply {
+                content: "Celý dokument byl přečten v jednom požadavku.".into(),
+                model: request.model.clone(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(300),
+                answer_tokens: Some(20),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    /// CHAT.3b key acceptance: 1M context, 300k-token document and 100k-token
+    /// history; the recording provider receives the complete document in one
+    /// serialized request with beginning, middle and end, without splitting it.
+    #[test]
+    fn whole_source_acceptance_receives_complete_300k_token_document_and_100k_history_once() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (mut model, _calls, profile_dir) =
+            routed_model_with(true, 2_500_000, Some(1_048_576), Some(512));
+        let source = tempfile::tempdir().unwrap();
+        let head = "BEGIN-ž🙂 DOKUMENTU 1 250 Kč\n";
+        let middle = "\nSTŘED DOKUMENTU — zkontroluj přesnou částku 1 250 Kč\n";
+        let tail = "\nKONEC-س DOKUMENTU\n";
+        let fill_a = 600_000;
+        let fill_b = 1_200_000 - head.len() - middle.len() - tail.len() - fill_a;
+        let document = format!(
+            "{head}{}{middle}{}{tail}",
+            "a".repeat(fill_a),
+            "b".repeat(fill_b)
+        );
+        assert!(document.len() >= 1_199_000);
+        std::fs::write(source.path().join("whole-source.txt"), &document).unwrap();
+        model.left = Panel::new(Location::local(source.path()), &model.settings);
+        model.focus = Side::Left;
+        model.left.selection.toggle("whole-source.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+        // About 100k tokens of authorized history (400k ASCII characters).
+        let history_start = "HISTORIE-ZAČÁTEK ".to_string() + &"h".repeat(200_000);
+        let history_end = "HISTORIE-KONEC ".to_string() + &"g".repeat(200_000);
+        model.chat().push(Speaker::User, history_start);
+        model.chat().push(Speaker::Model, history_end);
+        let history_chars = model
+            .chat_session
+            .lines
+            .iter()
+            .filter(|line| line.text.starts_with("HISTORIE-"))
+            .map(|line| line.text.chars().count() as u64)
+            .sum::<u64>();
+        assert!(
+            (history_chars as f64 / 4.0 - 100_000.0).abs() < 10.0,
+            "history chars {history_chars} lines {:?}",
+            model
+                .chat_session
+                .lines
+                .iter()
+                .map(|l| (
+                    l.text.chars().count(),
+                    l.text.chars().take(20).collect::<String>()
+                ))
+                .collect::<Vec<_>>()
+        );
+        let calls: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+        model.ai_backend = Some(Arc::new(SerializedRecordingBackend {
+            calls: calls.clone(),
+        }));
+        model.chat().input = "Analyzuj celý dokument najednou.".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let calls = calls.lock().unwrap();
+        assert_eq!(
+            calls.len(),
+            1,
+            "the complete source is one provider request"
+        );
+        let (serialized, messages) = &calls[0];
+        assert!(
+            serialized.len() > document.len(),
+            "the actual serialized request carries the whole document bytes"
+        );
+        let serialized_text = String::from_utf8_lossy(serialized);
+        assert!(serialized_text.contains("BEGIN-ž🙂"));
+        assert!(serialized_text.contains("STŘED DOKUMENTU"));
+        assert!(serialized_text.contains("KONEC-س"));
+        assert!(serialized_text.contains("HISTORIE-ZAČÁTEK"));
+        assert!(serialized_text.contains("HISTORIE-KONEC"));
+        let last = messages.last().expect("active user turn");
+        let escaped = serde_json::to_string(&document).unwrap();
+        let escaped = escaped.trim_matches('"');
+        assert!(
+            last.content.contains(escaped),
+            "the active request contains the exact complete document, not a range"
+        );
+        assert!(!last.content.contains("A range boundary is artificial"));
+        assert!(model.chat_is_private());
+        drop(profile_dir);
+    }
+
+    #[test]
+    fn whole_source_original_analysis_sends_complete_large_source_with_history_once() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (mut model, _calls, profile_dir) =
+            routed_model_with(true, 2_500_000, Some(1_048_576), Some(512));
+        let source = tempfile::tempdir().unwrap();
+        let head = "BEGIN-ž🙂 ORIGINÁLNÍ SOUBOR\n";
+        let middle = "\nSTŘED ORIGINÁLU\n";
+        let tail = "\nKONEC-س ORIGINÁLU\n";
+        let fill_a = 600_000;
+        let fill_b = 1_200_000 - head.len() - middle.len() - tail.len() - fill_a;
+        let document = format!(
+            "{head}{}{middle}{}{tail}",
+            "a".repeat(fill_a),
+            "b".repeat(fill_b)
+        );
+        std::fs::write(source.path().join("whole-original.txt"), &document).unwrap();
+        model.left = Panel::new(Location::local(source.path()), &model.settings);
+        model.focus = Side::Left;
+        model.left.selection.toggle("whole-original.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        model.chat().push(
+            Speaker::User,
+            "HISTORIE-ORIGINÁL ".to_string() + &"h".repeat(200_000),
+        );
+        model.chat().push(
+            Speaker::Model,
+            "ODPOVĚĎ-HISTORIE ".to_string() + &"g".repeat(200_000),
+        );
+        let calls: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+        model.ai_backend = Some(Arc::new(SerializedRecordingBackend {
+            calls: calls.clone(),
+        }));
+        model.chat().input = "Analyzuj celý originál.".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let calls = calls.lock().unwrap();
+        assert!(!calls.is_empty());
+        let with_source: Vec<&(Vec<u8>, Vec<Message>)> = calls
+            .iter()
+            .filter(|(_, messages)| {
+                messages
+                    .iter()
+                    .any(|message| message.content.contains("BEGIN-ž🙂 ORIGINÁLNÍ"))
+            })
+            .collect();
+        assert_eq!(
+            with_source.len(),
+            1,
+            "the whole source appears in one request"
+        );
+        let (serialized, messages) = with_source[0];
+        let body = String::from_utf8_lossy(serialized);
+        assert!(body.contains("STŘED ORIGINÁLU"));
+        assert!(body.contains("KONEC-س ORIGINÁLU"));
+        assert!(body.contains("HISTORIE-ORIGINÁL"));
+        assert!(body.contains("ODPOVĚĎ-HISTORIE"));
+        let last = messages.last().unwrap();
+        assert!(last.content.contains(&document));
+        assert!(
+            !messages[0]
+                .content
+                .contains("A range boundary is artificial")
+        );
+        drop(calls);
+        drop(profile_dir);
     }
 }
 

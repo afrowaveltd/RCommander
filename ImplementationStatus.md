@@ -1,5 +1,30 @@
 # Implementation Status
 
+## 2026-12-22 — CHAT.3b partial: context budget service, technical policy and whole-source-first slice
+
+Added the shared headless `rc_runtime::context_budget::ContextBudgetService`
+(capacity source and accuracy labels, instructions/history/documents/tools/results/
+active-turn/overhead/output/reasoning/transport components, remaining tokens and
+occupancy, separate cumulative billed usage, privacy-preserving aggregate token
+calibration, script-aware estimate; reasoning inside shared output counted once).
+Added `TechnicalCompressionSettings` in core config (default enabled, 90% trigger,
+60% target, validated; independent of economic compression). Added
+`TextTarget::read_analysis_source` with a finite 16 MiB whole-source safety ceiling
+while keeping 8 KiB tool and 128 KiB range ceilings. Workspace analysis with a known
+local selected window and original-selection analysis above the range band now
+measure with the service and send the complete source plus authorized local history
+in one request when it fits; otherwise the existing progressive path remains.
+Recording-backend tests prove the exact complete document appears once in the
+serialized request for both workspace and original paths (1M window, >1.2 MB /
+~300k-token source, ~100k-token history, Unicode start/middle/end). 12 focused new
+tests (context_budget 6, technical 3, whole read 1, recording acceptance 2) and
+existing progressive/workspace tests pass. Workspace **4,127 / 0 / 48**,
+all-targets **4,104 / 0 / 48**, fmt/strict Clippy/release clean. No paid/network
+provider calls. Technical-compression application to the ordinary chat/room loop,
+small-source/document-container whole paths, exact remote serialized-body expansion,
+adaptive range resizing, live UI indicator and the rest of the mandatory matrix
+remain; CHAT.3b partial. Details: `Docs/Chat3bContextBudget-2026-12-22.md`.
+
 ## 2026-12-22 — CHAT.3a.1 stabilization from source review (implemented, verified locally)
 
 Addressed the owner's review of `7595e1b` / `44339bb` / `afdf372`:

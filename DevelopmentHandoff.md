@@ -1,3 +1,22 @@
+## 2026-12-22 — CHAT.3b partial first slice: context budget and whole-source-first analysis
+
+Added shared `rc_runtime::context_budget` service (capacity/accuracy/component
+measurement, remaining/occupancy, transport and separate cumulative usage,
+aggregate-only calibration, script-aware estimator), independent
+`TechnicalCompressionSettings` policy (enabled 90% -> 60%, defaults persisted),
+application-owned whole-source read ceiling (16 MiB safety ceiling; 8 KiB tool and
+128 KiB range limits unchanged), and whole-source-first measured requests for
+workspace analysis and large original selections with authorized local history.
+Acceptance recording backends verified complete >1.2 MB / ~300k-token document plus
+~100k-token history in one serialized request with beginning/middle/end and no range
+instruction. Focused tests: context_budget 6/0, technical 3/0, whole read 1/0,
+recording model tests 2/0; existing progressive original/workspace tests 8/0.
+Workspace **4,127 / 0 / 48**, all-targets **4,104 / 0 / 48**; fmt/strict Clippy/release
+clean. No paid calls. Remaining: wire technical compression into chat/room history
+loops, small-source/document-container/remote-exact whole paths, adaptive range
+sizing, live UI context indicator, full mandatory matrix. Details:
+`Docs/Chat3bContextBudget-2026-12-22.md`.
+
 ## 2026-12-22 — CHAT.3a.1 stabilization: revalidation, live lease lifecycle, privacy, lookup, uncertain UI and browser
 
 Completed the source-review stabilization slice on top of `afdf372`:
