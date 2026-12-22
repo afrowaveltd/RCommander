@@ -16,7 +16,16 @@ choices, quota checks and specific output limits remain independent.
 
 Regression run 51055619948 reproduced the missing thinking capability. PR #96
 covers discovery and the actual max_tokens in a loopback reviewed request.
-See the PR checks for the final results. Live provider acceptance remains open.
+
+Verified on PR #96 head 44d69ab, merged as 879447f. [Quality gates
+#519](https://github.com/afrowaveltd/RCommander/actions/runs/51063631480)
+passed on Linux and Windows. Linux cargo test --locked --workspace passed
+4,083 tests, 0 failed, 48 ignored. Formatting, strict Clippy and release passed.
+[Windows x64 #63](https://github.com/afrowaveltd/RCommander/actions/runs/51063784188)
+checked out 44d69ab and uploaded [the portable ZIP](https://github.com/afrowaveltd/RCommander/actions/runs/51063784188/artifacts/17549348986)
+(retained until 2027-01-21). Windows chat subset passed 276, failed 0,
+ignored 12. This supersedes #62, which failed the two legacy 512K assertions.
+No live paid call or desktop acceptance was performed.
 
 ## 2026-12-22 — Pinned HTTPS through an HTTP proxy
 

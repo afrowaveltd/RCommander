@@ -18,13 +18,22 @@ reviewed route could request just 1,024 completion tokens.
   Run 51060505048 confirmed the new wire tests and exposed two old workspace
   expectations of 512 Ki tokens despite a 1 Mi-token provider report. Updated
   those window assertions only. Output exhaustion and transfer refusal remain
-  required. See PR #96 for final gates. Windows #62 builds 884383f, before
-  test expectations and documentation only.
+  required. See the verification record below.
 - Manual acceptance: on the updated Windows build, reopen an older profile.
   Confirm the known remote window is read-only and local Ollama still allows
   adjustment. With authorization for live inference, repeat the Czech libc
   question and verify a visible answer and the request budget. Do not copy
   secrets into reports. No paid inference was performed during this work.
+
+Verified on PR #96 head 44d69ab, merged as 879447f. [Quality gates
+#519](https://github.com/afrowaveltd/RCommander/actions/runs/51063631480)
+passed on Linux and Windows. Linux cargo test --locked --workspace passed
+4,083 tests, 0 failed, 48 ignored. Formatting, strict Clippy and release passed.
+[Windows x64 #63](https://github.com/afrowaveltd/RCommander/actions/runs/51063784188)
+checked out 44d69ab and uploaded [the portable ZIP](https://github.com/afrowaveltd/RCommander/actions/runs/51063784188/artifacts/17549348986)
+(retained until 2027-01-21). Windows chat subset passed 276, failed 0,
+ignored 12. This supersedes #62, which failed the two legacy 512K assertions.
+No live paid call or desktop acceptance was performed.
 
 Resume CHAT.3a.1 below. Keep ENGUP.1–4 in the backlog. A translation agent
 can work on its own short-lived branch from the same main SHA with an agreed
