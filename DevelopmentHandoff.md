@@ -1,3 +1,18 @@
+## 2026-12-22 — CHAT.3b partial second slice: cached live context indicator and details
+
+Added `model/context_indicator` cached badge/dialog: accessible state glyph/colour/text,
+capacity/source/accuracy, all components (instructions/history/documents/tools/tool
+results/active/overhead/output/reasoning/shared generation), remaining, technical
+policy/last-compression/freed and separate cumulative billed usage; invalidation key
+covers draft/transcript/model/window/workspace/source/technical changes without file
+reads on repaint; independent per-room-agent indicators tested with two windows.
+Localization EN/CS/AR both trees. Tests: context_indicator 3/0; rc-i18n 68/0; workspace
+**4,130 / 0 / 48**, all-targets **4,107 / 0 / 48**; fmt/strict Clippy/release clean.
+No paid calls. Next: wire automatic technical history compression to 60% target while
+protecting mandatory evidence/active source, provider/tokenizer accuracy upgrades, and
+remaining CHAT.3b whole-source/transport/matrix items. Details:
+`Docs/Chat3bContextIndicator-2026-12-22.md`.
+
 ## 2026-12-22 — CHAT.3b partial first slice: context budget and whole-source-first analysis
 
 Added shared `rc_runtime::context_budget` service (capacity/accuracy/component

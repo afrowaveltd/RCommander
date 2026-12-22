@@ -1,5 +1,33 @@
 # Implementation Status
 
+## 2026-12-22 — CHAT.3b partial: cached live context indicator and details dialog
+
+CI evidence for first slice `7190e75`: Quality gates run `51194727239` **success** (Linux
+workspace success; Windows authentication guard success; opt-in Windows artifact, Real
+SFTP and Headless UI snapshot jobs skipped), Linux UI regressions run `51194727203`
+**success**. Native Windows VM (SLAVEK-WIN11, `RCommander-main`, cargo 1.100.1 MSVC,
+vcpkg OpenSSL 3.5.10 x64-windows-static-md) targeted tests on `127efea` tree: rc-runtime
+context_budget 6/0, rc-core whole read 1/0, rc-core technical 3/0, rcommander
+whole_source 2/0, rcommander context_indicator 3/0, rc-i18n 68/0. This record is folded
+into the second-slice commit before its push.
+
+
+Added `model::context_indicator`: a frame-less clickable chat badge showing occupied /
+capacity / percent / available tokens with accessible state glyph and colour for
+normal, elevated, near-compression, compressing and insufficient capacity; a
+`Dialog::ContextDetails` breakdown of capacity/input/output/source, every request
+component, remaining/usable, accuracy, shared reasoning counted once, technical
+compression policy, last compression/freed tokens and separate cumulative billed usage.
+The measurement is cached under a cheap invalidation key (model/window/output,
+transcript, draft, turn, workspace/source metadata, technical settings) and never reads
+files on the paint thread; room agents have independent indicators per own binding and
+window. EN/CS/AR keys in both locale trees. 3 new indicator tests (cache invalidation,
+state coverage, two room agents different windows), rc-i18n 68/0; workspace
+**4,130 / 0 / 48**, all-targets **4,107 / 0 / 48**, fmt/strict Clippy/release clean.
+No paid/network calls. Technical-compression wiring, provider-reported accuracy
+upgrades, full matrix and remaining whole-source paths remain; CHAT.3b partial. Details:
+`Docs/Chat3bContextIndicator-2026-12-22.md`.
+
 ## 2026-12-22 — CHAT.3b partial: context budget service, technical policy and whole-source-first slice
 
 Added the shared headless `rc_runtime::context_budget::ContextBudgetService`

@@ -203,6 +203,139 @@ fn transfer_uncertain(
     action
 }
 
+fn context_details(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    _state: &mut ContextDetailsState,
+) -> DialogAction {
+    let indicator = model.chat_context_indicator();
+    let measurement = &indicator.measurement;
+    let unknown = model.t("context.unknown");
+    let show = |value: Option<u64>| {
+        value
+            .map(|value| value.to_string())
+            .unwrap_or_else(|| unknown.clone())
+    };
+    ui.label(
+        RichText::new(format!(
+            "{} {}",
+            indicator.state.glyph(),
+            model.t(indicator.state.code())
+        ))
+        .strong(),
+    );
+    if !indicator.model_label.is_empty() {
+        ui.label(RichText::new(&indicator.model_label).strong());
+    }
+    ui.label(model.tf(
+        "context.details.capacity",
+        &[
+            ("capacity", &show(measurement.max_context_tokens)),
+            ("input", &show(measurement.max_input_tokens)),
+            ("output", &show(measurement.max_output_tokens)),
+            ("source", &model.t(measurement.capacity_source.code())),
+        ],
+    ));
+    ui.label(
+        model.tf(
+            "context.details.occupancy",
+            &[
+                ("occupied", &measurement.total_tokens.to_string()),
+                ("usable", &show(measurement.usable_capacity_tokens)),
+                (
+                    "percent",
+                    &measurement
+                        .occupancy_percent
+                        .map(|percent| percent.to_string())
+                        .unwrap_or_else(|| unknown.clone()),
+                ),
+                ("remaining", &show(measurement.remaining_tokens)),
+                ("accuracy", &model.t(measurement.accuracy.code())),
+            ],
+        ),
+    );
+    ui.separator();
+    let rows = [
+        (
+            "context.component.instructions",
+            measurement.instructions_tokens,
+        ),
+        ("context.component.history", measurement.history_tokens),
+        ("context.component.documents", measurement.document_tokens),
+        ("context.component.tools", measurement.tool_schema_tokens),
+        (
+            "context.component.tool_results",
+            measurement.tool_result_tokens,
+        ),
+        (
+            "context.component.active_turn",
+            measurement.active_turn_tokens,
+        ),
+        (
+            "context.component.overhead",
+            measurement.other_overhead_tokens,
+        ),
+        (
+            "context.component.output",
+            measurement.output_reserve_tokens,
+        ),
+        (
+            "context.component.reasoning",
+            measurement.reasoning_reserve_tokens,
+        ),
+        (
+            "context.component.generation",
+            measurement.generation_reserve_tokens,
+        ),
+    ];
+    for (key, tokens) in rows {
+        ui.label(model.tf(key, &[("tokens", &tokens.to_string())]));
+    }
+    if measurement.reasoning_inside_output_budget {
+        ui.label(RichText::new(model.t("context.details.reasoning_shared")).italics());
+    }
+    ui.separator();
+    ui.label(model.tf(
+        "context.details.technical",
+        &[
+            (
+                "enabled",
+                &if indicator.technical.enabled {
+                    model.t("context.enabled")
+                } else {
+                    model.t("context.disabled")
+                },
+            ),
+            ("trigger", &indicator.technical.trigger_percent.to_string()),
+            ("target", &indicator.technical.target_percent.to_string()),
+        ],
+    ));
+    ui.label(
+        model.tf(
+            "context.details.compression",
+            &[
+                (
+                    "last",
+                    &indicator
+                        .last_compression
+                        .clone()
+                        .unwrap_or_else(|| model.t("context.compression.none")),
+                ),
+                ("freed", &indicator.freed_tokens.to_string()),
+            ],
+        ),
+    );
+    if let Some(billed) = measurement.cumulative_billed_tokens {
+        ui.label(model.tf("context.details.billed", &[("tokens", &billed.to_string())]));
+    }
+    ui.label(RichText::new(model.t("context.details.note")).italics());
+    ui.add_space(6.0);
+    if ui.button(model.t("transfer.preview.cancel")).clicked() {
+        return DialogAction::Close;
+    }
+    DialogAction::None
+}
+
 fn transfer_browser(
     ui: &mut egui::Ui,
     model: &mut Model,
@@ -461,6 +594,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::TransferPreview(state) => transfer_preview(ui, model, state),
             Dialog::TransferUncertain(state) => transfer_uncertain(ui, model, state),
             Dialog::TransferBrowser(state) => transfer_browser(ui, model, state),
+            Dialog::ContextDetails(state) => context_details(ui, model, state),
         };
     });
     if !open {
@@ -1226,6 +1360,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::TransferPreview(_) => "transfer.preview.title",
         Dialog::TransferUncertain(_) => "transfer.uncertain.title",
         Dialog::TransferBrowser(_) => "transfer.browser.title",
+        Dialog::ContextDetails(_) => "context.details.title",
     };
     model.t(key)
 }

@@ -357,6 +357,53 @@ fn body(
             }
         }
     });
+    {
+        let indicator = model.chat_context_indicator();
+        let measurement = &indicator.measurement;
+        let color = match indicator.state {
+            crate::model::context_indicator::ContextIndicatorState::Normal => {
+                ui.visuals().text_color()
+            }
+            crate::model::context_indicator::ContextIndicatorState::Elevated => {
+                ui.visuals().warn_fg_color
+            }
+            crate::model::context_indicator::ContextIndicatorState::NearCompression
+            | crate::model::context_indicator::ContextIndicatorState::Compressing => {
+                ui.visuals().warn_fg_color
+            }
+            crate::model::context_indicator::ContextIndicatorState::Insufficient => {
+                ui.visuals().error_fg_color
+            }
+        };
+        let occupancy = measurement
+            .occupancy_percent
+            .map(|percent| percent.to_string())
+            .unwrap_or_else(|| model.t("context.unknown"));
+        let capacity = measurement
+            .max_context_tokens
+            .map(|tokens| tokens.to_string())
+            .unwrap_or_else(|| model.t("context.unknown"));
+        let remaining = measurement
+            .remaining_tokens
+            .map(|tokens| tokens.to_string())
+            .unwrap_or_else(|| model.t("context.unknown"));
+        let label = format!(
+            "{} {}  Context: {} / {} tokens ({} %)  Available: {}",
+            indicator.state.glyph(),
+            model.t(indicator.state.code()),
+            measurement.total_tokens,
+            capacity,
+            occupancy,
+            remaining
+        );
+        if ui
+            .add(egui::Button::new(RichText::new(label).color(color).small()).frame(false))
+            .on_hover_text(model.t("context.indicator.open"))
+            .clicked()
+        {
+            model.open_context_details();
+        }
+    }
     if model.chat_source_consent().is_some() {
         analysis::consent(ui, model, palette, running);
     }

@@ -173,6 +173,19 @@ serialized-body expansion, adaptive range resizing, the live UI indicator and fu
 mandatory matrix remain; CHAT.3b stays partial. See
 [Docs/Chat3bContextBudget-2026-12-22.md](Docs/Chat3bContextBudget-2026-12-22.md).
 
+### CHAT.3b implementation note — live context indicator and details (2026-12-22, partial)
+
+Added the cached compact chat context badge and `Dialog::ContextDetails` details panel
+over the shared `ContextBudgetService`: state glyph/colour plus accessible text, cached
+measurement invalidation on draft/transcript/model/document/settings changes, every
+component, capacity source and accuracy label, shared reasoning counted once, separate
+cumulative billed usage and technical-compression policy/last-compression fields.
+Room agents expose independent per-binding indicators by their own window, tested with
+two different windows. Automatic technical-compression application, live provider-
+accuracy upgrades, small/document/remote whole paths and the rest of the mandatory
+matrix remain; CHAT.3b stays partial. See
+[Docs/Chat3bContextIndicator-2026-12-22.md](Docs/Chat3bContextIndicator-2026-12-22.md).
+
 ### CHAT.3a.1 — Active project takeover (2026-12-21, planned)
 
 When work continues under another model, agent or provider, transfer the

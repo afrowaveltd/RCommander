@@ -51,6 +51,7 @@ pub mod workloadrun;
 pub mod workspacereview;
 use sources::{SourceAction, SourceMenuAction};
 pub use surfaces::{FnKey, Surface};
+pub mod context_indicator;
 pub mod themes;
 pub mod toolchat;
 pub mod transfer;
@@ -777,6 +778,8 @@ pub struct Model {
     pub pending_transfer: Option<transfer::PendingTransfer>,
     /// Inventory and destination of the latest live transfer for permission-checked lookup.
     pub transfer_lookup: Option<transfer::TransferLookupState>,
+    /// Cached compact context-occupancy indicator for the live chat (CHAT.3b).
+    pub(crate) context_indicator_cache: Option<context_indicator::ContextIndicatorCache>,
     /// Lease-held transfer currently being processed by a chat/room provider turn.
     pub(crate) active_transfer: Option<transfer::ActiveTransfer>,
     /// True from transfer approval until its provider turn terminates; blocks automatic retries.
@@ -1067,6 +1070,7 @@ impl Model {
             chat_session: chat::ChatSession::default(),
             pending_transfer: None,
             transfer_lookup: None,
+            context_indicator_cache: None,
             active_transfer: None,
             transfer_turn_fenced: false,
             chat_recovery_store: None,

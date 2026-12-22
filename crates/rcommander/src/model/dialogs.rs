@@ -127,6 +127,8 @@ pub enum Dialog {
     TransferUncertain(TransferUncertainState),
     /// Paged history browser of what was transferred, omitted and can still be looked up.
     TransferBrowser(TransferBrowserState),
+    /// Detailed context-occupancy breakdown opened from the compact chat indicator.
+    ContextDetails(ContextDetailsState),
 }
 
 /// The question a blocked connection worker is waiting on, and the localisation keys
@@ -2826,6 +2828,10 @@ pub struct TransferUncertainState {
     pub source: TransferSource,
     pub record: TransferLifecycleRecord,
 }
+
+/// State of the context details dialog (values come from the cached indicator).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ContextDetailsState {}
 
 /// State of the paged transfer history browser. Only metadata is held; message content is
 /// fetched per selection through the live permission-checked lookup.
