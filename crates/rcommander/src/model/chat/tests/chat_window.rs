@@ -951,3 +951,34 @@ fn remote_capacity_supersedes_stale_window_settings_without_mutating_local_profi
         assert_eq!(stored.context_tokens, Some(4_096));
     }
 }
+
+#[test]
+fn reviewed_transfer_rechecks_the_live_history_before_one_wire_call() {
+    let wire = super::ReviewedWire::start_for_model(std::time::Duration::ZERO, "tiny:1b");
+    let (_dir, mut model, _) = routed_fixture(
+        ProviderKind::OllamaCloud,
+        false,
+        Some(8192),
+        Some(8192),
+        reported(8192),
+        &wire.url,
+    );
+    let prices = &mut model.settings.agent.model_catalog.models[0].prices;
+    prices.input = Some(10);
+    prices.output = Some(20);
+    history(&mut model, 3);
+    model.chat_session.remote_model_selected = true;
+    model.chat_session.input = "Navážeme na původní rozhodnutí".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    let (stale, _) = model.chat_transfer_preview().unwrap();
+    model.chat_session.lines[0].text.push_str(" oprava");
+    assert!(matches!(model.chat_transfer_send(&stale), CommandOutcome::Failed(_)));
+    assert_eq!(wire.count(), 0);
+    let (approved, _) = model.chat_transfer_preview().unwrap();
+    assert_eq!(model.chat_transfer_send(&approved), CommandOutcome::Ok);
+    settle(&mut model);
+    assert_eq!(wire.count(), 1, "{:?}", model.last_error);
+    let body = &wire.bodies()[0];
+    assert!(body.contains("Older question 0") && body.contains("oprava"));
+    assert!(body.contains("Older question 2"));
+}

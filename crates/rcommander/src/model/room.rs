@@ -1597,6 +1597,39 @@ mod tests {
         assert!(!visible[0].audience.includes(&a));
     }
 
+    #[test]
+    fn public_transfer_keeps_originals_and_excludes_private_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        model.set_ai_provider(Some(Arc::new(Capture(seen.clone()))));
+        model.open_room();
+        let a = model.room_add_agent("Anchor", "reviewer", "m1", "Ollama").unwrap();
+        model.room_send(ComposerChoice::Private(a.clone()), "never public").unwrap();
+        model.room_pass().unwrap();
+        model.room_send(ComposerChoice::PublicTo(a.clone()), "public original").unwrap();
+        model.room_pass().unwrap();
+        let binding = GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap();
+        model.settings.agent.generation_profiles.set(
+            binding.clone(),
+            Some(GenerationTask::Chat),
+            rc_core::generation::GenerationPreferences {
+                working_context: std::num::NonZeroU64::new(8192),
+                max_generated: std::num::NonZeroU64::new(512),
+                ..Default::default()
+            },
+        );
+        model.room_session.as_mut().unwrap().bindings.insert(a.clone(), binding);
+        let (digest, _) = model.room_transfer_preview(&a, "next").unwrap();
+        assert!(model.room_transfer_send(&a, "changed", &digest).is_err());
+        assert!(seen.lock().unwrap().is_empty());
+        model.room_transfer_send(&a, "next", &digest).unwrap();
+        settle_room(&mut model);
+        let text = seen.lock().unwrap().join("\n");
+        assert!(text.contains("public original") && text.contains("next"), "{text}");
+        assert!(!text.contains("never public"));
+    }
+
     #[derive(Debug)]
     struct Capture(Arc<std::sync::Mutex<Vec<String>>>);
 
