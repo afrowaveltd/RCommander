@@ -8,7 +8,7 @@ reduced payload + permission-checked lookup_original/lookup_neighbors. Tests:
 6 new project_transfer cases (11 total), no paid calls. Remaining: desktop/
 room UI building the inventory from live transcripts and presenting preview/
 consent, actual chat dispatch wiring, and live recording-provider acceptance.
-Local workspace 4,093/0/48, all-targets 4,070/0/48; fmt/clippy/release clean. Docs: Docs/Chat3a1PreviewConsentDispatch-2026-12-22.md. Next: wire preview/
+Local workspace 4,093/0/48, all-targets 4,070/0/48; fmt/clippy/release clean; CI 51144514691 success on 694e1c0 (Linux 35m44s, Windows 39m7s). Windows VM native 694e1c0 project_transfer 11/0. Docs: Docs/Chat3a1PreviewConsentDispatch-2026-12-22.md. Next: wire preview/
 consent into chat model/UI and dispatch payloads through the provider path.
 
 ## 2026-12-22 — Provider API key storage indicator (implemented)

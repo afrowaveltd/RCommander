@@ -16,7 +16,11 @@ stale history/destination, duplicate/refusal/journal intactness, scope matching,
 reduced payload/lookup permissions, crash recovery without secrets, and paused
 unknown/excerpt-only/missing-essential paths. No paid/network call. Desktop
 preview/consent UI and live chat dispatch wiring remain; CHAT.3a.1 partial.
-Local workspace **4,093 / 0 / 48**, all-targets **4,070 / 0 / 48**; fmt/strict Clippy/release clean. Details: `Docs/Chat3a1PreviewConsentDispatch-2026-12-22.md`.
+Local workspace **4,093 / 0 / 48**, all-targets **4,070 / 0 / 48**; fmt/strict Clippy/release clean; [Quality gates
+51144514691](https://github.com/afrowaveltd/RCommander/actions/runs/51144514691)
+**success** on `694e1c0` (Linux 35m44s, Windows 39m7s). Windows VM native
+`694e1c0` `cargo test --locked -p rc-runtime --lib project_transfer`: 11/0.
+Details: `Docs/Chat3a1PreviewConsentDispatch-2026-12-22.md`.
 
 
 ## 2026-12-22 — Provider API key storage indicator
