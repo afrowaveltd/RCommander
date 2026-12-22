@@ -511,6 +511,19 @@ impl HandoverLease {
             .is_some_and(|lease| lease.token == self.token)
     }
 
+    /// Verify the actual conversation, token and expiry at a dispatch boundary.
+    pub fn owns_at(&self, conversation: &str, now: i64) -> bool {
+        fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
+            .is_some_and(|lease| {
+                lease.version == LEASE_VERSION
+                    && lease.token == self.token
+                    && lease.conversation == conversation
+                    && lease.expires_at > now
+            })
+    }
+
     /// Extend this holder's lease while it is still the exact owner. Returns false after a
     /// takeover or release; the caller must then stop any further work.
     pub fn renew(&self, now: i64, ttl_seconds: i64) -> bool {

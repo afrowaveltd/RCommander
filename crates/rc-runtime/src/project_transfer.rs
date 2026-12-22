@@ -6,6 +6,8 @@
 //! happens here. An unknown window is never treated as unlimited; an excerpt-only
 //! disclosure grant cannot silently become full project-history permission.
 
+pub mod live;
+
 use crate::chat_context::{ProjectionError, WindowShare, framed_prompt_tokens, project};
 use rc_llm::{Message, Role, ToolSpec};
 use serde::{Deserialize, Serialize};
@@ -465,12 +467,12 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
         paused = Some(TransferPauseReason::ConversationMismatch);
     } else if inventory.task_id != destination.task_id {
         paused = Some(TransferPauseReason::TaskMismatch);
-    } else if destination.participant != inventory.source_participant {
-        match &destination.delegated_from {
-            Some(previous) if previous == &inventory.source_participant => {}
-            _ => paused = Some(TransferPauseReason::ParticipantMismatch),
-        }
-    } else if destination.delegated_from.is_some() {
+    } else if inventory.receiving_account != destination.account
+        || inventory.receiving_participant != destination.participant
+        || destination.delegated_from.as_ref()
+            != (destination.participant != inventory.source_participant)
+                .then_some(&inventory.source_participant)
+    {
         paused = Some(TransferPauseReason::ParticipantMismatch);
     } else if destination.disclosure != TransferDisclosure::FullProjectHistory {
         paused = Some(TransferPauseReason::ExcerptOnlyGrant);
@@ -1190,7 +1192,7 @@ pub fn prepare_transfer(request: &TransferRequest) -> PreparedTransfer {
 /// Reprepare the current request, validate consent/scope/claim, refuse stale previews and
 /// duplicates, then return the exact payload plan and journal receipt.
 #[allow(clippy::too_many_arguments)]
-pub fn dispatch_transfer(
+fn dispatch_transfer(
     request: &TransferRequest,
     prepared: &PreparedTransfer,
     consent: Option<&TransferConsent>,
@@ -1340,7 +1342,7 @@ fn check_lookup_access(
 
 /// Read one authorized original at its exact revision. Permission is checked on every read
 /// against the receiving participant/account and disclosure scope, never inferred from an old link.
-pub fn lookup_original<'a>(
+fn lookup_original<'a>(
     inventory: &'a ProjectInventory,
     id: &str,
     revision: u64,
@@ -1368,7 +1370,7 @@ pub fn lookup_original<'a>(
 
 /// Adjacent authorized passages around one exact revision, each still inside the inventory's
 /// audience. Used by Reduced context with look-up after restart.
-pub fn lookup_neighbors<'a>(
+fn lookup_neighbors<'a>(
     inventory: &'a ProjectInventory,
     id: &str,
     revision: u64,
@@ -1383,7 +1385,7 @@ pub fn lookup_neighbors<'a>(
         .position(|entry| std::ptr::eq(entry, target))
         .ok_or(LookupError::NotFound)?;
     let start = index.saturating_sub(before);
-    let end = (index + 1 + after).min(inventory.entries.len());
+    let end = (index + 1).saturating_add(after).min(inventory.entries.len());
     Ok(inventory.entries[start..end]
         .iter()
         .filter(|entry| matches!(entry.access, EntryAccess::Included))
@@ -1731,6 +1733,7 @@ mod tests {
         let mut request = request(inventory(), Some(1_000_000));
         request.destination.participant = "agent-b".into();
         request.destination.delegated_from = Some("agent-a".into());
+        request.inventory.receiving_participant = "agent-b".into();
         let result = decide_transfer(&request);
         assert_eq!(result.decision, FitDecision::FullHistory);
         assert_eq!(result.preview.source_participant, "agent-a");
