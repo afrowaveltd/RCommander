@@ -25,7 +25,8 @@ passed on Linux and Windows. Linux cargo test --locked --workspace passed
 checked out 44d69ab and uploaded [the portable ZIP](https://github.com/afrowaveltd/RCommander/actions/runs/51063784188/artifacts/17549348986)
 (retained until 2027-01-21). Windows chat subset passed 276, failed 0,
 ignored 12. This supersedes #62, which failed the two legacy 512K assertions.
-No live paid call or desktop acceptance was performed.
+The owner subsequently confirmed that the Windows #63 fix works. The
+provider settings key storage indicator is planned and remains unimplemented.
 
 ## 2026-12-22 — Pinned HTTPS through an HTTP proxy
 

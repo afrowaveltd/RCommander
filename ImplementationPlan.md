@@ -8378,6 +8378,26 @@ in RC resources. Preserve order and do not silently discard repeated
 purposes with distinct IDs. Validate IDs, URLs and metadata; handle absent
 or unknown optional types safely. No arbitrary executable actions in links.
 
+**API key storage indicator (owner request, 2026-12-22, planned).**
+In provider settings, show a persistent, localized text label next to the
+write-only API key field for each connection that supports keys. Use
+**Key stored** (CS **Klíč uložen**) or **No key stored** (CS **Klíč není uložen**).
+When the wallet is locked or unavailable, report that state separately.
+A stored key only confirms local presence. Checking validity is a separate
+action. Opening settings must never contact the provider or trigger a paid call.
+
+- Resolve presence in the active owner's wallet using the same
+  `provider_secret_id()` as inference (provider kind, connection ID and
+  normalized endpoint). Return only a status to the view. Never prefill the
+  field or expose key characters, length or fingerprints in UI or diagnostics.
+- Refresh on opening, rebinding, wallet lock/unlock and successful key changes.
+  Ignore stale results. Typing a draft or failing to save cannot establish
+  storage. Avoid wallet reads on every repaint.
+- Acceptance tests with an isolated wallet cover absent, saved, replaced,
+  removed, locked and unavailable states, failed writes, restart, and two
+  connections to the same provider. Verify EN/CS/AR labels, no secret leakage
+  and zero provider traffic. Keep existing credential and approval rules.
+
 For a provider requiring API credentials, prioritize a localized
 **Get an API key** action when a verified official acquisition page is
 available. Also prioritize **View pricing** for paid or subscription

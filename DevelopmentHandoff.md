@@ -1,3 +1,11 @@
+## 2026-12-22 — Provider settings follow-up (planned)
+
+The owner confirmed Windows #63 works. See **API key storage indicator** in
+ImplementationPlan.md. Start with wallet fixtures in the provider model layer
+(`crates/rcommander/src/model/routing.rs`). Show the resulting status beside
+the key field in `crates/rcommander/src/ui/dialogs.rs`. Keep the field empty
+after saving and distinguish storage from authentication. No live calls needed.
+
 ## 2026-12-22 — Windows proxy and remote chat context (PR #95, #96)
 
 Start from current main. The owner confirmed the proxy fix in Windows build
