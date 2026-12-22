@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-22 — Provider API key storage indicator
+
+Added local-only key presence status in the provider model layer and Options →
+Models: Key stored / No key stored / Wallet locked / Wallet unavailable
+(EN/CS/AR) beside each write-only key field, using the same
+`provider_secret_id()` slot as inference. Status is refreshed explicitly on
+page open, draft rebinding, wallet lock/unlock and key changes; cached
+generations ignore stale results and avoid wallet reads on repaint. A failed
+wallet write rolls back and never reports stored; an old key survives a failed
+replacement. Model and UI tests cover isolated wallet states and assert zero
+provider traffic and no secret leakage. Local workspace **4,087 / 0 / 48**,
+all-targets **4,064 / 0 / 48**; fmt/strict Clippy/release clean. Details:
+`Docs/ProviderKeyStorageIndicator-2026-12-22.md`.
+
+
 ## 2026-12-22 — DeepSeek ordinary chat output and context
 
 Discovery recognizes effort.supported_levels. Reviewed routed chat reuses checked

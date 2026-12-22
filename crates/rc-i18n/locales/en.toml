@@ -2786,3 +2786,7 @@ authors = ["RCommander contributors"]
 "connections.github.read.license" = "License"
 "connections.github.status.no_reads" = "No read permissions"
 "handover.wait.context_unknown" = "Context window unknown"
+"ai.strata.key.stored" = "Key stored"
+"ai.strata.key.missing" = "No key stored"
+"ai.strata.key.locked" = "Wallet locked"
+"ai.strata.key.unavailable" = "Wallet unavailable"

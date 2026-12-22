@@ -859,3 +859,181 @@ fn the_ledger_is_readable_while_a_model_is_answering() {
         "and settled once the answer arrived"
     );
 }
+
+#[test]
+fn provider_key_storage_labels_are_localized_and_never_show_key_material() {
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    let cases = [
+        (
+            "en",
+            "Key stored",
+            "No key stored",
+            "Wallet locked",
+            "Wallet unavailable",
+        ),
+        (
+            "cs",
+            "Klíč uložen",
+            "Klíč není uložen",
+            "Peněženka je uzamčena",
+            "Peněženka není dostupná",
+        ),
+        (
+            "ar",
+            "المفتاح محفوظ",
+            "لا يوجد مفتاح محفوظ",
+            "المحفظة مقفلة",
+            "المحفظة غير متاحة",
+        ),
+    ];
+    for (language, stored_label, missing_label, locked_label, unavailable_label) in cases {
+        for state in ["missing", "stored", "locked", "unavailable"] {
+            let profile = tempfile::tempdir().unwrap();
+            let mut settings = Settings::default();
+            settings.agent.model_catalog = ModelCatalog {
+                connections: vec![ProviderConnection {
+                    id: "work".into(),
+                    kind: ProviderKind::DeepSeek,
+                    base_url: "https://api.deepseek.com".into(),
+                    ..ProviderConnection::default()
+                }],
+                ..ModelCatalog::default()
+            };
+            let mut model = Model::for_test(
+                settings,
+                Location::local(profile.path()),
+                Location::local(profile.path()),
+            );
+            model.config_dir_override = Some(profile.path().to_path_buf());
+            model.strings = Box::new(crate::i18n::TranslatorStrings::discover(
+                &locale_dir,
+                language,
+            ));
+            let connection = model.settings.agent.model_catalog.connections[0].clone();
+            let slot = connection.provider_secret_id().unwrap();
+            let secret = "sk-ui-secret-987654321";
+            use rc_core::secrets::SecretStore;
+            match state {
+                "stored" => {
+                    let mut store = rc_core::secrets::MemoryStore::new();
+                    store.set(&slot, secret).unwrap();
+                    model.set_secret_store(Box::new(store));
+                }
+                "locked" => {
+                    model.unlock_secrets("passphrase").unwrap();
+                    model.secrets.set(&slot, secret).unwrap();
+                    model.persist_secrets().unwrap();
+                    model.lock_secrets();
+                }
+                "unavailable" => {
+                    struct Failing;
+                    impl rc_core::secrets::SecretStore for Failing {
+                        fn get(&self, _: &str) -> rc_core::CoreResult<Option<String>> {
+                            Err(rc_core::CoreError::Config("wallet unavailable".into()))
+                        }
+                        fn set(&mut self, _: &str, _: &str) -> rc_core::CoreResult<()> {
+                            Err(rc_core::CoreError::Config("wallet unavailable".into()))
+                        }
+                        fn delete(&mut self, _: &str) -> rc_core::CoreResult<()> {
+                            Err(rc_core::CoreError::Config("wallet unavailable".into()))
+                        }
+                        fn source(&self) -> rc_core::secrets::SecretSource {
+                            rc_core::secrets::SecretSource::Missing
+                        }
+                        fn accounts(&self) -> Vec<String> {
+                            Vec::new()
+                        }
+                    }
+                    model.set_secret_store(Box::new(Failing));
+                }
+                _ => {}
+            }
+            let options_state = OptionsState::new(&model.settings, OptionsTab::Models);
+            let mut harness = Harness::builder()
+                .allow_missing_glyphs()
+                .with_size([1200.0, 900.0])
+                .build_ui_state(
+                    |ui, (model, state): &mut (Model, OptionsState)| {
+                        let keys = SettingsKeys {
+                            enter: false,
+                            escape: false,
+                            popup: false,
+                        };
+                        options(ui, model, state, keys);
+                    },
+                    (model, options_state),
+                );
+            harness.run();
+            let expected = match state {
+                "stored" => stored_label,
+                "locked" => locked_label,
+                "unavailable" => unavailable_label,
+                _ => missing_label,
+            };
+            harness.get_by_label(expected);
+            let rendered_model = &harness.state().0;
+            assert!(!rendered_model.settings.to_toml().unwrap().contains(secret));
+            assert!(!format!("{:?}", rendered_model.provider_key_statuses).contains(secret));
+        }
+    }
+}
+
+#[test]
+fn provider_key_status_refreshes_on_wallet_lock_and_unlock_while_settings_are_open() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut settings = Settings::default();
+    settings.agent.model_catalog = ModelCatalog {
+        connections: vec![ProviderConnection {
+            id: "work".into(),
+            kind: ProviderKind::DeepSeek,
+            base_url: "https://api.deepseek.com".into(),
+            ..ProviderConnection::default()
+        }],
+        ..ModelCatalog::default()
+    };
+    let mut model = Model::for_test(
+        settings,
+        Location::local(profile.path()),
+        Location::local(profile.path()),
+    );
+    model.config_dir_override = Some(profile.path().to_path_buf());
+    model.strings = Box::new(crate::i18n::TranslatorStrings::discover(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales"),
+        "en",
+    ));
+    model.unlock_secrets("passphrase").unwrap();
+    let connection = model.settings.agent.model_catalog.connections[0].clone();
+    assert!(
+        model
+            .remember_provider_key(&connection, "sk-open-secret")
+            .is_ok()
+    );
+    let options_state = OptionsState::new(&model.settings, OptionsTab::Models);
+    let mut harness = Harness::builder()
+        .allow_missing_glyphs()
+        .with_size([1200.0, 900.0])
+        .build_ui_state(
+            |ui, (model, state): &mut (Model, OptionsState)| {
+                let keys = SettingsKeys {
+                    enter: false,
+                    escape: false,
+                    popup: false,
+                };
+                options(ui, model, state, keys);
+            },
+            (model, options_state),
+        );
+    harness.run();
+    harness.get_by_label("Key stored");
+    harness.state_mut().0.lock_secrets();
+    harness.run();
+    harness.get_by_label("Wallet locked");
+    harness
+        .state_mut()
+        .0
+        .unlock_existing_secrets("passphrase")
+        .unwrap();
+    harness.run();
+    harness.get_by_label("Key stored");
+    assert!(!format!("{:?}", harness.state().0.provider_key_statuses).contains("sk-open-secret"));
+}

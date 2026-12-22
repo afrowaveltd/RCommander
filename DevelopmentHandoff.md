@@ -1,3 +1,15 @@
+## 2026-12-22 — Provider API key storage indicator (implemented)
+
+Implemented the planned storage indicator in the provider model layer and
+Options → Models. `ProviderKeyStatus` (Stored/Missing/Locked/Unavailable) uses
+the inference slot, cached by generation and refreshed on open/rebind/wallet
+lock-unlock/key changes; failed wallet writes roll back instead of appearing
+stored. EN/CS/AR labels appear next to each write-only key field; no provider
+traffic or secret readback. Tests: routing model wallet matrix + failed writes
++ stale generation + panicking provider; UI harness labels and live lock/unlock
+refresh. Local workspace 4,087/0/48, all-targets 4,064/0/48; fmt/clippy/release clean. Docs: Docs/ProviderKeyStorageIndicator-2026-12-22.md. Next: CHAT.3a.1
+preview/consent/dispatch and indexed lookup.
+
 ## 2026-12-22 — Provider settings follow-up (planned)
 
 The owner confirmed Windows #63 works. See **API key storage indicator** in

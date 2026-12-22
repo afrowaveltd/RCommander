@@ -2728,3 +2728,7 @@ authors = ["RCommander contributors"]
 "connections.github.read.license" = "الترخيص"
 "connections.github.status.no_reads" = "لا توجد أذونات قراءة"
 "handover.wait.context_unknown" = "نافذة السياق غير معروفة"
+"ai.strata.key.stored" = "المفتاح محفوظ"
+"ai.strata.key.missing" = "لا يوجد مفتاح محفوظ"
+"ai.strata.key.locked" = "المحفظة مقفلة"
+"ai.strata.key.unavailable" = "المحفظة غير متاحة"

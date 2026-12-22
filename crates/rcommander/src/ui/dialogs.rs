@@ -2155,8 +2155,42 @@ fn rescue_model_selector(ui: &mut egui::Ui, model: &mut Model, state: &mut Optio
     );
 }
 
+fn refresh_provider_key_statuses(model: &mut Model, state: &mut OptionsState) {
+    let slots: Vec<(String, String)> = state
+        .draft
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .map(|connection| {
+            (
+                connection.id.clone(),
+                connection.provider_secret_id().unwrap_or_default(),
+            )
+        })
+        .collect();
+    if state.provider_key_slots == slots
+        && state.provider_key_generation == model.provider_key_generation()
+    {
+        return;
+    }
+    let connections = &state.draft.agent.model_catalog.connections;
+    model.refresh_provider_key_statuses(connections);
+    state.provider_key_generation = model.provider_key_generation();
+    state.provider_key_statuses = connections
+        .iter()
+        .filter_map(|connection| {
+            model
+                .provider_key_status(&connection.id)
+                .map(|status| (connection.id.clone(), status))
+        })
+        .collect();
+    state.provider_key_slots = slots;
+}
+
 fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     let palette = crate::theme::Palette::for_model(model);
+    refresh_provider_key_statuses(model, state);
     ui.label(
         egui::RichText::new(model.catalogue_summary_for(&state.draft.agent.model_catalog))
             .small()
@@ -2277,6 +2311,22 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 } else if !key.is_empty() {
                     ui.data_mut(|data| data.insert_temp(key_slot, key));
                 }
+                let status = state
+                    .provider_key_statuses
+                    .get(&connection.id)
+                    .copied()
+                    .unwrap_or(super::super::model::ProviderKeyStatus::Missing);
+                let colour = match status {
+                    super::super::model::ProviderKeyStatus::Stored => palette.accent,
+                    super::super::model::ProviderKeyStatus::Missing => palette.hidden,
+                    super::super::model::ProviderKeyStatus::Locked
+                    | super::super::model::ProviderKeyStatus::Unavailable => palette.warning,
+                };
+                ui.label(
+                    egui::RichText::new(model.t(status.key()))
+                        .small()
+                        .color(colour),
+                );
             });
         }
         if connection.kind == ProviderKind::DeepSeek {
@@ -2302,6 +2352,7 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             rebound_connections.push(previous_id);
         }
     }
+    let had_rebound = !rebound_connections.is_empty();
     for id in rebound_connections {
         state.draft.agent.model_catalog.retire_listed_context(&id);
     }
@@ -2314,6 +2365,10 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         state.routing_status = match model.remember_provider_key(&connection, &key) {
             Ok(note) | Err(note) => note,
         };
+        refresh_provider_key_statuses(model, state);
+    }
+    if had_rebound {
+        refresh_provider_key_statuses(model, state);
     }
     ui.horizontal_wrapped(|ui| {
         if ui.button(model.t("ai.route.add_connection")).clicked() {

@@ -78,6 +78,7 @@ pub use dialogs::WorkloadApprovalState;
 pub use dialogs::WorkloadRescueState;
 pub use git::GitConfigGate;
 pub use reset::{ResetReport, ResetScope};
+pub use routing::ProviderKeyStatus;
 
 /// Which of the two panels is meant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -684,6 +685,11 @@ pub struct Model {
     /// Where connection credentials are kept. Defaults to an in-memory store, so
     /// nothing is written to disk until the user unlocks the encrypted file.
     pub secrets: Box<dyn SecretStore>,
+    /// Cached provider-key storage status per connection id, refreshed explicitly by the UI
+    /// on open/rebind/wallet change. It never holds key material.
+    pub provider_key_statuses: std::collections::BTreeMap<String, ProviderKeyStatus>,
+    /// Monotonic generation used to ignore stale wallet status results.
+    pub provider_key_generation: u64,
     /// Owner-scoped GitHub connection state shared with the research host.
     pub github_connections: github_connections::GitHubConnections,
     /// Master passphrase of the encrypted store, kept in memory for this session
@@ -999,6 +1005,8 @@ impl Model {
             clipboard: Vec::new(),
             settings_dirty: false,
             secrets: Box::new(MemoryStore::new()),
+            provider_key_statuses: std::collections::BTreeMap::new(),
+            provider_key_generation: 0,
             github_connections: github_connections::GitHubConnections::new(
                 github_connections::profile_owner(),
             ),

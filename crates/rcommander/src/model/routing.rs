@@ -17,6 +17,27 @@ use super::{CommandOutcome, Model};
 use rc_core::providers::{self, ObservedModel, ProviderConnection};
 use rc_llm::Provider;
 
+/// Local wallet presence for one provider connection's API key. It never contains key
+/// material: presence, a locked wallet and an unavailable wallet are separate states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderKeyStatus {
+    Stored,
+    Missing,
+    Locked,
+    Unavailable,
+}
+
+impl ProviderKeyStatus {
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Stored => "ai.strata.key.stored",
+            Self::Missing => "ai.strata.key.missing",
+            Self::Locked => "ai.strata.key.locked",
+            Self::Unavailable => "ai.strata.key.unavailable",
+        }
+    }
+}
+
 impl Model {
     /// Every configured connection, in the order the page lists them.
     pub fn catalogue_connections(&self) -> &[ProviderConnection] {
@@ -272,6 +293,80 @@ impl Model {
         credentials
     }
 
+    /// Presence of one connection's key in the active owner wallet, using exactly the slot
+    /// inference uses. Only a status leaves this function; no key characters, length or
+    /// fingerprint is ever returned.
+    pub fn provider_key_status_for_connection(
+        &self,
+        connection: &ProviderConnection,
+    ) -> ProviderKeyStatus {
+        let Ok(slot) = connection.provider_secret_id() else {
+            return ProviderKeyStatus::Unavailable;
+        };
+        if self
+            .pending_secrets
+            .iter()
+            .any(|(pending, _)| pending == &slot)
+        {
+            return ProviderKeyStatus::Locked;
+        }
+        if self.secrets_exist() && !self.secrets_unlocked() {
+            return ProviderKeyStatus::Locked;
+        }
+        match self.secrets.get(&slot) {
+            Ok(Some(secret)) if !secret.is_empty() => ProviderKeyStatus::Stored,
+            Ok(_) => ProviderKeyStatus::Missing,
+            Err(_) => ProviderKeyStatus::Unavailable,
+        }
+    }
+
+    pub fn provider_key_generation(&self) -> u64 {
+        self.provider_key_generation
+    }
+
+    /// Forget cached status after a wallet or credential change; the next explicit refresh
+    /// computes fresh presence.
+    pub fn invalidate_provider_key_statuses(&mut self) {
+        self.provider_key_generation = self.provider_key_generation.wrapping_add(1);
+        self.provider_key_statuses.clear();
+    }
+
+    /// Refresh every connection's presence on open/rebind/wallet change. Returns the new
+    /// generation; callers may ignore it because this synchronous reference path applies it.
+    pub fn refresh_provider_key_statuses(&mut self, connections: &[ProviderConnection]) -> u64 {
+        let generation = self.provider_key_generation.wrapping_add(1);
+        self.provider_key_generation = generation;
+        let statuses = connections
+            .iter()
+            .map(|connection| {
+                (
+                    connection.id.clone(),
+                    self.provider_key_status_for_connection(connection),
+                )
+            })
+            .collect();
+        self.provider_key_statuses = statuses;
+        generation
+    }
+
+    /// Apply a status map only when it belongs to the current generation. A stale async
+    /// result is ignored instead of overwriting a newer wallet state.
+    pub fn apply_provider_key_statuses(
+        &mut self,
+        generation: u64,
+        statuses: std::collections::BTreeMap<String, ProviderKeyStatus>,
+    ) -> bool {
+        if generation != self.provider_key_generation {
+            return false;
+        }
+        self.provider_key_statuses = statuses;
+        true
+    }
+
+    pub fn provider_key_status(&self, connection_id: &str) -> Option<ProviderKeyStatus> {
+        self.provider_key_statuses.get(connection_id).copied()
+    }
+
     pub fn remember_provider_key(
         &mut self,
         connection: &ProviderConnection,
@@ -289,15 +384,31 @@ impl Model {
         let slot = connection
             .provider_secret_id()
             .map_err(|error| error.to_string())?;
-        self.secrets
-            .set(&slot, key)
-            .map_err(|error| error.to_string())?;
+        let previous = self.secrets.get(&slot).ok().flatten();
+        if let Err(error) = self.secrets.set(&slot, key) {
+            self.invalidate_provider_key_statuses();
+            return Err(error.to_string());
+        }
         if self.secrets_unlocked() {
-            self.persist_secrets()?;
+            if let Err(error) = self.persist_secrets() {
+                // A failed write must not leave the new key visible as stored in memory.
+                match previous.as_deref() {
+                    Some(old) => {
+                        let _ = self.secrets.set(&slot, old);
+                    }
+                    None => {
+                        let _ = self.secrets.delete(&slot);
+                    }
+                }
+                self.invalidate_provider_key_statuses();
+                return Err(error);
+            }
+            self.invalidate_provider_key_statuses();
             Ok(self.t("ai.strata.key_saved"))
         } else {
             self.pending_secrets.retain(|(pending, _)| pending != &slot);
             self.pending_secrets.push((slot, key.to_string()));
+            self.invalidate_provider_key_statuses();
             Ok(self.t("dialog.secrets.pending"))
         }
     }
@@ -971,6 +1082,8 @@ mod tests {
     use super::*;
     use rc_core::config::Settings;
     use rc_core::location::Location;
+    use rc_core::providers::ProviderKind;
+    use rc_core::secrets::SecretStore;
     use rc_llm::{ChatReply, ChatRequest, LlmError, Model as LlmModel};
     use std::sync::{Arc, Mutex};
 
@@ -1412,5 +1525,287 @@ mod tests {
         );
         // A nameless entry is dropped rather than recorded as an unusable model.
         assert!(observed_from_provider(&[listed("  ", &[])]).is_empty());
+    }
+
+    fn key_connection(id: &str, url: &str) -> ProviderConnection {
+        ProviderConnection {
+            id: id.into(),
+            kind: ProviderKind::DeepSeek,
+            base_url: url.into(),
+            ..ProviderConnection::default()
+        }
+    }
+
+    fn key_model() -> (tempfile::TempDir, Model) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = english_model(dir.path());
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        model.settings.agent.model_catalog.connections = vec![
+            key_connection("work", "https://api.deepseek.com"),
+            key_connection("personal", "https://api.deepseek.com"),
+        ];
+        (dir, model)
+    }
+
+    struct PanicProvider;
+    impl std::fmt::Debug for PanicProvider {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("PanicProvider")
+        }
+    }
+    impl Provider for PanicProvider {
+        fn kind(&self) -> &'static str {
+            "deepseek"
+        }
+        fn base_url(&self) -> &str {
+            "https://api.deepseek.com"
+        }
+        fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+            panic!("provider traffic must not happen for key status")
+        }
+        fn chat(&self, _request: &ChatRequest) -> Result<ChatReply, LlmError> {
+            panic!("provider traffic must not happen for key status")
+        }
+    }
+
+    struct UnavailableStore;
+    impl rc_core::secrets::SecretStore for UnavailableStore {
+        fn get(&self, _account: &str) -> rc_core::CoreResult<Option<String>> {
+            Err(rc_core::CoreError::Config("wallet unavailable".into()))
+        }
+        fn set(&mut self, _account: &str, _secret: &str) -> rc_core::CoreResult<()> {
+            Err(rc_core::CoreError::Config("wallet unavailable".into()))
+        }
+        fn delete(&mut self, _account: &str) -> rc_core::CoreResult<()> {
+            Err(rc_core::CoreError::Config("wallet unavailable".into()))
+        }
+        fn source(&self) -> rc_core::secrets::SecretSource {
+            rc_core::secrets::SecretSource::Missing
+        }
+        fn accounts(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn provider_key_status_covers_absent_saved_replaced_removed_restart_and_isolation() {
+        let (dir, mut model) = key_model();
+        model.ai_provider = Some(Arc::new(PanicProvider));
+        let connections = model.settings.agent.model_catalog.connections.clone();
+        model.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            model.provider_key_status("work"),
+            Some(ProviderKeyStatus::Missing)
+        );
+        assert_eq!(
+            model.provider_key_status("personal"),
+            Some(ProviderKeyStatus::Missing)
+        );
+        assert_eq!(model.t(ProviderKeyStatus::Missing.key()), "No key stored");
+
+        // No wallet yet: saving a key is pending/locked, never reported as persisted storage.
+        assert!(
+            model
+                .remember_provider_key(&connections[0], "sk-work-secret-1")
+                .is_ok()
+        );
+        assert_eq!(
+            model.provider_key_status_for_connection(&connections[0]),
+            ProviderKeyStatus::Locked
+        );
+        assert_eq!(
+            model.provider_key_status_for_connection(&connections[1]),
+            ProviderKeyStatus::Missing
+        );
+        // Unlock persists the pending key and separates the two connections.
+        model.unlock_secrets("passphrase").unwrap();
+        model.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            model.provider_key_status("work"),
+            Some(ProviderKeyStatus::Stored)
+        );
+        assert_eq!(
+            model.provider_key_status("personal"),
+            Some(ProviderKeyStatus::Missing)
+        );
+        assert_eq!(model.t(ProviderKeyStatus::Stored.key()), "Key stored");
+        let status_debug = format!("{:?}", model.provider_key_status("work"));
+        assert!(!status_debug.contains("sk-work-secret-1"));
+        assert!(
+            !model
+                .settings
+                .to_toml()
+                .unwrap()
+                .contains("sk-work-secret-1")
+        );
+        assert_eq!(
+            model
+                .secrets
+                .get(&connections[0].provider_secret_id().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("sk-work-secret-1")
+        );
+
+        // Replacement, then removal from the wallet.
+        assert!(
+            model
+                .remember_provider_key(&connections[0], "sk-work-secret-2")
+                .is_ok()
+        );
+        model.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            model.provider_key_status("work"),
+            Some(ProviderKeyStatus::Stored)
+        );
+        assert_eq!(
+            model
+                .secrets
+                .get(&connections[0].provider_secret_id().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("sk-work-secret-2")
+        );
+        let slot = connections[0].provider_secret_id().unwrap();
+        model.secrets.delete(&slot).unwrap();
+        model.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            model.provider_key_status("work"),
+            Some(ProviderKeyStatus::Missing)
+        );
+
+        // Restart with the encrypted file: locked is distinct, then unlock restores Stored.
+        assert!(
+            model
+                .remember_provider_key(&connections[0], "sk-work-secret-3")
+                .is_ok()
+        );
+        let settings = model.settings.clone();
+        let profile = dir.path().to_path_buf();
+        drop(model);
+        let mut restarted = Model::boot(
+            settings,
+            Box::new(crate::i18n::TranslatorStrings::discover(
+                &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales"),
+                "en",
+            )),
+            Location::local(&profile),
+            Location::local(&profile),
+        );
+        restarted.config_dir_override = Some(profile);
+        let connections = restarted.settings.agent.model_catalog.connections.clone();
+        restarted.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            restarted.provider_key_status("work"),
+            Some(ProviderKeyStatus::Locked)
+        );
+        assert_eq!(
+            restarted.t(ProviderKeyStatus::Locked.key()),
+            "Wallet locked"
+        );
+        restarted.unlock_existing_secrets("passphrase").unwrap();
+        assert_eq!(
+            restarted.provider_key_status("work"),
+            None,
+            "wallet change invalidates cache until refresh"
+        );
+        restarted.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            restarted.provider_key_status("work"),
+            Some(ProviderKeyStatus::Stored)
+        );
+        assert_eq!(
+            restarted.provider_key_status("personal"),
+            Some(ProviderKeyStatus::Missing)
+        );
+
+        // Rebinding the endpoint selects a different slot and cannot inherit the old key.
+        let mut rebound = connections.clone();
+        rebound[0].base_url = "https://api.deepseek.example".into();
+        restarted.refresh_provider_key_statuses(&rebound);
+        assert_eq!(
+            restarted.provider_key_status("work"),
+            Some(ProviderKeyStatus::Missing)
+        );
+        assert_eq!(
+            restarted.provider_key_status("personal"),
+            Some(ProviderKeyStatus::Missing)
+        );
+
+        // Locked/unavailable are reported separately; stale generations are ignored.
+        restarted.lock_secrets();
+        restarted.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            restarted.provider_key_status("work"),
+            Some(ProviderKeyStatus::Locked)
+        );
+        let old_generation = restarted.provider_key_generation();
+        restarted.refresh_provider_key_statuses(&connections);
+        let mut stale = std::collections::BTreeMap::new();
+        stale.insert("work".into(), ProviderKeyStatus::Stored);
+        assert!(!restarted.apply_provider_key_statuses(old_generation, stale));
+        assert_eq!(
+            restarted.provider_key_status("work"),
+            Some(ProviderKeyStatus::Locked)
+        );
+        restarted.unlock_existing_secrets("passphrase").unwrap();
+        restarted.set_secret_store(Box::new(UnavailableStore));
+        restarted.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            restarted.provider_key_status("work"),
+            Some(ProviderKeyStatus::Unavailable)
+        );
+        assert_eq!(
+            restarted.t(ProviderKeyStatus::Unavailable.key()),
+            "Wallet unavailable"
+        );
+    }
+
+    #[test]
+    fn failed_key_writes_never_report_stored_and_old_keys_survive() {
+        let (dir, mut model) = key_model();
+        model.unlock_secrets("passphrase").unwrap();
+        let connections = model.settings.agent.model_catalog.connections.clone();
+        // Make persistence fail after the in-memory set by pointing the wallet path at a directory.
+        model.secrets_path_override = Some(dir.path().to_path_buf());
+        let error = model
+            .remember_provider_key(&connections[0], "sk-failed-secret")
+            .unwrap_err();
+        assert!(!error.is_empty());
+        model.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            model.provider_key_status("work"),
+            Some(ProviderKeyStatus::Missing)
+        );
+
+        // With a previous key, a failed replacement keeps the old stored state.
+        model.secrets_path_override = None;
+        model.unlock_existing_secrets("passphrase").unwrap();
+        let mut store = rc_core::secrets::MemoryStore::new();
+        store
+            .set(&connections[0].provider_secret_id().unwrap(), "sk-old")
+            .unwrap();
+        model.set_secret_store(Box::new(store));
+        model.secret_passphrase = Some("passphrase2".into());
+        model.secrets_path_override = Some(dir.path().to_path_buf());
+        assert!(
+            model
+                .remember_provider_key(&connections[0], "sk-new")
+                .is_err()
+        );
+        model.refresh_provider_key_statuses(&connections);
+        assert_eq!(
+            model.provider_key_status("work"),
+            Some(ProviderKeyStatus::Stored)
+        );
+        assert_eq!(
+            model
+                .secrets
+                .get(&connections[0].provider_secret_id().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("sk-old"),
+            "a failed replacement restores the previous key"
+        );
     }
 }

@@ -1852,6 +1852,7 @@ impl Model {
         self.pending_secrets.clear();
         self.secret_passphrase = None;
         self.secrets = Box::new(rc_core::secrets::MemoryStore::new());
+        self.invalidate_provider_key_statuses();
         let path = self.secrets_file();
         std::fs::remove_file(&path).is_ok()
     }
@@ -1899,6 +1900,7 @@ impl Model {
         self.pending_secrets.clear();
         self.secrets = Box::new(store);
         self.secret_passphrase = Some(passphrase.to_string());
+        self.invalidate_provider_key_statuses();
         let count = self.secrets.accounts().len().to_string();
         self.report(self.tf("dialog.secrets.unlocked", &[("count", &count)]));
         Ok(())
@@ -1913,6 +1915,7 @@ impl Model {
             }
         }
         self.secrets = Box::new(rc_core::secrets::MemoryStore::new());
+        self.invalidate_provider_key_statuses();
         self.report(self.t("dialog.secrets.locked"));
     }
 
@@ -1941,6 +1944,7 @@ impl Model {
     /// once the user has unlocked it).
     pub fn set_secret_store(&mut self, store: Box<dyn rc_core::secrets::SecretStore>) {
         self.secrets = store;
+        self.invalidate_provider_key_statuses();
     }
 
     /// Store the password of a connection in the credential store.

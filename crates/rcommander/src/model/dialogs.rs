@@ -2185,6 +2185,11 @@ pub struct OptionsState {
     pub theme_status: String,
     /// Result of the last model-routing action (discovery, a refused edit).
     pub routing_status: String,
+    /// Cached provider-key storage status by connection id; refreshed only on explicit
+    /// open/rebind/wallet/key-change events, never on every repaint.
+    pub provider_key_statuses: std::collections::BTreeMap<String, super::ProviderKeyStatus>,
+    pub provider_key_generation: u64,
+    pub provider_key_slots: Vec<(String, String)>,
     /// Proxy selection being edited; committed into `draft.proxy` on OK.
     pub proxy_mode: ProxyMode,
     pub proxy_endpoint: String,
@@ -2246,6 +2251,9 @@ impl OptionsState {
             theme_name: settings.colors.theme.clone(),
             theme_status: String::new(),
             routing_status: String::new(),
+            provider_key_statuses: std::collections::BTreeMap::new(),
+            provider_key_generation: u64::MAX,
+            provider_key_slots: Vec::new(),
             proxy_mode,
             proxy_endpoint,
             proxy_bypass,

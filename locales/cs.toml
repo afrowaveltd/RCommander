@@ -2781,3 +2781,7 @@ authors = ["RCommander contributors"]
 "connections.github.read.license" = "Licence"
 "connections.github.status.no_reads" = "Žádná oprávnění ke čtení"
 "handover.wait.context_unknown" = "Okno kontextu není známé"
+"ai.strata.key.stored" = "Klíč uložen"
+"ai.strata.key.missing" = "Klíč není uložen"
+"ai.strata.key.locked" = "Peněženka je uzamčena"
+"ai.strata.key.unavailable" = "Peněženka není dostupná"
