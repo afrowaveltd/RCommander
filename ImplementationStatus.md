@@ -1,5 +1,40 @@
 # Implementation Status
 
+## 2026-12-22 — CHAT.3a.1 stabilization from source review (implemented, verified locally)
+
+Addressed the owner's review of `7595e1b` / `44339bb` / `afdf372`:
+
+- **P0 revalidation:** `confirm_pending_transfer` rebuilds the full chat/room
+  request from the live transcript, current draft, live provider/account/endpoint,
+  context window, reserves and two-pass actual-request price estimate; a changed
+  digest discards consent, preserves draft, stores a fresh Prepared record and
+  keeps the preview dialog open on the updated preview. No stale consent dispatches.
+- **P0 single-writer lifetime:** new `rc_runtime::project_transfer::live`
+  (`TransferSession`) acquires the real HandoverQueueStore lease, saves per-conversation
+  journals atomically under that lease (unique temp + fsync + rename + dir sync),
+  starts existing `LeaseHeartbeat`, distinguishes Dispatching / ProviderStarted /
+  Dispatched / Cancelled, refuses unresolved records, withholds late replies after
+  lease loss, closes pre-provider failures safely, and leaves provider-started/owner-stop
+  outcomes unresolved for explicit reconciliation with no automatic retry or handover.
+- **P0 group privacy:** public room turns use only public history; private history
+  of the same or other agents is excluded from public turns and stale digests are
+  invalidated; public transfer inventory filters to `Audience::Public`.
+- **P1/P2:** live lookup rebuilds destination/history permission on every read and
+  verifies content/revision/author via the receipt manifest SHA-256; unchanged
+  receipt metadata never grants authority after restart/revocation. Added
+  `Dialog::TransferUncertain` resolution (no resend) and paged `Dialog::TransferBrowser`
+  metadata browser with on-demand lookup and authorized neighbors. Preview now shows
+  remaining capacity and shortfall; EN/CS/AR both locale trees updated.
+- Tests: rc-runtime project_transfer 20/0 (incl. 3 live session/lease cases);
+  rcommander project_transfer 10/0; updated room privacy test + new same-agent
+  public-turn/digest test; i18n 68/0. Workspace **4,115 / 0 / 48**, all-targets
+  **4,092 / 0 / 48**; fmt check clean; strict Clippy exit 0; release build exit 0.
+  No paid/network provider calls; tests use recording/failing fixtures. Details:
+  `Docs/Chat3a1Stabilization-2026-12-22.md`.
+- Remaining: automatic preview/consent on model switch and shared-room automatic
+  transfers are still not enabled by design; CI and native Windows evidence for this
+  slice are recorded in the handoff when available.
+
 ## 2026-12-22 — CHAT.3a.1 partial: live chat/room transfer, preview UI and provider dispatch
 
 Added `model/transfer.rs`: builds the revisioned inventory from the real chat

@@ -1,3 +1,31 @@
+## 2026-12-22 — CHAT.3a.1 stabilization: revalidation, live lease lifecycle, privacy, lookup, uncertain UI and browser
+
+Completed the source-review stabilization slice on top of `afdf372`:
+
+1. **P0 revalidation:** `confirm_pending_transfer` rebuilds destination, live transcript,
+   draft/active turn, identity, price and fit from current state; digest mismatch keeps
+   draft, persists fresh Prepared preview and keeps dialog open; no stale provider send.
+2. **P0 single-writer:** `rc_runtime::project_transfer::live::TransferSession` uses the
+   real HandoverQueueStore lease + LeaseHeartbeat, atomic lease-checked per-conversation
+   journal writes, explicit Dispatching/ProviderStarted/Dispatched phases, late-reply
+   withholding and unresolved crash/stop outcomes resolved only by explicit owner action
+   (`TransferSession::reconcile`); transfer turns are fenced from automatic retry/handover.
+3. **P0 room privacy:** `room_turn_view` enforces public-only history on public turns and
+   private+public on private turns; stale digests with private entries are invalidated;
+   transfer inventory uses only public messages visible to the addressee.
+4. **P1/P2:** lookup rebuilds live destination/history and checks receipt manifest
+   content SHA-256 + recipient binding on every original/neighbor read across restart
+   and revocation; `Dialog::TransferUncertain` resolves interrupted transfers without
+   resend; `Dialog::TransferBrowser` pages metadata and fetches originals/neighbors on
+   demand; preview shows remaining capacity/shortfall; EN/CS/AR both locale trees synced.
+
+Verification (this workspace): `cargo fmt --all --check` exit 0; strict Clippy exit 0;
+`cargo test --locked --workspace` **4,115 passed, 0 failed, 48 ignored**;
+`--all-targets` **4,092 passed, 0 failed, 48 ignored**; release build exit 0; focused
+rc-runtime project_transfer 20/0; rcommander project_transfer 10/0; i18n 68/0.
+No paid provider requests. CI/Windows evidence to append after push; details in
+`Docs/Chat3a1Stabilization-2026-12-22.md`.
+
 ## 2026-12-22 — CHAT.3a.1 partial: live chat/room preview, consent and dispatch
 
 Live transcript inventory for chat and room (privacy/withheld filtering), shared

@@ -777,6 +777,10 @@ pub struct Model {
     pub pending_transfer: Option<transfer::PendingTransfer>,
     /// Inventory and destination of the latest live transfer for permission-checked lookup.
     pub transfer_lookup: Option<transfer::TransferLookupState>,
+    /// Lease-held transfer currently being processed by a chat/room provider turn.
+    pub(crate) active_transfer: Option<transfer::ActiveTransfer>,
+    /// True from transfer approval until its provider turn terminates; blocks automatic retries.
+    pub(crate) transfer_turn_fenced: bool,
     /// The rolling chat recovery store, attached by the window at boot.
     ///
     /// `None` in headless models and tests: only the desktop composition root turns persistence on,
@@ -1063,6 +1067,8 @@ impl Model {
             chat_session: chat::ChatSession::default(),
             pending_transfer: None,
             transfer_lookup: None,
+            active_transfer: None,
+            transfer_turn_fenced: false,
             chat_recovery_store: None,
             chat_recovery_saved: None,
             chat_recovery_hash: 0,

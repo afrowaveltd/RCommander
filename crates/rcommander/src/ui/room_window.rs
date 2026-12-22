@@ -137,6 +137,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     let mut add_agent = false;
     let mut send = false;
     let mut preview_transfer = false;
+    let mut transfer_browser = false;
     let mut pass = false;
     let mut interrupt = false;
     let mut answer_human: Option<(u64, String)> = None;
@@ -501,6 +502,9 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                         {
                             preview_transfer = true;
                         }
+                        if ui.small_button(model.t("transfer.browser.open")).clicked() {
+                            transfer_browser = true;
+                        }
                         if agents.is_empty() {
                             ui.weak(model.t("room.no_agents"));
                         }
@@ -568,6 +572,11 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
             crate::model::CommandOutcome::Failed(error) => state.notice = Some(error),
             _ => {}
         }
+    }
+    if transfer_browser {
+        model.open_transfer_browser(crate::model::transfer::TransferSource::Room {
+            participant: state.target.clone(),
+        });
     }
     if send {
         let choice = match state.choice {

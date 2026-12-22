@@ -283,6 +283,7 @@ fn body(
     let system = model.t("ai.chat.speaker.system");
     let mut send = false;
     let mut preview_transfer = false;
+    let mut transfer_browser = false;
     let mut stop = false;
     let mut detach = false;
     let mut clear = false;
@@ -311,6 +312,11 @@ fn body(
             && ui.small_button(model.t("transfer.preview.open")).clicked()
         {
             preview_transfer = true;
+        }
+        if !model.chat_session.read_original
+            && ui.small_button(model.t("transfer.browser.open")).clicked()
+        {
+            transfer_browser = true;
         }
         if model.chat_recovery_available()
             && ui.small_button(model.t("ai.chat.snapshots")).clicked()
@@ -637,6 +643,8 @@ fn body(
         CommandOutcome::None
     } else if preview_transfer {
         model.preview_chat_transfer()
+    } else if transfer_browser {
+        model.open_transfer_browser(crate::model::transfer::TransferSource::Chat)
     } else if send {
         model.chat_send_from(placement)
     } else if let Some(action) = analysis_action {

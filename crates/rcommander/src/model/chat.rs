@@ -2898,6 +2898,7 @@ impl Model {
         }
         self.chat_session.missing_tool = None;
         let approved_transfer = self.chat_session.approved_transfer.take();
+        self.transfer_turn_fenced = approved_transfer.is_some();
         if let Some(transfer) = &approved_transfer
             && transfer.input != input
         {
@@ -5410,6 +5411,12 @@ impl Model {
                     job.last_activity = Instant::now();
                     job.phase = ChatPhase::Waiting;
                     job.usage.start(input);
+                    if let Err(message) =
+                        self.transfer_round_started(chrono::Local::now().timestamp())
+                    {
+                        self.report_error(message.clone());
+                        job.control.cancel();
+                    }
                     changed = true;
                 }
                 Ok(ChatEvent::RoundUsage(input, output, generation)) => {
@@ -6064,6 +6071,19 @@ impl Model {
                     finished = true;
                 }
                 Ok(ChatEvent::Done(reply)) => {
+                    if self.active_transfer.is_some() {
+                        let now = chrono::Local::now().timestamp();
+                        if let Err(message) = self.transfer_round_started(now) {
+                            // Withhold a late reply once the lease is lost; keep the fence so
+                            // the generic failure path cannot auto-retry it.
+                            let _ = self.active_transfer.take();
+                            self.transfer_turn_fenced = true;
+                            self.report_error(message.clone());
+                            failure = Some(message);
+                            finished = true;
+                            break;
+                        }
+                    }
                     self.chat_session.clear_analysis_provisional();
                     self.chat_session.record_answering_model(&reply.model);
                     if job.cold
@@ -6349,6 +6369,17 @@ impl Model {
                     }),
                 };
             }
+            let had_transfer_turn = self.active_transfer.is_some() || self.transfer_turn_fenced;
+            let transfer_error = self.transfer_turn_finished(
+                done && failure.is_none(),
+                chrono::Local::now().timestamp(),
+            );
+            if let Some(message) = transfer_error {
+                if failure.is_none() {
+                    failure = Some(message.clone());
+                }
+                self.report_error(message);
+            }
             let turn_failed = failure.is_some();
             let had_unavailable = unavailable.is_some();
             let mut recovering = false;
@@ -6373,7 +6404,7 @@ impl Model {
                 // engine is asked for through the reviewed-start path, and — when that cannot work —
                 // an authorized local provider answers instead. Only a turn that produced nothing is
                 // recovered; anything already streamed is left exactly as it is.
-                if let Some((connection, model)) = unavailable {
+                if !had_transfer_turn && let Some((connection, model)) = unavailable {
                     if job.produced_output {
                         // A partial answer and a tool round are not replayed against a second
                         // provider: the work that already happened would be duplicated. The owner
@@ -6401,6 +6432,7 @@ impl Model {
                 // continuation boundary and never replays tool work (a tool round sets
                 // side_effects). Workspace turns stay on their own checkpoint path.
                 if turn_failed
+                    && !had_transfer_turn
                     && !had_unavailable
                     && !job.produced_output
                     && Self::provider_transport_failure(&message)
@@ -6421,6 +6453,7 @@ impl Model {
                     }
                 }
                 if turn_failed
+                    && !had_transfer_turn
                     && !had_unavailable
                     && job.produced_output
                     && self.chat_session.progressive.is_none()
@@ -6557,6 +6590,13 @@ impl Model {
 
     /// Revoke future admission for existing tool rounds before dropping the chat job.
     pub(super) fn cancel_chat_job(&mut self) -> bool {
+        if self.active_transfer.is_some() {
+            let now = chrono::Local::now().timestamp();
+            // An owner stop might race with the provider start; conservatively record that the
+            // request may have reached the provider and leave it for explicit resolution.
+            let _ = self.transfer_round_started(now);
+            let _ = self.transfer_turn_finished(false, now);
+        }
         self.chat_authorization_invalidated
             .store(true, std::sync::atomic::Ordering::Release);
         self.chat_authorization_invalidated = Default::default();

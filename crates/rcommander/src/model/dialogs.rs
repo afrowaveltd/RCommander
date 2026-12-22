@@ -4,8 +4,10 @@
 //! writes the field values back before calling the matching model action.
 
 use crate::model::ViewerMode;
+use crate::model::transfer::TransferSource;
 use rc_core::config::SavedConnection;
 use rc_core::ops::OverwriteMode;
+use rc_runtime::project_transfer::{ProjectEntry, TransferLifecycleRecord};
 
 /// Every dialog the application can show.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +123,10 @@ pub enum Dialog {
     HostTrust(HostTrustState),
     /// CHAT.3a.1 transfer preview and owner consent.
     TransferPreview(TransferPreviewState),
+    /// An interrupted transfer with an unknown outcome; the owner explicitly closes it.
+    TransferUncertain(TransferUncertainState),
+    /// Paged history browser of what was transferred, omitted and can still be looked up.
+    TransferBrowser(TransferBrowserState),
 }
 
 /// The question a blocked connection worker is waiting on, and the localisation keys
@@ -2813,3 +2819,35 @@ mod tests {
 /// State of the transfer preview dialog. The preview itself lives in `Model.pending_transfer`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TransferPreviewState {}
+
+/// State of the interrupted-transfer resolution dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferUncertainState {
+    pub source: TransferSource,
+    pub record: TransferLifecycleRecord,
+}
+
+/// State of the paged transfer history browser. Only metadata is held; message content is
+/// fetched per selection through the live permission-checked lookup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferBrowserState {
+    pub source: TransferSource,
+    pub offset: usize,
+    pub selected: Option<(String, u64)>,
+    pub detail: Option<String>,
+    pub neighbors: Vec<ProjectEntry>,
+    pub error: Option<String>,
+}
+
+impl TransferBrowserState {
+    pub fn new(source: TransferSource) -> Self {
+        Self {
+            source,
+            offset: 0,
+            selected: None,
+            detail: None,
+            neighbors: Vec::new(),
+            error: None,
+        }
+    }
+}

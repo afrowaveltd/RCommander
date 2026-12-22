@@ -7,6 +7,8 @@
 //! disclosure grant cannot silently become full project-history permission.
 
 use crate::chat_context::{ProjectionError, WindowShare, framed_prompt_tokens, project};
+pub mod live;
+
 use rc_llm::{Message, Role, ToolSpec};
 use serde::{Deserialize, Serialize};
 
@@ -411,6 +413,12 @@ pub struct TransferPreview {
     pub history_tokens: u64,
     pub omissions: Vec<Omission>,
     pub included_entry_ids: Vec<(String, u64)>,
+    /// Space left in the target window after this exact projected outgoing request.
+    #[serde(default)]
+    pub remaining_context_tokens: Option<u64>,
+    /// How much the original authorized history exceeded the target window (reduced transfers).
+    #[serde(default)]
+    pub shortfall_tokens: Option<u64>,
     pub estimated_cost: TransferCost,
 }
 
@@ -465,12 +473,12 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
         paused = Some(TransferPauseReason::ConversationMismatch);
     } else if inventory.task_id != destination.task_id {
         paused = Some(TransferPauseReason::TaskMismatch);
-    } else if destination.participant != inventory.source_participant {
-        match &destination.delegated_from {
-            Some(previous) if previous == &inventory.source_participant => {}
-            _ => paused = Some(TransferPauseReason::ParticipantMismatch),
-        }
-    } else if destination.delegated_from.is_some() {
+    } else if inventory.receiving_account != destination.account
+        || inventory.receiving_participant != destination.participant
+        || destination.delegated_from.as_ref()
+            != (destination.participant != inventory.source_participant)
+                .then_some(&inventory.source_participant)
+    {
         paused = Some(TransferPauseReason::ParticipantMismatch);
     } else if destination.disclosure != TransferDisclosure::FullProjectHistory {
         paused = Some(TransferPauseReason::ExcerptOnlyGrant);
@@ -613,6 +621,8 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
             .iter()
             .map(|entry| (entry.id.clone(), entry.revision))
             .collect(),
+        remaining_context_tokens: None,
+        shortfall_tokens: None,
         estimated_cost: destination.cost,
     };
 
@@ -679,6 +689,7 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
                 .saturating_add(share.tool_result_reserve)
                 .saturating_add(full_history);
             preview.projected_outgoing_tokens = full_occupied;
+            preview.remaining_context_tokens = Some(window.saturating_sub(full_occupied));
             preview.history_tokens = full_history;
             preview.included_entry_ids = included_entries
                 .iter()
@@ -698,15 +709,9 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
             // pretending that reducing older context can help.
             let essential_prior: Vec<Message> = prior
                 .iter()
-                .filter(|message| {
-                    included_entries.iter().any(|entry| {
-                        entry.essential
-                            && message
-                                .content
-                                .contains(&format!("[{} r{} ", entry.id, entry.revision))
-                    })
-                })
-                .cloned()
+                .zip(&included_entries)
+                .filter(|(_, entry)| entry.essential)
+                .map(|(message, _)| message.clone())
                 .collect();
             let essential_occupied = share
                 .required()
@@ -752,13 +757,18 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
                     None,
                 );
             };
+            fill_share(&mut preview, reduced_projection.share);
+            preview.projected_outgoing_tokens = reduced_projection.share.occupied();
+            preview.remaining_context_tokens = Some(reduced_projection.share.remaining());
+            preview.shortfall_tokens = Some(full_occupied - window);
             let projected = reduced_projection.messages;
-            for entry in &included_entries {
-                let marker = format!("[{} r{} ", entry.id, entry.revision);
-                if !projected
-                    .iter()
-                    .any(|message| message.content.contains(&marker))
-                {
+            preview.included_entry_ids.clear();
+            for (index, entry) in included_entries.iter().enumerate() {
+                if entry.essential || index >= prior.len() {
+                    preview
+                        .included_entry_ids
+                        .push((entry.id.clone(), entry.revision));
+                } else {
                     preview.omissions.push(Omission {
                         id: entry.id.clone(),
                         revision: entry.revision,
@@ -1023,6 +1033,24 @@ impl WriterClaimVerifier for LeaseClaimVerifier<'_> {
     }
 }
 
+/// One metadata row of the delivered transfer, used by the paged history browser. Content is
+/// never duplicated here; it is fetched through the live permission-checked lookup.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferManifestEntry {
+    pub id: String,
+    pub revision: u64,
+    pub author: String,
+    pub role: EntryRole,
+    pub kind: EntryKind,
+    pub included: bool,
+    #[serde(default)]
+    pub omission_reason: Option<OmissionReason>,
+    pub lookup_available: bool,
+    /// SHA-256 of the exact original content at this id/revision; lookup refuses changed text.
+    #[serde(default)]
+    pub content_digest: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferDispatchReceipt {
     pub version: u32,
@@ -1046,6 +1074,9 @@ pub struct TransferDispatchReceipt {
     pub dispatched_at: i64,
     /// Evidence of past effects carried with the transfer; never replayed.
     pub carried_receipts: Vec<String>,
+    /// Ordered metadata manifest of included and omitted entries (no content).
+    #[serde(default)]
+    pub manifest: Vec<TransferManifestEntry>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1053,7 +1084,11 @@ pub struct TransferDispatchReceipt {
 pub enum TransferPhase {
     Prepared,
     Approved,
+    /// Handed to the internal send path; the provider request has not been started yet.
     Dispatching,
+    /// The provider request was actually started; its result is not confirmed yet.
+    ProviderStarted,
+    /// The provider result was confirmed and the receipt stored.
     Dispatched,
     Cancelled,
 }
@@ -1078,6 +1113,8 @@ pub struct TransferLifecycleRecord {
     pub prepared_at: i64,
     pub approved_at: Option<i64>,
     pub dispatch_started_at: Option<i64>,
+    #[serde(default)]
+    pub provider_started_at: Option<i64>,
     pub dispatched_at: Option<i64>,
     pub receipt: Option<TransferDispatchReceipt>,
 }
@@ -1123,6 +1160,7 @@ fn lifecycle_record(prepared: &PreparedTransfer, at: i64) -> TransferLifecycleRe
         prepared_at: at,
         approved_at: None,
         dispatch_started_at: None,
+        provider_started_at: None,
         dispatched_at: None,
         receipt: None,
     }
@@ -1207,7 +1245,7 @@ impl TransferJournal {
                         None => TransferDispatchError::ConsentRequired,
                     });
                 }
-                TransferPhase::Dispatching => {
+                TransferPhase::Dispatching | TransferPhase::ProviderStarted => {
                     return Err(TransferDispatchError::OutcomeUnknown(Box::new(
                         self.transfers[index].clone(),
                     )));
@@ -1248,6 +1286,76 @@ impl TransferJournal {
         false
     }
 
+    /// Record that the provider request actually started. Only a live, lease-held
+    /// Dispatching record can advance; an already started or completed record is never rewound.
+    pub fn mark_provider_started(
+        &mut self,
+        digest: &str,
+        now: i64,
+    ) -> Result<(), TransferDispatchError> {
+        let Some(record) = self
+            .transfers
+            .iter_mut()
+            .find(|record| record.preview_digest == digest)
+        else {
+            return Err(TransferDispatchError::ConsentRequired);
+        };
+        match record.phase {
+            TransferPhase::Dispatching => {
+                record.phase = TransferPhase::ProviderStarted;
+                record.provider_started_at = Some(now);
+                Ok(())
+            }
+            TransferPhase::ProviderStarted | TransferPhase::Dispatched => Err(
+                TransferDispatchError::OutcomeUnknown(Box::new(record.clone())),
+            ),
+            TransferPhase::Prepared | TransferPhase::Approved | TransferPhase::Cancelled => {
+                Err(TransferDispatchError::ConsentRequired)
+            }
+        }
+    }
+
+    /// Close a transfer that was handed to the internal path but never reached the provider.
+    pub fn cancel_dispatching(&mut self, digest: &str, _now: i64) -> bool {
+        let Some(record) = self
+            .transfers
+            .iter_mut()
+            .find(|record| record.preview_digest == digest)
+        else {
+            return false;
+        };
+        if record.phase == TransferPhase::Dispatching {
+            record.phase = TransferPhase::Cancelled;
+            return true;
+        }
+        false
+    }
+
+    /// Owner reconciliation of an interrupted transfer: close it without resending.
+    /// Only an unresolved Dispatching/ProviderStarted record may be abandoned.
+    pub fn reconcile_uncertain(
+        &mut self,
+        digest: &str,
+        now: i64,
+    ) -> Result<TransferLifecycleRecord, TransferDispatchError> {
+        let Some(record) = self
+            .transfers
+            .iter_mut()
+            .find(|record| record.preview_digest == digest)
+        else {
+            return Err(TransferDispatchError::ConsentRequired);
+        };
+        if !matches!(
+            record.phase,
+            TransferPhase::Dispatching | TransferPhase::ProviderStarted
+        ) {
+            return Err(TransferDispatchError::ConsentRequired);
+        }
+        record.phase = TransferPhase::Cancelled;
+        record.dispatched_at = Some(now);
+        Ok(record.clone())
+    }
+
     /// Load a durable journal (no credentials, grants or reasoning are stored).
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
@@ -1258,21 +1366,39 @@ impl TransferJournal {
         Ok(journal)
     }
 
-    /// Persist atomically with a temporary sibling and rename.
+    /// Persist atomically with a unique sibling temporary file, full write, fsync and rename.
     pub fn save_atomic(&self, path: &std::path::Path) -> Result<(), String> {
+        use std::io::Write;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let temporary = path.with_extension("json.tmp");
-        let text = serde_json::to_string(self).map_err(|error| error.to_string())?;
-        std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
-        match std::fs::rename(&temporary, path) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let _ = std::fs::remove_file(&temporary);
-                Err(error.to_string())
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temporary = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), unique));
+        let text = serde_json::to_vec(self).map_err(|error| error.to_string())?;
+        let result = (|| -> Result<(), String> {
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&temporary)
+                .map_err(|error| error.to_string())?;
+            file.write_all(&text)
+                .and_then(|()| file.sync_all())
+                .map_err(|error| error.to_string())?;
+            drop(file);
+            std::fs::rename(&temporary, path).map_err(|error| error.to_string())?;
+            #[cfg(unix)]
+            if let Some(parent) = path.parent() {
+                std::fs::File::open(parent)
+                    .and_then(|directory| directory.sync_all())
+                    .map_err(|error| error.to_string())?;
             }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
         }
+        result
     }
 }
 
@@ -1437,6 +1563,16 @@ fn validate_dispatch(
     Ok(current)
 }
 
+/// SHA-256 binding of original content for manifest/lookup verification.
+pub fn transfer_content_digest(content: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(content.as_bytes()))
+}
+
+fn content_digest(content: &str) -> String {
+    transfer_content_digest(content)
+}
+
 fn build_plan(
     request: &TransferRequest,
     current: &PreparedTransfer,
@@ -1480,6 +1616,33 @@ fn build_plan(
         estimated_cost: preview.estimated_cost,
         dispatched_at: now,
         carried_receipts,
+        manifest: request
+            .inventory
+            .entries
+            .iter()
+            .map(|entry| {
+                let included = preview
+                    .included_entry_ids
+                    .iter()
+                    .any(|(id, revision)| id == &entry.id && *revision == entry.revision);
+                let omission_reason = preview
+                    .omissions
+                    .iter()
+                    .find(|omission| omission.id == entry.id && omission.revision == entry.revision)
+                    .map(|omission| omission.reason.clone());
+                TransferManifestEntry {
+                    id: entry.id.clone(),
+                    revision: entry.revision,
+                    author: entry.author.clone(),
+                    role: entry.role,
+                    kind: entry.kind,
+                    included,
+                    omission_reason,
+                    lookup_available: matches!(entry.access, EntryAccess::Included),
+                    content_digest: content_digest(&entry.content),
+                }
+            })
+            .collect(),
     };
     Ok(TransferDispatchPlan {
         receipt,
@@ -1523,7 +1686,7 @@ pub fn begin_dispatch_transfer(
                     build_plan(request, &current, now)?.receipt,
                 )));
             }
-            TransferPhase::Dispatching => {
+            TransferPhase::Dispatching | TransferPhase::ProviderStarted => {
                 return Err(TransferDispatchError::OutcomeUnknown(Box::new(record)));
             }
             TransferPhase::Cancelled => return Err(TransferDispatchError::Cancelled),
@@ -1567,7 +1730,7 @@ pub fn complete_dispatch_transfer(
         return Err(TransferDispatchError::ConsentDigestMismatch);
     }
     match record.phase {
-        TransferPhase::Dispatching => {
+        TransferPhase::Dispatching | TransferPhase::ProviderStarted => {
             record.phase = TransferPhase::Dispatched;
             record.dispatched_at = Some(receipt.dispatched_at);
             record.receipt = Some(receipt.clone());
@@ -1736,7 +1899,9 @@ pub fn lookup_neighbors<'a>(
         .position(|entry| std::ptr::eq(entry, target))
         .ok_or(LookupError::NotFound)?;
     let start = index.saturating_sub(before);
-    let end = (index + 1 + after).min(inventory.entries.len());
+    let end = (index + 1)
+        .saturating_add(after)
+        .min(inventory.entries.len());
     let mut selected = Vec::new();
     for entry in &inventory.entries[start..end] {
         if !matches!(entry.access, EntryAccess::Included) {
@@ -2089,6 +2254,7 @@ mod tests {
         let mut request = request(inventory(), Some(1_000_000));
         request.destination.participant = "agent-b".into();
         request.destination.delegated_from = Some("agent-a".into());
+        request.inventory.receiving_participant = "agent-b".into();
         let result = decide_transfer(&request);
         assert_eq!(result.decision, FitDecision::FullHistory);
         assert_eq!(result.preview.source_participant, "agent-a");
@@ -2856,5 +3022,213 @@ mod tests {
             LookupError::PermissionDenied
         );
         assert_eq!(authority.checks, before_revoke + 2);
+    }
+
+    fn valid_delegation() -> TransferRequest {
+        let mut request = request(inventory(), Some(1_000_000));
+        request.destination.participant = "agent-b".into();
+        request.destination.delegated_from = Some("agent-a".into());
+        request.inventory.receiving_participant = "agent-b".into();
+        request
+    }
+
+    #[test]
+    fn valid_delegation_still_checks_every_independent_authorization_and_fit_rule() {
+        let base = valid_delegation();
+        assert_eq!(
+            prepare_transfer(&base).record.mode(),
+            Some(TransferMode::FullHistory)
+        );
+
+        let mut wrong_account = base.clone();
+        wrong_account.inventory.receiving_account = "other-account".into();
+        assert_eq!(
+            prepare_transfer(&wrong_account).record.pause_reason(),
+            Some(&TransferPauseReason::ParticipantMismatch)
+        );
+        let mut wrong_recipient = base.clone();
+        wrong_recipient.inventory.receiving_participant = "agent-c".into();
+        assert_eq!(
+            prepare_transfer(&wrong_recipient).record.pause_reason(),
+            Some(&TransferPauseReason::ParticipantMismatch)
+        );
+        let mut missing_delegation = base.clone();
+        missing_delegation.destination.delegated_from = None;
+        assert_eq!(
+            prepare_transfer(&missing_delegation).record.pause_reason(),
+            Some(&TransferPauseReason::ParticipantMismatch)
+        );
+        let mut spurious_delegation = request(inventory(), Some(1_000_000));
+        spurious_delegation.destination.delegated_from = Some("agent-a".into());
+        assert_eq!(
+            prepare_transfer(&spurious_delegation).record.pause_reason(),
+            Some(&TransferPauseReason::ParticipantMismatch)
+        );
+        let mut excerpt = base.clone();
+        excerpt.destination.disclosure = TransferDisclosure::ExcerptOnly;
+        assert_eq!(
+            prepare_transfer(&excerpt).record.pause_reason(),
+            Some(&TransferPauseReason::ExcerptOnlyGrant)
+        );
+        let mut language = base.clone();
+        language.destination.language_supported = false;
+        assert_eq!(
+            prepare_transfer(&language).record.pause_reason(),
+            Some(&TransferPauseReason::LanguageUnsupported)
+        );
+        let mut reasoning = base.clone();
+        reasoning.inventory.reasoning = true;
+        reasoning.destination.reasoning_supported = false;
+        assert_eq!(
+            prepare_transfer(&reasoning).record.pause_reason(),
+            Some(&TransferPauseReason::ReasoningUnsupported)
+        );
+        let mut tools = base.clone();
+        tools.destination.tools.clear();
+        assert_eq!(
+            prepare_transfer(&tools).record.pause_reason(),
+            Some(&TransferPauseReason::MissingTool("files.write".into()))
+        );
+        let mut window = base.clone();
+        window.destination.context_window = None;
+        assert_eq!(
+            prepare_transfer(&window).record.pause_reason(),
+            Some(&TransferPauseReason::UnknownContextWindow)
+        );
+        let mut price = base.clone();
+        price.destination.local = false;
+        price.destination.cost = TransferCost::Unknown;
+        assert_eq!(
+            prepare_transfer(&price).record.pause_reason(),
+            Some(&TransferPauseReason::UnknownPrice)
+        );
+        let mut budget = base.clone();
+        budget.destination.local = false;
+        budget.destination.cost = TransferCost::Known(500);
+        budget.destination.budget_remaining = Some(100);
+        assert_eq!(
+            prepare_transfer(&budget).record.pause_reason(),
+            Some(&TransferPauseReason::BudgetExceeded)
+        );
+        let mut missing = base;
+        missing.inventory.entries[0].access = EntryAccess::Unavailable("removed".into());
+        assert_eq!(
+            prepare_transfer(&missing).record.pause_reason(),
+            Some(&TransferPauseReason::MissingEssentialSource("m1".into()))
+        );
+    }
+
+    #[test]
+    fn reduced_preview_reports_actual_payload_ids_omissions_size_and_shortfall_structurally() {
+        let mut inventory = inventory();
+        // User text deliberately contains a marker-like substring for another entry. The
+        // preview must classify by entry identity/revision, never by searching message text.
+        inventory.entries[0].content =
+            "Keep this exact requirement. Quoted literal: [m2 r2 correction] is only text.".into();
+        let full = decide_transfer(&request(inventory.clone(), Some(1_000_000)));
+        assert_eq!(full.decision, FitDecision::FullHistory);
+        let full_tokens = full.preview.projected_outgoing_tokens;
+        let stored_full = full.preview.stored_history_tokens;
+        let window = full_tokens - 50;
+        let request = request(inventory, Some(window));
+        let reduced = decide_transfer(&request);
+        let FitDecision::ReducedContextWithLookup {
+            shortfall_tokens,
+            lookup,
+        } = &reduced.decision
+        else {
+            panic!("expected reduced: {:?}", reduced.decision);
+        };
+        assert!(*shortfall_tokens > 0);
+        assert!(*shortfall_tokens <= full_tokens - window + 64);
+        assert_eq!(lookup.len(), 7, "all authorized entries stay reachable");
+        let preview = &reduced.preview;
+        assert_eq!(preview.stored_history_tokens, stored_full);
+        assert!(preview.projected_outgoing_tokens <= window);
+        assert!(preview.projected_outgoing_tokens < full_tokens);
+        assert_eq!(
+            preview.usable_tokens,
+            Some(window - preview.projected_outgoing_tokens)
+        );
+        assert!(!preview.included_entry_ids.iter().any(|(id, _)| id == "m2"));
+        assert!(preview.included_entry_ids.iter().any(|(id, _)| id == "m1"));
+        assert!(
+            preview
+                .omissions
+                .iter()
+                .any(|o| o.id == "m2" && o.reason == OmissionReason::Capacity)
+        );
+        let messages = reduced.messages.as_ref().expect("reduced payload");
+        let current = messages.len().saturating_sub(1).max(1);
+        assert_eq!(
+            preview.history_tokens,
+            framed_prompt_tokens(&messages[1..current])
+        );
+        let accounted = preview.included_entry_ids.len()
+            + preview
+                .omissions
+                .iter()
+                .filter(|o| o.reason == OmissionReason::Capacity)
+                .count();
+        assert_eq!(
+            accounted, 7,
+            "every authorized entry is either sent or omitted"
+        );
+    }
+
+    #[test]
+    fn a_300k_token_history_fits_a_million_window_and_one_token_shortfall_is_measured() {
+        let mut inventory = inventory();
+        inventory.entries.extend((0..300).map(|index| {
+            ProjectEntry::included(
+                format!("bulk-{index}"),
+                1,
+                EntryKind::Exchange,
+                EntryRole::Assistant,
+                "assistant",
+                format!("Bulk record {index}: {}", "obsah ".repeat(660)),
+            )
+        }));
+        let mut request = request(inventory, Some(1_000_000));
+        let full = decide_transfer(&request);
+        assert_eq!(full.decision, FitDecision::FullHistory);
+        assert!(full.preview.stored_history_tokens > 300_000);
+        assert!(full.preview.history_tokens > 290_000);
+        assert!(
+            full.preview
+                .included_entry_ids
+                .iter()
+                .any(|(id, _)| id == "bulk-299")
+        );
+        assert_eq!(full.preview.omissions.len(), 0);
+        let full_tokens = full.preview.projected_outgoing_tokens;
+
+        request.destination.context_window = Some(full_tokens);
+        assert_eq!(decide_transfer(&request).decision, FitDecision::FullHistory);
+        request.destination.context_window = Some(full_tokens - 1);
+        let reduced = decide_transfer(&request);
+        let FitDecision::ReducedContextWithLookup {
+            shortfall_tokens, ..
+        } = reduced.decision
+        else {
+            panic!("expected reduced at one token over: {:?}", reduced.decision);
+        };
+        assert_eq!(shortfall_tokens, 1);
+        assert!(reduced.preview.projected_outgoing_tokens < full_tokens);
+        assert!(reduced.preview.omissions.iter().any(|o| o.id == "bulk-0"));
+        assert!(
+            !reduced
+                .preview
+                .included_entry_ids
+                .iter()
+                .any(|(id, _)| id == "bulk-0")
+        );
+        assert!(
+            reduced
+                .preview
+                .included_entry_ids
+                .iter()
+                .any(|(id, _)| id == "bulk-299")
+        );
     }
 }

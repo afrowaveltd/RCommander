@@ -56,6 +56,8 @@ pub enum RoomEvent {
     Digest(Box<RoomDigest>),
     /// The projected request's window use, before any text streams.
     Context(Box<RoomTurnContext>),
+    /// The actual provider request has started for this turn.
+    ProviderStarted,
     /// A piece of the answer as it arrives; only the current speaker ever sends these.
     Chunk(String),
     /// The turn ended, with the final reply or a provider error.
@@ -390,6 +392,7 @@ impl Model {
             .as_mut()
             .and_then(|session| session.approved_transfer.take())
             .filter(|transfer| transfer.participant == participant);
+        self.transfer_turn_fenced = approved_transfer.is_some();
         let Some(binding) = binding else {
             let message = self.tf("room.error.binding", &[("id", &participant)]);
             if let Some(session) = &mut self.room_session {
@@ -427,11 +430,21 @@ impl Model {
             let Some(session) = &mut self.room_session else {
                 return;
             };
-            if session
-                .room
-                .digest(&participant)
-                .is_some_and(|_| !session.room.digest_is_valid(&participant, &binding_key))
-            {
+            let private_turn = current_room_turn_is_private(&session.room);
+            let invalid = session.room.digest(&participant).is_some_and(|digest| {
+                !session.room.digest_is_valid(&participant, &binding_key)
+                    || digest.entries.iter().any(|entry| {
+                        !session
+                            .room
+                            .messages
+                            .iter()
+                            .find(|message| message.id == entry.message)
+                            .is_some_and(|message| {
+                                room_turn_message_allowed(message, &participant, private_turn)
+                            })
+                    })
+            });
+            if invalid {
                 session.room.remove_digest(&participant);
             }
             session.room.digest(&participant).cloned()
@@ -474,6 +487,7 @@ impl Model {
                 // The owner approved this exact transfer payload. It already fits the target
                 // window (full history or reduced with lookup), so no second projection or
                 // digest compression runs here.
+                let _ = sender.send(RoomEvent::ProviderStarted);
                 let request = ChatRequest::new(request_model.clone(), transfer.messages);
                 let result = {
                     let mut on_event = |event: StreamEvent<'_>| {
@@ -617,6 +631,7 @@ impl Model {
                 Some(diagnostic) => diagnostic.direct(request),
                 None => request,
             };
+            let _ = sender.send(RoomEvent::ProviderStarted);
             let result = {
                 let mut on_event = |event: StreamEvent<'_>| {
                     if let StreamEvent::Text(text) = event {
@@ -646,6 +661,7 @@ impl Model {
         let mut changed = false;
         let mut received_digest: Option<RoomDigest> = None;
         let mut received_context: Option<(ParticipantId, RoomTurnContext)> = None;
+        let mut provider_started_event = false;
         let finished = {
             let Some(session) = &mut self.room_session else {
                 return false;
@@ -661,6 +677,10 @@ impl Model {
                     }
                     Ok(RoomEvent::Context(context)) => {
                         received_context = Some((job.participant.clone(), *context));
+                        changed = true;
+                    }
+                    Ok(RoomEvent::ProviderStarted) => {
+                        provider_started_event = true;
                         changed = true;
                     }
                     Ok(RoomEvent::Chunk(text)) => {
@@ -685,6 +705,21 @@ impl Model {
                 }
             }
         };
+        if provider_started_event
+            && let Err(message) = self.transfer_round_started(chrono::Local::now().timestamp())
+        {
+            self.report_error(message.clone());
+            if let Some(job) = self
+                .room_session
+                .as_mut()
+                .and_then(|session| session.job.as_mut())
+            {
+                job.control.cancel();
+            }
+            if let Some(session) = &mut self.room_session {
+                session.notice = Some(message);
+            }
+        }
         let digest_applied = if let Some(digest) = received_digest {
             let owner = self
                 .room_session
@@ -710,11 +745,28 @@ impl Model {
         let Some((participant, partial, outcome)) = finished else {
             return changed;
         };
+        let now = chrono::Local::now().timestamp();
+        let had_transfer_turn = self.active_transfer.is_some() || self.transfer_turn_fenced;
         let disconnected = self.t("room.error.disconnected");
         let result = match outcome {
             Some(result) => result,
             None => Err(disconnected),
         };
+        if self.active_transfer.is_some()
+            && result.is_ok()
+            && let Err(message) = self.transfer_round_started(now)
+        {
+            // Withhold a late provider reply after the lease was lost. Keep the fence so no
+            // automatic continuation/retry can happen; the unresolved record waits for review.
+            if let Some(session) = &mut self.room_session {
+                session.job = None;
+                session.notice = Some(message.clone());
+            }
+            let _ = self.active_transfer.take();
+            self.transfer_turn_fenced = true;
+            self.report_error(message);
+            return true;
+        }
         if let Some(session) = &mut self.room_session {
             session.job = None;
         }
@@ -733,10 +785,19 @@ impl Model {
             }
             Err(error) => (None, Some(error)),
         };
-        let failed = room_error.is_some() || provider_error.is_some();
-        let message = room_error
+        let mut failed = room_error.is_some() || provider_error.is_some();
+        let mut message = room_error
             .map(|error| self.room_error(error))
             .or(provider_error);
+        if (had_transfer_turn || self.active_transfer.is_some())
+            && let Some(error) = self.transfer_turn_finished(!failed, now)
+        {
+            if message.is_none() {
+                message = Some(error.clone());
+            }
+            self.report_error(error);
+            failed = true;
+        }
         if let Some(session) = &mut self.room_session {
             session.notice = message;
         }
@@ -781,6 +842,11 @@ impl Model {
             });
         };
         job.control.cancel();
+        if self.active_transfer.is_some() {
+            let now = chrono::Local::now().timestamp();
+            let _ = self.transfer_round_started(now);
+            let _ = self.transfer_turn_finished(false, now);
+        }
         let participant = job.participant;
         let partial = job.partial;
         let result = {
@@ -1114,16 +1180,40 @@ fn room_line(room: &Room, message: &RoomMessage, self_id: &str) -> RoomPromptLin
     }
 }
 
+/// A public turn may only use public history; a private turn may use the public history plus
+/// private messages this participant may read. Private exchanges of other participants stay
+/// isolated in both cases.
+fn room_turn_message_allowed(message: &RoomMessage, participant: &str, private_turn: bool) -> bool {
+    if !message.audience.includes(participant) {
+        return false;
+    }
+    matches!(message.audience, Audience::Public) || private_turn
+}
+
+fn current_room_turn_is_private(room: &Room) -> bool {
+    room.round
+        .as_ref()
+        .and_then(|round| {
+            room.messages
+                .iter()
+                .find(|message| message.id == round.question)
+        })
+        .is_some_and(|message| matches!(message.audience, Audience::Private(_)))
+}
+
 /// Build this participant's own working view from the shared transcript.
 ///
-/// Only messages this participant may read are considered. The current round's question and
-/// replies form the active turn; earlier visible messages are eligible history. A queued
-/// intervention that has not opened its round yet stays out of both until its turn.
+/// Only messages this participant may read and that belong to the current turn's privacy
+/// scope are considered. A public turn excludes every private message (even one addressed to
+/// this participant), while a private turn may include its authorized private history. The
+/// current round's question and replies form the active turn; earlier allowed messages are
+/// eligible history. A queued intervention that has not opened its round yet stays out of both.
 fn room_turn_view(room: &Room, participant: &Participant, system: String) -> RoomTurnView {
+    let private_turn = current_room_turn_is_private(room);
     let visible: Vec<&RoomMessage> = room
         .messages
         .iter()
-        .filter(|message| message.audience.includes(&participant.id))
+        .filter(|message| room_turn_message_allowed(message, &participant.id, private_turn))
         .collect();
     let question = room.round.as_ref().map(|round| (round.id, round.question));
     if let Some((round_id, question_id)) = question
@@ -1700,6 +1790,91 @@ mod tests {
         let texts = seen.lock().unwrap().join("\n");
         assert!(texts.contains("public question"));
         assert!(!texts.contains("secret aside"));
+    }
+
+    #[test]
+    fn a_public_turn_never_inherits_the_same_agents_private_aside_or_stale_digest() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model(dir.path());
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        model.set_ai_provider(Some(Arc::new(Capture(seen.clone()))));
+        model.open_room();
+        let a = model
+            .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+            .unwrap();
+        let binding =
+            GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap();
+        model
+            .room_session
+            .as_mut()
+            .unwrap()
+            .bindings
+            .insert(a.clone(), binding.clone());
+        model
+            .room_send(ComposerChoice::Private(a.clone()), "SOUKROMÉ PRO A")
+            .unwrap();
+        let settle = |model: &mut Model| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while model.room_job_running() || model.room_current_speaker().is_some() {
+                assert!(std::time::Instant::now() < deadline);
+                model.poll_room();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        settle(&mut model);
+        if model.room_current_speaker().is_some() {
+            model.room_pass().unwrap();
+        }
+        // A previously built digest names the private message for this same agent.
+        let (private_id, private_author) = {
+            let room = model.room().unwrap();
+            let message = room
+                .messages
+                .iter()
+                .find(|message| message.text == "SOUKROMÉ PRO A")
+                .unwrap();
+            (message.id, message.author.clone())
+        };
+        model
+            .room_session
+            .as_mut()
+            .unwrap()
+            .room
+            .set_digest(
+                &a,
+                RoomDigest {
+                    version: 1,
+                    binding: binding_fingerprint(&binding),
+                    covered_through: private_id,
+                    entries: vec![DigestEntry {
+                        message: private_id,
+                        author: private_author,
+                        text: "SOUKROMÉ PRO A".into(),
+                    }],
+                },
+            )
+            .unwrap();
+        seen.lock().unwrap().clear();
+        model
+            .room_send(ComposerChoice::PublicTo(a.clone()), "VEŘEJNÁ OTÁZKA")
+            .unwrap();
+        settle(&mut model);
+        let texts = seen.lock().unwrap().join("\n");
+        assert!(texts.contains("VEŘEJNÁ OTÁZKA"));
+        assert!(
+            !texts.contains("SOUKROMÉ PRO A"),
+            "a public turn must not use the same agent's private aside or old digest"
+        );
+        let room = model.room().unwrap();
+        assert!(
+            room.digest(&a)
+                .is_none_or(|digest| digest.entries.iter().all(|entry| {
+                    room.messages
+                        .iter()
+                        .find(|message| message.id == entry.message)
+                        .is_some_and(|message| matches!(message.audience, Audience::Public))
+                }))
+        );
     }
 
     #[test]
@@ -3136,11 +3311,17 @@ mod tests {
             .digest(&a)
             .expect("agent a digest")
             .clone();
+        // A public answer to the same agent may not use its earlier private aside (nor carry it
+        // into a digest), even though the agent was allowed to read it in the private turn.
         assert!(
             a_digest
                 .entries
                 .iter()
-                .any(|entry| entry.text.contains("secret marker"))
+                .all(|entry| !entry.text.contains("secret marker"))
+        );
+        assert!(
+            a_digest.entries.iter().all(|entry| entry.message >= 3),
+            "private messages 1 and 2 are excluded from a public-turn digest"
         );
         assert!(model.room_context(&a).unwrap().compacted);
 
@@ -3186,7 +3367,8 @@ mod tests {
             .map(|message| message.content.as_str())
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(a_text.contains("secret marker"));
+        assert!(!a_text.contains("secret marker"));
+        assert!(!a_text.contains("private answer"));
         assert!(!b_text.contains("secret marker"));
         assert!(!b_text.contains("private answer"));
     }

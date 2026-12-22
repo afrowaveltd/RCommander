@@ -53,6 +53,24 @@ fn transfer_preview(
             ],
         ),
     );
+    ui.label(
+        model.tf(
+            "transfer.preview.remaining",
+            &[(
+                "tokens",
+                &preview
+                    .remaining_context_tokens
+                    .map(|n| n.to_string())
+                    .unwrap_or_else(|| model.t("transfer.unknown_window")),
+            )],
+        ),
+    );
+    if let Some(shortfall) = preview.shortfall_tokens {
+        ui.label(model.tf(
+            "transfer.preview.shortfall",
+            &[("shortfall", &shortfall.to_string())],
+        ));
+    }
     ui.label(model.tf(
         "transfer.preview.included",
         &[
@@ -74,8 +92,16 @@ fn transfer_preview(
             .add_enabled(pending.can_approve(), egui::Button::new(approve))
             .clicked()
         {
-            let _ = model.confirm_pending_transfer();
-            action = DialogAction::Close;
+            let outcome = model.confirm_pending_transfer();
+            action = if matches!(outcome, CommandOutcome::Failed(_))
+                && model.pending_transfer().is_some()
+            {
+                // History or destination changed: keep the dialog open on the freshly rebuilt
+                // preview; the owner must approve the new digest explicitly.
+                DialogAction::None
+            } else {
+                DialogAction::Close
+            };
         }
         if action == DialogAction::None && ui.button(model.t("transfer.preview.cancel")).clicked() {
             model.cancel_pending_transfer();
@@ -83,6 +109,234 @@ fn transfer_preview(
         }
     });
     action
+}
+
+fn transfer_uncertain(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut TransferUncertainState,
+) -> DialogAction {
+    let record = &state.record;
+    ui.label(RichText::new(model.t("transfer.uncertain.heading")).strong());
+    ui.label(
+        model.tf(
+            "transfer.uncertain.summary",
+            &[
+                ("id", &record.transfer_id),
+                ("model", &record.destination_model),
+                ("provider", &record.destination_provider),
+                (
+                    "started",
+                    &record
+                        .provider_started_at
+                        .or(record.dispatch_started_at)
+                        .unwrap_or_default()
+                        .to_string(),
+                ),
+                (
+                    "phase",
+                    &model.t(match record.phase {
+                        rc_runtime::project_transfer::TransferPhase::Dispatching => {
+                            "transfer.phase.dispatching"
+                        }
+                        rc_runtime::project_transfer::TransferPhase::ProviderStarted => {
+                            "transfer.phase.provider_started"
+                        }
+                        _ => "transfer.phase.unknown",
+                    }),
+                ),
+            ],
+        ),
+    );
+    ui.label(model.tf(
+        "transfer.uncertain.destination",
+        &[
+            ("account", &record.destination_account),
+            ("endpoint", &record.destination_endpoint),
+        ],
+    ));
+    ui.label(
+        model.tf(
+            "transfer.uncertain.when",
+            &[
+                ("prepared", &record.prepared_at.to_string()),
+                (
+                    "dispatch",
+                    &record
+                        .dispatch_started_at
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                ),
+                (
+                    "provider",
+                    &record
+                        .provider_started_at
+                        .map(|t| t.to_string())
+                        .unwrap_or_else(|| "-".into()),
+                ),
+            ],
+        ),
+    );
+    ui.label(
+        RichText::new(model.t(match record.phase {
+            rc_runtime::project_transfer::TransferPhase::ProviderStarted => {
+                "transfer.uncertain.may_have_charged"
+            }
+            _ => "transfer.uncertain.not_confirmed_sent",
+        }))
+        .color(ui.visuals().warn_fg_color),
+    );
+    ui.label(RichText::new(model.t("transfer.uncertain.isolation")).italics());
+    ui.add_space(6.0);
+    let mut action = DialogAction::None;
+    ui.horizontal(|ui| {
+        if ui.button(model.t("transfer.uncertain.resolve")).clicked() {
+            let outcome = model.resolve_uncertain_transfer(&state.source, &record.preview_digest);
+            if !matches!(outcome, CommandOutcome::Failed(_)) {
+                action = DialogAction::Close;
+            }
+        }
+        if action == DialogAction::None && ui.button(model.t("transfer.preview.cancel")).clicked() {
+            action = DialogAction::Close;
+        }
+    });
+    action
+}
+
+fn transfer_browser(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut TransferBrowserState,
+) -> DialogAction {
+    const PAGE: usize = 15;
+    let total = model.transfer_browser_len(&state.source);
+    if state.offset >= total && total > 0 {
+        state.offset = ((total - 1) / PAGE) * PAGE;
+    }
+    let rows = model.transfer_browser_rows(&state.source, state.offset, PAGE);
+    ui.label(model.tf(
+        "transfer.browser.page",
+        &[
+            ("from", &state.offset.saturating_add(1).to_string()),
+            ("to", &(state.offset + rows.len()).to_string()),
+            ("total", &total.to_string()),
+        ],
+    ));
+    ui.label(RichText::new(model.t("transfer.browser.note")).italics());
+    let mut chosen: Option<(String, u64)> = None;
+    egui::ScrollArea::vertical()
+        .id_salt("transfer_browser_rows")
+        .max_height(220.0)
+        .show(ui, |ui| {
+            for row in &rows {
+                let state_label = if row.included {
+                    model.t("transfer.browser.included")
+                } else if let Some(reason) = &row.omission_reason {
+                    model.t(match reason {
+                        rc_runtime::project_transfer::OmissionReason::Capacity => {
+                            "transfer.omission.capacity"
+                        }
+                        rc_runtime::project_transfer::OmissionReason::ReferenceOnly => {
+                            "transfer.omission.reference_only"
+                        }
+                        rc_runtime::project_transfer::OmissionReason::Redacted(_) => {
+                            "transfer.omission.redacted"
+                        }
+                        rc_runtime::project_transfer::OmissionReason::Unavailable(_) => {
+                            "transfer.omission.unavailable"
+                        }
+                    })
+                } else {
+                    model.t("transfer.browser.omitted")
+                };
+                let lookup = if row.lookup_available {
+                    model.t("transfer.browser.lookup_available")
+                } else {
+                    model.t("transfer.browser.lookup_unavailable")
+                };
+                let label = format!(
+                    "[{} r{}] {} {} {} {} {}",
+                    row.id,
+                    row.revision,
+                    row.author,
+                    match row.role {
+                        rc_runtime::project_transfer::EntryRole::User => "user",
+                        rc_runtime::project_transfer::EntryRole::Assistant => "assistant",
+                        rc_runtime::project_transfer::EntryRole::System => "system",
+                    },
+                    row.kind.label(),
+                    state_label,
+                    lookup
+                );
+                let selected = state
+                    .selected
+                    .as_ref()
+                    .is_some_and(|(id, revision)| id == &row.id && *revision == row.revision);
+                if ui.selectable_label(selected, label).clicked() {
+                    chosen = Some((row.id.clone(), row.revision));
+                }
+            }
+        });
+    if let Some((id, revision)) = chosen {
+        state.error = None;
+        model.transfer_browser_select(state, &id, revision);
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(
+                state.offset > 0,
+                egui::Button::new(model.t("transfer.browser.prev")),
+            )
+            .clicked()
+        {
+            state.offset = state.offset.saturating_sub(PAGE);
+        }
+        if ui
+            .add_enabled(
+                state.offset + PAGE < total,
+                egui::Button::new(model.t("transfer.browser.next")),
+            )
+            .clicked()
+        {
+            state.offset += PAGE;
+        }
+    });
+    if let Some(error) = &state.error {
+        ui.label(RichText::new(error).color(ui.visuals().warn_fg_color));
+    }
+    if let Some((id, revision)) = &state.selected {
+        ui.separator();
+        ui.label(
+            RichText::new(model.tf(
+                "transfer.browser.selected",
+                &[("id", id), ("revision", &revision.to_string())],
+            ))
+            .strong(),
+        );
+        if let Some(detail) = &state.detail {
+            egui::ScrollArea::vertical()
+                .id_salt("transfer_browser_detail")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    ui.label(detail);
+                });
+        }
+        if !state.neighbors.is_empty() {
+            ui.label(RichText::new(model.t("transfer.browser.neighbors")).strong());
+            for neighbor in &state.neighbors {
+                let preview: String = neighbor.content.chars().take(400).collect();
+                ui.label(format!(
+                    "[{} r{} {}] {}",
+                    neighbor.id, neighbor.revision, neighbor.author, preview
+                ));
+            }
+        }
+    }
+    ui.add_space(6.0);
+    if ui.button(model.t("transfer.preview.cancel")).clicked() {
+        return DialogAction::Close;
+    }
+    DialogAction::None
 }
 
 #[cfg(test)]
@@ -205,6 +459,8 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::Progress(state) => progress(ui, model, state),
             Dialog::HostTrust(state) => host_trust(ui, model, state),
             Dialog::TransferPreview(state) => transfer_preview(ui, model, state),
+            Dialog::TransferUncertain(state) => transfer_uncertain(ui, model, state),
+            Dialog::TransferBrowser(state) => transfer_browser(ui, model, state),
         };
     });
     if !open {
@@ -968,6 +1224,8 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::Progress(state) => state.title_key.as_str(),
         Dialog::HostTrust(state) => state.title_key(),
         Dialog::TransferPreview(_) => "transfer.preview.title",
+        Dialog::TransferUncertain(_) => "transfer.uncertain.title",
+        Dialog::TransferBrowser(_) => "transfer.browser.title",
     };
     model.t(key)
 }

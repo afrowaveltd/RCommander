@@ -1,20 +1,23 @@
-//! CHAT.3a.1 live project transfer: actual transcript inventory, preview, owner
-//! consent and provider dispatch for ordinary chat and the group room.
+//! CHAT.3a.1 live project transfer: actual transcript inventory, revalidated preview,
+//! owner consent, lease-held provider dispatch and live permission-checked lookup for chat
+//! and group rooms.
 
 use super::chat::{ChatSession, Speaker, chat_system_instruction};
 use super::room::room_system_prompt;
 use super::{Model, Side};
 use crate::model::CommandOutcome;
-use crate::model::dialogs::{Dialog, TransferPreviewState};
+use crate::model::dialogs::{
+    Dialog, TransferBrowserState, TransferPreviewState, TransferUncertainState,
+};
 use rc_core::chat_room::{Audience, ComposerChoice, Room};
-use rc_core::providers::ProviderKind;
 use rc_llm::Message;
+use rc_runtime::project_transfer::live::{self, TransferSession, TransferSessionError};
 use rc_runtime::project_transfer::{
-    EntryKind, EntryRole, FitDecision, InventoryRequest, LookupAccess, LookupError,
+    EntryAccess, EntryKind, EntryRole, FitDecision, InventoryRequest, LookupAccess, LookupError,
     PreparedTransfer, ProjectEntry, ProjectInventory, SourceEntry, TransferCost,
-    TransferDestination, TransferDisclosure, TransferDispatchError, TransferDispatchReceipt,
-    TransferJournal, TransferMode, TransferPauseReason, TransferPreview, TransferRequest,
-    begin_dispatch_transfer, build_inventory, complete_dispatch_transfer, prepare_transfer,
+    TransferDestination, TransferDisclosure, TransferDispatchReceipt, TransferLifecycleRecord,
+    TransferMode, TransferPauseReason, TransferPreview, TransferRequest, build_inventory,
+    prepare_transfer,
 };
 
 const CHAT_OUTPUT_RESERVE: u64 = 1024;
@@ -79,11 +82,28 @@ impl PendingTransfer {
     }
 }
 
+/// A live lease-held provider turn. It is kept until the provider confirms a result or the
+/// internal path fails before the provider starts.
+pub(crate) struct ActiveTransfer {
+    pub session: TransferSession,
+}
+
 #[derive(Clone, Debug)]
 pub struct TransferLookupState {
-    pub inventory: ProjectInventory,
-    pub destination: TransferDestination,
+    pub digest: String,
     pub source: TransferSource,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TransferBrowserRow {
+    pub id: String,
+    pub revision: u64,
+    pub author: String,
+    pub role: EntryRole,
+    pub kind: EntryKind,
+    pub included: bool,
+    pub omission_reason: Option<rc_runtime::project_transfer::OmissionReason>,
+    pub lookup_available: bool,
 }
 
 /// The receiving participant of a live project inventory is the same logical participant
@@ -184,7 +204,14 @@ fn room_inventory(
 ) -> ProjectInventory {
     let mut source = Vec::new();
     let mut first_owner = true;
-    for message in room.messages.iter().filter(|m| m.visible_to(participant)) {
+    // Transfer previews are public `PublicTo` room questions: only public messages may enter
+    // the inventory, even when the addressed agent can privately read more. A later public
+    // answer must never inherit a prior private aside.
+    for message in room
+        .messages
+        .iter()
+        .filter(|m| m.visible_to(participant) && matches!(m.audience, Audience::Public))
+    {
         let role = if room
             .participant(&message.author)
             .is_some_and(|p| p.kind == rc_core::chat_room::ParticipantKind::Owner)
@@ -216,13 +243,8 @@ fn room_inventory(
         if message.interrupted {
             entry = entry.partial();
         }
-        source.push(match message.audience {
-            Audience::Public => SourceEntry::project(entry),
-            Audience::Private(_) => SourceEntry::for_participants(entry, &[participant]),
-        });
+        source.push(SourceEntry::project(entry));
     }
-    // A private message stays private to its listed participants; the room transcript only
-    // ever sees messages this recipient may read.
     build_inventory(
         InventoryRequest {
             revision: room.messages.len() as u64 + 1,
@@ -243,25 +265,30 @@ fn room_inventory(
     )
 }
 
-fn estimate_tokens(inventory: &ProjectInventory, active: Option<&str>) -> u64 {
-    let entries: usize = inventory
-        .entries
-        .iter()
-        .map(|entry| entry.content.chars().count() + entry.id.len() + 16)
-        .sum();
-    let active = active.map_or(0, |text| text.chars().count());
-    ((entries + active) as u64).div_ceil(4) + 64
-}
-
 struct ChatTransferTarget {
     model_name: String,
     account: String,
     local: bool,
     window: Option<u64>,
     supports_tools: bool,
-    kind: ProviderKind,
     endpoint: String,
     provider: String,
+    prices: Option<rc_core::model_catalog::TokenPrices>,
+}
+
+fn receipt_matches_request(receipt: &TransferDispatchReceipt, request: &TransferRequest) -> bool {
+    let destination = &request.destination;
+    receipt.conversation_id == request.inventory.conversation_id
+        && receipt.task_id == request.inventory.task_id
+        && receipt.source_participant == request.inventory.source_participant
+        && receipt.destination_participant == destination.participant
+        && receipt.destination_participant == request.inventory.receiving_participant
+        && receipt.destination_account == destination.account
+        && receipt.destination_account == request.inventory.receiving_account
+        && receipt.destination_endpoint == destination.endpoint
+        && receipt.destination_provider == destination.provider
+        && receipt.destination_model == destination.model
+        && destination.disclosure == TransferDisclosure::FullProjectHistory
 }
 
 impl Model {
@@ -269,7 +296,7 @@ impl Model {
         self.pending_transfer.as_ref()
     }
 
-    fn chat_transfer_target(&self) -> Result<ChatTransferTarget, String> {
+    fn chat_transfer_target(&self, now: i64) -> Result<ChatTransferTarget, String> {
         let catalogue = self.effective_catalogue();
         let selection = self.model_selection();
         let requested = selection.named().map(str::to_owned);
@@ -299,14 +326,119 @@ impl Model {
             local: resolved.local,
             window: profile.effective_context_tokens(),
             supports_tools: tools,
-            kind: resolved.kind,
             endpoint: resolved.base_url.clone(),
             provider: resolved.kind.label().to_string(),
+            prices: (!resolved.local).then(|| profile.prices_at(now)),
         })
+    }
+
+    /// Rebuild the full chat transfer request from the current live transcript and destination.
+    fn build_chat_transfer_request(
+        &self,
+        active: Option<&str>,
+    ) -> Result<(TransferRequest, String, String), String> {
+        let active = match active {
+            Some(text) if text.trim().is_empty() => {
+                return Err(self.t("transfer.error.empty_input"));
+            }
+            Some(text) => Some(text.trim().to_string()),
+            None => None,
+        };
+        if self.chat_is_private() {
+            return Err(self.t("ai.privacy.local_only"));
+        }
+        let now = chrono::Local::now().timestamp();
+        let target = self.chat_transfer_target(now)?;
+        if !target.local && !self.settings.agent.allow_remote_models {
+            return Err(self.t("dev.scope.remote_disabled"));
+        }
+        if self.chat_session.conversation_id.trim().is_empty() {
+            return Err(self.t("transfer.error.stale"));
+        }
+        let conversation_id = self.chat_session.conversation_id.clone();
+        let participant = format!("chat:{conversation_id}");
+        let language = self.settings.language.clone();
+        let inventory = chat_inventory(
+            &self.chat_session,
+            &conversation_id,
+            &participant,
+            &target.account,
+            &language,
+            &target.model_name,
+        );
+        let tool_specs = if target.supports_tools {
+            self.tool_round()
+                .tools
+                .iter()
+                .map(|tool| tool.spec())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let first_cost = if target.local {
+            TransferCost::Free
+        } else {
+            TransferCost::Unknown
+        };
+        let mut request = TransferRequest {
+            inventory,
+            destination: TransferDestination {
+                conversation_id: conversation_id.clone(),
+                task_id: format!("chat:{conversation_id}"),
+                participant: participant.clone(),
+                delegated_from: None,
+                account: target.account.clone(),
+                endpoint: target.endpoint.clone(),
+                provider: target.provider.clone(),
+                model: target.model_name.clone(),
+                local: target.local,
+                language_supported: true,
+                reasoning_supported: false,
+                tools: Vec::new(),
+                context_window: target.window,
+                disclosure: TransferDisclosure::FullProjectHistory,
+                cost: first_cost,
+                budget_remaining: None,
+            },
+            system_instructions: chat_system_instruction(&self.chat_session.system, false, false),
+            active_turn: active.clone(),
+            tool_specs,
+            output_reserve_tokens: CHAT_OUTPUT_RESERVE,
+            reasoning_reserve_tokens: 0,
+        };
+        if !target.local {
+            let first = prepare_transfer(&request);
+            let prompt_estimate = first
+                .record
+                .preview
+                .projected_outgoing_tokens
+                .saturating_sub(CHAT_OUTPUT_RESERVE);
+            request.destination.cost = target
+                .prices
+                .and_then(|prices| prices.estimate(prompt_estimate, 0, CHAT_OUTPUT_RESERVE))
+                .map(TransferCost::Known)
+                .unwrap_or(TransferCost::Unknown);
+        }
+        let label = self.tf(
+            "transfer.target.label",
+            &[
+                ("provider", &target.provider),
+                ("model", &target.model_name),
+            ],
+        );
+        Ok((request, label, target.model_name))
     }
 
     /// Build a live preview from the actual chat transcript for the selected destination.
     pub fn preview_chat_transfer(&mut self) -> CommandOutcome {
+        if let Some(record) = self.chat_uncertain_transfer() {
+            self.dialogs
+                .push(Dialog::TransferUncertain(TransferUncertainState {
+                    source: TransferSource::Chat,
+                    record,
+                }));
+            return CommandOutcome::Ok;
+        }
         if self.chat_is_running() {
             let message = self.t("ai.chat.busy");
             self.report_error(&message);
@@ -318,117 +450,21 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        if self.chat_is_private() {
-            let message = self.t("ai.privacy.local_only");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
-        }
-        let ChatTransferTarget {
-            model_name,
-            account,
-            local,
-            window,
-            supports_tools,
-            kind,
-            endpoint,
-            provider,
-        } = match self.chat_transfer_target() {
-            Ok(target) => target,
+        self.chat_session.ensure_conversation_id();
+        let (request, label, model_name) = match self.build_chat_transfer_request(Some(&input)) {
+            Ok(value) => value,
             Err(message) => {
                 self.report_error(&message);
                 return CommandOutcome::Failed(message);
             }
         };
-        if !local && !self.settings.agent.allow_remote_models {
-            let message = self.t("dev.scope.remote_disabled");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
-        }
-        self.chat_session.ensure_conversation_id();
-        let conversation_id = self.chat_session.conversation_id.clone();
-        let participant = format!("chat:{conversation_id}");
-        let language = self.settings.language.clone();
-        let inventory = chat_inventory(
-            &self.chat_session,
-            &conversation_id,
-            &participant,
-            &account,
-            &language,
-            &model_name,
-        );
-        let prompt_tokens = estimate_tokens(&inventory, Some(&input));
         let now = chrono::Local::now().timestamp();
-        let cost = if local {
-            TransferCost::Free
-        } else {
-            let prices = self
-                .effective_catalogue()
-                .models
-                .iter()
-                .find(|profile| profile.model_id == model_name)
-                .map(|profile| profile.prices_at(now))
-                .unwrap_or_default();
-            prices
-                .estimate(prompt_tokens, 0, CHAT_OUTPUT_RESERVE)
-                .map(TransferCost::Known)
-                .unwrap_or(TransferCost::Unknown)
-        };
-        let tool_names = Vec::new();
-        let destination = TransferDestination {
-            conversation_id: conversation_id.clone(),
-            task_id: format!("chat:{conversation_id}"),
-            participant: participant.clone(),
-            delegated_from: None,
-            account: account.clone(),
-            endpoint,
-            provider: kind.label().to_string(),
-            model: model_name.clone(),
-            local,
-            language_supported: true,
-            reasoning_supported: false,
-            tools: if supports_tools {
-                tool_names.clone()
-            } else {
-                Vec::new()
-            },
-            context_window: window,
-            disclosure: TransferDisclosure::FullProjectHistory,
-            cost,
-            budget_remaining: None,
-        };
-        let tool_specs = if supports_tools {
-            self.tool_round()
-                .tools
-                .iter()
-                .map(|tool| tool.spec())
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let request = TransferRequest {
-            inventory,
-            destination,
-            system_instructions: chat_system_instruction(&self.chat_session.system, false, false),
-            active_turn: Some(input.clone()),
-            tool_specs,
-            output_reserve_tokens: CHAT_OUTPUT_RESERVE,
-            reasoning_reserve_tokens: 0,
-        };
         let prepared = prepare_transfer(&request);
-        if let Err(reason) = self.record_prepared_transfer(&prepared, now) {
+        if let Err(reason) = self.record_prepared_transfer(&request, &prepared, now) {
             let message = self.tf("transfer.error.journal", &[("reason", &reason)]);
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        let label = self.tf(
-            "transfer.target.label",
-            &[("provider", &provider), ("model", &model_name)],
-        );
-        self.transfer_lookup = Some(TransferLookupState {
-            inventory: request.inventory.clone(),
-            destination: request.destination.clone(),
-            source: TransferSource::Chat,
-        });
         self.pending_transfer = Some(PendingTransfer {
             source: TransferSource::Chat,
             request,
@@ -443,35 +479,31 @@ impl Model {
         CommandOutcome::Ok
     }
 
-    /// Build a live preview from the actual room transcript visible to the addressed agent.
-    pub fn preview_room_transfer(&mut self, participant: &str, prompt: &str) -> CommandOutcome {
-        let prompt = prompt.trim().to_string();
-        if prompt.is_empty() {
-            let message = self.t("transfer.error.empty_input");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
-        }
+    /// Rebuild the full room transfer request for a public addressed turn.
+    fn build_room_transfer_request(
+        &self,
+        participant: &str,
+        active: Option<&str>,
+    ) -> Result<(TransferRequest, String, String), String> {
+        let active = match active {
+            Some(text) if text.trim().is_empty() => {
+                return Err(self.t("transfer.error.empty_input"));
+            }
+            Some(text) => Some(text.trim().to_string()),
+            None => None,
+        };
         let Some(session) = &self.room_session else {
-            let message = self.t("room.not_open");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
+            return Err(self.t("room.not_open"));
         };
         let Some(info) = session.room.participant(participant).cloned() else {
-            let message = self.t("room.error.unknown");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
+            return Err(self.tf("room.error.unknown", &[("id", participant)]));
         };
-        let binding = session.bindings.get(participant).cloned();
-        if binding.is_none() {
-            let message = self.tf("room.error.binding", &[("id", participant)]);
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
-        }
+        let Some(binding) = session.bindings.get(participant).cloned() else {
+            return Err(self.tf("room.error.binding", &[("id", participant)]));
+        };
         let room = session.room.clone();
         let catalogue = self.effective_catalogue();
-        let connection_id = binding
-            .as_ref()
-            .and_then(|binding| binding.connection().map(str::to_owned));
+        let connection_id = binding.connection().map(str::to_owned);
         let profile = catalogue.models.iter().find(|model| {
             model.enabled
                 && model.model_id == info.model
@@ -486,92 +518,108 @@ impl Model {
             .filter(|account| !account.trim().is_empty())
             .or_else(|| connection_id.clone())
             .unwrap_or_else(|| "default".into());
-        let endpoint = binding
-            .as_ref()
-            .map(|binding| binding.endpoint().to_string())
-            .or_else(|| {
-                connection_id.as_deref().and_then(|id| {
-                    catalogue
-                        .connections
-                        .iter()
-                        .find(|connection| connection.id == id)
-                        .map(|connection| connection.base_url.clone())
-                })
-            })
-            .unwrap_or_default();
+        let endpoint = binding.endpoint().to_string();
         let local = info.local
             || rc_core::providers::ProviderConnection::new("room", &endpoint).looks_local();
         if !local && !self.settings.agent.allow_remote_models {
-            let message = self.t("dev.scope.remote_disabled");
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
+            return Err(self.t("dev.scope.remote_disabled"));
         }
-        let provider = binding
-            .as_ref()
-            .map(|binding| binding.provider().to_string())
-            .unwrap_or_else(|| info.provider.clone());
+        let provider = binding.provider().to_string();
         let window = profile.and_then(|profile| profile.effective_context_tokens());
         let language = self.settings.language.clone();
         let conversation_id = format!("room-{}", room.id);
         let inventory = room_inventory(&room, participant, &account, &language, &info.model);
-        let prompt_tokens = estimate_tokens(&inventory, Some(&prompt));
         let now = chrono::Local::now().timestamp();
-        let cost = if local {
-            TransferCost::Free
-        } else {
+        let prices = (!local).then(|| {
             profile
                 .map(|profile| profile.prices_at(now))
                 .unwrap_or_default()
-                .estimate(prompt_tokens, 0, CHAT_OUTPUT_RESERVE)
-                .map(TransferCost::Known)
-                .unwrap_or(TransferCost::Unknown)
-        };
-        let destination = TransferDestination {
-            conversation_id: conversation_id.clone(),
-            task_id: format!("room:{}", room.id),
-            participant: participant.to_string(),
-            delegated_from: None,
-            account: account.clone(),
-            endpoint: endpoint.clone(),
-            provider: provider.clone(),
-            model: info.model.clone(),
-            local,
-            language_supported: true,
-            reasoning_supported: false,
-            tools: Vec::new(),
-            context_window: window,
-            disclosure: TransferDisclosure::FullProjectHistory,
-            cost,
-            budget_remaining: None,
-        };
-        let system = room_system_prompt(self, &info);
-        let request = TransferRequest {
+        });
+        let mut request = TransferRequest {
             inventory,
-            destination,
-            system_instructions: system,
-            active_turn: Some(prompt.clone()),
+            destination: TransferDestination {
+                conversation_id: conversation_id.clone(),
+                task_id: format!("room:{}", room.id),
+                participant: participant.to_string(),
+                delegated_from: None,
+                account: account.clone(),
+                endpoint,
+                provider: provider.clone(),
+                model: info.model.clone(),
+                local,
+                language_supported: true,
+                reasoning_supported: false,
+                tools: Vec::new(),
+                context_window: window,
+                disclosure: TransferDisclosure::FullProjectHistory,
+                cost: if local {
+                    TransferCost::Free
+                } else {
+                    TransferCost::Unknown
+                },
+                budget_remaining: None,
+            },
+            system_instructions: room_system_prompt(self, &info),
+            active_turn: active,
             tool_specs: Vec::new(),
             output_reserve_tokens: CHAT_OUTPUT_RESERVE,
             reasoning_reserve_tokens: 0,
         };
-        let prepared = prepare_transfer(&request);
-        if let Err(reason) = self.record_prepared_transfer(&prepared, now) {
-            let message = self.tf("transfer.error.journal", &[("reason", &reason)]);
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
+        if !local {
+            let first = prepare_transfer(&request);
+            let prompt_estimate = first
+                .record
+                .preview
+                .projected_outgoing_tokens
+                .saturating_sub(CHAT_OUTPUT_RESERVE);
+            request.destination.cost = prices
+                .and_then(|prices| prices.estimate(prompt_estimate, 0, CHAT_OUTPUT_RESERVE))
+                .map(TransferCost::Known)
+                .unwrap_or(TransferCost::Unknown);
         }
         let label = self.tf(
             "transfer.target.label",
             &[("provider", &provider), ("model", &info.model)],
         );
+        Ok((request, label, info.model))
+    }
+
+    /// Build a live preview from the public room transcript visible to the addressed agent.
+    pub fn preview_room_transfer(&mut self, participant: &str, prompt: &str) -> CommandOutcome {
+        if let Some(record) = self.room_uncertain_transfer() {
+            self.dialogs
+                .push(Dialog::TransferUncertain(TransferUncertainState {
+                    source: TransferSource::Room {
+                        participant: participant.to_string(),
+                    },
+                    record,
+                }));
+            return CommandOutcome::Ok;
+        }
+        let prompt = prompt.trim().to_string();
+        if prompt.is_empty() {
+            let message = self.t("transfer.error.empty_input");
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
+        let (request, label, model) =
+            match self.build_room_transfer_request(participant, Some(&prompt)) {
+                Ok(value) => value,
+                Err(message) => {
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+            };
+        let now = chrono::Local::now().timestamp();
+        let prepared = prepare_transfer(&request);
+        if let Err(reason) = self.record_prepared_transfer(&request, &prepared, now) {
+            let message = self.tf("transfer.error.journal", &[("reason", &reason)]);
+            self.report_error(&message);
+            return CommandOutcome::Failed(message);
+        }
         let source = TransferSource::Room {
             participant: participant.to_string(),
         };
-        self.transfer_lookup = Some(TransferLookupState {
-            inventory: request.inventory.clone(),
-            destination: request.destination.clone(),
-            source: source.clone(),
-        });
         self.pending_transfer = Some(PendingTransfer {
             source,
             request,
@@ -579,7 +627,7 @@ impl Model {
             input: prompt,
             placement: None,
             target_label: label,
-            target_model: info.model,
+            target_model: model,
         });
         self.dialogs
             .push(Dialog::TransferPreview(TransferPreviewState::default()));
@@ -590,150 +638,220 @@ impl Model {
         let Some(pending) = self.pending_transfer.take() else {
             return CommandOutcome::None;
         };
-        self.transfer_lookup = None;
-        // A cancelled preview is recorded as such so the exact preview cannot silently dispatch.
-        let path = self.config_dir().join("transfer-journal.json");
-        let mut journal = TransferJournal::load(&path).unwrap_or_default();
-        if journal.cancel_transfer(
-            pending.prepared.record.digest.as_str(),
-            chrono::Local::now().timestamp(),
-        ) {
-            let _ = journal.save_atomic(&path);
+        let conversation = pending.request.inventory.conversation_id.clone();
+        if let Ok(Some(mut journal)) = live::load_journal(&self.config_dir(), &conversation)
+            && journal.cancel_transfer(
+                pending.prepared.record.digest.as_str(),
+                chrono::Local::now().timestamp(),
+            )
+        {
+            let _ = journal.save_atomic(&live::journal_path(&self.config_dir(), &conversation));
         }
         CommandOutcome::Ok
     }
 
-    fn transfer_journal_path(&self) -> std::path::PathBuf {
-        self.config_dir().join("transfer-journal.json")
-    }
-
     fn record_prepared_transfer(
         &self,
+        request: &TransferRequest,
         prepared: &PreparedTransfer,
         now: i64,
     ) -> Result<(), String> {
-        let path = self.transfer_journal_path();
-        let mut journal = if path.exists() {
-            TransferJournal::load(&path)?
-        } else {
-            TransferJournal::new()
-        };
+        let conversation = &request.inventory.conversation_id;
+        let mut journal = live::load_journal(&self.config_dir(), conversation)?.unwrap_or_default();
         journal.record_prepared(prepared, now);
-        journal.save_atomic(&path)
+        journal.save_atomic(&live::journal_path(&self.config_dir(), conversation))
     }
 
-    /// Approve the exact pending preview and hand its payload to the real provider path.
+    fn transfer_error_text(&self, error: &TransferSessionError) -> String {
+        match error {
+            TransferSessionError::Journal(reason) => {
+                self.tf("transfer.error.journal", &[("reason", reason)])
+            }
+            TransferSessionError::Claim(reason) => {
+                self.tf("transfer.error.claim", &[("reason", reason)])
+            }
+            other => self.t(other.code()),
+        }
+    }
+
+    /// Latest unresolved transfer for the current chat conversation, for explicit owner review.
+    pub fn chat_uncertain_transfer(&self) -> Option<TransferLifecycleRecord> {
+        if self.chat_session.conversation_id.is_empty() {
+            return None;
+        }
+        TransferSession::uncertain(&self.config_dir(), &self.chat_session.conversation_id)
+            .ok()
+            .flatten()
+    }
+
+    /// Latest unresolved transfer for the open room conversation, for explicit owner review.
+    pub fn room_uncertain_transfer(&self) -> Option<TransferLifecycleRecord> {
+        let room = self.room()?;
+        TransferSession::uncertain(&self.config_dir(), &format!("room-{}", room.id))
+            .ok()
+            .flatten()
+    }
+
+    /// Explicitly close an interrupted transfer without resending it. A later attempt needs a new
+    /// preview and fresh consent.
+    pub fn resolve_uncertain_transfer(
+        &mut self,
+        source: &TransferSource,
+        digest: &str,
+    ) -> CommandOutcome {
+        let conversation = match source {
+            TransferSource::Chat => {
+                if self.chat_session.conversation_id.is_empty() {
+                    return CommandOutcome::Failed(self.t("transfer.error.stale"));
+                }
+                self.chat_session.conversation_id.clone()
+            }
+            TransferSource::Room { .. } => match self.room() {
+                Some(room) => format!("room-{}", room.id),
+                None => return CommandOutcome::Failed(self.t("room.not_open")),
+            },
+        };
+        match TransferSession::reconcile(
+            &self.config_dir(),
+            &conversation,
+            digest,
+            chrono::Local::now().timestamp(),
+        ) {
+            Ok(()) => CommandOutcome::Ok,
+            Err(error) => {
+                let message = self.transfer_error_text(&error);
+                self.report_error(&message);
+                CommandOutcome::Failed(message)
+            }
+        }
+    }
+
+    /// Approve the exact pending preview after rebuilding the live request; any relevant change
+    /// invalidates the old consent, keeps the draft and offers the updated preview.
     pub fn confirm_pending_transfer(&mut self) -> CommandOutcome {
         let Some(pending) = self.pending_transfer.take() else {
             return CommandOutcome::None;
         };
-        if self.chat_session.input.trim() != pending.input
-            && matches!(pending.source, TransferSource::Chat)
-        {
+        let now = chrono::Local::now().timestamp();
+        let rebuilt = match &pending.source {
+            TransferSource::Chat => {
+                let input = self.chat_session.input.trim().to_string();
+                if input.is_empty() {
+                    let message = self.t("transfer.error.stale");
+                    self.report_error(&message);
+                    return CommandOutcome::Failed(message);
+                }
+                self.build_chat_transfer_request(Some(&input))
+            }
+            TransferSource::Room { participant } => {
+                self.build_room_transfer_request(participant, Some(&pending.input))
+            }
+        };
+        let (request, target_label, target_model) = match rebuilt {
+            Ok(value) => value,
+            Err(message) => {
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let prepared = prepare_transfer(&request);
+        if prepared.record.digest != pending.prepared.record.digest {
+            if let Err(reason) = self.record_prepared_transfer(&request, &prepared, now) {
+                let message = self.tf("transfer.error.journal", &[("reason", &reason)]);
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+            self.pending_transfer = Some(PendingTransfer {
+                source: pending.source,
+                request,
+                prepared,
+                input: pending.input,
+                placement: pending.placement,
+                target_label,
+                target_model,
+            });
             let message = self.t("transfer.error.stale");
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
-        let now = chrono::Local::now().timestamp();
-        let consent = match pending.prepared.approve_manual(now) {
+        let consent = match prepared.approve_manual(now) {
             Ok(consent) => consent,
             Err(error) => {
-                let message = transfer_error_text(self, &error);
+                let message = self.transfer_error_text(&TransferSessionError::Dispatch(error));
                 self.report_error(&message);
                 return CommandOutcome::Failed(message);
             }
         };
-        let journal_path = self.transfer_journal_path();
-        let mut journal = match TransferJournal::load(&journal_path) {
-            Ok(journal) => journal,
-            Err(_) if !journal_path.exists() => TransferJournal::new(),
-            Err(error) => {
-                let message = self.tf("transfer.error.journal", &[("reason", &error)]);
-                self.report_error(&message);
-                return CommandOutcome::Failed(message);
-            }
-        };
-        let conversation_key = pending.request.inventory.conversation_id.clone();
-        let lease_owner = match &pending.source {
-            TransferSource::Chat => "project-transfer",
-            TransferSource::Room { participant } => participant.as_str(),
-        };
-        let store = self.handover_queue_store();
-        let lease = match store.acquire(&conversation_key, lease_owner, now, 30) {
-            Ok(lease) => lease,
-            Err(error) => {
-                let message = self.tf("transfer.error.claim", &[("reason", &error.to_string())]);
-                self.report_error(&message);
-                return CommandOutcome::Failed(message);
-            }
-        };
-        let claim = rc_runtime::project_transfer::TransferWriterClaim {
-            conversation_id: pending.request.inventory.conversation_id.clone(),
-            task_id: pending.request.inventory.task_id.clone(),
-            token: lease.token().to_string(),
-            active: true,
-        };
-        let verifier = &store as &dyn rc_runtime::project_transfer::WriterClaimVerifier;
-        let plan = begin_dispatch_transfer(
-            &pending.request,
-            &pending.prepared,
-            Some(&consent),
+        let mut session = match TransferSession::open(
+            &self.config_dir(),
+            &request,
+            &prepared,
+            &consent,
             &[],
-            Some(&claim),
-            Some(verifier),
-            &mut journal,
             now,
-        );
-        let plan = match plan {
-            Ok(plan) => plan,
+        ) {
+            Ok(session) => session,
             Err(error) => {
-                let message = transfer_error_text(self, &error);
+                let message = self.transfer_error_text(&error);
                 self.report_error(&message);
                 return CommandOutcome::Failed(message);
             }
         };
-        if let Err(error) = journal.save_atomic(&journal_path) {
-            let message = self.tf("transfer.error.journal", &[("reason", &error)]);
-            self.report_error(&message);
-            return CommandOutcome::Failed(message);
-        }
-        let outcome = match &pending.source {
+        let messages = match session.begin(now) {
+            Ok(messages) => messages,
+            Err(error) => {
+                let message = self.transfer_error_text(&error);
+                self.report_error(&message);
+                return CommandOutcome::Failed(message);
+            }
+        };
+        let receipt = session.receipt().clone();
+        let source = pending.source.clone();
+        self.transfer_turn_fenced = true;
+        self.active_transfer = Some(ActiveTransfer { session });
+        let outcome = match &source {
             TransferSource::Chat => {
-                let Some(messages) = plan.messages.clone() else {
-                    let message = self.t("transfer.error.stale");
-                    self.report_error(&message);
-                    return CommandOutcome::Failed(message);
-                };
+                let input = self.chat_session.input.trim().to_string();
                 self.chat_session.approved_transfer = Some(ApprovedChatTransfer {
                     messages,
-                    input: pending.input.clone(),
-                    receipt: plan.receipt.clone(),
+                    input,
+                    receipt,
                 });
-                self.chat_send_from(pending.placement)
+                let outcome = self.chat_send_from(pending.placement);
+                if !matches!(outcome, CommandOutcome::Ok) {
+                    self.chat_session.approved_transfer = None;
+                    self.cancel_active_transfer_before_provider(now);
+                }
+                outcome
             }
             TransferSource::Room { participant } => {
-                let Some(messages) = plan.messages.clone() else {
-                    let message = self.t("transfer.error.stale");
-                    self.report_error(&message);
-                    return CommandOutcome::Failed(message);
-                };
-                if let Some(session) = &mut self.room_session {
-                    session.approved_transfer = Some(ApprovedRoomTransfer {
+                if let Some(room) = &mut self.room_session {
+                    room.approved_transfer = Some(ApprovedRoomTransfer {
                         participant: participant.clone(),
                         prompt: pending.input.clone(),
                         messages,
-                        receipt: plan.receipt.clone(),
+                        receipt,
                     });
                 }
                 match self.room_send(
                     ComposerChoice::PublicTo(participant.clone()),
                     &pending.input,
                 ) {
-                    Ok(_) => CommandOutcome::Ok,
-                    Err(error) => {
-                        if let Some(session) = &mut self.room_session {
-                            session.approved_transfer = None;
+                    Ok(_) if self.room_job_running() => CommandOutcome::Ok,
+                    Ok(_) => {
+                        if let Some(room) = &mut self.room_session {
+                            room.approved_transfer = None;
                         }
+                        self.cancel_active_transfer_before_provider(now);
+                        let message = self.t("transfer.error.stale");
+                        self.report_error(&message);
+                        CommandOutcome::Failed(message)
+                    }
+                    Err(error) => {
+                        if let Some(room) = &mut self.room_session {
+                            room.approved_transfer = None;
+                        }
+                        self.cancel_active_transfer_before_provider(now);
                         self.report_error(&error);
                         CommandOutcome::Failed(error)
                     }
@@ -741,71 +859,429 @@ impl Model {
             }
         };
         if matches!(outcome, CommandOutcome::Ok) {
-            if let Err(error) = complete_dispatch_transfer(&mut journal, plan.receipt) {
-                let message = transfer_error_text(self, &error);
-                self.report_error(&message);
-                return CommandOutcome::Failed(message);
-            }
-            let _ = journal.save_atomic(&journal_path);
+            self.transfer_lookup = Some(TransferLookupState {
+                digest: prepared.record.digest.clone(),
+                source,
+            });
         }
         outcome
     }
 
-    /// Look up an original at an exact revision after a reduced transfer, rechecking the live
-    /// destination consent and conversation on every read.
-    pub fn lookup_transfer_original(&self, id: &str, revision: u64) -> Result<String, LookupError> {
-        let (inventory, destination, source) = if let Some(pending) = &self.pending_transfer {
-            (
-                &pending.request.inventory,
-                &pending.request.destination,
-                &pending.source,
-            )
-        } else if let Some(lookup) = &self.transfer_lookup {
-            (&lookup.inventory, &lookup.destination, &lookup.source)
+    fn cancel_active_transfer_before_provider(&mut self, now: i64) {
+        if let Some(active) = self.active_transfer.take() {
+            let mut session = active.session;
+            let _ = session.cancel_before_provider(now);
+        }
+        self.transfer_turn_fenced = false;
+    }
+
+    /// Called when the internal send path actually starts a provider request.
+    pub(crate) fn transfer_round_started(&mut self, now: i64) -> Result<(), String> {
+        let Some(active) = self.active_transfer.as_mut() else {
+            return Ok(());
+        };
+        let result = active.session.provider_started(now);
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.transfer_error_text(&error)),
+        }
+    }
+
+    /// Called when the provider turn terminates. Completion is stored only for a confirmed result;
+    /// a failure before the provider started closes safely, a provider-started failure stays
+    /// unresolved for explicit owner review.
+    pub(crate) fn transfer_turn_finished(&mut self, success: bool, now: i64) -> Option<String> {
+        self.transfer_turn_fenced = false;
+        let active = self.active_transfer.take()?;
+        if success {
+            match active.session.complete(now) {
+                Ok(()) => None,
+                Err(error) => Some(self.transfer_error_text(&error)),
+            }
         } else {
-            return Err(LookupError::PermissionDenied);
-        };
-        let access = LookupAccess {
-            participant: destination.participant.clone(),
-            account: destination.account.clone(),
-            disclosure: destination.disclosure,
-        };
-        let mut authority =
-            |_inventory: &ProjectInventory, _entry: &ProjectEntry, _access: &LookupAccess| {
-                // Recheck live destination authorization and the still-open conversation on
-                // every single lookup; the earlier inventory is never itself authority.
-                if !destination.local
-                    && (!self.settings.agent.allow_remote_models || self.chat_is_private())
-                {
-                    return Err(LookupError::PermissionDenied);
-                }
-                let live = match source {
-                    TransferSource::Chat => {
-                        !self.chat_session.conversation_id.is_empty()
-                            && inventory.conversation_id == self.chat_session.conversation_id
+            let mut session = active.session;
+            match session.cancel_before_provider(now) {
+                Ok(()) => None,
+                Err(TransferSessionError::StaleReview) => None,
+                Err(error) => Some(self.transfer_error_text(&error)),
+            }
+        }
+    }
+
+    /// Rebuild the currently permitted request for this source/digest and check the receipt's
+    /// recipient binding. Historical receipts never grant read authority on their own.
+    fn live_lookup_request(
+        &self,
+        source: &TransferSource,
+        digest: &str,
+        receipt: Option<&TransferDispatchReceipt>,
+    ) -> Option<TransferRequest> {
+        match receipt {
+            Some(receipt) => {
+                let request = match source {
+                    TransferSource::Chat => self.build_chat_transfer_request(None).ok()?.0,
+                    TransferSource::Room { participant } => {
+                        self.build_room_transfer_request(participant, None).ok()?.0
                     }
-                    TransferSource::Room { participant } => self
-                        .room()
-                        .is_some_and(|room| room.participant(participant).is_some()),
                 };
-                if !live {
-                    return Err(LookupError::PermissionDenied);
+                if receipt.preview_digest != digest || !receipt_matches_request(receipt, &request) {
+                    return None;
                 }
-                Ok(())
+                Some(request)
+            }
+            None => {
+                let pending = self.pending_transfer.as_ref()?;
+                if &pending.source != source || pending.prepared.record.digest != digest {
+                    return None;
+                }
+                let request = match source {
+                    TransferSource::Chat => {
+                        let input = self.chat_session.input.trim();
+                        if input.is_empty() {
+                            return None;
+                        }
+                        self.build_chat_transfer_request(Some(input)).ok()?.0
+                    }
+                    TransferSource::Room { participant } => {
+                        self.build_room_transfer_request(participant, Some(&pending.input))
+                            .ok()?
+                            .0
+                    }
+                };
+                if prepare_transfer(&request).record.digest != digest {
+                    return None;
+                }
+                Some(request)
+            }
+        }
+    }
+
+    /// Open the paged transfer history browser for chat or the open room.
+    pub fn open_transfer_browser(&mut self, source: TransferSource) -> CommandOutcome {
+        self.dialogs
+            .push(Dialog::TransferBrowser(TransferBrowserState::new(source)));
+        CommandOutcome::Ok
+    }
+
+    /// One page of transfer manifest rows. Never loads the transcript or full content.
+    pub fn transfer_browser_rows(
+        &self,
+        source: &TransferSource,
+        offset: usize,
+        limit: usize,
+    ) -> Vec<TransferBrowserRow> {
+        let limit = limit.clamp(1, 50);
+        if let Some(pending) = &self.pending_transfer
+            && &pending.source == source
+        {
+            let preview = pending.preview();
+            let rows: Vec<TransferBrowserRow> = pending
+                .request
+                .inventory
+                .entries
+                .iter()
+                .map(|entry| {
+                    let included = preview
+                        .included_entry_ids
+                        .iter()
+                        .any(|(id, revision)| id == &entry.id && *revision == entry.revision);
+                    TransferBrowserRow {
+                        id: entry.id.clone(),
+                        revision: entry.revision,
+                        author: entry.author.clone(),
+                        role: entry.role,
+                        kind: entry.kind,
+                        included,
+                        omission_reason: preview
+                            .omissions
+                            .iter()
+                            .find(|omission| {
+                                omission.id == entry.id && omission.revision == entry.revision
+                            })
+                            .map(|omission| omission.reason.clone()),
+                        lookup_available: matches!(entry.access, EntryAccess::Included),
+                    }
+                })
+                .collect();
+            return rows.into_iter().skip(offset).take(limit).collect();
+        }
+        let conversation = match source {
+            TransferSource::Chat => self.chat_session.conversation_id.clone(),
+            TransferSource::Room { .. } => match self.room() {
+                Some(room) => format!("room-{}", room.id),
+                None => return Vec::new(),
+            },
+        };
+        if conversation.is_empty() {
+            return Vec::new();
+        }
+        let Ok(Some(journal)) = live::load_journal(&self.config_dir(), &conversation) else {
+            return Vec::new();
+        };
+        let Some(receipt) = journal.receipts.last() else {
+            return Vec::new();
+        };
+        receipt
+            .manifest
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|entry| TransferBrowserRow {
+                id: entry.id.clone(),
+                revision: entry.revision,
+                author: entry.author.clone(),
+                role: entry.role,
+                kind: entry.kind,
+                included: entry.included,
+                omission_reason: entry.omission_reason.clone(),
+                lookup_available: entry.lookup_available,
+            })
+            .collect()
+    }
+
+    /// Total manifest entries for the current transfer history page control.
+    pub fn transfer_browser_len(&self, source: &TransferSource) -> usize {
+        if let Some(pending) = &self.pending_transfer
+            && &pending.source == source
+        {
+            return pending.request.inventory.entries.len();
+        }
+        let conversation = match source {
+            TransferSource::Chat => self.chat_session.conversation_id.clone(),
+            TransferSource::Room { .. } => match self.room() {
+                Some(room) => format!("room-{}", room.id),
+                None => return 0,
+            },
+        };
+        if conversation.is_empty() {
+            return 0;
+        }
+        live::load_journal(&self.config_dir(), &conversation)
+            .ok()
+            .flatten()
+            .and_then(|journal| {
+                journal
+                    .receipts
+                    .last()
+                    .map(|receipt| receipt.manifest.len())
+            })
+            .unwrap_or(0)
+    }
+
+    /// Select one manifest row, fetching only that exact original and its authorized neighbors.
+    pub fn transfer_browser_select(
+        &self,
+        state: &mut TransferBrowserState,
+        id: &str,
+        revision: u64,
+    ) {
+        state.selected = Some((id.to_string(), revision));
+        state.neighbors.clear();
+        match self.lookup_transfer_original(id, revision) {
+            Ok(content) => state.detail = Some(content),
+            Err(error) => {
+                state.detail = None;
+                state.error = Some(self.t(error.code()));
+            }
+        }
+        match self.lookup_transfer_neighbors(id, revision, 1, 1) {
+            Ok(entries) => state.neighbors = entries,
+            Err(error) => {
+                if state.error.is_none() {
+                    state.error = Some(self.t(error.code()));
+                }
+            }
+        }
+    }
+
+    fn lookup_binding(
+        &self,
+    ) -> Option<(
+        TransferRequest,
+        TransferSource,
+        String,
+        Option<TransferDispatchReceipt>,
+    )> {
+        if let Some(pending) = &self.pending_transfer {
+            let digest = pending.prepared.record.digest.clone();
+            let request = self.live_lookup_request(&pending.source, &digest, None)?;
+            return Some((request, pending.source.clone(), digest, None));
+        }
+        let root = self.config_dir();
+        let mut candidates: Vec<(TransferSource, String)> = Vec::new();
+        if let Some(lookup) = &self.transfer_lookup {
+            candidates.push((lookup.source.clone(), lookup.digest.clone()));
+        }
+        if !self.chat_session.conversation_id.is_empty()
+            && let Ok(Some(journal)) = live::load_journal(&root, &self.chat_session.conversation_id)
+            && let Some(receipt) = journal.receipts.last()
+        {
+            candidates.push((TransferSource::Chat, receipt.preview_digest.clone()));
+        }
+        if let Some(room) = self.room() {
+            let conversation = format!("room-{}", room.id);
+            if let Ok(Some(journal)) = live::load_journal(&root, &conversation)
+                && let Some(receipt) = journal.receipts.last()
+            {
+                candidates.push((
+                    TransferSource::Room {
+                        participant: receipt.destination_participant.clone(),
+                    },
+                    receipt.preview_digest.clone(),
+                ));
+            }
+        }
+        for (source, digest) in candidates {
+            let conversation = match &source {
+                TransferSource::Chat => self.chat_session.conversation_id.clone(),
+                TransferSource::Room { .. } => match self.room() {
+                    Some(room) => format!("room-{}", room.id),
+                    None => continue,
+                },
             };
-        let entry = rc_runtime::project_transfer::lookup_original(
-            inventory,
-            id,
-            revision,
-            &access,
-            &mut authority,
-        )?;
+            if conversation.is_empty() {
+                continue;
+            }
+            let Ok(Some(journal)) = live::load_journal(&root, &conversation) else {
+                continue;
+            };
+            let Some(receipt) = journal.receipt_for_digest(&digest).cloned() else {
+                continue;
+            };
+            if let Some(request) = self.live_lookup_request(&source, &digest, Some(&receipt)) {
+                return Some((request, source, digest, Some(receipt)));
+            }
+        }
+        None
+    }
+
+    fn lookup_parts(
+        &self,
+    ) -> Result<
+        (
+            TransferRequest,
+            TransferSource,
+            String,
+            Option<TransferDispatchReceipt>,
+            LookupAccess,
+        ),
+        LookupError,
+    > {
+        let (request, source, digest, receipt) =
+            self.lookup_binding().ok_or(LookupError::PermissionDenied)?;
+        let access = LookupAccess {
+            participant: request.destination.participant.clone(),
+            account: request.destination.account.clone(),
+            disclosure: request.destination.disclosure,
+        };
+        Ok((request, source, digest, receipt, access))
+    }
+
+    fn authorize_live_read(
+        &self,
+        source: &TransferSource,
+        digest: &str,
+        receipt: Option<&TransferDispatchReceipt>,
+        access: &LookupAccess,
+        entry: &ProjectEntry,
+    ) -> Result<(), LookupError> {
+        let fresh = self
+            .live_lookup_request(source, digest, receipt)
+            .ok_or(LookupError::PermissionDenied)?;
+        if fresh.destination.participant != access.participant
+            || fresh.destination.account != access.account
+            || fresh.destination.disclosure != access.disclosure
+            || fresh.destination.conversation_id
+                != receipt
+                    .map(|receipt| receipt.conversation_id.clone())
+                    .unwrap_or_else(|| fresh.destination.conversation_id.clone())
+        {
+            return Err(LookupError::PermissionDenied);
+        }
+        let current = fresh
+            .inventory
+            .entries
+            .iter()
+            .find(|candidate| candidate.id == entry.id && candidate.revision == entry.revision)
+            .ok_or(LookupError::PermissionDenied)?;
+        if current.content != entry.content || !matches!(current.access, EntryAccess::Included) {
+            return Err(LookupError::PermissionDenied);
+        }
+        if let Some(receipt) = receipt {
+            let manifest = receipt
+                .manifest
+                .iter()
+                .find(|row| row.id == entry.id && row.revision == entry.revision)
+                .ok_or(LookupError::PermissionDenied)?;
+            if !manifest.lookup_available
+                || manifest.author != entry.author
+                || manifest.role != entry.role
+                || manifest.kind != entry.kind
+                || manifest.content_digest
+                    != rc_runtime::project_transfer::transfer_content_digest(&entry.content)
+            {
+                return Err(LookupError::PermissionDenied);
+            }
+        }
+        Ok(())
+    }
+
+    /// Look up one original at its exact revision. Every call rebuilds the live request and
+    /// rechecks current destination permission, recipient binding, visibility and revision.
+    pub fn lookup_transfer_original(&self, id: &str, revision: u64) -> Result<String, LookupError> {
+        let (request, source, digest, receipt, access) = self.lookup_parts()?;
+        let entry = {
+            let mut authority =
+                |_inventory: &ProjectInventory, entry: &ProjectEntry, checked: &LookupAccess| {
+                    if checked != &access {
+                        return Err(LookupError::PermissionDenied);
+                    }
+                    self.authorize_live_read(&source, &digest, receipt.as_ref(), &access, entry)
+                };
+            rc_runtime::project_transfer::lookup_original(
+                &request.inventory,
+                id,
+                revision,
+                &access,
+                &mut authority,
+            )?
+        };
+        self.authorize_live_read(&source, &digest, receipt.as_ref(), &access, entry)?;
         Ok(entry.content.clone())
     }
-}
 
-fn transfer_error_text(model: &Model, error: &TransferDispatchError) -> String {
-    model.t(error.code())
+    /// Look up an exact original plus its authorized neighbors under the same live checks.
+    pub fn lookup_transfer_neighbors(
+        &self,
+        id: &str,
+        revision: u64,
+        before: usize,
+        after: usize,
+    ) -> Result<Vec<ProjectEntry>, LookupError> {
+        let (request, source, digest, receipt, access) = self.lookup_parts()?;
+        let entries = {
+            let mut authority =
+                |_inventory: &ProjectInventory, entry: &ProjectEntry, checked: &LookupAccess| {
+                    if checked != &access {
+                        return Err(LookupError::PermissionDenied);
+                    }
+                    self.authorize_live_read(&source, &digest, receipt.as_ref(), &access, entry)
+                };
+            rc_runtime::project_transfer::lookup_neighbors(
+                &request.inventory,
+                id,
+                revision,
+                before,
+                after,
+                &access,
+                &mut authority,
+            )?
+        };
+        for entry in &entries {
+            self.authorize_live_read(&source, &digest, receipt.as_ref(), &access, entry)?;
+        }
+        Ok(entries.into_iter().cloned().collect())
+    }
 }
 
 #[cfg(test)]
@@ -858,6 +1334,16 @@ mod tests {
             interrupted: false,
         });
         room.messages.push(RoomMessage {
+            id: 4,
+            author: "owner".into(),
+            audience: Audience::Private(vec!["agent-a".into(), "owner".into()]),
+            respondent: None,
+            reply_to: None,
+            round: None,
+            text: "SOUKROMÉ PRO A".into(),
+            interrupted: false,
+        });
+        room.messages.push(RoomMessage {
             id: 3,
             author: "agent-b".into(),
             audience: Audience::Private(vec!["agent-b".into()]),
@@ -880,7 +1366,7 @@ mod tests {
             !inventory
                 .entries
                 .iter()
-                .any(|e| e.content.contains("SOUKROMÁ"))
+                .any(|e| e.content.contains("SOUKROMÁ") || e.content.contains("SOUKROMÉ"))
         );
     }
 }
