@@ -2240,4 +2240,48 @@ mod tests {
             assert!(journal.receipts.is_empty());
         }
     }
+
+    #[test]
+    fn delegated_transfers_still_check_audience_and_disclosure() {
+        let mut r = request(inventory(), Some(1_000_000));
+        r.destination.participant = "agent-b".into();
+        r.destination.delegated_from = Some("agent-a".into());
+        assert!(prepare_transfer(&r).record.pause_reason().is_some());
+        r.inventory.receiving_participant = "agent-b".into();
+        r.destination.disclosure = TransferDisclosure::ExcerptOnly;
+        assert_eq!(
+            prepare_transfer(&r).record.pause_reason(),
+            Some(&TransferPauseReason::ExcerptOnlyGrant)
+        );
+    }
+
+    #[test]
+    fn durable_claim_fences_expiry_crash_retry_and_revoked_lookup() {
+        use live::TransferSession;
+        let dir = tempfile::tempdir().unwrap();
+        let r = request(inventory(), Some(1_000_000));
+        let p = prepare_transfer(&r);
+        let consent = p.approve_manual(100).unwrap();
+        let open = |now| TransferSession::open(dir.path(), &r, &p, &consent, &[], now);
+        let mut old = open(100).unwrap();
+        assert!(open(101).is_err());
+        let mut writer = open(500).unwrap();
+        assert!(old.begin(501).is_err());
+        drop(old);
+        assert!(writer.begin(501).is_ok());
+        assert!(writer.begin(502).is_err());
+        let first = &r.inventory.entries[0];
+        let read = |current| writer.read(|| current, &first.id, first.revision, 0, usize::MAX, 502);
+        assert!(read(Some(r.clone())).is_ok());
+        assert!(read(None).is_err());
+        let mut changed = r.clone();
+        changed.destination.account.push('x');
+        assert!(read(Some(changed)).is_err());
+        drop(writer);
+        assert!(open(503).is_err());
+        assert_eq!(
+            TransferSession::status(dir.path(), "cz-project").unwrap(),
+            Some(live::Phase::Uncertain)
+        );
+    }
 }
