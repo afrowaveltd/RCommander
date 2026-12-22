@@ -11,7 +11,11 @@ generations ignore stale results and avoid wallet reads on repaint. A failed
 wallet write rolls back and never reports stored; an old key survives a failed
 replacement. Model and UI tests cover isolated wallet states and assert zero
 provider traffic and no secret leakage. Local workspace **4,087 / 0 / 48**,
-all-targets **4,064 / 0 / 48**; fmt/strict Clippy/release clean. Details:
+all-targets **4,064 / 0 / 48**; fmt/strict Clippy/release clean; [Quality gates
+51138044135](https://github.com/afrowaveltd/RCommander/actions/runs/51138044135)
+**success** on `9fa2780` (Linux 14m46s, Windows 18m15s). Windows VM native
+(`SLAVEK-WIN11`, `9fa2780`): targeted key-status tests passed 4/0 and the full
+`cargo test --locked -p rcommander --lib` passed 1,163/0/13. Details:
 `Docs/ProviderKeyStorageIndicator-2026-12-22.md`.
 
 
