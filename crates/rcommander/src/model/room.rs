@@ -7,7 +7,7 @@
 
 use super::Model;
 use crate::model::chat::Speaker;
-use crate::model::chat::generation;
+use crate::model::chat::{generation, transfer};
 use rc_core::chat_room::{
     Audience, ComposerChoice, DigestEntry, Participant, ParticipantId, ParticipantKind, Room,
     RoomDigest, RoomError, RoomMessage,
@@ -333,6 +333,64 @@ impl Model {
             .unwrap_or_default()
     }
 
+    fn room_transfer_request(&self, target: &str, text: &str) -> Result<(rc_runtime::project_transfer::TransferRequest, GenerationBinding), String> {
+        use rc_runtime::project_transfer::{EntryKind, EntryRole, ProjectEntry, SourceEntry};
+        let stale = || self.t("ai.remote.scope_changed");
+        let session = self.room_session.as_ref().ok_or_else(stale)?;
+        let room = &session.room;
+        if session.job.is_some() || room.round_running() || !room.pending_interventions.is_empty() || text.trim().is_empty() {
+            return Err(stale());
+        }
+        let info = room.participant(target).ok_or_else(stale)?;
+        let binding = session.bindings.get(target).ok_or_else(stale)?.clone();
+        let connection = self.settings.agent.model_catalog.connections.iter().find(|c| {
+            c.enabled && Some(c.id.as_str()) == binding.connection() && c.kind.label() == binding.provider()
+                && rc_core::providers::normalize_base_url(&c.base_url).as_deref() == Ok(binding.endpoint())
+        }).ok_or_else(stale)?;
+        if !self.settings.agent.allow_remote_models && !connection.looks_local() {
+            return Err(self.t("ai.strata.remote_denied"));
+        }
+        let entries = room.messages.iter().filter(|m| matches!(m.audience, Audience::Public)).map(|m| {
+            let role = if m.author == target { EntryRole::Assistant } else { EntryRole::User };
+            let mut item = ProjectEntry::included(format!("room-{}", m.id), m.id, EntryKind::Exchange, role, &m.author, &m.text);
+            if m.interrupted {
+                item = item.partial();
+            }
+            SourceEntry::project(item)
+        }).collect();
+        let request = transfer::Transcript {
+            conversation: room.id.clone(),
+            participant: target.into(),
+            entries,
+            system: room_system_prompt(self, info),
+            input: text.trim().into(),
+            binding: binding.clone(),
+            account: connection.account.clone().unwrap_or_else(|| connection.id.clone()),
+        }.build(self)?;
+        Ok((request, binding))
+    }
+
+    pub(crate) fn room_transfer_preview(&self, target: &str, text: &str) -> Result<(String, String), String> {
+        transfer::preview(self, &self.room_transfer_request(target, text)?.0)
+    }
+
+    pub(crate) fn room_transfer_send(&mut self, target: &str, text: &str, digest: &str) -> Result<(), String> {
+        let (request, binding) = self.room_transfer_request(target, text)?;
+        let pending = transfer::confirm(self, &request, digest, binding)?;
+        let session = self.room_session.as_mut().unwrap();
+        let mut next = session.room.clone();
+        next.ask("owner", ComposerChoice::PublicTo(target.into()), text.trim()).map_err(|e| self.room_error(e))?;
+        if next.current_speaker().map(String::as_str) != Some(target) {
+            return Err(self.t("ai.remote.scope_changed"));
+        }
+        let session = self.room_session.as_mut().unwrap();
+        session.room = next;
+        session.restored = false;
+        self.persist_room();
+        self.dispatch_room_turn(Some(pending));
+        Ok(())
+    }
+
     /// Start one plain provider turn for the current respondent when it has a configured binding.
     ///
     /// This is deliberately narrow: no tools, no workspace and no second agent is started. Only
@@ -340,6 +398,10 @@ impl Model {
     /// missing/denied provider leaves the question committed and the slot ready to pass; it never
     /// silently sends to another destination.
     fn dispatch_current_turn(&mut self) {
+        self.dispatch_room_turn(None);
+    }
+
+    fn dispatch_room_turn(&mut self, transfer: Option<transfer::Pending>) {
         if let Some(session) = &mut self.room_session {
             session.notice = None;
         }
@@ -388,7 +450,12 @@ impl Model {
             }
             return;
         };
-        let Some(connection) = connection_for(&binding) else {
+        let selected = if let Some(t) = &transfer {
+            self.settings.agent.model_catalog.connections.iter().find(|c| t.binding == binding && Some(c.id.as_str()) == binding.connection() && c.enabled).cloned()
+        } else {
+            connection_for(&binding)
+        };
+        let Some(connection) = selected else {
             let message = self.tf("room.error.binding", &[("id", &participant)]);
             if let Some(session) = &mut self.room_session {
                 session.notice = Some(message);
@@ -506,6 +573,28 @@ impl Model {
                 let _ = sender.send(RoomEvent::Done(Err(unknown_context)));
                 return;
             };
+            if let Some(mut pending) = transfer {
+                let result = (|| -> Result<String, String> {
+                    if budget.window_tokens() != pending.window || worker_control.is_cancelled() {
+                        return Err(unknown_context);
+                    }
+                    let messages = pending.session.begin(chrono::Utc::now().timestamp())?;
+                    let mut request = ChatRequest::new(request_model, messages);
+                    if let Some(diagnostic) = &diagnostics {
+                        request = diagnostic.direct(request);
+                    }
+                    request.max_output_tokens = Some(pending.output);
+                    let reply = provider.chat_stream_controlled(&request, &worker_control, &mut |event| {
+                        if let StreamEvent::Text(text) = event {
+                            let _ = sender.send(RoomEvent::Chunk(text.to_string()));
+                        }
+                    }).map_err(|e| e.to_string())?;
+                    pending.session.complete(chrono::Utc::now().timestamp())?;
+                    Ok(reply.content)
+                })();
+                let _ = sender.send(RoomEvent::Done(result));
+                return;
+            }
             let digest_limit_chars = (budget.window_tokens() / 4).clamp(64, 1024) as usize * 4;
             let project_view = |digest: Option<&RoomDigest>| {
                 let (messages, current) = view.messages(digest, &digest_header);
@@ -1609,7 +1698,20 @@ mod tests {
         model.room_pass().unwrap();
         model.room_send(ComposerChoice::PublicTo(a.clone()), "public original").unwrap();
         model.room_pass().unwrap();
-        let binding = GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap();
+        let url = "http://127.0.0.1:11434";
+        let connection = rc_core::providers::ProviderConnection::new("loop", url.to_string());
+        let provider = connection.kind.label();
+        let binding = GenerationBinding::new(Some("loop".into()), provider, url, "m1").unwrap();
+        let catalog = &mut model.settings.agent.model_catalog;
+        catalog.connections.push(connection);
+        catalog.models.push(rc_core::model_catalog::ModelProfile {
+            id: "capture".into(),
+            connection_id: "loop".into(),
+            model_id: "m1".into(),
+            enabled: true,
+            prices: rc_core::model_catalog::TokenPrices { input: Some(0), output: Some(0), cached_input: None },
+            ..Default::default()
+        });
         model.settings.agent.generation_profiles.set(
             binding.clone(),
             Some(GenerationTask::Chat),

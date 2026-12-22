@@ -32,6 +32,7 @@ use clipboard::ClipboardSnapshot;
 /// State the view keeps between frames (scroll position, focus, parsed answers).
 #[derive(Default)]
 pub struct ChatUi {
+    transfer: Option<(String, String)>,
     /// Scroll to the newest line on the next frame.
     pub follow: bool,
     /// Parsed Markdown keyed by a line's stable identity, with the text length it was parsed from.

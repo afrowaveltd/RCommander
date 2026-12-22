@@ -714,6 +714,69 @@ impl Model {
         CommandOutcome::Ok
     }
 
+    fn transfer_request(&self) -> Result<(rc_runtime::project_transfer::TransferRequest, rc_core::generation::GenerationBinding), String> {
+        use rc_runtime::project_transfer::{EntryKind, EntryRole, ProjectEntry, SourceEntry};
+        use super::Speaker;
+        let unavailable = || self.t("ai.remote.scope_changed");
+        let review = self.chat_session.pending_remote.as_ref().ok_or_else(unavailable)?;
+        let resolved = review.target.resolved.as_ref().ok_or_else(unavailable)?;
+        if review.composer.is_none() || review.workspace.is_some() || !review.sources.is_empty()
+            || self.chat_is_private() || self.chat_session.has_clipboard_draft()
+            || self.chat_session.conversation_id.is_empty() || self.chat_is_running()
+            || self.chat_session.input.trim() != review.input || !self.remote_target_current(&review.target)
+        {
+            return Err(unavailable());
+        }
+        let binding = rc_core::generation::GenerationBinding::routed(resolved);
+        let mut entries = Vec::new();
+        for line in &self.chat_session.lines {
+            if line.streaming || line.is_withheld() || line.text.is_empty() {
+                continue;
+            }
+            let (author, role) = match line.speaker {
+                Speaker::User => ("owner", EntryRole::User),
+                Speaker::Model => ("assistant", EntryRole::Assistant),
+                Speaker::System => continue,
+            };
+            let mut item = ProjectEntry::included(format!("line-{}", line.seq), line.seq, EntryKind::Exchange, role, author, &line.text);
+            if self.chat_session.latest_response.as_ref().is_some_and(|r| !r.complete && line.response_id == Some(r.id)) {
+                item = item.partial();
+            }
+            entries.push(SourceEntry::project(item));
+        }
+        if entries.is_empty() {
+            return Err(unavailable());
+        }
+        let connection = &review.target.connection;
+        let request = super::transfer::Transcript {
+            conversation: self.chat_session.conversation_id.clone(),
+            participant: "assistant".into(),
+            entries,
+            system: super::chat_system_instruction("", false, false),
+            input: review.input.clone(),
+            binding: binding.clone(),
+            account: connection.account.clone().unwrap_or_else(|| connection.id.clone()),
+        }.build(self)?;
+        Ok((request, binding))
+    }
+
+    pub(crate) fn chat_transfer_preview(&self) -> Result<(String, String), String> {
+        super::transfer::preview(self, &self.transfer_request()?.0)
+    }
+
+    pub(crate) fn chat_transfer_send(&mut self, digest: &str) -> CommandOutcome {
+        let pending = self.transfer_request().and_then(|(request, binding)| super::transfer::confirm(self, &request, digest, binding));
+        match pending {
+            Err(error) => CommandOutcome::Failed(error),
+            Ok(transfer) => {
+                self.chat_session.transfer = Some(transfer);
+                let result = self.chat_confirm_remote_review();
+                self.chat_session.transfer = None;
+                result
+            }
+        }
+    }
+
     pub(crate) fn chat_remote_review(&self) -> Option<String> {
         let review = self.chat_session.pending_remote.as_ref()?;
         if review.composer.is_some() && review.workspace.is_none() && review.sources.is_empty() {

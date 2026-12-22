@@ -22,6 +22,7 @@ pub enum ChoiceMode {
 
 #[derive(Default)]
 pub struct RoomUi {
+    transfer: Option<(String, String)>,
     pub open: bool,
     choice: ChoiceMode,
     target: String,
@@ -135,6 +136,8 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     let mut act_ready: Option<(String, bool)> = None;
     let mut resume = false;
     let mut add_agent = false;
+    let mut review = false;
+    let mut confirm = false;
     let mut send = false;
     let mut pass = false;
     let mut interrupt = false;
@@ -490,10 +493,25 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                         {
                             send = true;
                         }
+                        if can_send && !thinking && state.choice == ChoiceMode::One
+                            && ui.button(model.t("transfer.review")).clicked() {
+                            review = true;
+                        }
                         if agents.is_empty() {
                             ui.weak(model.t("room.no_agents"));
                         }
                     });
+                    if state.choice != ChoiceMode::One {
+                        state.transfer = None;
+                    }
+                    if let Some((_, summary)) = &state.transfer {
+                        ui.label(summary);
+                        if ui.button(model.t("transfer.confirm")).clicked() {
+                            confirm = true;
+                        } else if ui.button(model.t("dialog.no")).clicked() {
+                            state.transfer = None;
+                        }
+                    }
                     if let Some(notice) = state.notice.as_ref().or(room_notice.as_ref()) {
                         ui.label(RichText::new(notice).color(ui.visuals().warn_fg_color));
                     }
@@ -551,7 +569,20 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
             Err(error) => state.notice = Some(error),
         }
     }
-    if send {
+    if review {
+        state.transfer = None;
+        match model.room_transfer_preview(&state.target, &state.input) {
+            Ok(preview) => state.transfer = Some(preview),
+            Err(error) => state.notice = Some(error),
+        }
+    }
+    if confirm && let Some((digest, _)) = state.transfer.take() {
+        state.notice = model.room_transfer_send(&state.target, &state.input, &digest).err();
+        if state.notice.is_none() {
+            state.input.clear();
+        }
+    } else if send {
+        state.transfer = None;
         let choice = match state.choice {
             ChoiceMode::One => ComposerChoice::PublicTo(state.target.clone()),
             ChoiceMode::Everyone => ComposerChoice::AskEveryone,

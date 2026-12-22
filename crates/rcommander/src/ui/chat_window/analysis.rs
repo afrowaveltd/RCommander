@@ -277,6 +277,25 @@ pub(super) fn remote(
                             egui::Label::new(RichText::new(message).color(palette.warning)).wrap(),
                         );
                     });
+                if let Some((digest, summary)) = &state.transfer {
+                    ui.label(summary);
+                    if ui.button(model.t("transfer.confirm")).clicked() {
+                        state.dispatch_error = match model.chat_transfer_send(digest) {
+                            crate::model::CommandOutcome::Failed(error) => Some(error),
+                            _ => None,
+                        };
+                        state.transfer = None;
+                    } else if ui.button(model.t("dialog.no")).clicked() {
+                        state.transfer = None;
+                    }
+                    return;
+                }
+                if !running && ui.button(model.t("transfer.review")).clicked() {
+                    match model.chat_transfer_preview() {
+                        Ok(preview) => state.transfer = Some(preview),
+                        Err(error) => state.dispatch_error = Some(error),
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui
                         .add_enabled(!running, egui::Button::new(model.t("dialog.yes")))
@@ -296,6 +315,7 @@ pub(super) fn remote(
             });
         return;
     }
+    state.transfer = None;
     if model.chat_remote_destination().is_some()
         && ui.small_button(model.t("ai.remote.revoke")).clicked()
     {

@@ -14,6 +14,7 @@ pub(crate) mod generation;
 mod progressive;
 mod recovery_persist;
 mod remote;
+pub(crate) mod transfer;
 mod selection;
 mod workspace;
 mod workspace_checkpoint;
@@ -207,6 +208,7 @@ pub struct ContextChoice {
 /// The chat panel's state.
 #[derive(Default)]
 pub struct ChatSession {
+    transfer: Option<transfer::Pending>,
     /// The reviewed provider allowed to receive this project's conversation.
     pub(super) project_pin: Option<Pin>,
     /// The destination approval that belongs to a remote project pin, when one was reviewed.
@@ -4486,6 +4488,12 @@ impl Model {
         }) {
             return Err(self.t("ai.remote.scope_changed"));
         }
+        let mut transfer = self.chat_session.transfer.take();
+        if let Some(t) = &transfer
+            && (reviewed.is_none() || t.binding != GenerationBinding::routed(&resolved) || read_original || workspace_turn)
+        {
+            return Err(self.t("ai.remote.scope_changed"));
+        }
         let local_binding =
             (resolved.local && generation::is_loopback(&resolved)).then(|| resolved.clone());
         let hard_output = if read_original {
@@ -4927,6 +4935,13 @@ impl Model {
                     generation.resolved.max_generated = std::num::NonZeroU64::new(output);
                 }
             }
+            if let Some(t) = &transfer {
+                if planned_context.map(|limit| limit.0) != Some(t.window) {
+                    let _ = worker_sender.send(ChatEvent::GenerationRefused("ai.remote.scope_changed"));
+                    return;
+                }
+                dispatch_request.max_output_tokens = t.output;
+            }
             let max_output = dispatch_request.max_output_tokens;
             let projection_budget = match &generation {
                 _ if progressive => None,
@@ -4986,7 +5001,12 @@ impl Model {
                         ));
                     }
                 };
-                one.messages = projected;
+                one.messages = if let Some(t) = &mut transfer {
+                    t.session.begin(chrono::Utc::now().timestamp())
+                        .map_err(super::toolchat::RoundError::Message)?
+                } else {
+                    projected
+                };
                 if let Some(generation) = &generation {
                     // A thinking model needs more room than the conservative baseline even
                     // when the owner only stated a context window. An explicit owner output
@@ -5007,7 +5027,7 @@ impl Model {
                     generation.emit(&worker_sender, Some(one.max_output_tokens));
                     one = generation.routed(one);
                 }
-                one.prompt_tokens = if workspace_turn {
+                one.prompt_tokens = if workspace_turn || transfer.is_some() {
                     rc_runtime::chat_context::framed_prompt_tokens(&one.messages)
                 } else {
                     estimate_prompt_tokens(&one.messages)
@@ -5050,6 +5070,10 @@ impl Model {
                 };
                 match outcome {
                     DispatchOutcome::Answered { reply, receipt } => {
+                        if let Some(t) = transfer.take() {
+                            t.session.complete(chrono::Utc::now().timestamp())
+                                .map_err(super::toolchat::RoundError::Message)?;
+                        }
                         let _ = worker_sender.send(ChatEvent::RoundUsage(
                             reply.prompt_tokens,
                             reply.answer_tokens,

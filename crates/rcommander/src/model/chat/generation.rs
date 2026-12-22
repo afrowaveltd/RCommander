@@ -668,7 +668,7 @@ pub(super) fn analysis_ceiling(configured: Option<u64>) -> u64 {
 ///
 /// A direct provider bound by endpoint has no connection id; it is matched by the model it names, which
 /// is the only identity such a binding has.
-fn catalogue_model(
+pub(crate) fn catalogue_model(
     app: &Model,
     binding: &GenerationBinding,
 ) -> Option<rc_core::model_catalog::ModelProfile> {
