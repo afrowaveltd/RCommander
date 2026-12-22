@@ -20,8 +20,53 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
 
+/// Official service defaults from https://api-docs.deepseek.com/api/list-models/
+/// (2026-12-22). Custom deployments require their own measurements.
+pub(super) fn deepseek_defaults(binding: &GenerationBinding) -> Option<(u64, u64)> {
+    let endpoint = binding.endpoint().trim_end_matches('/');
+    let origin = endpoint.strip_suffix("/v1").unwrap_or(endpoint);
+    let official = origin.eq_ignore_ascii_case("https://api.deepseek.com")
+        || origin.eq_ignore_ascii_case("https://api.deepseek.com:443");
+    (binding.provider() == "deepseek" && official).then_some((1_048_576, 393_216))
+}
+
+/// A reviewed DeepSeek send cannot probe /models. Reuse this binding's checked limits.
+/// The provider may spend the entire completion on thinking even on older catalogue
+/// entries without a reasoning flag. Never advertise capabilities based on that fallback.
+pub(super) fn deepseek_chat_output(
+    entry: &rc_core::model_catalog::ModelProfile,
+    window: u64,
+    history: &[Message],
+    owner: Option<u64>,
+    checked: Option<u64>,
+    ledger: &std::sync::Mutex<rc_core::quota::QuotaLedger>,
+) -> u64 {
+    let ceiling = entry.max_output_tokens.into_iter().chain(checked).min();
+    if let Some(requested) = owner {
+        return requested.min(ceiling.unwrap_or(u64::MAX));
+    }
+
+    // Leave room for the transcript. When it already fills the window, the usual
+    // projection can shorten older turns. Admission still enforces every quota.
+    let prompt = rc_runtime::chat_context::framed_prompt_tokens(history);
+    let fallback = REASONING_DEFAULT_OUTPUT_TOKENS.min((window / 4).max(1));
+    let mut output = checked
+        .unwrap_or(fallback)
+        .min(ceiling.unwrap_or(u64::MAX))
+        .min(window.saturating_sub(prompt).max(fallback));
+    if let Ok(guard) = ledger.try_lock() {
+        let now = chrono::Utc::now().timestamp();
+        for id in &entry.quota_ids {
+            if let rc_core::quota::Remaining::Known { tokens, .. } = guard.remaining(id, now) {
+                output = output.min(tokens.saturating_sub(prompt).max(1));
+            }
+        }
+    }
+    output
+}
+
 /// Application default output allowance for a reasoning-capable routed chat when the
-/// owner has not set a generation ceiling. Four times the old 1,024 reserve, capped by a
+/// owner has not set a generation ceiling. Sixteen times the old 1,024 reserve, capped by a
 /// quarter of the working window. Explicit owner limits still win and are never raised.
 pub(super) const REASONING_DEFAULT_OUTPUT_TOKENS: u64 = 16_384;
 
@@ -121,7 +166,9 @@ impl GenerationPlan {
         // A recorded provider capacity is evidence about the binding, not an owner decision:
         // resolve() may use it when no live report exists, but never as a hard ceiling.
         let configured_context = context.and_then(|context| context.owner);
-        let recorded_context = context.and_then(|context| context.recorded);
+        let recorded_context = context.and_then(|context| context.recorded).or_else(|| {
+            deepseek_defaults(&binding).and_then(|(window, _)| NonZeroU64::new(window))
+        });
         Self {
             binding,
             task,

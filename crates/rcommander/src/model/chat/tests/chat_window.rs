@@ -5,7 +5,7 @@
 //! turn: which binding answered, which window the request was assembled for, and which component or
 //! stop reason ended it.
 //!
-//! These are recording-provider tests: no socket, no paid call and no execution. They drive the same
+//! These are recording-provider tests: loopback only, no paid call and no execution. They drive the same
 //! workers the desktop does, once as a direct local model and once as a routed hosted alias, and
 //! read the emitted diagnostics rather than inferring the window from a product name.
 
@@ -831,6 +831,7 @@ fn a_reviewed_remote_reasoning_chat_scales_its_default_allowance_after_a_million
 fn reviewed_deepseek_uses_checked_limits_without_spending_an_extra_request() {
     for (checked, owner, expected) in [
         (Some(32_768), None, 32_768),
+        (Some(393_216), None, 393_216_u64),
         (Some(8_192), Some(12_000), 8_192),
         (Some(32_768), Some(512), 512),
         (None, None, 16_384),
@@ -873,10 +874,36 @@ fn reviewed_deepseek_uses_checked_limits_without_spending_an_extra_request() {
         settle(&mut model);
         assert_eq!(wire.count(), 1, "{:?}", model.last_error);
         let sent: serde_json::Value = serde_json::from_str(&wire.bodies()[0]).unwrap();
-        assert_eq!(sent["max_tokens"], expected);
         let context = model.chat_request_context().unwrap();
+        // The profile shares a 40k hourly pool. Reserve the prompt first.
+        let available = 40_000 - context.share.instructions - context.share.active_turn;
+        let expected = expected.min(available);
+        assert_eq!(sent["max_tokens"], expected);
         assert_eq!(context.share.window, 131_072);
         assert_eq!(context.share.reserved_output, expected);
         assert_eq!(model.last_error, None);
+    }
+}
+
+#[test]
+fn official_deepseek_defaults_do_not_apply_to_custom_or_lookalike_hosts() {
+    for url in [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com:443/v1/",
+        "https://api.deepseek.com/v1",
+    ] {
+        let binding = GenerationBinding::new(Some("route"), "deepseek", url, "flash").unwrap();
+        assert_eq!(
+            generation::deepseek_defaults(&binding),
+            Some((1_048_576, 393_216))
+        );
+    }
+    for url in [
+        "http://api.deepseek.com",
+        "https://api.deepseek.com.example.org",
+        "https://example.org",
+    ] {
+        let binding = GenerationBinding::new(Some("route"), "deepseek", url, "flash").unwrap();
+        assert_eq!(generation::deepseek_defaults(&binding), None);
     }
 }
