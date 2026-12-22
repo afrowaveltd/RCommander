@@ -279,6 +279,15 @@ pub(super) fn remote(
                     });
                 if let Some((digest, summary)) = &state.transfer {
                     ui.label(summary);
+                    if state.uncertain_transfer {
+                        if ui.button(model.t("transfer.abandon")).clicked() {
+                            state.dispatch_error = model.abandon_transfer(false, digest).err();
+                            state.transfer = None;
+                        } else if ui.button(model.t("dialog.no")).clicked() {
+                            state.transfer = None;
+                        }
+                        return;
+                    }
                     if ui.button(model.t("transfer.confirm")).clicked() {
                         state.dispatch_error = match model.chat_transfer_send(digest) {
                             crate::model::CommandOutcome::Failed(error) => Some(error),
@@ -291,6 +300,19 @@ pub(super) fn remote(
                     return;
                 }
                 if !running && ui.button(model.t("transfer.review")).clicked() {
+                    state.uncertain_transfer = false;
+                    match model.transfer_recovery(false) {
+                        Ok(Some(review)) => {
+                            state.uncertain_transfer = true;
+                            state.transfer = Some(review);
+                            return;
+                        }
+                        Err(error) => {
+                            state.dispatch_error = Some(error);
+                            return;
+                        }
+                        Ok(None) => {}
+                    }
                     match model.chat_transfer_preview() {
                         Ok(preview) => state.transfer = Some(preview),
                         Err(error) => state.dispatch_error = Some(error),

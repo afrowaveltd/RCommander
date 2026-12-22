@@ -2799,3 +2799,5 @@ authors = ["RCommander contributors"]
 "handover.pause.unknown_price" = "Unknown price"
 "handover.pause.unknown_context" = "Unknown context window"
 "transfer.shortfall" = "Short by {tokens} tokens. This text route cannot retrieve originals. Choose a larger window."
+"transfer.uncertain" = "A previous transfer to {target} may have arrived. Check the provider. Closing this record sends nothing and keeps the original transfer blocked."
+"transfer.abandon" = "Close without replay"

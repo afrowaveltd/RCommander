@@ -23,6 +23,7 @@ pub enum ChoiceMode {
 #[derive(Default)]
 pub struct RoomUi {
     transfer: Option<(String, String)>,
+    uncertain_transfer: bool,
     pub open: bool,
     choice: ChoiceMode,
     target: String,
@@ -509,7 +510,12 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                     }
                     if let Some((_, summary)) = &state.transfer {
                         ui.label(summary);
-                        if ui.button(model.t("transfer.confirm")).clicked() {
+                        let key = if state.uncertain_transfer {
+                            "transfer.abandon"
+                        } else {
+                            "transfer.confirm"
+                        };
+                        if ui.button(model.t(key)).clicked() {
                             confirm = true;
                         } else if ui.button(model.t("dialog.no")).clicked() {
                             state.transfer = None;
@@ -574,12 +580,25 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     }
     if review {
         state.transfer = None;
-        match model.room_transfer_preview(&state.target, &state.input) {
+        state.uncertain_transfer = false;
+        match model.transfer_recovery(true).and_then(|recovery| {
+            if let Some(review) = recovery {
+                state.uncertain_transfer = true;
+                Ok(review)
+            } else {
+                model.room_transfer_preview(&state.target, &state.input)
+            }
+        }) {
             Ok(preview) => state.transfer = Some(preview),
             Err(error) => state.notice = Some(error),
         }
     }
     if confirm && let Some((digest, _)) = state.transfer.take() {
+        if state.uncertain_transfer {
+            state.notice = model.abandon_transfer(true, &digest).err();
+            state.open = open;
+            return;
+        }
         state.notice = model
             .room_transfer_send(&state.target, &state.input, &digest)
             .err();

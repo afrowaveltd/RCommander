@@ -2741,3 +2741,5 @@ authors = ["RCommander contributors"]
 "handover.pause.unknown_price" = "سعر غير معروف"
 "handover.pause.unknown_context" = "حجم السياق غير معروف"
 "transfer.shortfall" = "ينقص {tokens} رمزًا. لا يدعم مسار النص استرجاع الأصل. اختر نافذة أكبر."
+"transfer.uncertain" = "قد يكون النقل السابق إلى {target} وصل. تحقق من المزود. لن يؤدي إغلاق السجل إلى إرسال أي شيء وسيظل النقل الأصلي محظورًا."
+"transfer.abandon" = "إغلاق بلا إعادة"

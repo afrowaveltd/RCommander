@@ -86,6 +86,15 @@ impl TransferSession {
         Ok(load(&path(root, conversation), conversation)?.map(|r| r.phase))
     }
 
+    pub fn uncertain(
+        root: &Path,
+        conversation: &str,
+    ) -> Result<Option<TransferDispatchReceipt>, String> {
+        Ok(load(&path(root, conversation), conversation)?
+            .filter(|r| r.phase == Phase::Uncertain)
+            .and_then(|mut r| r.journal.receipts.pop()))
+    }
+
     /// Explicit owner reconciliation, pinned to the uncertain receipt. Never replay it.
     pub fn reconcile(
         root: &Path,
@@ -208,7 +217,9 @@ impl TransferSession {
         let current = authorize().ok_or(LookupError::PermissionDenied)?;
         let conversation = &current.inventory.conversation_id;
         let record = load(&path(root, conversation), conversation)
-            .ok().flatten().ok_or(LookupError::PermissionDenied)?;
+            .ok()
+            .flatten()
+            .ok_or(LookupError::PermissionDenied)?;
         if record.phase != Phase::Completed
             || record.journal.receipts.last().unwrap().preview_digest != digest
         {
@@ -234,10 +245,24 @@ impl TransferSession {
         if self.heartbeat.is_none() {
             return Err(LookupError::PermissionDenied);
         }
-        Self::passages(current, &receipt.preview_digest, id, revision, before, after)
+        Self::passages(
+            current,
+            &receipt.preview_digest,
+            id,
+            revision,
+            before,
+            after,
+        )
     }
 
-    fn passages(current: TransferRequest, digest: &str, id: &str, revision: u64, before: usize, after: usize) -> Result<Vec<ProjectEntry>, LookupError> {
+    fn passages(
+        current: TransferRequest,
+        digest: &str,
+        id: &str,
+        revision: u64,
+        before: usize,
+        after: usize,
+    ) -> Result<Vec<ProjectEntry>, LookupError> {
         if prepare_transfer(&current).record.digest != digest {
             return Err(LookupError::PermissionDenied);
         }

@@ -2794,3 +2794,5 @@ authors = ["RCommander contributors"]
 "handover.pause.unknown_price" = "Neznámá cena"
 "handover.pause.unknown_context" = "Neznámá velikost kontextu"
 "transfer.shortfall" = "Chybí {tokens} tokenů. Tento textový kanál nepodporuje dohledání originálů. Vyberte větší okno."
+"transfer.uncertain" = "Předchozí přenos do {target} mohl proběhnout. Ověřte výsledek u poskytovatele. Uzavřením se nic neodešle a stejný přenos zůstane zablokován."
+"transfer.abandon" = "Uzavřít bez opakování"

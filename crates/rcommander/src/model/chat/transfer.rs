@@ -115,8 +115,14 @@ pub(crate) fn preview(
             model.t(reason.code())
         ));
     }
-    if let FitDecision::ReducedContextWithLookup { shortfall_tokens, .. } = &record.decision {
-        return Err(model.tf("transfer.shortfall", &[("tokens", &shortfall_tokens.to_string())]));
+    if let FitDecision::ReducedContextWithLookup {
+        shortfall_tokens, ..
+    } = &record.decision
+    {
+        return Err(model.tf(
+            "transfer.shortfall",
+            &[("tokens", &shortfall_tokens.to_string())],
+        ));
     }
     let p = &record.preview;
     let summary = model.tf(
@@ -162,7 +168,8 @@ pub(crate) fn confirm(
     binding: GenerationBinding,
 ) -> Result<Pending, String> {
     let prepared = prepare_transfer(request);
-    if prepared.record.digest != digest || prepared.record.mode() != Some(TransferMode::FullHistory) {
+    if prepared.record.digest != digest || prepared.record.mode() != Some(TransferMode::FullHistory)
+    {
         return Err(model.t("ai.remote.scope_changed"));
     }
     let now = chrono::Utc::now().timestamp();
@@ -175,4 +182,39 @@ pub(crate) fn confirm(
         output: request.output_reserve_tokens,
         binding,
     })
+}
+
+impl Model {
+    pub(crate) fn transfer_recovery(&self, room: bool) -> Result<Option<(String, String)>, String> {
+        let id = self.transfer_conversation(room)?;
+        let receipt = TransferSession::uncertain(&self.config_dir(), id)?;
+        Ok(receipt.map(|r| {
+            let target = format!(
+                "{} · {} · {}",
+                r.destination_model, r.destination_account, r.destination_endpoint
+            );
+            let summary = self.tf("transfer.uncertain", &[("target", &target)]);
+            (r.preview_digest, summary)
+        }))
+    }
+
+    fn transfer_conversation(&self, room: bool) -> Result<&str, String> {
+        if room {
+            self.room()
+                .map(|r| r.id.as_str())
+                .ok_or_else(|| self.t("room.not_open"))
+        } else {
+            Ok(&self.chat_session.conversation_id)
+        }
+    }
+
+    pub(crate) fn abandon_transfer(&self, room: bool, digest: &str) -> Result<(), String> {
+        TransferSession::reconcile(
+            &self.config_dir(),
+            self.transfer_conversation(room)?,
+            digest,
+            false,
+            chrono::Utc::now().timestamp(),
+        )
+    }
 }
