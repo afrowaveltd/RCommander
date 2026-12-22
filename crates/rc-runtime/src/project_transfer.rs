@@ -754,7 +754,9 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
             preview.included_entry_ids.clear();
             for (index, entry) in included_entries.iter().enumerate() {
                 if entry.essential || index >= prior.len() {
-                    preview.included_entry_ids.push((entry.id.clone(), entry.revision));
+                    preview
+                        .included_entry_ids
+                        .push((entry.id.clone(), entry.revision));
                 } else {
                     preview.omissions.push(Omission {
                         id: entry.id.clone(),
@@ -2283,6 +2285,15 @@ mod tests {
             TransferSession::status(dir.path(), "cz-project").unwrap(),
             Some(live::Phase::Uncertain)
         );
+        let root = dir.path();
+        let digest = &p.record.digest;
+        let id = "cz-project";
+        assert!(TransferSession::reconcile(root, id, "wrong", true, 504).is_err());
+        let receipt = TransferSession::uncertain(root, id).unwrap().unwrap();
+        assert_eq!(receipt.preview_digest, *digest);
+        TransferSession::reconcile(root, id, digest, false, 504).unwrap();
+        assert!(TransferSession::uncertain(root, id).unwrap().is_none());
+        assert!(open(505).is_err(), "never resend an abandoned digest");
     }
 
     #[test]
@@ -2290,17 +2301,30 @@ mod tests {
         use live::TransferSession;
         let dir = tempfile::tempdir().unwrap();
         let full = decide_transfer(&request(inventory(), Some(1_000_000)));
-        let r = request(inventory(), Some(full.preview.projected_outgoing_tokens - 50));
+        let r = request(
+            inventory(),
+            Some(full.preview.projected_outgoing_tokens - 50),
+        );
         let p = prepare_transfer(&r);
-        assert!(p.record.preview.projected_outgoing_tokens <= r.destination.context_window.unwrap());
-        assert!(!p.record.preview.included_entry_ids.iter().any(|(id, _)| id == "m2"));
+        assert!(
+            p.record.preview.projected_outgoing_tokens <= r.destination.context_window.unwrap()
+        );
+        assert!(
+            !p.record
+                .preview
+                .included_entry_ids
+                .iter()
+                .any(|(id, _)| id == "m2")
+        );
         let consent = p.approve_manual(100).unwrap();
         let open = || TransferSession::open(dir.path(), &r, &p, &consent, &[], 101);
         let mut session = open().unwrap();
         session.begin(101).unwrap();
         session.complete(101).unwrap();
         assert!(open().is_err());
-        let read = |current| TransferSession::recall(dir.path(), &p.record.digest, || current, "m2", 2, 1, 1);
+        let read = |current| {
+            TransferSession::recall(dir.path(), &p.record.digest, || current, "m2", 2, 1, 1)
+        };
         assert_eq!(read(Some(r.clone())).unwrap()[1].id, "m2");
         assert!(read(None).is_err());
         let mut changed = r.clone();
