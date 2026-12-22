@@ -2289,4 +2289,27 @@ mod tests {
             Some(live::Phase::Uncertain)
         );
     }
+
+    #[test]
+    fn restart_requires_live_authority_and_cannot_replay_completed_work() {
+        use live::TransferSession;
+        let dir = tempfile::tempdir().unwrap();
+        let full = decide_transfer(&request(inventory(), Some(1_000_000)));
+        let r = request(inventory(), Some(full.preview.projected_outgoing_tokens - 50));
+        let p = prepare_transfer(&r);
+        assert!(p.record.preview.projected_outgoing_tokens <= r.destination.context_window.unwrap());
+        assert!(!p.record.preview.included_entry_ids.iter().any(|(id, _)| id == "m2"));
+        let consent = p.approve_manual(100).unwrap();
+        let open = || TransferSession::open(dir.path(), &r, &p, &consent, &[], 101);
+        let mut session = open().unwrap();
+        session.begin(101).unwrap();
+        session.complete(101).unwrap();
+        assert!(open().is_err());
+        let read = |current| TransferSession::recall(dir.path(), &p.record.digest, || current, "m2", 2, 1, 1);
+        assert_eq!(read(Some(r.clone())).unwrap()[1].id, "m2");
+        assert!(read(None).is_err());
+        let mut changed = r.clone();
+        changed.destination.disclosure = TransferDisclosure::ExcerptOnly;
+        assert!(read(Some(changed)).is_err());
+    }
 }
