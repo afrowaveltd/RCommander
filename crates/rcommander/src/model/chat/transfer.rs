@@ -213,7 +213,6 @@ impl Model {
             &self.config_dir(),
             self.transfer_conversation(room)?,
             digest,
-            false,
             chrono::Utc::now().timestamp(),
         )
     }

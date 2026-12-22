@@ -441,7 +441,11 @@ impl HandoverQueueStore {
                         .map_err(|error| QueueError::Io(error.to_string()))?;
                     file.sync_all()
                         .map_err(|error| QueueError::Io(error.to_string()))?;
-                    return Ok(HandoverLease { path, token });
+                    return Ok(HandoverLease {
+                        path,
+                        token,
+                        conversation: conversation.to_string(),
+                    });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     let existing = fs::read_to_string(&path)
@@ -478,6 +482,23 @@ impl HandoverQueueStore {
             .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
             .is_some_and(|lease| lease.expires_at > now)
     }
+
+    /// True only when the live lease on disk names this exact conversation and token and has
+    /// not expired at `now`. This is the authoritative single-writer check for dispatch.
+    pub fn lease_is_held_by(&self, conversation: &str, token: &str, now: i64) -> bool {
+        if conversation.trim().is_empty() || token.trim().is_empty() {
+            return false;
+        }
+        fs::read_to_string(self.lease_path(conversation))
+            .ok()
+            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
+            .is_some_and(|lease| {
+                lease.version == LEASE_VERSION
+                    && lease.conversation == conversation
+                    && lease.token == token
+                    && lease.expires_at > now
+            })
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -495,11 +516,30 @@ struct LeaseFile {
 pub struct HandoverLease {
     path: PathBuf,
     token: String,
+    conversation: String,
 }
 
 impl HandoverLease {
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    pub fn conversation(&self) -> &str {
+        &self.conversation
+    }
+
+    /// Verify both the exact owner token and the lease deadline. Unlike `is_still_owned`,
+    /// an expired lease is not active even before another client takes it over.
+    pub fn is_still_owned_at(&self, now: i64) -> bool {
+        fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
+            .is_some_and(|lease| {
+                lease.version == LEASE_VERSION
+                    && lease.conversation == self.conversation
+                    && lease.token == self.token
+                    && lease.expires_at > now
+            })
     }
 
     /// True only while the on-disk lease still carries this holder's exact token. After an expiry
@@ -509,19 +549,6 @@ impl HandoverLease {
             .ok()
             .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
             .is_some_and(|lease| lease.token == self.token)
-    }
-
-    /// Verify the actual conversation, token and expiry at a dispatch boundary.
-    pub fn owns_at(&self, conversation: &str, now: i64) -> bool {
-        fs::read_to_string(&self.path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<LeaseFile>(&text).ok())
-            .is_some_and(|lease| {
-                lease.version == LEASE_VERSION
-                    && lease.token == self.token
-                    && lease.conversation == conversation
-                    && lease.expires_at > now
-            })
     }
 
     /// Extend this holder's lease while it is still the exact owner. Returns false after a

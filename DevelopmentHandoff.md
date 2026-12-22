@@ -1,3 +1,13 @@
+## 2026-12-22 — CHAT.3a.1 partial: lifecycle, real claim verification, live lookup authority
+
+Added TransferJournal lifecycle phases and two-phase begin/complete dispatch
+with OutcomeUnknown crash recovery (no resend), actual HandoverQueueStore lease
+verification (conversation/token/expiry) plus HandoverLease::is_still_owned_at
+and LeaseClaimVerifier, and per-read/neighbour LookupAuthority checks.
+3 new tests (14 project_transfer total); workspace 4,096/0/48, all-targets 4,073/0/48; fmt/clippy/release clean. Next: build inventory from live
+chat/room transcript, preview/consent UI, provider dispatch wiring and
+recording-provider end-to-end tests. Docs: Docs/Chat3a1TransferLifecycle-2026-12-22.md.
+
 ## 2026-12-22 — CHAT.3a.1 partial: preview, consent, dispatch and lookup (headless)
 
 Added transfer preview digest, manual/automatic consent with preapproved scope

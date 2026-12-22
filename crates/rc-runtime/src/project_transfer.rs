@@ -997,6 +997,31 @@ pub struct TransferWriterClaim {
     pub active: bool,
 }
 
+/// Authoritative check that the presented single-writer token is still the live holder.
+/// `HandoverQueueStore` verifies the exact on-disk lease token, conversation and deadline.
+pub trait WriterClaimVerifier {
+    fn still_holds(&self, conversation: &str, task_id: &str, token: &str, now: i64) -> bool;
+}
+
+impl WriterClaimVerifier for rc_core::handover_queue::HandoverQueueStore {
+    fn still_holds(&self, conversation: &str, _task_id: &str, token: &str, now: i64) -> bool {
+        self.lease_is_held_by(conversation, token, now)
+    }
+}
+
+/// Adapter that verifies a held `HandoverLease` directly (token, conversation and deadline).
+pub struct LeaseClaimVerifier<'a> {
+    pub lease: &'a rc_core::handover_queue::HandoverLease,
+}
+
+impl WriterClaimVerifier for LeaseClaimVerifier<'_> {
+    fn still_holds(&self, conversation: &str, _task_id: &str, token: &str, now: i64) -> bool {
+        self.lease.conversation() == conversation
+            && self.lease.token() == token
+            && self.lease.is_still_owned_at(now)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferDispatchReceipt {
     pub version: u32,
@@ -1022,10 +1047,46 @@ pub struct TransferDispatchReceipt {
     pub carried_receipts: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TransferPhase {
+    Prepared,
+    Approved,
+    Dispatching,
+    Dispatched,
+    Cancelled,
+}
+
+/// Durable lifecycle record for one prepared transfer. It carries identity, digest, phase and
+/// timestamps only: no credentials, provider reasoning or conversation content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferLifecycleRecord {
+    pub version: u32,
+    pub transfer_id: String,
+    pub preview_digest: String,
+    pub inventory_revision: u64,
+    pub conversation_id: String,
+    pub task_id: String,
+    pub destination_participant: String,
+    pub destination_account: String,
+    pub destination_endpoint: String,
+    pub destination_provider: String,
+    pub destination_model: String,
+    pub mode: Option<TransferMode>,
+    pub phase: TransferPhase,
+    pub prepared_at: i64,
+    pub approved_at: Option<i64>,
+    pub dispatch_started_at: Option<i64>,
+    pub dispatched_at: Option<i64>,
+    pub receipt: Option<TransferDispatchReceipt>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferJournal {
     pub version: u32,
     pub receipts: Vec<TransferDispatchReceipt>,
+    #[serde(default)]
+    pub transfers: Vec<TransferLifecycleRecord>,
 }
 
 impl Default for TransferJournal {
@@ -1033,7 +1094,36 @@ impl Default for TransferJournal {
         Self {
             version: TRANSFER_PROTOCOL_VERSION,
             receipts: Vec::new(),
+            transfers: Vec::new(),
         }
+    }
+}
+
+fn transfer_id_for_digest(digest: &str) -> String {
+    format!("transfer-{}", &digest[..digest.len().min(16)])
+}
+
+fn lifecycle_record(prepared: &PreparedTransfer, at: i64) -> TransferLifecycleRecord {
+    let preview = &prepared.record.preview;
+    TransferLifecycleRecord {
+        version: TRANSFER_PROTOCOL_VERSION,
+        transfer_id: transfer_id_for_digest(&prepared.record.digest),
+        preview_digest: prepared.record.digest.clone(),
+        inventory_revision: prepared.record.inventory_revision,
+        conversation_id: preview.conversation_id.clone(),
+        task_id: preview.task_id.clone(),
+        destination_participant: preview.destination_participant.clone(),
+        destination_account: preview.destination_account.clone(),
+        destination_endpoint: preview.destination_endpoint.clone(),
+        destination_provider: preview.destination_provider.clone(),
+        destination_model: preview.destination_model.clone(),
+        mode: prepared.record.mode(),
+        phase: TransferPhase::Prepared,
+        prepared_at: at,
+        approved_at: None,
+        dispatch_started_at: None,
+        dispatched_at: None,
+        receipt: None,
     }
 }
 
@@ -1050,6 +1140,108 @@ impl TransferJournal {
 
     pub fn record(&mut self, receipt: TransferDispatchReceipt) {
         self.receipts.push(receipt);
+    }
+
+    pub fn lifecycle_for_digest(&self, digest: &str) -> Option<&TransferLifecycleRecord> {
+        self.transfers
+            .iter()
+            .find(|record| record.preview_digest == digest)
+    }
+
+    pub fn lifecycle_for_id(&self, transfer_id: &str) -> Option<&TransferLifecycleRecord> {
+        self.transfers
+            .iter()
+            .find(|record| record.transfer_id == transfer_id)
+    }
+
+    /// Remember the preview as prepared (without downgrading a later phase).
+    pub fn record_prepared(
+        &mut self,
+        prepared: &PreparedTransfer,
+        at: i64,
+    ) -> &TransferLifecycleRecord {
+        if let Some(index) = self
+            .transfers
+            .iter()
+            .position(|record| record.preview_digest == prepared.record.digest)
+        {
+            return &self.transfers[index];
+        }
+        self.transfers.push(lifecycle_record(prepared, at));
+        self.transfers.last().expect("just pushed")
+    }
+
+    /// Record explicit approval for a dispatchable preview. A cancelled or already dispatching
+    /// transfer cannot be re-approved in place.
+    pub fn record_approval(
+        &mut self,
+        prepared: &PreparedTransfer,
+        consent: &TransferConsent,
+        at: i64,
+    ) -> Result<(), TransferDispatchError> {
+        if let Some(reason) = prepared.record.pause_reason() {
+            return Err(TransferDispatchError::Paused(reason.clone()));
+        }
+        if consent.preview_digest() != prepared.record.digest {
+            return Err(TransferDispatchError::ConsentDigestMismatch);
+        }
+        if let Some(index) = self
+            .transfers
+            .iter()
+            .position(|record| record.preview_digest == prepared.record.digest)
+        {
+            match self.transfers[index].phase {
+                TransferPhase::Dispatched => {
+                    let receipt = self.transfers[index]
+                        .receipt
+                        .clone()
+                        .or_else(|| self.receipt_for_digest(&prepared.record.digest).cloned());
+                    return Err(match receipt {
+                        Some(receipt) => {
+                            TransferDispatchError::AlreadyDispatched(Box::new(receipt))
+                        }
+                        None => TransferDispatchError::ConsentRequired,
+                    });
+                }
+                TransferPhase::Dispatching => {
+                    return Err(TransferDispatchError::OutcomeUnknown(Box::new(
+                        self.transfers[index].clone(),
+                    )));
+                }
+                TransferPhase::Cancelled => return Err(TransferDispatchError::Cancelled),
+                TransferPhase::Prepared | TransferPhase::Approved => {
+                    self.transfers[index].phase = TransferPhase::Approved;
+                    self.transfers[index].approved_at = Some(at);
+                    return Ok(());
+                }
+            }
+        }
+        let mut record = lifecycle_record(prepared, at);
+        record.phase = TransferPhase::Approved;
+        record.approved_at = Some(at);
+        self.transfers.push(record);
+        Ok(())
+    }
+
+    /// Explicit cancellation before dispatch. A dispatching transfer may already have reached
+    /// the provider and cannot be cancelled blindly; its outcome remains unknown.
+    pub fn cancel_transfer(&mut self, digest: &str, at: i64) -> bool {
+        let Some(record) = self
+            .transfers
+            .iter_mut()
+            .find(|record| record.preview_digest == digest)
+        else {
+            return false;
+        };
+        if matches!(
+            record.phase,
+            TransferPhase::Prepared | TransferPhase::Approved
+        ) {
+            record.phase = TransferPhase::Cancelled;
+            record.approved_at = record.approved_at.or(Some(at));
+            return true;
+        }
+        false
     }
 
     /// Load a durable journal (no credentials, grants or reasoning are stored).
@@ -1098,6 +1290,8 @@ pub enum TransferDispatchError {
     StalePreview { approved: String, current: String },
     WriterClaimRequired,
     WriterClaimMismatch,
+    OutcomeUnknown(Box<TransferLifecycleRecord>),
+    Cancelled,
     AlreadyDispatched(Box<TransferDispatchReceipt>),
 }
 
@@ -1112,6 +1306,8 @@ impl TransferDispatchError {
             Self::StalePreview { .. } => "handover.dispatch.stale_preview",
             Self::WriterClaimRequired => "handover.dispatch.claim_required",
             Self::WriterClaimMismatch => "handover.dispatch.claim_mismatch",
+            Self::OutcomeUnknown(_) => "handover.dispatch.outcome_unknown",
+            Self::Cancelled => "handover.dispatch.cancelled",
             Self::AlreadyDispatched(_) => "handover.dispatch.already_dispatched",
         }
     }
@@ -1186,18 +1382,15 @@ pub fn prepare_transfer(request: &TransferRequest) -> PreparedTransfer {
     }
 }
 
-/// Reprepare the current request, validate consent/scope/claim, refuse stale previews and
-/// duplicates, then return the exact payload plan and journal receipt.
-#[allow(clippy::too_many_arguments)]
-fn dispatch_transfer(
+fn validate_dispatch(
     request: &TransferRequest,
     prepared: &PreparedTransfer,
     consent: Option<&TransferConsent>,
     scopes: &[PreapprovedTransferScope],
     claim: Option<&TransferWriterClaim>,
-    journal: &mut TransferJournal,
+    verifier: Option<&dyn WriterClaimVerifier>,
     now: i64,
-) -> Result<TransferDispatchPlan, TransferDispatchError> {
+) -> Result<PreparedTransfer, TransferDispatchError> {
     let current = prepare_transfer(request);
     if let Some(reason) = current.record.pause_reason() {
         return Err(TransferDispatchError::Paused(reason.clone()));
@@ -1228,18 +1421,23 @@ fn dispatch_transfer(
         }
     }
     let claim = claim.ok_or(TransferDispatchError::WriterClaimRequired)?;
+    let verifier = verifier.ok_or(TransferDispatchError::WriterClaimRequired)?;
     if !claim.active
         || claim.token.trim().is_empty()
         || claim.conversation_id != request.inventory.conversation_id
         || claim.task_id != request.inventory.task_id
+        || !verifier.still_holds(&claim.conversation_id, &claim.task_id, &claim.token, now)
     {
         return Err(TransferDispatchError::WriterClaimMismatch);
     }
-    if let Some(receipt) = journal.receipt_for_digest(&current.record.digest) {
-        return Err(TransferDispatchError::AlreadyDispatched(Box::new(
-            receipt.clone(),
-        )));
-    }
+    Ok(current)
+}
+
+fn build_plan(
+    request: &TransferRequest,
+    current: &PreparedTransfer,
+    now: i64,
+) -> Result<TransferDispatchPlan, TransferDispatchError> {
     let mode = current
         .record
         .mode()
@@ -1259,7 +1457,7 @@ fn dispatch_transfer(
         .collect();
     let receipt = TransferDispatchReceipt {
         version: TRANSFER_PROTOCOL_VERSION,
-        transfer_id: format!("transfer-{}", &current.record.digest[..16]),
+        transfer_id: transfer_id_for_digest(&current.record.digest),
         preview_digest: current.record.digest.clone(),
         inventory_revision: request.inventory.revision,
         conversation_id: request.inventory.conversation_id.clone(),
@@ -1279,13 +1477,136 @@ fn dispatch_transfer(
         dispatched_at: now,
         carried_receipts,
     };
-    journal.record(receipt.clone());
     Ok(TransferDispatchPlan {
         receipt,
         preview,
-        messages: current.messages,
-        lookup: current.lookup,
+        messages: current.messages.clone(),
+        lookup: current.lookup.clone(),
     })
+}
+
+/// Phase 1 of a dispatch: validate everything, persist the `Dispatching` transition in the
+/// journal and return the exact plan. The caller persists the journal, sends the payload, and
+/// then calls `complete_dispatch_transfer`. A crash after this point leaves `Dispatching`,
+/// which must be verified rather than automatically repeated.
+#[allow(clippy::too_many_arguments)]
+pub fn begin_dispatch_transfer(
+    request: &TransferRequest,
+    prepared: &PreparedTransfer,
+    consent: Option<&TransferConsent>,
+    scopes: &[PreapprovedTransferScope],
+    claim: Option<&TransferWriterClaim>,
+    verifier: Option<&dyn WriterClaimVerifier>,
+    journal: &mut TransferJournal,
+    now: i64,
+) -> Result<TransferDispatchPlan, TransferDispatchError> {
+    let current = validate_dispatch(request, prepared, consent, scopes, claim, verifier, now)?;
+    if let Some(receipt) = journal.receipt_for_digest(&current.record.digest) {
+        return Err(TransferDispatchError::AlreadyDispatched(Box::new(
+            receipt.clone(),
+        )));
+    }
+    if let Some(record) = journal
+        .lifecycle_for_digest(&current.record.digest)
+        .cloned()
+    {
+        match record.phase {
+            TransferPhase::Dispatched => {
+                if let Some(receipt) = record.receipt {
+                    return Err(TransferDispatchError::AlreadyDispatched(Box::new(receipt)));
+                }
+                return Err(TransferDispatchError::AlreadyDispatched(Box::new(
+                    build_plan(request, &current, now)?.receipt,
+                )));
+            }
+            TransferPhase::Dispatching => {
+                return Err(TransferDispatchError::OutcomeUnknown(Box::new(record)));
+            }
+            TransferPhase::Cancelled => return Err(TransferDispatchError::Cancelled),
+            TransferPhase::Prepared | TransferPhase::Approved => {}
+        }
+    }
+    let plan = build_plan(request, &current, now)?;
+    if let Some(record) = journal
+        .transfers
+        .iter_mut()
+        .find(|record| record.preview_digest == current.record.digest)
+    {
+        record.phase = TransferPhase::Dispatching;
+        record.dispatch_started_at = Some(now);
+        record.approved_at = consent
+            .map(TransferConsent::approved_at)
+            .or(record.approved_at);
+    } else {
+        let mut record = lifecycle_record(&current, now);
+        record.phase = TransferPhase::Dispatching;
+        record.approved_at = consent.map(TransferConsent::approved_at);
+        record.dispatch_started_at = Some(now);
+        journal.transfers.push(record);
+    }
+    Ok(plan)
+}
+
+/// Phase 2 of a dispatch: mark the exact transfer plan as completed and persist its receipt.
+pub fn complete_dispatch_transfer(
+    journal: &mut TransferJournal,
+    receipt: TransferDispatchReceipt,
+) -> Result<(), TransferDispatchError> {
+    let Some(record) = journal
+        .transfers
+        .iter_mut()
+        .find(|record| record.transfer_id == receipt.transfer_id)
+    else {
+        return Err(TransferDispatchError::ConsentRequired);
+    };
+    if record.preview_digest != receipt.preview_digest {
+        return Err(TransferDispatchError::ConsentDigestMismatch);
+    }
+    match record.phase {
+        TransferPhase::Dispatching => {
+            record.phase = TransferPhase::Dispatched;
+            record.dispatched_at = Some(receipt.dispatched_at);
+            record.receipt = Some(receipt.clone());
+        }
+        TransferPhase::Dispatched => {
+            if record.receipt.as_ref() != Some(&receipt) {
+                return Err(TransferDispatchError::AlreadyDispatched(Box::new(
+                    record.receipt.clone().unwrap_or(receipt),
+                )));
+            }
+        }
+        TransferPhase::Prepared | TransferPhase::Approved | TransferPhase::Cancelled => {
+            return Err(TransferDispatchError::ConsentRequired);
+        }
+    }
+    if journal
+        .receipt_for_digest(&receipt.preview_digest)
+        .is_none()
+    {
+        journal.receipts.push(receipt);
+    }
+    Ok(())
+}
+
+/// Atomic headless dispatch: validate, mark Dispatching and immediately complete the plan
+/// with its receipt. Callers that actually send to a provider should use
+/// `begin_dispatch_transfer`, persist, send, then `complete_dispatch_transfer`.
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_transfer(
+    request: &TransferRequest,
+    prepared: &PreparedTransfer,
+    consent: Option<&TransferConsent>,
+    scopes: &[PreapprovedTransferScope],
+    claim: Option<&TransferWriterClaim>,
+    verifier: Option<&dyn WriterClaimVerifier>,
+    journal: &mut TransferJournal,
+    now: i64,
+) -> Result<TransferDispatchPlan, TransferDispatchError> {
+    let plan = begin_dispatch_transfer(
+        request, prepared, consent, scopes, claim, verifier, journal, now,
+    )?;
+    complete_dispatch_transfer(journal, plan.receipt.clone())?;
+    Ok(plan)
 }
 
 // ---------------------------------------------------------------- indexed original lookup
@@ -1295,6 +1616,32 @@ pub struct LookupAccess {
     pub participant: String,
     pub account: String,
     pub disclosure: TransferDisclosure,
+}
+
+/// Current-permission check performed on every lookup, including each neighbour read.
+/// Implementations revalidate the live destination grant, disclosure scope or revocation
+/// state instead of trusting the inventory that was built earlier.
+pub trait LookupAuthority {
+    fn authorize(
+        &mut self,
+        inventory: &ProjectInventory,
+        entry: &ProjectEntry,
+        access: &LookupAccess,
+    ) -> Result<(), LookupError>;
+}
+
+impl<F> LookupAuthority for F
+where
+    F: FnMut(&ProjectInventory, &ProjectEntry, &LookupAccess) -> Result<(), LookupError>,
+{
+    fn authorize(
+        &mut self,
+        inventory: &ProjectInventory,
+        entry: &ProjectEntry,
+        access: &LookupAccess,
+    ) -> Result<(), LookupError> {
+        self(inventory, entry, access)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1339,11 +1686,12 @@ fn check_lookup_access(
 
 /// Read one authorized original at its exact revision. Permission is checked on every read
 /// against the receiving participant/account and disclosure scope, never inferred from an old link.
-fn lookup_original<'a>(
+pub fn lookup_original<'a>(
     inventory: &'a ProjectInventory,
     id: &str,
     revision: u64,
     access: &LookupAccess,
+    authority: &mut impl LookupAuthority,
 ) -> Result<&'a ProjectEntry, LookupError> {
     check_lookup_access(inventory, access)?;
     let entry = inventory
@@ -1357,6 +1705,7 @@ fn lookup_original<'a>(
             found: entry.revision,
         });
     }
+    authority.authorize(inventory, entry, access)?;
     match &entry.access {
         EntryAccess::Included => Ok(entry),
         EntryAccess::ReferenceOnly => Err(LookupError::ReferenceOnly),
@@ -1367,28 +1716,32 @@ fn lookup_original<'a>(
 
 /// Adjacent authorized passages around one exact revision, each still inside the inventory's
 /// audience. Used by Reduced context with look-up after restart.
-fn lookup_neighbors<'a>(
+pub fn lookup_neighbors<'a>(
     inventory: &'a ProjectInventory,
     id: &str,
     revision: u64,
     before: usize,
     after: usize,
     access: &LookupAccess,
+    authority: &mut impl LookupAuthority,
 ) -> Result<Vec<&'a ProjectEntry>, LookupError> {
-    let target = lookup_original(inventory, id, revision, access)?;
+    let target = lookup_original(inventory, id, revision, access, authority)?;
     let index = inventory
         .entries
         .iter()
         .position(|entry| std::ptr::eq(entry, target))
         .ok_or(LookupError::NotFound)?;
     let start = index.saturating_sub(before);
-    let end = (index + 1)
-        .saturating_add(after)
-        .min(inventory.entries.len());
-    Ok(inventory.entries[start..end]
-        .iter()
-        .filter(|entry| matches!(entry.access, EntryAccess::Included))
-        .collect())
+    let end = (index + 1).saturating_add(after).min(inventory.entries.len());
+    let mut selected = Vec::new();
+    for entry in &inventory.entries[start..end] {
+        if !matches!(entry.access, EntryAccess::Included) {
+            continue;
+        }
+        authority.authorize(inventory, entry, access)?;
+        selected.push(entry);
+    }
+    Ok(selected)
 }
 
 #[cfg(test)]
@@ -1757,6 +2110,45 @@ mod tests {
         ));
     }
 
+    struct AllowAll;
+    impl LookupAuthority for AllowAll {
+        fn authorize(
+            &mut self,
+            _inventory: &ProjectInventory,
+            _entry: &ProjectEntry,
+            _access: &LookupAccess,
+        ) -> Result<(), LookupError> {
+            Ok(())
+        }
+    }
+
+    struct RevocableAuthority {
+        revoked: bool,
+        checks: usize,
+    }
+    impl LookupAuthority for RevocableAuthority {
+        fn authorize(
+            &mut self,
+            _inventory: &ProjectInventory,
+            _entry: &ProjectEntry,
+            _access: &LookupAccess,
+        ) -> Result<(), LookupError> {
+            self.checks += 1;
+            if self.revoked {
+                Err(LookupError::PermissionDenied)
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    struct TestVerifier;
+    impl WriterClaimVerifier for TestVerifier {
+        fn still_holds(&self, conversation: &str, _task_id: &str, token: &str, _now: i64) -> bool {
+            conversation == "cz-project" && token == "lease-1"
+        }
+    }
+
     fn manual_claim() -> TransferWriterClaim {
         TransferWriterClaim {
             conversation_id: "cz-project".into(),
@@ -1782,6 +2174,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -1805,6 +2198,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             101,
         )
@@ -1823,6 +2217,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut fresh_journal,
             102,
         )
@@ -1838,6 +2233,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut fresh_journal,
             102,
         )
@@ -1859,6 +2255,7 @@ mod tests {
             None,
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -1871,6 +2268,7 @@ mod tests {
             Some(&consent),
             &[],
             None,
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -1886,6 +2284,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&inactive),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -1903,6 +2302,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&wrong_conv),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -1923,6 +2323,7 @@ mod tests {
             Some(&wrong_digest),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -1988,6 +2389,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -2005,6 +2407,7 @@ mod tests {
             Some(&wrong_scope_consent),
             &[scope.clone()],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -2016,6 +2419,7 @@ mod tests {
             Some(&consent),
             &[scope.clone()],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -2044,6 +2448,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -2066,9 +2471,9 @@ mod tests {
             account: "account-a".into(),
             disclosure: TransferDisclosure::FullProjectHistory,
         };
-        let m2 = lookup_original(inventory, "m2", 2, &access).unwrap();
+        let m2 = lookup_original(inventory, "m2", 2, &access, &mut AllowAll).unwrap();
         assert!(m2.content.contains("1 250 Kč"));
-        let neighbors = lookup_neighbors(inventory, "m2", 2, 1, 1, &access).unwrap();
+        let neighbors = lookup_neighbors(inventory, "m2", 2, 1, 1, &access, &mut AllowAll).unwrap();
         assert!(neighbors.iter().any(|entry| entry.id == "m2"));
         assert_eq!(
             lookup_original(
@@ -2078,7 +2483,8 @@ mod tests {
                 &LookupAccess {
                     participant: "stranger".into(),
                     ..access.clone()
-                }
+                },
+                &mut AllowAll
             )
             .unwrap_err(),
             LookupError::PermissionDenied
@@ -2091,7 +2497,8 @@ mod tests {
                 &LookupAccess {
                     account: "other-account".into(),
                     ..access.clone()
-                }
+                },
+                &mut AllowAll
             )
             .unwrap_err(),
             LookupError::PermissionDenied
@@ -2104,37 +2511,38 @@ mod tests {
                 &LookupAccess {
                     disclosure: TransferDisclosure::ExcerptOnly,
                     ..access.clone()
-                }
+                },
+                &mut AllowAll
             )
             .unwrap_err(),
             LookupError::DisclosureNotPermitted
         );
         assert_eq!(
-            lookup_original(inventory, "m2", 1, &access).unwrap_err(),
+            lookup_original(inventory, "m2", 1, &access, &mut AllowAll).unwrap_err(),
             LookupError::RevisionMismatch {
                 requested: 1,
                 found: 2
             }
         );
         assert_eq!(
-            lookup_original(inventory, "m-private", 1, &access).unwrap_err(),
+            lookup_original(inventory, "m-private", 1, &access, &mut AllowAll).unwrap_err(),
             LookupError::NotFound
         );
         // A redacted or unavailable original is refused on lookup, never silently returned.
         let mut altered = inventory.clone();
         altered.entries[2].access = EntryAccess::Redacted("owner removed".into());
         assert_eq!(
-            lookup_original(&altered, "m3", 2, &access).unwrap_err(),
+            lookup_original(&altered, "m3", 2, &access, &mut AllowAll).unwrap_err(),
             LookupError::Redacted("owner removed".into())
         );
         altered.entries[2].access = EntryAccess::Unavailable("source missing".into());
         assert_eq!(
-            lookup_original(&altered, "m3", 2, &access).unwrap_err(),
+            lookup_original(&altered, "m3", 2, &access, &mut AllowAll).unwrap_err(),
             LookupError::Unavailable("source missing".into())
         );
         altered.entries[2].access = EntryAccess::ReferenceOnly;
         assert_eq!(
-            lookup_original(&altered, "m3", 2, &access).unwrap_err(),
+            lookup_original(&altered, "m3", 2, &access, &mut AllowAll).unwrap_err(),
             LookupError::ReferenceOnly
         );
     }
@@ -2154,6 +2562,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut journal,
             100,
         )
@@ -2175,6 +2584,7 @@ mod tests {
             Some(&consent),
             &[],
             Some(&claim),
+            Some(&TestVerifier),
             &mut restored,
             200,
         )
@@ -2195,6 +2605,7 @@ mod tests {
                 Some(&consent),
                 &[],
                 Some(&claim),
+                Some(&TestVerifier),
                 &mut loaded,
                 300,
             )
@@ -2234,6 +2645,7 @@ mod tests {
                     None,
                     &[],
                     Some(&claim),
+                    Some(&TestVerifier),
                     &mut journal,
                     100
                 ),
@@ -2241,6 +2653,206 @@ mod tests {
             ));
             assert!(journal.receipts.is_empty());
         }
+    }
+
+    #[test]
+    fn actual_lease_holder_is_verified_and_unknown_crash_outcome_is_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = rc_core::handover_queue::HandoverQueueStore::new(dir.path().join("queue"));
+        let request = request(inventory(), Some(1_000_000));
+        let prepared = prepare_transfer(&request);
+        let consent = prepared.approve_manual(100).unwrap();
+        let lease = store.acquire("cz-project", "writer-a", 100, 30).unwrap();
+        let claim = TransferWriterClaim {
+            conversation_id: "cz-project".into(),
+            task_id: "task-report".into(),
+            token: lease.token().into(),
+            active: true,
+        };
+        let path = dir.path().join("journal.json");
+        let mut journal = TransferJournal::new();
+        let plan = begin_dispatch_transfer(
+            &request,
+            &prepared,
+            Some(&consent),
+            &[],
+            Some(&claim),
+            Some(&store),
+            &mut journal,
+            110,
+        )
+        .unwrap();
+        assert_eq!(
+            journal
+                .lifecycle_for_digest(&prepared.record.digest)
+                .unwrap()
+                .phase,
+            TransferPhase::Dispatching
+        );
+        assert!(journal.receipts.is_empty());
+        journal.save_atomic(&path).unwrap();
+
+        // Crash while dispatching: reload reports an unknown outcome and never starts a second send.
+        let mut restored = TransferJournal::load(&path).unwrap();
+        let error = begin_dispatch_transfer(
+            &request,
+            &prepared,
+            Some(&consent),
+            &[],
+            Some(&claim),
+            Some(&store),
+            &mut restored,
+            111,
+        )
+        .unwrap_err();
+        assert!(matches!(error, TransferDispatchError::OutcomeUnknown(_)));
+        assert!(restored.receipts.is_empty());
+        complete_dispatch_transfer(&mut restored, plan.receipt.clone()).unwrap();
+        assert_eq!(
+            restored
+                .lifecycle_for_digest(&prepared.record.digest)
+                .unwrap()
+                .phase,
+            TransferPhase::Dispatched
+        );
+        restored.save_atomic(&path).unwrap();
+        let reloaded = TransferJournal::load(&path).unwrap();
+        assert_eq!(reloaded.receipts, vec![plan.receipt.clone()]);
+        let mut reloaded = reloaded;
+        let error = dispatch_transfer(
+            &request,
+            &prepared,
+            Some(&consent),
+            &[],
+            Some(&claim),
+            Some(&store),
+            &mut reloaded,
+            112,
+        )
+        .unwrap_err();
+        assert!(matches!(error, TransferDispatchError::AlreadyDispatched(_)));
+
+        // An expired lease taken over by another writer invalidates the old holder's token.
+        let lease_a = store.acquire("other-conv", "writer-a", 100, 10).unwrap();
+        assert!(store.lease_is_held_by("other-conv", lease_a.token(), 105));
+        assert!(!store.lease_is_held_by("other-conv", lease_a.token(), 111));
+        let lease_b = store.acquire("other-conv", "writer-b", 112, 30).unwrap();
+        assert!(!store.lease_is_held_by("other-conv", lease_a.token(), 113));
+        assert!(store.lease_is_held_by("other-conv", lease_b.token(), 113));
+        assert!(!LeaseClaimVerifier { lease: &lease_a }.still_holds(
+            "other-conv",
+            "task",
+            lease_a.token(),
+            113
+        ));
+        assert!(LeaseClaimVerifier { lease: &lease_b }.still_holds(
+            "other-conv",
+            "task",
+            lease_b.token(),
+            113
+        ));
+    }
+
+    #[test]
+    fn lifecycle_records_prepared_approved_cancelled_and_survives_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lifecycle.json");
+        let request = request(inventory(), Some(1_000_000));
+        let prepared = prepare_transfer(&request);
+        let consent = prepared.approve_manual(100).unwrap();
+        let mut journal = TransferJournal::new();
+        assert_eq!(
+            journal.record_prepared(&prepared, 90).phase,
+            TransferPhase::Prepared
+        );
+        journal.record_approval(&prepared, &consent, 100).unwrap();
+        assert_eq!(
+            journal
+                .lifecycle_for_digest(&prepared.record.digest)
+                .unwrap()
+                .phase,
+            TransferPhase::Approved
+        );
+        journal.save_atomic(&path).unwrap();
+        let mut restored = TransferJournal::load(&path).unwrap();
+        assert_eq!(
+            restored
+                .lifecycle_for_digest(&prepared.record.digest)
+                .unwrap()
+                .phase,
+            TransferPhase::Approved
+        );
+        let claim = manual_claim();
+        let plan = begin_dispatch_transfer(
+            &request,
+            &prepared,
+            Some(&consent),
+            &[],
+            Some(&claim),
+            Some(&TestVerifier),
+            &mut restored,
+            101,
+        )
+        .unwrap();
+        assert!(!restored.cancel_transfer(&prepared.record.digest, 102));
+        complete_dispatch_transfer(&mut restored, plan.receipt).unwrap();
+
+        // A cancelled transfer cannot be dispatched or silently re-approved.
+        let mut cancelled = TransferJournal::new();
+        cancelled.record_prepared(&prepared, 90);
+        assert!(cancelled.cancel_transfer(&prepared.record.digest, 95));
+        let error = cancelled
+            .record_approval(&prepared, &consent, 100)
+            .unwrap_err();
+        assert_eq!(error, TransferDispatchError::Cancelled);
+        let error = begin_dispatch_transfer(
+            &request,
+            &prepared,
+            Some(&consent),
+            &[],
+            Some(&claim),
+            Some(&TestVerifier),
+            &mut cancelled,
+            101,
+        )
+        .unwrap_err();
+        assert_eq!(error, TransferDispatchError::Cancelled);
+        assert!(cancelled.receipts.is_empty());
+    }
+
+    #[test]
+    fn lookup_rechecks_live_permission_on_every_read_and_neighbour() {
+        let inventory = inventory();
+        let access = LookupAccess {
+            participant: "agent-a".into(),
+            account: "account-a".into(),
+            disclosure: TransferDisclosure::FullProjectHistory,
+        };
+        let mut authority = RevocableAuthority {
+            revoked: false,
+            checks: 0,
+        };
+        assert!(lookup_original(&inventory, "m2", 2, &access, &mut authority).is_ok());
+        assert_eq!(authority.checks, 1);
+        let neighbors =
+            lookup_neighbors(&inventory, "m2", 2, 1, 1, &access, &mut authority).unwrap();
+        assert!(neighbors.len() >= 2);
+        assert!(
+            authority.checks > 2,
+            "each returned neighbour was checked live"
+        );
+        let before_revoke = authority.checks;
+        authority.revoked = true;
+        assert_eq!(
+            lookup_original(&inventory, "m2", 2, &access, &mut authority).unwrap_err(),
+            LookupError::PermissionDenied
+        );
+        assert_eq!(authority.checks, before_revoke + 1);
+        assert_eq!(
+            lookup_neighbors(&inventory, "m2", 2, 1, 1, &access, &mut authority).unwrap_err(),
+            LookupError::PermissionDenied
+        );
+        assert_eq!(authority.checks, before_revoke + 2);
     }
 
     #[test]
@@ -2273,7 +2885,7 @@ mod tests {
         assert!(writer.begin(501).is_ok());
         assert!(writer.begin(502).is_err());
         let first = &r.inventory.entries[0];
-        let read = |current| writer.read(|| current, &first.id, first.revision, 0, usize::MAX, 502);
+        let read = |current: Option<TransferRequest>| writer.read(|| current.clone(), &first.id, first.revision, 0, usize::MAX, 502);
         assert!(read(Some(r.clone())).is_ok());
         assert!(read(None).is_err());
         let mut changed = r.clone();
@@ -2283,15 +2895,15 @@ mod tests {
         assert!(open(503).is_err());
         assert_eq!(
             TransferSession::status(dir.path(), "cz-project").unwrap(),
-            Some(live::Phase::Uncertain)
+            Some(TransferPhase::Dispatching)
         );
         let root = dir.path();
         let digest = &p.record.digest;
         let id = "cz-project";
-        assert!(TransferSession::reconcile(root, id, "wrong", true, 504).is_err());
+        assert!(TransferSession::reconcile(root, id, "wrong", 504).is_err());
         let receipt = TransferSession::uncertain(root, id).unwrap().unwrap();
         assert_eq!(receipt.preview_digest, *digest);
-        TransferSession::reconcile(root, id, digest, false, 504).unwrap();
+        TransferSession::reconcile(root, id, digest, 504).unwrap();
         assert!(TransferSession::uncertain(root, id).unwrap().is_none());
         assert!(open(505).is_err(), "never resend an abandoned digest");
     }
@@ -2322,8 +2934,8 @@ mod tests {
         session.begin(101).unwrap();
         session.complete(101).unwrap();
         assert!(open().is_err());
-        let read = |current| {
-            TransferSession::recall(dir.path(), &p.record.digest, || current, "m2", 2, 1, 1)
+        let read = |current: Option<TransferRequest>| {
+            TransferSession::recall(dir.path(), &p.record.digest, || current.clone(), "m2", 2, 1, 1)
         };
         assert_eq!(read(Some(r.clone())).unwrap()[1].id, "m2");
         assert!(read(None).is_err());
