@@ -22,7 +22,8 @@
 //!
 //! A successful proxy connection is never evidence of authorization. The proxy is
 //! the physical hop; the logical destination above is what was authorized, and a
-//! pinned destination over a proxy that resolves names itself fails closed.
+//! pinned HTTPS name uses a numeric CONNECT tunnel. Proxy DNS for pinned names
+//! remains forbidden.
 
 use super::WebOperation;
 use super::address::{self, AddressRefusal, Zone};
