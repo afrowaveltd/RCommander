@@ -2540,6 +2540,10 @@ fn model_context_control(
     let mut choice = row.context;
     ui.horizontal_wrapped(|ui| {
         let label = ui.label(model.t("ai.route.context_maximum"));
+        if let Some(window) = row.remote_window {
+            ui.label(tokens(window));
+            return;
+        }
         egui::ComboBox::from_id_salt(("model-context", &row.id))
             .selected_text(selected)
             .height(320.0)
@@ -2626,6 +2630,9 @@ fn model_context_control(
                 .color(palette.hidden),
         );
     }
+    if row.remote_window.is_some() {
+        return;
+    }
     egui::CollapsingHeader::new(model.t("ai.route.context_custom"))
         .id_salt(("custom-model-context", &row.id))
         .show(ui, |ui| {
@@ -2680,6 +2687,7 @@ struct ModelRow {
     locality_note: Option<String>,
     price: Option<u8>,
     context: Option<u64>,
+    remote_window: Option<u64>,
     reported_context: Option<u64>,
     effective_context: Option<u64>,
     /// The window the provider's own listing stated, and when it said so.
@@ -2704,6 +2712,7 @@ impl ModelRow {
         catalogue: &rc_core::model_catalog::ModelCatalog,
     ) -> ModelRow {
         let evidence = rc_core::providers::model_locality(catalogue, entry);
+        let remote_window = rc_core::ai_configuration::remote_chat_window(catalogue, entry);
         let listed_context = entry
             .observed
             .as_ref()
@@ -2717,8 +2726,9 @@ impl ModelRow {
             locality_note: evidence.detail.clone(),
             price: entry.price_class,
             context: entry.context_tokens,
+            remote_window,
             reported_context: entry.reported_context_tokens(),
-            effective_context: entry.effective_context_tokens(),
+            effective_context: remote_window.or_else(|| entry.effective_context_tokens()),
             listed_context,
             listed_at: entry
                 .observed

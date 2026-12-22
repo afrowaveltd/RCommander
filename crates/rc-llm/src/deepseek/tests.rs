@@ -104,6 +104,13 @@ fn discovery_reads_the_documented_model_list_and_its_stated_limits() {
 }
 
 #[test]
+fn discovery_recognizes_effort_levels_without_a_legacy_thinking_flag() {
+    let list = serde_json::from_str(DOCUMENTED_MODELS).unwrap();
+    let models = super::parse_models(&list);
+    assert!(models[0].capabilities.iter().any(|name| name == "thinking"));
+}
+
+#[test]
 fn the_documented_effort_levels_are_read_as_reasoning_support() {
     // The adapter used to look only for `reasoning_effort` and `thinking`, neither of which the
     // documented model list has, so a model whose provider says exactly which effort levels it

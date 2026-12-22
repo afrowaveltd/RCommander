@@ -1,5 +1,23 @@
 # Implementation Status
 
+## 2026-12-22 — DeepSeek ordinary chat output and context
+
+Discovery recognizes effort.supported_levels. Reviewed routed chat reuses checked
+capacity without additional network calls. Ordinary DeepSeek routes budget the
+completion against the transcript, quota, provider and owner limits. For missing
+metadata on the official HTTPS endpoint, use the [documented model list](https://api-docs.deepseek.com/api/list-models/)
+(checked 2026-12-22, 1,048,576 context and 393,216 output). Custom hosts do not
+inherit those service limits. No credential changes or paid tests.
+
+Known remote chat capacity supersedes legacy working/runtime window preferences
+in the effective catalogue and generation plan. The configuration and generation
+editors show the available size read-only. Local hardware tuning, unknown-window
+choices, quota checks and specific output limits remain independent.
+
+Regression run 51055619948 reproduced the missing thinking capability. PR #96
+covers discovery and the actual max_tokens in a loopback reviewed request.
+See the PR checks for the final results. Live provider acceptance remains open.
+
 ## 2026-12-22 — Pinned HTTPS through an HTTP proxy
 
 The shared client now tunnels to the first broker-approved IP and original port.

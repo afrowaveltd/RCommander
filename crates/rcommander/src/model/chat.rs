@@ -4505,7 +4505,18 @@ impl Model {
                 .as_ref()
                 .and_then(ProgressiveSession::source_bytes),
         );
-        let planned_context = generation_plan.working_context_limit();
+        let deepseek = resolved.kind == rc_core::providers::ProviderKind::DeepSeek;
+        let defaults = generation::deepseek_defaults(&GenerationBinding::routed(&resolved));
+        let mut planned_context = generation_plan.working_context_limit();
+        let checked_window = entry.probed.as_ref().and_then(|p| p.effective_context);
+        if deepseek
+            && !read_original
+            && let Some(checked) = checked_window
+            && planned_context.is_none_or(|(window, _)| checked < window)
+        {
+            let source = rc_core::generation::WorkingContextSource::Provider;
+            planned_context = Some((checked, source));
+        }
         let max_output = generation_plan
             .requested_output()
             .unwrap_or_else(|| {
@@ -4802,7 +4813,7 @@ impl Model {
             // consumed by the resolution below. An explicit limit is a decision, and a continuation
             // must not quietly overrule it.
             let owner_limited = generation_plan.requested_output().is_some();
-            let generation = match if reviewed.is_some() {
+            let mut generation = match if reviewed.is_some() {
                 Ok(None)
             } else {
                 generation_plan.resolve(
@@ -4888,6 +4899,35 @@ impl Model {
                 return;
             }
             let progressive = pass.is_some();
+            let live_window = generation.as_ref().and_then(|g| g.resolved.working_context);
+            let window = live_window
+                .map(|n| n.get())
+                .or(planned_context.map(|p| p.0));
+            if deepseek
+                && !read_original
+                && !progressive
+                && let Some(window) = window
+            {
+                let ceiling = generation
+                    .as_ref()
+                    .and_then(|g| g.capabilities.max_generated)
+                    .map(|n| n.get())
+                    .or_else(|| entry.probed.as_ref().and_then(|p| p.max_generated))
+                    .or_else(|| defaults.map(|(_, output)| output));
+                dispatch_request.max_output_tokens = generation::deepseek_chat_output(
+                    &entry,
+                    window,
+                    &history,
+                    owner_limited.then_some(max_output),
+                    ceiling,
+                    &ledger,
+                );
+                if let Some(generation) = &mut generation {
+                    let output = dispatch_request.max_output_tokens;
+                    generation.resolved.max_generated = std::num::NonZeroU64::new(output);
+                }
+            }
+            let max_output = dispatch_request.max_output_tokens;
             let projection_budget = match &generation {
                 _ if progressive => None,
                 Some(generation) => generation.projection_budget(),

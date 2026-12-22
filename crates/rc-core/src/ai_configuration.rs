@@ -106,6 +106,38 @@ pub fn uses_routed_chat(agent: &Agent) -> bool {
     catalogue_controls_legacy_model(catalog, &legacy, agent.model.trim())
 }
 
+/// Official service defaults from https://api-docs.deepseek.com/api/list-models/
+/// (2026-12-22). Custom deployments require their own measurements.
+pub fn deepseek_defaults(binding: &crate::generation::GenerationBinding) -> Option<(u64, u64)> {
+    let endpoint = binding.endpoint().trim_end_matches('/');
+    let origin = endpoint.strip_suffix("/v1").unwrap_or(endpoint);
+    let official = origin.eq_ignore_ascii_case("https://api.deepseek.com")
+        || origin.eq_ignore_ascii_case("https://api.deepseek.com:443");
+    (binding.provider() == "deepseek" && official).then_some((1_048_576, 393_216))
+}
+
+/// Remote context comes from the service. Unknown windows still need a user choice.
+pub fn remote_chat_window(
+    catalog: &ModelCatalog,
+    model: &crate::model_catalog::ModelProfile,
+) -> Option<u64> {
+    let locality = crate::providers::model_locality(catalog, model).locality;
+    if !locality.leaves_this_computer() {
+        return None;
+    }
+    let checked = model.probed.as_ref().and_then(|p| p.effective_context);
+    model
+        .reported_context_tokens()
+        .into_iter()
+        .chain(checked)
+        .min()
+        .or_else(|| {
+            let resolved = crate::providers::resolve(catalog, &model.id).ok()?;
+            let binding = crate::generation::GenerationBinding::routed(&resolved);
+            deepseek_defaults(&binding).map(|(window, _)| window)
+        })
+}
+
 /// Effective Chat preferences for a profile or its advanced options draft.
 pub fn effective_chat_catalogue(agent: &Agent, catalog: &ModelCatalog) -> ModelCatalog {
     let preferred = legacy_connection(agent).and_then(|legacy| {
@@ -119,7 +151,15 @@ pub fn effective_chat_catalogue(agent: &Agent, catalog: &ModelCatalog) -> ModelC
                 })
         })
     });
-    chat_catalogue_with_fallback(catalog, preferred.map(|model| model.id.as_str()))
+    let preferred_id = preferred.map(|model| model.id.as_str());
+    let mut chat = chat_catalogue_with_fallback(catalog, preferred_id);
+    for model in &mut chat.models {
+        if let Some(window) = remote_chat_window(catalog, model) {
+            model.context_tokens = None;
+            model.provider_context_tokens = Some(window);
+        }
+    }
+    chat
 }
 
 /// Whether the legacy connection must honour a catalogue entry or an explicitly disabled endpoint.

@@ -5,7 +5,7 @@
 //! turn: which binding answered, which window the request was assembled for, and which component or
 //! stop reason ended it.
 //!
-//! These are recording-provider tests: no socket, no paid call and no execution. They drive the same
+//! These are recording-provider tests: loopback only, no paid call and no execution. They drive the same
 //! workers the desktop does, once as a direct local model and once as a routed hosted alias, and
 //! read the emitted diagnostics rather than inferring the window from a product name.
 
@@ -825,4 +825,129 @@ fn a_reviewed_remote_reasoning_chat_scales_its_default_allowance_after_a_million
     assert_eq!(context.share.window, 1_048_576);
     assert_eq!(context.source, WorkingContextSource::Owner);
     assert_eq!(model.last_error, None);
+}
+
+#[test]
+fn reviewed_deepseek_uses_checked_limits_without_spending_an_extra_request() {
+    for (checked, owner, expected) in [
+        (Some(32_768), None, 32_768),
+        (Some(393_216), None, 393_216_u64),
+        (Some(8_192), Some(12_000), 8_192),
+        (Some(32_768), Some(512), 512),
+        (None, None, 16_384),
+    ] {
+        let wire = super::ReviewedWire::with_reply(std::time::Duration::ZERO, |_, _| {
+            concat!(
+                "data: {\"model\":\"tiny:1b\",\"choices\":[{\"index\":0,",
+                "\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            )
+            .into()
+        });
+        let (_dir, mut model, _backend) = routed_fixture(
+            ProviderKind::DeepSeek,
+            false,
+            None,
+            Some(1_048_576),
+            unknown_window(),
+            &wire.url,
+        );
+        let entry = &mut model.settings.agent.model_catalog.models[0];
+        entry.max_output_tokens = None;
+        entry.probed = Some(rc_core::model_catalog::ProbedCapacity {
+            effective_context: Some(131_072),
+            max_generated: checked,
+            ..Default::default()
+        });
+        if let Some(limit) = owner {
+            model.settings.agent.generation_profiles.set(
+                binding(&model),
+                Some(GenerationTask::Chat),
+                GenerationPreferences {
+                    max_generated: NonZeroU64::new(limit),
+                    ..GenerationPreferences::default()
+                },
+            );
+        }
+        model.chat_session.input = "Popiš mi funkce libc s příklady.".into();
+        assert_eq!(remote_send(&mut model), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(wire.count(), 1, "{:?}", model.last_error);
+        let sent: serde_json::Value = serde_json::from_str(&wire.bodies()[0]).unwrap();
+        let context = model.chat_request_context().unwrap();
+        // The profile shares a 40k hourly pool. Reserve the prompt first.
+        let available = 40_000 - context.share.instructions - context.share.active_turn;
+        let expected = expected.min(available);
+        assert_eq!(sent["max_tokens"], expected);
+        assert_eq!(context.share.window, 131_072);
+        assert_eq!(context.share.reserved_output, expected);
+        assert_eq!(model.last_error, None);
+    }
+}
+
+#[test]
+fn official_deepseek_defaults_do_not_apply_to_custom_or_lookalike_hosts() {
+    for url in [
+        "https://api.deepseek.com",
+        "https://api.deepseek.com:443/v1/",
+        "https://api.deepseek.com/v1",
+    ] {
+        let binding = GenerationBinding::new(Some("route"), "deepseek", url, "flash").unwrap();
+        assert_eq!(
+            generation::deepseek_defaults(&binding),
+            Some((1_048_576, 393_216))
+        );
+    }
+    for url in [
+        "http://api.deepseek.com",
+        "https://api.deepseek.com.example.org",
+        "https://example.org",
+    ] {
+        let binding = GenerationBinding::new(Some("route"), "deepseek", url, "flash").unwrap();
+        assert_eq!(generation::deepseek_defaults(&binding), None);
+    }
+}
+
+#[test]
+fn remote_capacity_supersedes_stale_window_settings_without_mutating_local_profiles() {
+    for (kind, local) in [
+        (ProviderKind::OllamaCloud, false),
+        (ProviderKind::Ollama, true),
+    ] {
+        let (_dir, mut model, _) = routed_fixture(
+            kind,
+            local,
+            Some(4_096),
+            Some(131_072),
+            unknown_window(),
+            "http://127.0.0.1:11434",
+        );
+        let selected = binding(&model);
+        model.settings.agent.generation_profiles.set(
+            selected.clone(),
+            Some(GenerationTask::Chat),
+            GenerationPreferences {
+                working_context: NonZeroU64::new(2_048),
+                runtime_context: NonZeroU64::new(2_048),
+                max_generated: NonZeroU64::new(512),
+                ..Default::default()
+            },
+        );
+        let plan = generation::plan_for_binding(&model, selected.clone(), GenerationTask::Chat);
+        assert_eq!(plan.requested_output(), Some(512));
+        let window = plan.working_context_limit().unwrap().0;
+        if local {
+            assert_eq!(model.chat_provider_window(&selected), None);
+            assert_eq!(window, 2_048);
+        } else {
+            assert_eq!(model.chat_provider_window(&selected), Some(131_072));
+            assert_eq!(window, 131_072);
+            let agent = &model.settings.agent;
+            let catalog =
+                rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+            assert_eq!(catalog.models[0].effective_context_tokens(), Some(131_072));
+        }
+        let stored = &model.settings.agent.model_catalog.models[0];
+        assert_eq!(stored.context_tokens, Some(4_096));
+    }
 }

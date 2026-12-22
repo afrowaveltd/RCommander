@@ -267,6 +267,7 @@ fn remote_edit_model(wire: &ReviewedWire, output_cap: u64) -> (Model, tempfile::
     catalogue.connections[0].base_url.clone_from(&wire.url);
     let profile = &mut catalogue.models[0];
     profile.model_id = EDIT_MODEL.into();
+    // Legacy manual window must not override a known remote capacity.
     profile.context_tokens = Some(512 * 1_024);
     profile.provider_context_tokens = Some(1_048_576);
     profile.max_output_tokens = Some(output_cap);
@@ -372,7 +373,7 @@ fn remote_workspace_edit_at_its_output_cap_reports_generation_exhaustion_without
     assert_eq!(wire.count(), 1);
     assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
     let budget = model.chat_analysis_budget().unwrap();
-    assert_eq!(budget.context, 512 * 1_024);
+    assert_eq!(budget.context, 1_048_576);
     assert_eq!(budget.output_cap, 4_096);
     let diagnostic = model.chat_analysis_context().unwrap();
     assert_eq!(diagnostic.range.unwrap().output_tokens, 4_096);
@@ -522,7 +523,7 @@ fn remote_workspace_edit_names_the_transport_limit_when_the_model_window_fits() 
     assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
     settle(&mut model);
 
-    assert_eq!(model.chat_analysis_budget().unwrap().context, 524_288);
+    assert_eq!(model.chat_analysis_budget().unwrap().context, 1_048_576);
     assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
     assert_eq!(wire.count(), 0);
     let diagnostic = model.chat_analysis_context().unwrap();

@@ -402,7 +402,10 @@ pub fn parse_models(value: &Value) -> Vec<Model> {
             if text.contains("\"tools\"") || text.contains("\"tool_calls\"") {
                 capabilities.push("tools".to_string());
             }
-            if text.contains("\"thinking\"") || text.contains("\"reasoning\"") {
+            if matches!(reasoning_support(item), Support::Available(_))
+                || text.contains("\"thinking\"")
+                || text.contains("\"reasoning\"")
+            {
                 capabilities.push("thinking".to_string());
             }
             Some(Model {

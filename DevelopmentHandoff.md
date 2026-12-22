@@ -1,3 +1,36 @@
+## 2026-12-22 — Windows proxy and remote chat context (PR #95, #96)
+
+Start from current main. The owner confirmed the proxy fix in Windows build
+#61 (974d59b). HTTP 401 disappeared after the owner re-entered the API key.
+No authentication changes requested. Treat a subsequent finish_reason=length
+during reasoning separately. DeepSeek reports context and completion capacity
+independently. The old catalogue missed effort.supported_levels and the
+reviewed route could request just 1,024 completion tokens.
+
+- Use the full known provider window across remote chat and workspace editing.
+  Model and chat controls display it read-only. Keep local hardware tuning and
+  unknown capacity prompts. Do not rewrite persisted profiles. Preserve explicit
+  output limits, quotas, transport byte budgets and per-request consent.
+- Official DeepSeek fallback is 1,048,576 context / 393,216 output. See
+  https://api-docs.deepseek.com/api/list-models/ and ImplementationStatus.md.
+  Custom endpoints require their own evidence. No discovery during review.
+- Regression evidence: Actions 51055619948 failed effort discovery as expected.
+  Run 51060505048 confirmed the new wire tests and exposed two old workspace
+  expectations of 512 Ki tokens despite a 1 Mi-token provider report. Updated
+  those window assertions only. Output exhaustion and transfer refusal remain
+  required. See PR #96 for final gates. Windows #62 builds 884383f, before
+  test expectations and documentation only.
+- Manual acceptance: on the updated Windows build, reopen an older profile.
+  Confirm the known remote window is read-only and local Ollama still allows
+  adjustment. With authorization for live inference, repeat the Czech libc
+  question and verify a visible answer and the request budget. Do not copy
+  secrets into reports. No paid inference was performed during this work.
+
+Resume CHAT.3a.1 below. Keep ENGUP.1–4 in the backlog. A translation agent
+can work on its own short-lived branch from the same main SHA with an agreed
+locale scope. Keep source keys, placeholders and formatting intact and use
+the same reviewed handoff. No external agent access has been granted.
+
 ## 2026-12-21 — CHAT.3a.1 partial: headless inventory/fit + real frozen requirements
 
 Added `rc-runtime::project_transfer` (audience-scoped revisioned inventory,
