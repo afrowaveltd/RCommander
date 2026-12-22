@@ -23,8 +23,12 @@ Verification (this workspace): `cargo fmt --all --check` exit 0; strict Clippy e
 `cargo test --locked --workspace` **4,115 passed, 0 failed, 48 ignored**;
 `--all-targets` **4,092 passed, 0 failed, 48 ignored**; release build exit 0; focused
 rc-runtime project_transfer 20/0; rcommander project_transfer 10/0; i18n 68/0.
-No paid provider requests. CI/Windows evidence to append after push; details in
-`Docs/Chat3a1Stabilization-2026-12-22.md`.
+No paid provider requests. Native Windows VM `SLAVEK-WIN11` on `c10d08f` (Rust
+1.100.1 MSVC, OpenSSL 3.5.10 vcpkg): rc-runtime project_transfer 20/0; rcommander
+project_transfer 10/0; room privacy 1/0; rc-i18n 68/0. CI on
+`c10d08f790d4cd885af9278544b38a0845b41cb1`: Quality gates 51184493335 **success**
+(Linux 18m20s, Windows auth guard 22m9s), Linux UI regressions 51184493349
+**success**. Details in `Docs/Chat3a1Stabilization-2026-12-22.md`.
 
 ## 2026-12-22 — CHAT.3a.1 partial: live chat/room preview, consent and dispatch
 

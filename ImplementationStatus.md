@@ -31,9 +31,12 @@ Addressed the owner's review of `7595e1b` / `44339bb` / `afdf372`:
   **4,092 / 0 / 48**; fmt check clean; strict Clippy exit 0; release build exit 0.
   No paid/network provider calls; tests use recording/failing fixtures. Details:
   `Docs/Chat3a1Stabilization-2026-12-22.md`.
+- Native Windows VM `SLAVEK-WIN11` (Rust 1.100.1 MSVC, OpenSSL 3.5.10 vcpkg):
+  `rc-runtime project_transfer` **20/0**, `rcommander project_transfer` **10/0**,
+  room privacy `a_public_turn_never_inherits` **1/0**, `rc-i18n` **68/0**.
+- CI on `c10d08f790d4cd885af9278544b38a0845b41cb1`: [Quality gates 51184493335](https://github.com/afrowaveltd/RCommander/actions/runs/51184493335) **success** (Linux workspace 18m20s, Windows authentication guard 22m9s), [Linux UI regressions 51184493349](https://github.com/afrowaveltd/RCommander/actions/runs/51184493349) **success**.
 - Remaining: automatic preview/consent on model switch and shared-room automatic
-  transfers are still not enabled by design; CI and native Windows evidence for this
-  slice are recorded in the handoff when available.
+  transfers are still not enabled by design.
 
 ## 2026-12-22 — CHAT.3a.1 partial: live chat/room transfer, preview UI and provider dispatch
 

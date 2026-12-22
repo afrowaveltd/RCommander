@@ -132,3 +132,21 @@ Local workspace gates: fmt check clean; strict Clippy clean; `cargo test --locke
   explicit reconciliation.
 * Native Windows execution of this stabilization slice is recorded separately; Linux
   and CI results are not a substitute for Windows runtime verification.
+
+## Windows native verification (SLAVEK-WIN11)
+
+Commit `c10d08f` was synced to `C:\Users\vmware\RCommander-main` and tested natively on
+Windows 11 (Rust 1.100.1 MSVC, vcpkg OpenSSL 3.5.10 x64-windows-static-md):
+
+* `cargo test --locked -p rc-runtime --lib project_transfer` — **20 passed, 0 failed**
+* `cargo test --locked -p rcommander --lib project_transfer` — **10 passed, 0 failed**
+* `cargo test --locked -p rcommander --lib a_public_turn_never_inherits` — **1 passed, 0 failed**
+* `cargo test --locked -p rc-i18n --lib` — **68 passed, 0 failed**
+
+These are targeted native tests; the full Windows release build/CI job is reported
+separately in `ImplementationStatus.md`/`DevelopmentHandoff.md`.
+
+## CI evidence for `c10d08f`
+
+* [Quality gates 51184493335](https://github.com/afrowaveltd/RCommander/actions/runs/51184493335) — **success** on `c10d08f790d4cd885af9278544b38a0845b41cb1` (Linux workspace 18m20s, Windows authentication guard 22m9s; opt-in SFTP/UI-snapshot/Windows artifact jobs skipped by workflow conditions).
+* [Linux UI regressions 51184493349](https://github.com/afrowaveltd/RCommander/actions/runs/51184493349) — **success** on the same commit.
