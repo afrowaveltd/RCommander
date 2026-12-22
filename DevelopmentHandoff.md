@@ -1,3 +1,16 @@
+## 2026-12-22 — CHAT.3a.1 partial: preview, consent, dispatch and lookup (headless)
+
+Added transfer preview digest, manual/automatic consent with preapproved scope
+matching (route/mode/budget/expiry/outgoing tokens), dispatch revalidation
+(stale preview, consent digest, single-writer claim, paused decisions),
+duplicate refusal with receipts, atomic TransferJournal crash recovery, and
+reduced payload + permission-checked lookup_original/lookup_neighbors. Tests:
+6 new project_transfer cases (11 total), no paid calls. Remaining: desktop/
+room UI building the inventory from live transcripts and presenting preview/
+consent, actual chat dispatch wiring, and live recording-provider acceptance.
+Local workspace 4,093/0/48, all-targets 4,070/0/48; fmt/clippy/release clean. Docs: Docs/Chat3a1PreviewConsentDispatch-2026-12-22.md. Next: wire preview/
+consent into chat model/UI and dispatch payloads through the provider path.
+
 ## 2026-12-22 — Provider API key storage indicator (implemented)
 
 Implemented the planned storage indicator in the provider model layer and

@@ -1,6 +1,7 @@
 //! A bounded projection of chat history for a single model request.
 
 use rc_llm::{Message, Role, ToolSpec};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 const FRAMING_PER_MESSAGE: u64 = 4;
@@ -62,7 +63,7 @@ pub struct WindowShare {
 }
 
 /// The part of the request whose own budget pushed the total past the window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WindowShortfall {
     /// The instructions and the active turn do not fit even with nothing held back.
     Turn,

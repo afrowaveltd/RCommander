@@ -1,5 +1,24 @@
 # Implementation Status
 
+## 2026-12-22 — CHAT.3a.1 partial: preview, consent, dispatch and indexed lookup (headless)
+
+Extended `rc_runtime::project_transfer` with the headless transfer protocol:
+SHA-256 preview digest over inventory/destination/disclosure/reserves/decision/
+payload; manual and automatic consent (automatic requires matching
+preapproved scope route, mode, full-history disclosure, cost/budget, outgoing
+ceiling and expiry; remembered route preference is insufficient); dispatch
+revalidation against a fresh prepare (stale preview, consent digest, active
+single-writer claim, paused decisions); duplicate-dispatch refusal with a
+carried receipt; atomic versioned `TransferJournal` save/load; reduced payload
+retaining essential entries and active turn plus per-read permission-checked
+`lookup_original`/`lookup_neighbors`. 6 new headless tests (11 total) cover
+stale history/destination, duplicate/refusal/journal intactness, scope matching,
+reduced payload/lookup permissions, crash recovery without secrets, and paused
+unknown/excerpt-only/missing-essential paths. No paid/network call. Desktop
+preview/consent UI and live chat dispatch wiring remain; CHAT.3a.1 partial.
+Local workspace **4,093 / 0 / 48**, all-targets **4,070 / 0 / 48**; fmt/strict Clippy/release clean. Details: `Docs/Chat3a1PreviewConsentDispatch-2026-12-22.md`.
+
+
 ## 2026-12-22 — Provider API key storage indicator
 
 Added local-only key presence status in the provider model layer and Options →
