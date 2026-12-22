@@ -19,7 +19,11 @@ remote permission on every read. Tests: 5 recording-provider/backend model cases
 unit test and 1 UI preview dialog test; no network/paid calls. Boundaries:
 explicit preview action (not automatic on every switch), no UI lookup browser or
 interrupted-dispatch resolution control, room transfers target one agent.
-Details: `Docs/Chat3a1LiveIntegration-2026-12-22.md`.
+[Quality gates
+51173692302](https://github.com/afrowaveltd/RCommander/actions/runs/51173692302)
+**success** on `44339bb` (Linux 14m5s, Windows 18m58s). Windows VM native
+`44339bb` project_transfer 5/0, room privacy 1/0, preview dialog 1/0. Details:
+`Docs/Chat3a1LiveIntegration-2026-12-22.md`.
 
 
 ## 2026-12-22 — CHAT.3a.1 partial: transfer lifecycle, real claim and live lookup checks

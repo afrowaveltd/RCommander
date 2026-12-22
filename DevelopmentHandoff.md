@@ -9,7 +9,7 @@ lookup after reduced dispatch. 7 new tests (recording backend/provider, privacy,
 UI dialog, crash unknown outcome); workspace 4,103/0/48, all-targets 4,080/0/48;
 fmt/clippy/release clean. Remaining: automatic preview on model switch/
 failover, UI lookup browser/interrupted-dispatch resolution, shared-room
-automatic transfers. Docs: Docs/Chat3a1LiveIntegration-2026-12-22.md.
+automatic transfers. CI 51173692302 success on 44339bb (Linux 14m5s, Windows 18m58s); Windows VM native 44339bb project_transfer 5/0, room privacy 1/0, preview dialog 1/0. Docs: Docs/Chat3a1LiveIntegration-2026-12-22.md.
 
 ## 2026-12-22 — CHAT.3a.1 partial: lifecycle, real claim verification, live lookup authority
 
