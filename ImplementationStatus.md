@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-22 — CHAT.3a.1 partial: transfer lifecycle, real claim and live lookup checks
+
+Extended `TransferJournal` with versioned lifecycle records and explicit
+Prepared/Approved/Dispatching/Dispatched/Cancelled transitions, two-phase
+`begin_dispatch_transfer`/`complete_dispatch_transfer` so a crash between
+dispatch start and completion reports `OutcomeUnknown` and never resends, and
+real single-writer verification through `HandoverQueueStore::lease_is_held_by`
+and `LeaseClaimVerifier` (exact conversation, token and unexpired deadline).
+`LookupAuthority` is invoked on every `lookup_original` and every returned
+neighbour in `lookup_neighbors`, so a revoked permission refuses the next read.
+3 new project_transfer tests (14 total); workspace **4,096 / 0 / 48**, all-targets **4,073 / 0 / 48**; fmt/strict Clippy/release clean; no network/paid calls. Live transcript
+inventory, preview/consent UI, provider dispatch wiring and recording-provider
+end-to-end tests remain. Details: `Docs/Chat3a1TransferLifecycle-2026-12-22.md`.
+
+
 ## 2026-12-22 — CHAT.3a.1 partial: preview, consent, dispatch and indexed lookup (headless)
 
 Extended `rc_runtime::project_transfer` with the headless transfer protocol:
