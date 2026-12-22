@@ -253,21 +253,27 @@ impl GenerationUi {
             ui.label(model.t(key));
         }
 
+        let provider_window = model.chat_provider_window(&binding);
         let mut reset_context = false;
         let ready = ui
             .add_enabled_ui(!model.chat_is_running(), |ui| {
-                token_field(
-                    ui,
-                    model,
-                    "ai.generation.working",
-                    &mut self.form.working_context,
-                    // Enabling the field starts at the window this model actually has, which is
-                    // what the analysis will use while the field is empty.
-                    capabilities
-                        .and_then(|caps| caps.effective_context)
-                        .map_or(PREFERRED_WORKING_CONTEXT, |cap| cap.tokens.get()),
-                    1..=u64::MAX,
-                );
+                if let Some(window) = provider_window {
+                    let label = model.t("ai.generation.working");
+                    ui.label(format!("{label}  {window}"));
+                    self.form.working_context = None;
+                    self.form.runtime_context = None;
+                } else {
+                    token_field(
+                        ui,
+                        model,
+                        "ai.generation.working",
+                        &mut self.form.working_context,
+                        capabilities
+                            .and_then(|caps| caps.effective_context)
+                            .map_or(PREFERRED_WORKING_CONTEXT, |cap| cap.tokens.get()),
+                        1..=u64::MAX,
+                    );
+                }
                 token_field(
                     ui,
                     model,
@@ -285,7 +291,7 @@ impl GenerationUi {
                     1..=u64::MAX,
                 );
                 let runtime_available = match capabilities.map(|caps| &caps.runtime_context) {
-                    Some(Support::Available(range)) => {
+                    Some(Support::Available(range)) if provider_window.is_none() => {
                         token_field(
                             ui,
                             model,
@@ -303,12 +309,10 @@ impl GenerationUi {
                     }
                     _ => false,
                 };
-                if ui
-                    .add_enabled(
-                        self.form.working_context.is_some() || self.form.runtime_context.is_some(),
-                        egui::Button::new(model.t("ai.generation.use_recommended")),
-                    )
-                    .clicked()
+                let custom =
+                    self.form.working_context.is_some() || self.form.runtime_context.is_some();
+                let reset = egui::Button::new(model.t("ai.generation.use_recommended"));
+                if provider_window.is_none() && ui.add_enabled(custom, reset).clicked()
                 {
                     reset_context = true;
                 }

@@ -9,6 +9,11 @@ metadata on the official HTTPS endpoint, use the [documented model list](https:/
 (checked 2026-12-22, 1,048,576 context and 393,216 output). Custom hosts do not
 inherit those service limits. No credential changes or paid tests.
 
+Known remote chat capacity supersedes legacy working/runtime window preferences
+in the effective catalogue and generation plan. The configuration and generation
+editors show the available size read-only. Local hardware tuning, unknown-window
+choices, quota checks and specific output limits remain independent.
+
 Regression run 51055619948 reproduced the missing thinking capability. PR #96
 covers discovery and the actual max_tokens in a loopback reviewed request.
 See the PR checks for the final results. Live provider acceptance remains open.

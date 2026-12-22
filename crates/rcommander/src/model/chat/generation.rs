@@ -20,14 +20,8 @@ use std::num::NonZeroU64;
 use std::sync::{Arc, mpsc::Sender};
 use std::time::Duration;
 
-/// Official service defaults from https://api-docs.deepseek.com/api/list-models/
-/// (2026-12-22). Custom deployments require their own measurements.
 pub(super) fn deepseek_defaults(binding: &GenerationBinding) -> Option<(u64, u64)> {
-    let endpoint = binding.endpoint().trim_end_matches('/');
-    let origin = endpoint.strip_suffix("/v1").unwrap_or(endpoint);
-    let official = origin.eq_ignore_ascii_case("https://api.deepseek.com")
-        || origin.eq_ignore_ascii_case("https://api.deepseek.com:443");
-    (binding.provider() == "deepseek" && official).then_some((1_048_576, 393_216))
+    rc_core::ai_configuration::deepseek_defaults(binding)
 }
 
 /// A reviewed DeepSeek send cannot probe /models. Reuse this binding's checked limits.
@@ -124,6 +118,7 @@ pub(crate) struct CatalogueContext {
 
 pub(crate) struct GenerationPlan {
     binding: GenerationBinding,
+    provider_managed: bool,
     task: GenerationTask,
     model: Option<GenerationPreferences>,
     model_task: Option<GenerationPreferences>,
@@ -157,6 +152,7 @@ impl GenerationPlan {
         let weights_bytes =
             catalogue_model(app, &binding).and_then(|model| model.observed.as_ref()?.size_bytes);
         let profiles = &app.settings.agent.generation_profiles;
+        let managed = app.chat_provider_window(&binding);
         let model = profiles.get(&binding, None).cloned();
         let model_task = profiles.get(&binding, Some(task)).cloned();
         let next = app
@@ -169,8 +165,9 @@ impl GenerationPlan {
         let recorded_context = context.and_then(|context| context.recorded).or_else(|| {
             deepseek_defaults(&binding).and_then(|(window, _)| NonZeroU64::new(window))
         });
-        Self {
+        let mut plan = Self {
             binding,
+            provider_managed: false,
             task,
             model,
             model_task,
@@ -181,6 +178,23 @@ impl GenerationPlan {
             hard_output: hard_output.and_then(NonZeroU64::new),
             weights_bytes,
             data_bytes: None,
+        };
+        if let Some(window) = managed.and_then(NonZeroU64::new) {
+            plan.use_provider_window(window);
+        }
+        plan
+    }
+
+    fn use_provider_window(&mut self, window: NonZeroU64) {
+        self.provider_managed = true;
+        self.configured_context = None;
+        self.recorded_context = Some(window);
+        for prefs in [&mut self.next, &mut self.model_task, &mut self.model]
+            .into_iter()
+            .flatten()
+        {
+            prefs.working_context = None;
+            prefs.runtime_context = None;
         }
     }
 
@@ -394,7 +408,11 @@ impl GenerationPlan {
             // control (local Ollama/Strata), it asks for the chat recommendation (architecture
             // ceiling bounded by memory and the 65,536 floor); a provider without that control
             // resolves to no request, unchanged.
-            request_runtime_context: RuntimeContextRequest::Recommended,
+            request_runtime_context: if self.provider_managed {
+                RuntimeContextRequest::Never
+            } else {
+                RuntimeContextRequest::Recommended
+            },
             recommended_runtime_context: recommendation.as_ref().map(|advice| advice.tokens),
             ..GenerationLimits::default()
         };
@@ -692,6 +710,23 @@ pub(super) fn is_loopback(resolved: &ResolvedModel) -> bool {
 }
 
 impl Model {
+    pub(crate) fn chat_provider_window(&self, binding: &GenerationBinding) -> Option<u64> {
+        let catalog = &self.settings.agent.model_catalog;
+        let known = catalog.models.iter().find(|entry| {
+            entry.model_id == binding.name()
+                && catalog.connections.iter().any(|connection| {
+                    connection.id == entry.connection_id
+                        && binding.connection().is_none_or(|id| id == connection.id)
+                        && connection.kind.label() == binding.provider()
+                        && normalize_base_url(&connection.base_url).as_deref()
+                            == Ok(binding.endpoint())
+                })
+        });
+        known
+            .and_then(|entry| rc_core::ai_configuration::remote_chat_window(catalog, entry))
+            .or_else(|| deepseek_defaults(binding).map(|(window, _)| window))
+    }
+
     pub(crate) fn chat_generation_bindings(&self) -> Vec<GenerationBinding> {
         if self.routing_enabled() {
             let private = self.chat_is_private()

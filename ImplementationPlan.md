@@ -15221,6 +15221,14 @@ evidence; record unsupported functions and distinguish emulated input-language
 support from native hardware capabilities. No new code is authorized by this
 backlog entry during stabilization.
 
+## Remote chat context policy (owner decision, 2026-12-22)
+
+For a known external model window, use the full provider capacity and show
+it read-only in chat and catalogue controls. Ignore legacy smaller context
+overrides for that binding without changing stored preferences. Local models
+retain hardware-aware tuning. Ask for a working size only when capacity is
+unknown. Keep independent output ceilings, quota and disclosure checks.
+
 ## Working rules
 
 1. **Tests first.** A step's tests exist before its implementation; a step is done

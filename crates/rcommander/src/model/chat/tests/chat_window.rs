@@ -907,3 +907,47 @@ fn official_deepseek_defaults_do_not_apply_to_custom_or_lookalike_hosts() {
         assert_eq!(generation::deepseek_defaults(&binding), None);
     }
 }
+
+#[test]
+fn remote_capacity_supersedes_stale_window_settings_without_mutating_local_profiles() {
+    for (kind, local) in [
+        (ProviderKind::OllamaCloud, false),
+        (ProviderKind::Ollama, true),
+    ] {
+        let (_dir, mut model, _) = routed_fixture(
+            kind,
+            local,
+            Some(4_096),
+            Some(131_072),
+            unknown_window(),
+            "http://127.0.0.1:11434",
+        );
+        let selected = binding(&model);
+        model.settings.agent.generation_profiles.set(
+            selected.clone(),
+            Some(GenerationTask::Chat),
+            GenerationPreferences {
+                working_context: NonZeroU64::new(2_048),
+                runtime_context: NonZeroU64::new(2_048),
+                max_generated: NonZeroU64::new(512),
+                ..Default::default()
+            },
+        );
+        let plan = generation::plan_for_binding(&model, selected.clone(), GenerationTask::Chat);
+        assert_eq!(plan.requested_output(), Some(512));
+        let window = plan.working_context_limit().unwrap().0;
+        if local {
+            assert_eq!(model.chat_provider_window(&selected), None);
+            assert_eq!(window, 2_048);
+        } else {
+            assert_eq!(model.chat_provider_window(&selected), Some(131_072));
+            assert_eq!(window, 131_072);
+            let agent = &model.settings.agent;
+            let catalog =
+                rc_core::ai_configuration::effective_chat_catalogue(agent, &agent.model_catalog);
+            assert_eq!(catalog.models[0].effective_context_tokens(), Some(131_072));
+        }
+        let stored = &model.settings.agent.model_catalog.models[0];
+        assert_eq!(stored.context_tokens, Some(4_096));
+    }
+}
