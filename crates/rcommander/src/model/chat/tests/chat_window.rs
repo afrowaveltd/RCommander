@@ -826,3 +826,57 @@ fn a_reviewed_remote_reasoning_chat_scales_its_default_allowance_after_a_million
     assert_eq!(context.source, WorkingContextSource::Owner);
     assert_eq!(model.last_error, None);
 }
+
+#[test]
+fn reviewed_deepseek_uses_checked_limits_without_spending_an_extra_request() {
+    for (checked, owner, expected) in [
+        (Some(32_768), None, 32_768),
+        (Some(8_192), Some(12_000), 8_192),
+        (Some(32_768), Some(512), 512),
+        (None, None, 16_384),
+    ] {
+        let wire = super::ReviewedWire::with_reply(std::time::Duration::ZERO, |_, _| {
+            concat!(
+                "data: {\"model\":\"tiny:1b\",\"choices\":[{\"index\":0,",
+                "\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            )
+            .into()
+        });
+        let (_dir, mut model, _backend) = routed_fixture(
+            ProviderKind::DeepSeek,
+            false,
+            None,
+            Some(1_048_576),
+            unknown_window(),
+            &wire.url,
+        );
+        let entry = &mut model.settings.agent.model_catalog.models[0];
+        entry.max_output_tokens = None;
+        entry.probed = Some(rc_core::model_catalog::ProbedCapacity {
+            effective_context: Some(131_072),
+            max_generated: checked,
+            ..Default::default()
+        });
+        if let Some(limit) = owner {
+            model.settings.agent.generation_profiles.set(
+                binding(&model),
+                Some(GenerationTask::Chat),
+                GenerationPreferences {
+                    max_generated: NonZeroU64::new(limit),
+                    ..GenerationPreferences::default()
+                },
+            );
+        }
+        model.chat_session.input = "Popiš mi funkce libc s příklady.".into();
+        assert_eq!(remote_send(&mut model), CommandOutcome::Ok);
+        settle(&mut model);
+        assert_eq!(wire.count(), 1, "{:?}", model.last_error);
+        let sent: serde_json::Value = serde_json::from_str(&wire.bodies()[0]).unwrap();
+        assert_eq!(sent["max_tokens"], expected);
+        let context = model.chat_request_context().unwrap();
+        assert_eq!(context.share.window, 131_072);
+        assert_eq!(context.share.reserved_output, expected);
+        assert_eq!(model.last_error, None);
+    }
+}
