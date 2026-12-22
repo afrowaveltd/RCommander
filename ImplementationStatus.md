@@ -1,5 +1,14 @@
 # Implementation Status
 
+## 2026-12-22 — Pinned HTTPS through an HTTP proxy
+
+The shared client now tunnels to the first broker-approved IP and original port.
+TLS identity and the inner Host header retain the configured hostname. Empty
+pins, mismatched literals and pinned cleartext names remain denied. Local proxy
+fixtures cover IPv4/IPv6 CONNECT, refusal and pre-dial denial. Verification is
+tracked by the Quality gates run for this change. A live corporate proxy and
+paid provider traffic are outside this test.
+
 ## 2026-12-21 — CHAT.3a.1 partial: headless project inventory, fit and dynamic frozen requirements
 
 Delivered the pure `rc_runtime::project_transfer` module: revisioned

@@ -42,8 +42,12 @@ fn proxy_with_delay(
 }
 
 fn routed(origin: &str, proxy: SocketAddr) -> Client {
+    scoped_route(origin, proxy, AddressScope::Configured)
+}
+
+fn scoped_route(origin: &str, proxy: SocketAddr, addresses: AddressScope) -> Client {
     let target = Target::parse(origin).unwrap();
-    let scope = Scope::authorize(target, AddressScope::Configured, |_| true).unwrap();
+    let scope = Scope::authorize(target, addresses, |_| true).unwrap();
     Client::new(
         scope,
         ProxySettings::manual(&format!("http://{proxy}"), "").unwrap(),
@@ -404,4 +408,56 @@ fn automatic_proxy_policy_blocks_manual_route_before_any_socket_effect() {
             std::io::ErrorKind::WouldBlock
         );
     }
+}
+
+#[test]
+fn pinned_https_tunnels_only_to_an_approved_address() {
+    for ip in ["192.0.2.17", "2001:db8::17"] {
+        let (address, peer) = proxy("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        let pin = ip.parse().unwrap();
+        let client = scoped_route(
+            "https://provider.invalid:8443",
+            address,
+            AddressScope::Pinned(vec![pin]),
+        );
+        let error = client
+            .get(
+                "/private",
+                Budget::new(Duration::from_secs(2)),
+                &StreamControl::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, HttpErrorKind::ProxyConnection);
+        let authority = SocketAddr::new(pin, 8443);
+        assert_eq!(
+            peer.join().unwrap(),
+            format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n")
+        );
+    }
+}
+
+#[test]
+fn invalid_pins_fail_before_dialing_the_proxy() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let pin = Ipv4Addr::new(192, 0, 2, 17).into();
+    for (origin, pins) in [
+        ("https://provider.invalid", vec![]),
+        ("https://192.0.2.18", vec![pin]),
+        ("http://provider.invalid", vec![pin]),
+    ] {
+        let error = scoped_route(origin, address, AddressScope::Pinned(pins))
+            .get(
+                "/",
+                Budget::new(Duration::from_secs(2)),
+                &StreamControl::default(),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind, HttpErrorKind::Denied);
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
 }

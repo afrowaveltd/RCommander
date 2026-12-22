@@ -44,6 +44,27 @@ impl Scope {
         Ok(Self { target, addresses })
     }
 
+    // Only the CONNECT authority changes. TLS and HTTP still use the original origin.
+    fn proxy_authority(&self) -> Result<String, HttpError> {
+        let target = &self.target;
+        let AddressScope::Pinned(approved) = &self.addresses else {
+            return Ok(target.authority());
+        };
+        let address = match target.host.parse::<IpAddr>() {
+            Ok(ip) => approved.contains(&ip).then_some(ip),
+            Err(_) if target.is_tls() => approved.first().copied(),
+            Err(_) => None,
+        };
+        address
+            .map(|ip| SocketAddr::new(ip, target.port).to_string())
+            .ok_or_else(|| {
+                HttpError::classified(
+                    HttpErrorKind::Denied,
+                    "proxy DNS cannot verify a pinned destination",
+                )
+            })
+    }
+
     pub fn target(&self) -> &Target {
         &self.target
     }
@@ -269,18 +290,15 @@ impl Client {
         check_exit(Ok(()), expires, control)?;
         let route = self.route()?;
         let via_proxy = matches!(route, Route::Http { .. });
-        let (host, port) = match &route {
-            Route::Direct => (target.host.as_str(), target.port),
+        let (host, port, tunnel) = match &route {
+            Route::Direct => (target.host.as_str(), target.port, None),
             Route::Http { endpoint, .. } => {
-                if matches!(&self.scope.addresses, AddressScope::Pinned(approved)
-                    if !target.host.parse::<IpAddr>().is_ok_and(|address| approved.contains(&address)))
-                {
-                    return Err(HttpError::classified(
-                        HttpErrorKind::Denied,
-                        "proxy DNS cannot verify a pinned destination",
-                    ));
-                }
-                (endpoint.host(), endpoint.port())
+                let authority = self.scope.proxy_authority()?;
+                (
+                    endpoint.host(),
+                    endpoint.port(),
+                    target.is_tls().then_some(authority),
+                )
             }
         };
         let socket = self.dial(
@@ -297,8 +315,8 @@ impl Client {
                 "could not configure the HTTP socket",
             )
         })?;
-        if via_proxy && target.is_tls() {
-            connect_tunnel(&mut socket, target)?;
+        if let Some(authority) = tunnel {
+            connect_tunnel(&mut socket, &authority)?;
         }
         let mut wire = open_wire(target, socket, &self.roots)?;
         let authority = target.authority();
@@ -461,8 +479,7 @@ impl Client {
     }
 }
 
-fn connect_tunnel(socket: &mut BudgetSocket, target: &Target) -> Result<(), HttpError> {
-    let authority = target.authority();
+fn connect_tunnel(socket: &mut BudgetSocket, authority: &str) -> Result<(), HttpError> {
     write!(
         socket,
         "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n"
