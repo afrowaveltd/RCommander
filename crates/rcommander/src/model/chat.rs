@@ -14,8 +14,8 @@ pub(crate) mod generation;
 mod progressive;
 mod recovery_persist;
 mod remote;
-pub(crate) mod transfer;
 mod selection;
+pub(crate) mod transfer;
 mod workspace;
 mod workspace_checkpoint;
 pub(crate) use workspace_checkpoint::WorkspaceRecoveryInfo;
@@ -4490,7 +4490,10 @@ impl Model {
         }
         let mut transfer = self.chat_session.transfer.take();
         if let Some(t) = &transfer
-            && (reviewed.is_none() || t.binding != GenerationBinding::routed(&resolved) || read_original || workspace_turn)
+            && (reviewed.is_none()
+                || t.binding != GenerationBinding::routed(&resolved)
+                || read_original
+                || workspace_turn)
         {
             return Err(self.t("ai.remote.scope_changed"));
         }
@@ -4937,7 +4940,8 @@ impl Model {
             }
             if let Some(t) = &transfer {
                 if planned_context.map(|limit| limit.0) != Some(t.window) {
-                    let _ = worker_sender.send(ChatEvent::GenerationRefused("ai.remote.scope_changed"));
+                    let _ =
+                        worker_sender.send(ChatEvent::GenerationRefused("ai.remote.scope_changed"));
                     return;
                 }
                 dispatch_request.max_output_tokens = t.output;
@@ -5002,7 +5006,8 @@ impl Model {
                     }
                 };
                 one.messages = if let Some(t) = &mut transfer {
-                    t.session.begin(chrono::Utc::now().timestamp())
+                    t.session
+                        .begin(chrono::Utc::now().timestamp())
                         .map_err(super::toolchat::RoundError::Message)?
                 } else {
                     projected
@@ -5071,7 +5076,8 @@ impl Model {
                 match outcome {
                     DispatchOutcome::Answered { reply, receipt } => {
                         if let Some(t) = transfer.take() {
-                            t.session.complete(chrono::Utc::now().timestamp())
+                            t.session
+                                .complete(chrono::Utc::now().timestamp())
                                 .map_err(super::toolchat::RoundError::Message)?;
                         }
                         let _ = worker_sender.send(ChatEvent::RoundUsage(

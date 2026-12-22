@@ -195,6 +195,28 @@ impl TransferSession {
         save(&self.path, &self.record, &self.lease, now)
     }
 
+    /// Reopen a completed transfer only with a fresh, authorized inventory.
+    pub fn recall(
+        root: &Path,
+        digest: &str,
+        authorize: impl FnOnce() -> Option<TransferRequest>,
+        id: &str,
+        revision: u64,
+        before: usize,
+        after: usize,
+    ) -> Result<Vec<ProjectEntry>, LookupError> {
+        let current = authorize().ok_or(LookupError::PermissionDenied)?;
+        let conversation = &current.inventory.conversation_id;
+        let record = load(&path(root, conversation), conversation)
+            .ok().flatten().ok_or(LookupError::PermissionDenied)?;
+        if record.phase != Phase::Completed
+            || record.journal.receipts.last().unwrap().preview_digest != digest
+        {
+            return Err(LookupError::PermissionDenied);
+        }
+        Self::passages(current, digest, id, revision, before, after)
+    }
+
     /// The host must rebuild the currently permitted inventory for every lookup.
     pub fn read(
         &self,
@@ -209,9 +231,14 @@ impl TransferSession {
             .map_err(|_| LookupError::PermissionDenied)?;
         let current = authorize().ok_or(LookupError::PermissionDenied)?;
         let receipt = self.record.journal.receipts.last().unwrap();
-        if self.heartbeat.is_none()
-            || prepare_transfer(&current).record.digest != receipt.preview_digest
-        {
+        if self.heartbeat.is_none() {
+            return Err(LookupError::PermissionDenied);
+        }
+        Self::passages(current, &receipt.preview_digest, id, revision, before, after)
+    }
+
+    fn passages(current: TransferRequest, digest: &str, id: &str, revision: u64, before: usize, after: usize) -> Result<Vec<ProjectEntry>, LookupError> {
+        if prepare_transfer(&current).record.digest != digest {
             return Err(LookupError::PermissionDenied);
         }
         let access = LookupAccess {

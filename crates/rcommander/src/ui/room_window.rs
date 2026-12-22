@@ -493,8 +493,11 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                         {
                             send = true;
                         }
-                        if can_send && !thinking && state.choice == ChoiceMode::One
-                            && ui.button(model.t("transfer.review")).clicked() {
+                        if can_send
+                            && !thinking
+                            && state.choice == ChoiceMode::One
+                            && ui.button(model.t("transfer.review")).clicked()
+                        {
                             review = true;
                         }
                         if agents.is_empty() {
@@ -577,7 +580,9 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
         }
     }
     if confirm && let Some((digest, _)) = state.transfer.take() {
-        state.notice = model.room_transfer_send(&state.target, &state.input, &digest).err();
+        state.notice = model
+            .room_transfer_send(&state.target, &state.input, &digest)
+            .err();
         if state.notice.is_none() {
             state.input.clear();
         }

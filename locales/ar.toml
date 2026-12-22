@@ -2740,3 +2740,4 @@ authors = ["RCommander contributors"]
 "transfer.paused" = "تم تعليق النقل"
 "handover.pause.unknown_price" = "سعر غير معروف"
 "handover.pause.unknown_context" = "حجم السياق غير معروف"
+"transfer.shortfall" = "ينقص {tokens} رمزًا. لا يدعم مسار النص استرجاع الأصل. اختر نافذة أكبر."

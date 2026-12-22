@@ -2798,3 +2798,4 @@ authors = ["RCommander contributors"]
 "transfer.paused" = "Transfer paused"
 "handover.pause.unknown_price" = "Unknown price"
 "handover.pause.unknown_context" = "Unknown context window"
+"transfer.shortfall" = "Short by {tokens} tokens. This text route cannot retrieve originals. Choose a larger window."

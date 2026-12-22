@@ -972,7 +972,10 @@ fn reviewed_transfer_rechecks_the_live_history_before_one_wire_call() {
     assert_eq!(model.chat_send(), CommandOutcome::Ok);
     let (stale, _) = model.chat_transfer_preview().unwrap();
     model.chat_session.lines[0].text.push_str(" oprava");
-    assert!(matches!(model.chat_transfer_send(&stale), CommandOutcome::Failed(_)));
+    assert!(matches!(
+        model.chat_transfer_send(&stale),
+        CommandOutcome::Failed(_)
+    ));
     assert_eq!(wire.count(), 0);
     let (approved, _) = model.chat_transfer_preview().unwrap();
     assert_eq!(model.chat_transfer_send(&approved), CommandOutcome::Ok);

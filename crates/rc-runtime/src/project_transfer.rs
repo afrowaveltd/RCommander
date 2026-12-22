@@ -700,15 +700,9 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
             // pretending that reducing older context can help.
             let essential_prior: Vec<Message> = prior
                 .iter()
-                .filter(|message| {
-                    included_entries.iter().any(|entry| {
-                        entry.essential
-                            && message
-                                .content
-                                .contains(&format!("[{} r{} ", entry.id, entry.revision))
-                    })
-                })
-                .cloned()
+                .zip(&included_entries)
+                .filter(|(_, entry)| entry.essential)
+                .map(|(message, _)| message.clone())
                 .collect();
             let essential_occupied = share
                 .required()
@@ -754,13 +748,14 @@ pub fn decide_transfer(request: &TransferRequest) -> TransferFit {
                     None,
                 );
             };
+            fill_share(&mut preview, reduced_projection.share);
+            preview.projected_outgoing_tokens = reduced_projection.share.occupied();
             let projected = reduced_projection.messages;
-            for entry in &included_entries {
-                let marker = format!("[{} r{} ", entry.id, entry.revision);
-                if !projected
-                    .iter()
-                    .any(|message| message.content.contains(&marker))
-                {
+            preview.included_entry_ids.clear();
+            for (index, entry) in included_entries.iter().enumerate() {
+                if entry.essential || index >= prior.len() {
+                    preview.included_entry_ids.push((entry.id.clone(), entry.revision));
+                } else {
                     preview.omissions.push(Omission {
                         id: entry.id.clone(),
                         revision: entry.revision,

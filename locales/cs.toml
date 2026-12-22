@@ -2793,3 +2793,4 @@ authors = ["RCommander contributors"]
 "transfer.paused" = "Přenos pozastaven"
 "handover.pause.unknown_price" = "Neznámá cena"
 "handover.pause.unknown_context" = "Neznámá velikost kontextu"
+"transfer.shortfall" = "Chybí {tokens} tokenů. Tento textový kanál nepodporuje dohledání originálů. Vyberte větší okno."
