@@ -487,7 +487,7 @@ impl Model {
         self.chat_session.job_attempt()
     }
 
-    fn handover_queue_store(&self) -> HandoverQueueStore {
+    pub(crate) fn handover_queue_store(&self) -> HandoverQueueStore {
         HandoverQueueStore::new(self.config_dir().join("handover-queue"))
     }
 

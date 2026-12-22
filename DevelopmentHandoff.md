@@ -1,3 +1,16 @@
+## 2026-12-22 — CHAT.3a.1 partial: live chat/room preview, consent and dispatch
+
+Live transcript inventory for chat and room (privacy/withheld filtering), shared
+TransferPreview dialog with approve/cancel (chat toolbar and room composer),
+real lease-backed single-writer claim, durable Prepared/Dispatching/Dispatched
+journal lifecycle and exact-plan dispatch through chat and room provider paths
+(no secondary projection when full history fits). Live permission-rechecked
+lookup after reduced dispatch. 7 new tests (recording backend/provider, privacy,
+UI dialog, crash unknown outcome); workspace 4,103/0/48, all-targets 4,080/0/48;
+fmt/clippy/release clean. Remaining: automatic preview on model switch/
+failover, UI lookup browser/interrupted-dispatch resolution, shared-room
+automatic transfers. Docs: Docs/Chat3a1LiveIntegration-2026-12-22.md.
+
 ## 2026-12-22 — CHAT.3a.1 partial: lifecycle, real claim verification, live lookup authority
 
 Added TransferJournal lifecycle phases and two-phase begin/complete dispatch

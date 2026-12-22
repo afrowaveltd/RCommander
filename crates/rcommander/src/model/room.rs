@@ -92,6 +92,8 @@ pub struct RoomSession {
     pub notice: Option<String>,
     /// True when the room came from disk and has not been resumed or replaced.
     pub restored: bool,
+    /// Exact approved transfer payload for the next dispatched room turn.
+    pub(crate) approved_transfer: Option<super::transfer::ApprovedRoomTransfer>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -126,6 +128,7 @@ impl Model {
                     job: None,
                     notice,
                     restored: true,
+                    approved_transfer: None,
                 });
             } else {
                 let mut room = Room::new("room-1");
@@ -156,6 +159,7 @@ impl Model {
                     job: None,
                     notice: None,
                     restored: false,
+                    approved_transfer: None,
                 });
                 self.persist_room();
             }
@@ -381,6 +385,11 @@ impl Model {
             let view = room_turn_view(&session.room, &info, system);
             (participant, binding, view)
         };
+        let approved_transfer = self
+            .room_session
+            .as_mut()
+            .and_then(|session| session.approved_transfer.take())
+            .filter(|transfer| transfer.participant == participant);
         let Some(binding) = binding else {
             let message = self.tf("room.error.binding", &[("id", &participant)]);
             if let Some(session) = &mut self.room_session {
@@ -461,6 +470,25 @@ impl Model {
         let worker_control = control.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            if let Some(transfer) = approved_transfer {
+                // The owner approved this exact transfer payload. It already fits the target
+                // window (full history or reduced with lookup), so no second projection or
+                // digest compression runs here.
+                let request = ChatRequest::new(request_model.clone(), transfer.messages);
+                let result = {
+                    let mut on_event = |event: StreamEvent<'_>| {
+                        if let StreamEvent::Text(text) = event {
+                            let _ = sender.send(RoomEvent::Chunk(text.to_string()));
+                        }
+                    };
+                    provider
+                        .chat_stream_controlled(&request, &worker_control, &mut on_event)
+                        .map(|reply| reply.content)
+                        .map_err(|error| error.to_string())
+                };
+                let _ = sender.send(RoomEvent::Done(result));
+                return;
+            }
             let planned_limit = plan.working_context_limit();
             let requested_output = plan.requested_output();
             let diagnostics = match plan.resolve(
@@ -997,7 +1025,7 @@ impl Model {
 }
 
 /// The system prompt for one participant: the shared room rule plus its own instructions.
-fn room_system_prompt(model: &Model, participant: &Participant) -> String {
+pub(super) fn room_system_prompt(model: &Model, participant: &Participant) -> String {
     let mut system = model.tf(
         "room.system",
         &[("name", &participant.name), ("role", &participant.role)],

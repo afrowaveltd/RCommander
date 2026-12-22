@@ -136,6 +136,7 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
     let mut resume = false;
     let mut add_agent = false;
     let mut send = false;
+    let mut preview_transfer = false;
     let mut pass = false;
     let mut interrupt = false;
     let mut answer_human: Option<(u64, String)> = None;
@@ -490,6 +491,16 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                         {
                             send = true;
                         }
+                        if matches!(state.choice, ChoiceMode::One)
+                            && ui
+                                .add_enabled(
+                                    can_send,
+                                    egui::Button::new(model.t("transfer.preview.open")),
+                                )
+                                .clicked()
+                        {
+                            preview_transfer = true;
+                        }
                         if agents.is_empty() {
                             ui.weak(model.t("room.no_agents"));
                         }
@@ -549,6 +560,13 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                 state.notice = None;
             }
             Err(error) => state.notice = Some(error),
+        }
+    }
+    if preview_transfer {
+        match model.preview_room_transfer(&state.target, &state.input) {
+            crate::model::CommandOutcome::Ok => state.notice = None,
+            crate::model::CommandOutcome::Failed(error) => state.notice = Some(error),
+            _ => {}
         }
     }
     if send {

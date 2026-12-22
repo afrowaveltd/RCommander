@@ -1166,6 +1166,9 @@ impl TransferJournal {
             .iter()
             .position(|record| record.preview_digest == prepared.record.digest)
         {
+            if matches!(self.transfers[index].phase, TransferPhase::Cancelled) {
+                self.transfers[index] = lifecycle_record(prepared, at);
+            }
             return &self.transfers[index];
         }
         self.transfers.push(lifecycle_record(prepared, at));

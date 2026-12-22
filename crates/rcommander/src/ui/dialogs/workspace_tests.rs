@@ -1,4 +1,5 @@
-use super::{DialogAction, WorkspaceReviewState, workspace_review};
+use super::{DialogAction, WorkspaceReviewState, transfer_preview, workspace_review};
+use crate::model::dialogs::TransferPreviewState;
 use crate::model::{CommandOutcome, Model, Panel, Side};
 use egui_kittest::{Harness, kittest::Queryable};
 use rc_core::{config::Settings, location::Location};
@@ -259,4 +260,62 @@ fn a_failed_parse_is_not_a_pass_and_an_unchecked_type_says_why() {
             .is_none(),
         "nothing is offered for a type with no check"
     );
+}
+
+#[test]
+fn transfer_preview_dialog_shows_the_destination_and_cancel_preserves_the_draft() {
+    let profile = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    let mut model = Model::for_test(
+        Settings::default(),
+        Location::local(folder.path()),
+        Location::local(folder.path()),
+    );
+    model.config_dir_override = Some(profile.path().to_path_buf());
+    model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+        connections: vec![rc_core::providers::ProviderConnection {
+            id: "default".into(),
+            kind: rc_core::providers::ProviderKind::Ollama,
+            base_url: "http://127.0.0.1:11434".into(),
+            enabled: true,
+            ..rc_core::providers::ProviderConnection::default()
+        }],
+        models: vec![rc_core::model_catalog::ModelProfile {
+            id: "tiny".into(),
+            connection_id: "default".into(),
+            model_id: "tiny:1b".into(),
+            enabled: true,
+            local: true,
+            context_tokens: Some(32_768),
+            ..rc_core::model_catalog::ModelProfile::default()
+        }],
+        ..rc_core::model_catalog::ModelCatalog::default()
+    };
+    model
+        .chat()
+        .push(crate::model::chat::Speaker::User, "Původní otázka");
+    model.chat().input = "Další otázka".into();
+    assert_eq!(model.preview_chat_transfer(), CommandOutcome::Ok);
+    let target = model.pending_transfer().unwrap().target_label.clone();
+    let full = model.t("transfer.preview.full");
+    let approve = model.t("transfer.preview.approve");
+    let cancel = model.t("transfer.preview.cancel");
+    let mut ui = Harness::builder().with_size([900.0, 600.0]).build_ui_state(
+        |ui, (model, state, action)| {
+            let outcome = transfer_preview(ui, model, state);
+            if outcome != DialogAction::None {
+                *action = outcome;
+            }
+        },
+        (model, TransferPreviewState::default(), DialogAction::None),
+    );
+    ui.run();
+    ui.get_by_label(&target);
+    ui.get_by_label(&full);
+    ui.get_by_label(&approve);
+    ui.get_by_label(&cancel).click();
+    ui.step();
+    assert_eq!(ui.state().2, DialogAction::Close);
+    assert!(ui.state().0.pending_transfer().is_none());
+    assert_eq!(ui.state().0.chat_session.input, "Další otázka");
 }

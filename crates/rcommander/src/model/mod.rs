@@ -53,6 +53,7 @@ use sources::{SourceAction, SourceMenuAction};
 pub use surfaces::{FnKey, Surface};
 pub mod themes;
 pub mod toolchat;
+pub mod transfer;
 
 use crate::i18n::{Direction, Strings};
 use crate::ops_runner::OpHandle;
@@ -772,6 +773,10 @@ pub struct Model {
     pub themes_dir_override: Option<std::path::PathBuf>,
     /// The agent chat (Phase 16.1).
     pub chat_session: chat::ChatSession,
+    /// A live project transfer preview awaiting owner consent (CHAT.3a.1).
+    pub pending_transfer: Option<transfer::PendingTransfer>,
+    /// Inventory and destination of the latest live transfer for permission-checked lookup.
+    pub transfer_lookup: Option<transfer::TransferLookupState>,
     /// The rolling chat recovery store, attached by the window at boot.
     ///
     /// `None` in headless models and tests: only the desktop composition root turns persistence on,
@@ -1056,6 +1061,8 @@ impl Model {
             theme_set: rc_core::theme::ThemeSet::with_builtins(),
             themes_dir_override: None,
             chat_session: chat::ChatSession::default(),
+            pending_transfer: None,
+            transfer_lookup: None,
             chat_recovery_store: None,
             chat_recovery_saved: None,
             chat_recovery_hash: 0,

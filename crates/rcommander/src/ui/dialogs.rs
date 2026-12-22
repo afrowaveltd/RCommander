@@ -4,6 +4,86 @@ use crate::model::dialogs::*;
 use crate::model::{CommandOutcome, Model, ResetScope};
 use egui::{Context, RichText};
 use rc_core::config::SavedConnection;
+use rc_runtime::project_transfer::TransferMode;
+
+fn transfer_preview(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    _state: &mut TransferPreviewState,
+) -> DialogAction {
+    let Some(pending) = model.pending_transfer().cloned() else {
+        return DialogAction::Close;
+    };
+    let preview = pending.preview();
+    ui.label(RichText::new(model.t("transfer.preview.target")).strong());
+    ui.label(pending.target_label.clone());
+    ui.label(model.tf(
+        "transfer.preview.destination",
+        &[
+            ("account", &preview.destination_account),
+            ("endpoint", &preview.destination_endpoint),
+        ],
+    ));
+    let mode_label = match pending.mode() {
+        Some(TransferMode::FullHistory) => model.t("transfer.preview.full"),
+        Some(TransferMode::ReducedContextWithLookup) => model.t("transfer.preview.reduced"),
+        None => model.t("transfer.preview.paused"),
+    };
+    ui.label(RichText::new(mode_label).strong());
+    ui.label(
+        model.tf(
+            "transfer.preview.size",
+            &[
+                ("history", &preview.history_tokens.to_string()),
+                ("outgoing", &preview.projected_outgoing_tokens.to_string()),
+                (
+                    "window",
+                    &preview
+                        .working_context_tokens
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| model.t("transfer.unknown_window")),
+                ),
+                (
+                    "usable",
+                    &preview
+                        .usable_tokens
+                        .map(|n| n.to_string())
+                        .unwrap_or_else(|| model.t("transfer.unknown_window")),
+                ),
+            ],
+        ),
+    );
+    ui.label(model.tf(
+        "transfer.preview.included",
+        &[
+            ("count", &preview.included_entry_ids.len().to_string()),
+            ("omitted", &preview.omissions.len().to_string()),
+        ],
+    ));
+    if !preview.omissions.is_empty() {
+        ui.label(RichText::new(model.t("transfer.preview.reduced_note")).italics());
+    }
+    if let Some(reason) = pending.paused_reason() {
+        ui.label(RichText::new(model.t(reason.code())).color(ui.visuals().warn_fg_color));
+    }
+    ui.add_space(6.0);
+    let mut action = DialogAction::None;
+    ui.horizontal(|ui| {
+        let approve = model.t("transfer.preview.approve");
+        if ui
+            .add_enabled(pending.can_approve(), egui::Button::new(approve))
+            .clicked()
+        {
+            let _ = model.confirm_pending_transfer();
+            action = DialogAction::Close;
+        }
+        if action == DialogAction::None && ui.button(model.t("transfer.preview.cancel")).clicked() {
+            model.cancel_pending_transfer();
+            action = DialogAction::Close;
+        }
+    });
+    action
+}
 
 #[cfg(test)]
 mod plugins_tests;
@@ -124,6 +204,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             } => confirm(ui, model, message, *confirm_action),
             Dialog::Progress(state) => progress(ui, model, state),
             Dialog::HostTrust(state) => host_trust(ui, model, state),
+            Dialog::TransferPreview(state) => transfer_preview(ui, model, state),
         };
     });
     if !open {
@@ -133,6 +214,9 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             // Closing an identity question is a decision, not silence: the worker is
             // blocked on the answer, so an unanswered question has to cancel.
             model.answer_host_trust(rc_remote::HostTrustDecision::Cancel);
+        }
+        if matches!(dialog, Dialog::TransferPreview(_)) {
+            model.cancel_pending_transfer();
         }
         model.dialogs.pop();
         return DialogAction::Close;
@@ -883,6 +967,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::Confirm { title_key, .. } => title_key.as_str(),
         Dialog::Progress(state) => state.title_key.as_str(),
         Dialog::HostTrust(state) => state.title_key(),
+        Dialog::TransferPreview(_) => "transfer.preview.title",
     };
     model.t(key)
 }

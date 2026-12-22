@@ -1,5 +1,27 @@
 # Implementation Status
 
+## 2026-12-22 — CHAT.3a.1 partial: live chat/room transfer, preview UI and provider dispatch
+
+Added `model/transfer.rs`: builds the revisioned inventory from the real chat
+transcript (withheld/local-context lines excluded, stable ids, requirement/
+correction essentials, partial streaming lines) and from the actual room
+transcript visible to the addressed participant (other participants' private
+messages excluded). `Dialog::TransferPreview` shows destination, mode, sizes,
+included/omitted counts, pause reason and Approve/Cancel; chat toolbar and room
+composer open it; Cancel preserves the draft and records Cancelled. Approval
+acquires the real HandoverQueueStore lease, verifies the exact holder token,
+persists Prepared/Dispatching/Dispatched journal phases and dispatches the exact
+plan through the ordinary chat/room provider path without re-projecting a
+full-history plan that fits the target window; reduced plans keep essential facts
+and active turn. Live `lookup_transfer_original` rechecks conversation/room and
+remote permission on every read. Tests: 5 recording-provider/backend model cases
+(chat full, reduced+lookup, cancel, room, crashed dispatching), 1 room privacy
+unit test and 1 UI preview dialog test; no network/paid calls. Boundaries:
+explicit preview action (not automatic on every switch), no UI lookup browser or
+interrupted-dispatch resolution control, room transfers target one agent.
+Details: `Docs/Chat3a1LiveIntegration-2026-12-22.md`.
+
+
 ## 2026-12-22 — CHAT.3a.1 partial: transfer lifecycle, real claim and live lookup checks
 
 Extended `TransferJournal` with versioned lifecycle records and explicit

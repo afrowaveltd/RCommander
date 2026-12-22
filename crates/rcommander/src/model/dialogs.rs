@@ -119,6 +119,8 @@ pub enum Dialog {
     Progress(ProgressState),
     /// A connection worker is waiting to know whether a server's identity may be trusted.
     HostTrust(HostTrustState),
+    /// CHAT.3a.1 transfer preview and owner consent.
+    TransferPreview(TransferPreviewState),
 }
 
 /// The question a blocked connection worker is waiting on, and the localisation keys
@@ -2807,3 +2809,7 @@ mod tests {
         assert_eq!(state.draft.proxy, rc_core::network::ProxySettings::Direct);
     }
 }
+
+/// State of the transfer preview dialog. The preview itself lives in `Model.pending_transfer`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TransferPreviewState {}
