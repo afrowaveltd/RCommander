@@ -4900,7 +4900,9 @@ impl Model {
             }
             let progressive = pass.is_some();
             let live_window = generation.as_ref().and_then(|g| g.resolved.working_context);
-            let window = live_window.map(|n| n.get()).or(planned_context.map(|p| p.0));
+            let window = live_window
+                .map(|n| n.get())
+                .or(planned_context.map(|p| p.0));
             if deepseek
                 && !read_original
                 && !progressive
