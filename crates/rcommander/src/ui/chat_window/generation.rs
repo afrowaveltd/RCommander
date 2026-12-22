@@ -312,8 +312,7 @@ impl GenerationUi {
                 let custom =
                     self.form.working_context.is_some() || self.form.runtime_context.is_some();
                 let reset = egui::Button::new(model.t("ai.generation.use_recommended"));
-                if provider_window.is_none() && ui.add_enabled(custom, reset).clicked()
-                {
+                if provider_window.is_none() && ui.add_enabled(custom, reset).clicked() {
                     reset_context = true;
                 }
                 let reasoning_supported =
