@@ -1,5 +1,11 @@
 ## 2026-12-22 — CHAT.3b partial second slice: cached live context indicator and details
 
+CI evidence for code commit `e505cae`: Quality gates `51199703054` success, Linux UI
+regressions `51199703518` success; native Windows VM targeted tests 6/0, 1/0, 3/0,
+2/0, 3/0, 68/0; local workspace 4,130/0/48, all-targets 4,107/0/48, Clippy/release clean.
+This documentation commit follows the verified code commit without code changes.
+
+
 Added `model/context_indicator` cached badge/dialog: accessible state glyph/colour/text,
 capacity/source/accuracy, all components (instructions/history/documents/tools/tool
 results/active/overhead/output/reasoning/shared generation), remaining, technical

@@ -2,6 +2,13 @@
 
 ## 2026-12-22 — CHAT.3b partial: cached live context indicator and details dialog
 
+CI evidence for second-slice code commit `e505cae`: Quality gates run `51199703054`
+**success** (Linux workspace and Windows authentication guard success; opt-in jobs
+skipped), Linux UI regressions run `51199703518` **success**. Local workspace
+4,130/0/48, all-targets 4,107/0/48, fmt/strict Clippy/release clean; native Windows VM
+targeted tests recorded above (6/0, 1/0, 3/0, 2/0, 3/0, 68/0).
+
+
 CI evidence for first slice `7190e75`: Quality gates run `51194727239` **success** (Linux
 workspace success; Windows authentication guard success; opt-in Windows artifact, Real
 SFTP and Headless UI snapshot jobs skipped), Linux UI regressions run `51194727203`

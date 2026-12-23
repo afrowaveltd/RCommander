@@ -52,7 +52,10 @@ provider calls were made.
   x64-windows-static-md, `C:\Users\vmware\RCommander-main`) targeted tests on the
   combined tree: rc-runtime context_budget 6/0, rc-core whole read 1/0, rc-core
   technical 3/0, rcommander whole_source 2/0, rcommander context_indicator 3/0, rc-i18n
-  68/0. Hosted CI for this second-slice commit is recorded after it completes.
+  68/0. Hosted CI for the second-slice code commit `e505cae`: Quality gates run
+`51199703054` **success** (Linux workspace success, Windows authentication guard
+success; opt-in artifact/Real SFTP/UI snapshot jobs skipped), Linux UI regressions
+run `51199703518` **success**.
 
 ## Still not done in this slice
 
