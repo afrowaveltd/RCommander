@@ -4,7 +4,7 @@ Closed ask→wait→reply→resume→complete over scheduler/provider/inbox/wait
 board with cached snapshots and durable actions; 7/0 model-level recording-backend
 integration tests A–F. Limits and user guide in
 `Docs/P2LiveAgentWorkflow-2026-12-23.md` and
-`Docs/LiveAgentWorkflowTryIt-2026-12-23.md`. Local gates: workspace 4,213/0/48, all-targets 4,190/0/48, fmt/strict Clippy/release clean.
+`Docs/LiveAgentWorkflowTryIt-2026-12-23.md`. Local gates: workspace 4,213/0/48, all-targets 4,190/0/48, fmt/strict Clippy/release clean. Windows VM on `5c3e9f3`: agent_scheduler 9/0, agent_inbox 6/0, model::agentflow 7/0, model::agentinbox 1/0, rc-i18n 68/0. Hosted Linux UI regressions `51455680822` and Quality gates `51455680985` success.
 
 ## 2026-12-23 — Agent Inbox desktop dialog and long menu scrolling
 

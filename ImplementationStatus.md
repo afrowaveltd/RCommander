@@ -13,7 +13,7 @@ targeted agent_inbox 6/0, agent_scheduler 9/0, agent_provider 5/0, agent_waits 1
 workload_view 7/0, i18n 68/0. Interactive GUI click-through not performed; background
 worker, full history, wait adapters/conditional approval/reminders remain. Details:
 `Docs/P2LiveAgentWorkflow-2026-12-23.md`; user guide
-`Docs/LiveAgentWorkflowTryIt-2026-12-23.md`. Local gates: workspace **4,213/0/48**, all-targets **4,190/0/48**, fmt/strict Clippy/release clean; CI/Windows evidence in handoff after verification.
+`Docs/LiveAgentWorkflowTryIt-2026-12-23.md`. Local gates: workspace **4,213/0/48**, all-targets **4,190/0/48**, fmt/strict Clippy/release clean. Windows VM on `5c3e9f3`: `agent_scheduler` **9/0**, `agent_inbox` **6/0**, `model::agentflow` **7/0**, `model::agentinbox` **1/0**, `rc-i18n` **68/0**. Hosted Linux UI regressions `51455680822` success and Quality gates `51455680985` success on `5c3e9f3`.
 
 ## 2026-12-23 — Agent Inbox desktop dialog, indicator and localized strings
 
