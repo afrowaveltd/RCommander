@@ -193,6 +193,16 @@ existing `ModelCatalog` resolution, `Dispatcher` admission/quota/receipts and th
 cancellation through the scheduler trait, tools, task board UI and inbox remain.
 See [Docs/P2LiveSchedulerProvider-2026-12-23.md](Docs/P2LiveSchedulerProvider-2026-12-23.md).
 
+### P2 Agent Inbox core note (2026-12-23)
+
+`rc_runtime::agent_inbox::AgentInbox` adds durable owner-bound questions/approvals in
+the existing workload ledger, transport-neutral channel contract with a recording
+desktop adapter, deterministic validation of natural replies separate from intent
+parsing, revision/scope invalidation, credential refusal, expiry/deferral semantics and
+WaitService wake events (`inbox:<id>`). UI, session binding, localized desktop panel,
+automatic scheduler resume with reply context and remaining adapters/board stay open.
+See [Docs/P2AgentInbox-2026-12-23.md](Docs/P2AgentInbox-2026-12-23.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

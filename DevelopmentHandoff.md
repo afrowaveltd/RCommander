@@ -1,3 +1,11 @@
+## 2026-12-23 — P2 Agent Inbox core
+
+Durable inbox core with natural owner replies separate from deterministic authorization,
+channels abstraction, stale/expiry/credential safety and durable wake events; 6/0 tests.
+UI/localizations/session+scheduler resume remain. Details:
+`Docs/P2AgentInbox-2026-12-23.md`. Local gates: workspace 4,201/0/48, all-targets
+4,178/0/48, fmt/strict Clippy/release clean; Windows/CI evidence added after verification.
+
 ## 2026-12-23 — P2 live scheduler provider adapter
 
 Added `DispatchSchedulerProvider` over existing ModelCatalog/Dispatcher/quota/Backend

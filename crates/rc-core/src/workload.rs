@@ -768,6 +768,137 @@ pub struct AgentTaskRecord {
     pub updated_at: i64,
 }
 
+/// Kind of decision an agent asks its owner to make through the Agent Inbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxRequestKind {
+    Question,
+    Clarification,
+    Choice,
+    Approval,
+    Access,
+    RemoteTransfer,
+    ProviderChange,
+    Cost,
+    SourceConflict,
+    OutcomeUnknown,
+}
+
+impl InboxRequestKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            InboxRequestKind::Question => "question",
+            InboxRequestKind::Clarification => "clarification",
+            InboxRequestKind::Choice => "choice",
+            InboxRequestKind::Approval => "approval",
+            InboxRequestKind::Access => "access",
+            InboxRequestKind::RemoteTransfer => "remote_transfer",
+            InboxRequestKind::ProviderChange => "provider_change",
+            InboxRequestKind::Cost => "cost",
+            InboxRequestKind::SourceConflict => "source_conflict",
+            InboxRequestKind::OutcomeUnknown => "outcome_unknown",
+        }
+    }
+
+    /// Whether a reply is an authorization decision that must not carry conditions.
+    pub fn is_authorization(self) -> bool {
+        matches!(
+            self,
+            InboxRequestKind::Approval
+                | InboxRequestKind::Access
+                | InboxRequestKind::RemoteTransfer
+                | InboxRequestKind::ProviderChange
+                | InboxRequestKind::Cost
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxRequestStatus {
+    Pending,
+    Deferred,
+    Answered,
+    Expired,
+    Invalidated,
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxOption {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_scope: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InboxExpected {
+    Text,
+    Confirmation,
+    Choice { multiple: bool },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxAnswerKind {
+    Text,
+    Approve,
+    Reject,
+    Choice,
+    Defer,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxAnswer {
+    pub kind: InboxAnswerKind,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub selected: Vec<String>,
+    #[serde(default)]
+    pub deferred: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Durable agent-to-owner request in the shared workload ledger.
+///
+/// The record stores identities, scope labels and revision bindings only; credentials and
+/// approval tokens never belong here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxRequestRecord {
+    pub id: String,
+    pub owner: String,
+    pub workload_id: String,
+    pub agent_id: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub checkpoint: String,
+    pub task_revision: u64,
+    pub scope_digest: String,
+    pub kind: InboxRequestKind,
+    pub prompt: String,
+    #[serde(default)]
+    pub description: String,
+    pub expected: InboxExpected,
+    #[serde(default)]
+    pub options: Vec<InboxOption>,
+    #[serde(default)]
+    pub permission_scope: Vec<String>,
+    pub priority: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    pub status: InboxRequestStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<InboxAnswer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invalidated_reason: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
 /// One workload: an ordered set of steps with a shared objective.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
@@ -804,6 +935,9 @@ pub struct Workload {
     /// Headless scheduler tasks owned by this workload.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_tasks: Vec<AgentTaskRecord>,
+    /// Durable Agent Inbox requests owned by this workload/owner.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inbox_requests: Vec<InboxRequestRecord>,
     /// Terminal outcomes of tasks used for dependent-agent waits. Additive and
     /// protected by the same workload lock/revision writer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -837,6 +971,7 @@ impl Workload {
             steps: Vec::new(),
             waits: Vec::new(),
             agent_tasks: Vec::new(),
+            inbox_requests: Vec::new(),
             task_outcomes: BTreeMap::new(),
             delivered_events: BTreeMap::new(),
             last_durability: None,
@@ -2490,6 +2625,19 @@ fn scrub_workload(workload: &mut Workload) -> usize {
         }
         if let Some(WaitOutcome::Failed(detail)) = &mut wait.outcome {
             apply(detail);
+        }
+    }
+    for request in &mut workload.inbox_requests {
+        apply(&mut request.prompt);
+        apply(&mut request.description);
+        if let Some(answer) = &mut request.answer {
+            apply(&mut answer.text);
+            if let Some(note) = &mut answer.note {
+                apply(note);
+            }
+        }
+        if let Some(reason) = &mut request.invalidated_reason {
+            apply(reason);
         }
     }
     for task in &mut workload.agent_tasks {
