@@ -1,3 +1,24 @@
+## 2026-12-24 — Next desktop milestone and Hugging Face roadmap
+
+Planning only. Read [HF.1–HF.12](Docs/HuggingFaceIntegration-2026-12-24.md) before the next
+model-library change. Base main 7499507 includes the P2 evidence for 5c3e9f3.
+Preserve the working ask/wait/reply path and snapshot tests.
+
+1. First remove synchronous provider work from desktop actions. Test a blocked
+   recording backend with an explicit barrier. Start, reply and resume must
+   return control to the UI before the barrier opens. Keep a single durable
+   claim, no ledger lock over I/O, owner/revision fencing, cancellation and
+   no duplicate wake. Test profile switch, late result and restart after send.
+   Use actual telemetry where available. Record GUI scenario G separately.
+2. Then start the HF.1–HF.4 vertical path in phase 39. First failing tests
+   should cover anonymous catalogue access, two owners, revoked credentials
+   and gated access. Use a fake Hub, local fixtures and recording adapters.
+   Prove one reviewed GGUF variant reaches the chosen panel and a compatible
+   local engine. Preserve private scopes, proxy support and existing budgets.
+3. Keep HF.5–HF.12 and remaining P2/CHAT.3b/P4 items open until individually
+   verified. No paid calls, live account mutations or production configuration
+   changes. Report exact SHAs, CI results and unverified native interactions.
+
 ## 2026-12-23 — P2 live agent workflow, task board and snapshot cache
 
 Closed ask→wait→reply→resume→complete over scheduler/provider/inbox/wait/Model; task

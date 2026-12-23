@@ -1,5 +1,12 @@
 # Implementation Status
 
+## 2026-12-24 — HF.1–HF.12 planned, no runtime changes
+
+Added [the Hugging Face contract](Docs/HuggingFaceIntegration-2026-12-24.md) to phase 39
+and the delivery roadmap. The handoff puts P2 desktop responsiveness first,
+then one local GGUF journey. No Hub login, model download, engine, hosted call,
+training or publication is implemented or verified by this documentation change.
+
 ## 2026-12-23 — P2 live agent workflow, task board and snapshot cache
 
 Completed the durable ask→wait→reply→resume→complete loop across scheduler, dispatch

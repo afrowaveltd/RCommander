@@ -39,6 +39,11 @@ using fixtures from earlier configuration formats.
 | J — Community and creative workflows | 16.23–26 private collaboration/public text-only Commons; 31.2–5 remaining OCR/semantic/retention; 24.1–6 personas, media/document/gateway; 32.4 personal triggers | B–F store/roles/budgets; no dependency on I DB admin; H optional tests | private search and reviewed publication separated; optional scan → preserve original → PhotoCraft restoration → user-approved description → gallery export; no invented identities; schedule opt-in |
 | K — Polish and release | remaining 14.8/14.9 UI, 16.15 platform matrix, relevant docs/acceptance 17/18/21/25/32/36; 38 instruction curriculum/experiments after functional foundation; backlog only when scheduled | relevant delivered slices; UI polish parallel; Phase 38 after stable relevant capabilities | agreed feature scope, supported platform matrix, same-revision tests, packaging and independent review; no unverified parity |
 
+**2026-12-24 — Hugging Face (HF.1–HF.12), planned.** After P2 desktop
+responsiveness, prioritize HF.1–HF.4 in the existing Model Library. Reuse
+B/D authorization and durable work, E discovery and J media. See the
+[delivery contract and tests](Docs/HuggingFaceIntegration-2026-12-24.md) and phase 39.
+
 **Owner decision, 2026-11-29:** [Controlled self-development and cross-phase extensions](Docs/OwnerDecisions-2026-11-29.md) defines the 1.0 end-to-end gate, additive work items R1–R9 and revised integration priorities. [Independent source review](Docs/NetworkResearchReview-2026-11-29.md) defines the blocking hardening queue before public research/download exposure. Preserve existing phase IDs and historical status; the addendum supersedes conflicting earlier release scope or ordering.
 
 ### Chat continuity and remote access
@@ -13638,6 +13643,29 @@ verifies the new location before the previous data is removed.
 failure and verification; insufficient-disk and partial-download behaviour;
 removal and update confined to the named model; storage-location change and
 migration review; capability-driven rendering of every field.
+
+#### Hugging Face integration — HF.1–HF.12 (owner direction, 2026-12-24)
+
+[Technical specification, dependencies and acceptance tests](Docs/HuggingFaceIntegration-2026-12-24.md).
+All steps planned. Separate Hub artifact identity from runtime binding and
+remote execution. Preserve existing Ollama and Strata routes. The first
+desktop milestone is one reviewed GGUF variant installed into a selected
+panel, registered and tested locally without cloud fallback.
+
+| Step | Deliverable | Acceptance focus |
+|---|---|---|
+| HF.1 | Anonymous access, OAuth and scoped tokens | Wallet, profile isolation, revoke, gated access |
+| HF.2 | Hub catalogue and account views | Search, collections, cards, revisions, private scopes |
+| HF.3 | Download manager | Selected paths, exact manifest, integrity, resume and rollback |
+| HF.4 | GGUF registration and local test | Actual supported Ollama/llama.cpp route, capability checks for Strata |
+| HF.5 | Hardware and benchmark feedback | Phase 45 evidence, RAM/VRAM, storage, measured vs estimated |
+| HF.6 | Isolated Transformers and ONNX workers | Dependency review and offline reuse |
+| HF.7 | Image and video generation | Phase 42.5, complete pipelines and cancellable media jobs |
+| HF.8 | Voice, audio and specialist tasks | Typed outputs and verified modalities |
+| HF.9 | Hosted Inference Providers | Separate remote consent, budget, settlement and uncertain outcomes |
+| HF.10 | Agent tools and discovery notices | Scoped autonomy, Inbox and durable waits |
+| HF.11 | Datasets, adapters and learning | Provenance, private data isolation, held-out tests |
+| HF.12 | Hub repository management and publishing | Explicit reviewed writes, visibility and receipts |
 
 #### 39.5 Hardware-aware model recommendations
 
