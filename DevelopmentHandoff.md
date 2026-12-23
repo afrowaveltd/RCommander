@@ -1,4 +1,13 @@
 ## 2026-12-23 — P1.3/P1.4 adaptive progressive + phase timeouts + P2 wait service
+Evidence update: hosted Linux UI regressions `51379397601` and Quality gates
+`51379397502` both success on `61acacc`;
+native Windows focused suites on tree `61acacc` all green (agent_waits 7/0,
+generation_telemetry 11/0, http 12/0, remote_workspace 16/0, document_pages 34/0/2
+ignored, rc-i18n 68/0). Pre-existing Windows limitation: rc-core dead-pid lease tests
+fail because pid_alive returns None off Linux. See
+`Docs/Chat3bClosureMatrix-2026-12-23.md` for the audited requirement/test matrix;
+CHAT.3b is still partial and P2 has only the first headless wait slice.
+
 
 Commits: `d378895` adaptive exact reviewed progressive ranges (local serialized body
 measure/shrink, no provider probing), `8d811af` transport phase timeouts/inactivity

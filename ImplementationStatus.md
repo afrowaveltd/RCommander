@@ -1,6 +1,15 @@
 # Implementation Status
 
 ## 2026-12-23 — CHAT.3b P1.3/P1.4 adaptive exact progressive requests
+Hosted CI and native Windows evidence for these slices: on `61acacc`, Linux UI
+regressions `51379397601` **success**; Quality gates `51379397502` **success**
+(Linux workspace and Windows authentication guard). Native Windows VM on tree `61acacc`: `rc-runtime agent_waits`
+**7/0**, `generation_telemetry` **11/0**, `rc-network http::tests` **12/0**,
+`rcommander remote_workspace` **16/0**, `document_pages` **34/0/2 ignored**, `rc-i18n`
+**68/0**. Pre-existing `rc-core workload` dead-pid lease tests fail on Windows because
+`pid_alive` returns `None` on non-Linux platforms; unrelated to these changes.
+Closure matrix: `Docs/Chat3bClosureMatrix-2026-12-23.md` (CHAT.3b remains partial).
+
 
 Remote range candidates now use the approved request limit instead of the conservative
 `(64 KiB - 1024)/6` cap. Every candidate is built as the actual reviewed `ChatRequest`
