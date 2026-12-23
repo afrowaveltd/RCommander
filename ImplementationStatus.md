@@ -7,7 +7,7 @@ bridge through shared `AgentInbox`, top-bar `Inbox (N)` indicator, cancel action
 AR keys in both trees (68/0 i18n), and 1/0 model bridge test. Long application menus now
 scroll vertically (`scrollable_menu_tests` 1/0). Not yet: reply appended to scheduler
 task context, session-store resume, task board virtualization; details in
-`Docs/AgentInboxDesktop-2026-12-23.md`. Local gates: workspace **4,203/0/48**, all-targets **4,180/0/48**, fmt/strict Clippy/release clean; Windows/CI recorded in the handoff after verification.
+`Docs/AgentInboxDesktop-2026-12-23.md`. Local gates: workspace **4,203/0/48**, all-targets **4,180/0/48**, fmt/strict Clippy/release clean. Windows VM on `896bc02`: `model::agentinbox` **1/0**, `ui::scrollable_menu_tests` **1/0**, `rc-i18n` **68/0**. Hosted Linux UI regressions `51445307844` success and Quality gates `51445307770` success on `896bc02`.
 
 ## 2026-12-23 — Long application menus get vertical scrolling
 

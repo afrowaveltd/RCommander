@@ -3,7 +3,7 @@
 Added desktop inbox dialog, model bridge, top-bar localized indicator, EN/CS/AR strings
 and a scrollable bounded menu helper with test. 1/0 model bridge, 1/0 menu scroll, i18n
 68/0. Remaining session/scheduler reply-context integration and task board documented in
-`Docs/AgentInboxDesktop-2026-12-23.md`. Local gates: workspace 4,203/0/48, all-targets 4,180/0/48, fmt/strict Clippy/release clean.
+`Docs/AgentInboxDesktop-2026-12-23.md`. Local gates: workspace 4,203/0/48, all-targets 4,180/0/48, fmt/strict Clippy/release clean. Windows VM on `896bc02`: model::agentinbox 1/0, ui::scrollable_menu_tests 1/0, rc-i18n 68/0. Hosted Linux UI regressions `51445307844` and Quality gates `51445307770` success.
 
 ## 2026-12-23 — Long menus scroll vertically
 
