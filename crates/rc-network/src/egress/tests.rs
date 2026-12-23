@@ -269,9 +269,50 @@ impl Fixture {
                         socket
                             .set_read_timeout(Some(Duration::from_secs(5)))
                             .unwrap();
+                        // Drain the complete request (headers plus Content-Length body)
+                        // before answering: on Windows closing a socket with unread
+                        // request bytes resets the connection before the client reads
+                        // the response, which made larger reviewed-body tests fail
+                        // there even though the request was valid.
+                        let mut request = Vec::new();
                         let mut buffer = [0_u8; 4096];
-                        let _ = socket.read(&mut buffer);
+                        let mut header_end = None;
+                        while request.len() < 1024 * 1024 * 2 && header_end.is_none() {
+                            let Ok(read) = socket.read(&mut buffer) else {
+                                break;
+                            };
+                            if read == 0 {
+                                break;
+                            }
+                            request.extend_from_slice(&buffer[..read]);
+                            header_end = request
+                                .windows(4)
+                                .position(|window| window == b"\r\n\r\n")
+                                .map(|at| at + 4);
+                        }
+                        if let Some(header_end) = header_end {
+                            let headers = String::from_utf8_lossy(&request[..header_end]);
+                            let content_length = headers
+                                .lines()
+                                .find_map(|line| {
+                                    line.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|value| value.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            let total = header_end.saturating_add(content_length);
+                            while request.len() < total {
+                                let Ok(read) = socket.read(&mut buffer) else {
+                                    break;
+                                };
+                                if read == 0 {
+                                    break;
+                                }
+                                request.extend_from_slice(&buffer[..read]);
+                            }
+                        }
                         let _ = socket.write_all(response.as_bytes());
+                        let _ = socket.flush();
                     }
                     Err(_) => std::thread::sleep(Duration::from_millis(5)),
                 }
