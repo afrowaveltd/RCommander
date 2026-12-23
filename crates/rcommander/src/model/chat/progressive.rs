@@ -645,6 +645,64 @@ pub(super) struct ProgressivePass {
     pub reasoning_reserve: u64,
 }
 
+/// How many local candidate shrinks a single attempt may perform before admitting that
+/// the mandatory prompt/instructions do not fit the approved transport budget.
+const MAX_ADAPTIVE_STEPS: usize = 8;
+
+/// Shrink the prompt budget for a candidate whose exact reviewed body exceeded the
+/// approved transport limit. The returned budget is strictly smaller and always keeps
+/// a small finite floor; the caller re-measures the rebuilt serialized request locally.
+fn shrink_remote_prompt_budget(
+    budget: &AnalysisBudget,
+    body_bytes: usize,
+    raw_prompt_bytes: usize,
+    limit_bytes: usize,
+) -> Option<AnalysisBudget> {
+    let limit = limit_bytes.max(1);
+    let current = budget.prompt_byte_limit().unwrap_or(limit as u64).max(1);
+    // Scale from the smaller of the configured prompt limit and the raw candidate
+    // text: a token-window-limited range may be far smaller than the configured
+    // prompt limit, yet its JSON escaping can still exceed the wire limit. Reserving
+    // a small envelope allowance and scaling by the actual body ratio converges in one
+    // proportional step for multiplicative escaping; the loop and final exact check
+    // handle non-monotonic text safely.
+    let baseline = current.min(raw_prompt_bytes.max(1) as u64).max(1);
+    let usable = limit.saturating_sub(1024).max(256) as u64;
+    let scaled = baseline.saturating_mul(usable) / body_bytes.max(1) as u64;
+    let next = scaled.saturating_sub(512).max(256);
+    if next >= current {
+        let fallback = current.saturating_sub((current / 8).max(256));
+        if fallback >= current || fallback < 256 {
+            return None;
+        }
+        return Some(budget.with_prompt_byte_limit(fallback));
+    }
+    Some(budget.with_prompt_byte_limit(next))
+}
+
+fn raw_prompt_bytes(messages: &[rc_llm::Message]) -> usize {
+    messages
+        .iter()
+        .map(|message| message.content.len())
+        .fold(0usize, usize::saturating_add)
+}
+
+/// Verify one built candidate's exact provider body locally before a send.
+fn candidate_within_remote_limit(
+    remote: &Option<std::sync::Arc<super::remote::RemoteRun>>,
+    messages: &[rc_llm::Message],
+    output_tokens: u64,
+) -> Result<Option<usize>, ()> {
+    let Some(run) = remote.as_ref() else {
+        return Ok(None);
+    };
+    let request = rc_llm::ChatRequest::new(run.target.model.clone(), messages.to_vec())
+        .max_output_tokens(output_tokens);
+    let bytes =
+        rc_llm::reviewed_request_bytes(run.target.connection.kind, &request).map_err(|_| ())?;
+    Ok(Some(bytes))
+}
+
 impl ProgressivePass {
     /// Every ceiling and allowance this turn's requests are assembled within.
     ///
@@ -660,11 +718,12 @@ impl ProgressivePass {
             analysis_output_cap: Some(self.retry_output_tokens),
             reasoning_reserve: self.reasoning_reserve,
         });
-        if self.session.remote.is_some() {
-            // JSON can encode one input byte as six bytes (a control escape).
-            // Leave room for the enclosing request, the model and generation fields.
-            let bytes = (rc_network::egress::INFERENCE_REQUEST_BYTES - 1024) / 6;
-            budget.with_prompt_byte_limit(bytes as u64)
+        if let Some(run) = self.session.remote.as_ref() {
+            // The approved reviewed body budget is the transport ceiling. The exact
+            // serialized body is measured locally before every send; adaptive range
+            // preparation shrinks a candidate when JSON escaping makes it exceed this,
+            // so there is no need to reserve for the worst six-byte expansion upfront.
+            budget.with_prompt_byte_limit(run.access.request_bytes_limit() as u64)
         } else {
             budget
         }
@@ -1289,96 +1348,140 @@ impl ProgressivePass {
                         }
                     }
                 }
-                let input = match checkpoint.prepare_measured(
-                    prompt_ref,
-                    instructions,
-                    &objective,
-                    total_bytes,
-                    budget,
-                    output_tokens,
-                ) {
-                    Ok(input) => input,
-                    Err((error, refusal)) => {
-                        emit(ChatEvent::AnalysisRangeRefused(refusal));
-                        // A window too small for the instructions is a refusal, never an
-                        // over-budget request. Try the smallest output reserve that still
-                        // has room before giving up.
-                        if error == AnalysisError::InputTransportLimit
-                            || reduced_to_fit
-                            || retries != 0
+                let mut adaptive_budget = *budget;
+                let mut adaptive_steps = 0usize;
+                loop {
+                    let budget = &adaptive_budget;
+                    let input = match checkpoint.prepare_measured(
+                        prompt_ref,
+                        instructions,
+                        &objective,
+                        total_bytes,
+                        budget,
+                        output_tokens,
+                    ) {
+                        Ok(input) => input,
+                        Err((error, refusal)) => {
+                            emit(ChatEvent::AnalysisRangeRefused(refusal));
+                            // A window too small for the instructions is a refusal, never an
+                            // over-budget request. Try the smallest output reserve that still
+                            // has room before giving up.
+                            if error == AnalysisError::InputTransportLimit
+                                || reduced_to_fit
+                                || retries != 0
+                            {
+                                return Err(AttemptRefusal::report(emit, error));
+                            }
+                            let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
+                            if smaller >= output_tokens {
+                                return Err(AttemptRefusal::report(emit, error));
+                            }
+                            return Err(AttemptRefusal::RetryBelow(smaller));
+                        }
+                    };
+                    let range = match round.read_original_range(
+                        &target,
+                        checkpoint.next_offset(),
+                        input.maximum_bytes,
+                        budget.range_bytes,
+                        self.connection.as_deref(),
+                        control,
+                    ) {
+                        Ok(range) => range,
+                        Err(_)
+                            if target
+                                .validate(&round.policy, chrono::Utc::now().timestamp())
+                                .is_err() =>
                         {
-                            return Err(AttemptRefusal::report(emit, error));
+                            source.invalidate(emit);
+                            if let Some(run) = &self.session.remote
+                                && run.workspace_versions.is_some()
+                            {
+                                run.access.revoke();
+                                return Err(AttemptRefusal::Stop);
+                            }
+                            return Err(AttemptRefusal::SourceStopped);
                         }
-                        let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
-                        if smaller >= output_tokens {
-                            return Err(AttemptRefusal::report(emit, error));
-                        }
-                        return Err(AttemptRefusal::RetryBelow(smaller));
-                    }
-                };
-                let range = match round.read_original_range(
-                    &target,
-                    checkpoint.next_offset(),
-                    input.maximum_bytes,
-                    budget.range_bytes,
-                    self.connection.as_deref(),
-                    control,
-                ) {
-                    Ok(range) => range,
-                    Err(_)
-                        if target
-                            .validate(&round.policy, chrono::Utc::now().timestamp())
-                            .is_err() =>
+                        Err(error) => return Err(AttemptRefusal::Message(error)),
+                    };
+                    if let Some(run) = &self.session.remote
+                        && run.workspace_versions.is_some()
                     {
-                        source.invalidate(emit);
-                        if let Some(run) = &self.session.remote
-                            && run.workspace_versions.is_some()
-                        {
+                        let version = run
+                            .workspace_versions
+                            .as_ref()
+                            .and_then(|versions| versions.get(position));
+                        if !version.is_some_and(|version| {
+                            target
+                                .verify_reviewed_range(
+                                    &version.fingerprint,
+                                    &range,
+                                    &round.policy,
+                                    chrono::Utc::now().timestamp(),
+                                )
+                                .is_ok()
+                        }) {
                             run.access.revoke();
+                            source.invalidate(emit);
                             return Err(AttemptRefusal::Stop);
                         }
-                        return Err(AttemptRefusal::SourceStopped);
                     }
-                    Err(error) => return Err(AttemptRefusal::Message(error)),
-                };
-                if let Some(run) = &self.session.remote
-                    && run.workspace_versions.is_some()
-                {
-                    let version = run
-                        .workspace_versions
-                        .as_ref()
-                        .and_then(|versions| versions.get(position));
-                    if !version.is_some_and(|version| {
-                        target
-                            .verify_reviewed_range(
-                                &version.fingerprint,
-                                &range,
-                                &round.policy,
-                                chrono::Utc::now().timestamp(),
-                            )
-                            .is_ok()
-                    }) {
-                        run.access.revoke();
-                        source.invalidate(emit);
-                        return Err(AttemptRefusal::Stop);
+                    // The ceiling a retry may grow to, bounded by what this turn may spend at all.
+                    let output_ceiling = input.output_ceiling.min(budget.output_cap);
+                    let request = input.with_range(&range);
+                    let range_budget = request.range_budget();
+                    let messages = request.into_messages();
+                    if let Some(run) = self.session.remote.as_ref() {
+                        match candidate_within_remote_limit(
+                            &self.session.remote,
+                            &messages,
+                            output_tokens,
+                        ) {
+                            Ok(Some(body)) if body > run.access.request_bytes_limit() => {
+                                if adaptive_steps >= MAX_ADAPTIVE_STEPS {
+                                    return Err(AttemptRefusal::report(
+                                        emit,
+                                        AnalysisError::InputTransportLimit,
+                                    ));
+                                }
+                                let Some(next) = shrink_remote_prompt_budget(
+                                    budget,
+                                    body,
+                                    raw_prompt_bytes(&messages),
+                                    run.access.request_bytes_limit(),
+                                ) else {
+                                    return Err(AttemptRefusal::report(
+                                        emit,
+                                        AnalysisError::InputTransportLimit,
+                                    ));
+                                };
+                                adaptive_budget = next;
+                                adaptive_steps += 1;
+                                continue;
+                            }
+                            Ok(_) => {}
+                            Err(()) => {
+                                return Err(AttemptRefusal::report(
+                                    emit,
+                                    AnalysisError::InputTransportLimit,
+                                ));
+                            }
+                        }
                     }
+                    return Ok(Attempt {
+                        messages,
+                        range_budget,
+                        // The ceiling a retry may grow to; never the one already refused.
+                        output_ceiling,
+                        commit: AttemptCommit::Bytes {
+                            range,
+                            total: total_bytes,
+                        },
+                    });
                 }
-                // The ceiling a retry may grow to, bounded by what this turn may spend at all.
-                let output_ceiling = input.output_ceiling.min(budget.output_cap);
-                let request = input.with_range(&range);
-                let range_budget = request.range_budget();
-                Ok(Attempt {
-                    messages: request.into_messages(),
-                    range_budget,
-                    // The ceiling a retry may grow to; never the one already refused.
-                    output_ceiling,
-                    commit: AttemptCommit::Bytes {
-                        range,
-                        total: total_bytes,
-                    },
-                })
             }
             SourceReader::Document(pages) => {
+                let revision_identity = pages.revision.clone();
                 let (Some(document), Some(total), Some(checkpoint)) = (
                     pages.document.clone(),
                     pages.total,
@@ -1505,149 +1608,199 @@ impl ProgressivePass {
                         }
                     }
                 }
-                // The cursor the previous fragment committed, before this request replaces it.
-                let pending = checkpoint.fragment();
-                let input = match checkpoint.prepare(
-                    prompt_ref,
-                    instructions,
-                    &objective,
-                    total,
-                    budget,
-                    output_tokens,
-                ) {
-                    Ok(input) => input,
-                    Err((error, refusal)) => {
-                        emit(ChatEvent::AnalysisRangeRefused(refusal));
-                        if error == AnalysisError::InputTransportLimit
-                            || reduced_to_fit
-                            || retries != 0
-                        {
-                            return Err(AttemptRefusal::report(emit, error));
+                let mut adaptive_budget = *budget;
+                let mut adaptive_steps = 0usize;
+                loop {
+                    let budget = &adaptive_budget;
+                    // The cursor the previous fragment committed, before this request replaces it.
+                    let pending = checkpoint.fragment();
+                    let input = match checkpoint.prepare(
+                        prompt_ref,
+                        instructions,
+                        &objective,
+                        total,
+                        budget,
+                        output_tokens,
+                    ) {
+                        Ok(input) => input,
+                        Err((error, refusal)) => {
+                            emit(ChatEvent::AnalysisRangeRefused(refusal));
+                            if error == AnalysisError::InputTransportLimit
+                                || reduced_to_fit
+                                || retries != 0
+                            {
+                                return Err(AttemptRefusal::report(emit, error));
+                            }
+                            let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
+                            if smaller >= output_tokens {
+                                return Err(AttemptRefusal::report(emit, error));
+                            }
+                            return Err(AttemptRefusal::RetryBelow(smaller));
                         }
-                        let smaller = output_tokens.min(384).max(self.minimum_output_tokens);
-                        if smaller >= output_tokens {
-                            return Err(AttemptRefusal::report(emit, error));
-                        }
-                        return Err(AttemptRefusal::RetryBelow(smaller));
+                    };
+                    let first = input.first_unit();
+                    if first > total {
+                        return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
                     }
-                };
-                let first = input.first_unit();
-                if first > total {
-                    return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
-                }
-                // One unit of slack over the room: a unit that does not fit is still returned, so
-                // the refusal that names its size comes from the schedule and not from the reader.
-                // A unit larger than the slack itself is refused by the reader, which names the unit
-                // and the bound.
-                let max_bytes = input.available_for_units().saturating_add(PAGE_SLACK_BYTES);
-                if target
-                    .validate(&round.policy, chrono::Utc::now().timestamp())
-                    .is_err()
-                {
-                    source.invalidate(emit);
-                    return Err(AttemptRefusal::SourceStopped);
-                }
-                let read = round.read_document_range(
-                    &document,
-                    &target.path().to_string_lossy(),
-                    first,
-                    first.saturating_add(PAGES_PER_REQUEST - 1).min(total),
-                    max_bytes,
-                    self.connection.as_deref(),
-                    control,
-                );
-                // Poppler reads through the original path. Compare the pinned file's digest
-                // after the extraction and before any of the extracted text can reach inference.
-                let current = !matches!(read, Err(DocumentRangeError::Changed))
-                    && source.still_current(&round.policy, chrono::Utc::now().timestamp());
-                let read = match read {
-                    Ok(read) if current => read,
-                    Err(DocumentRangeError::Message(message)) if current => {
-                        return Err(AttemptRefusal::Message(message));
-                    }
-                    _ => {
+                    // One unit of slack over the room: a unit that does not fit is still returned, so
+                    // the refusal that names its size comes from the schedule and not from the reader.
+                    // A unit larger than the slack itself is refused by the reader, which names the unit
+                    // and the bound.
+                    let max_bytes = input.available_for_units().saturating_add(PAGE_SLACK_BYTES);
+                    if target
+                        .validate(&round.policy, chrono::Utc::now().timestamp())
+                        .is_err()
+                    {
                         source.invalidate(emit);
                         return Err(AttemptRefusal::SourceStopped);
                     }
-                };
-                if read.units.is_empty() {
-                    return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
-                }
-                let room = input.available_for_units();
-                let cursor = pending.map_or(0, |span| span.end);
-                let mut chosen = Vec::new();
-                let mut used = 0usize;
-                let mut first_span = None;
-                for (position, unit) in read.units.into_iter().enumerate() {
-                    let bytes = unit.bytes();
-                    // A section carries the heading it was found under, so the request labels it the
-                    // way the owner's document does; a page has only its number.
-                    let named = |text: String| match unit.name {
-                        Some(name) => UnitText::named(unit.number, name, text),
-                        None => UnitText::new(unit.number, text),
-                    };
-                    if position == 0 {
-                        if let Some(pending) = pending
-                            && pending.total != bytes
-                        {
-                            // The extractor no longer produces the text the cursor was measured
-                            // against, although the source revision is unchanged. Continuing would
-                            // attribute the rest of the unit to offsets that moved.
+                    let read = round.read_document_range(
+                        &document,
+                        &target.path().to_string_lossy(),
+                        first,
+                        first.saturating_add(PAGES_PER_REQUEST - 1).min(total),
+                        max_bytes,
+                        self.connection.as_deref(),
+                        control,
+                    );
+                    // Poppler reads through the original path. Compare the pinned file's digest
+                    // after the extraction and before any of the extracted text can reach inference.
+                    let current = !matches!(read, Err(DocumentRangeError::Changed))
+                        && revision_identity
+                            .as_deref()
+                            .and_then(|revision| revision.strip_prefix("sha256:"))
+                            .is_some_and(|expected| {
+                                target
+                                    .checkpoint_identity(
+                                        &round.policy,
+                                        chrono::Utc::now().timestamp(),
+                                        0,
+                                    )
+                                    .is_ok_and(|(digest, _)| digest == expected)
+                            });
+                    let read = match read {
+                        Ok(read) if current => read,
+                        Err(DocumentRangeError::Message(message)) if current => {
+                            return Err(AttemptRefusal::Message(message));
+                        }
+                        _ => {
                             source.invalidate(emit);
                             return Err(AttemptRefusal::SourceStopped);
                         }
-                        if cursor == 0 && bytes <= room {
-                            used += bytes;
-                            chosen.push(named(unit.text));
+                    };
+                    if read.units.is_empty() {
+                        return Err(AttemptRefusal::report(emit, AnalysisError::InvalidRange));
+                    }
+                    let room = input.available_for_units();
+                    let cursor = pending.map_or(0, |span| span.end);
+                    let mut chosen = Vec::new();
+                    let mut used = 0usize;
+                    let mut first_span = None;
+                    for (position, unit) in read.units.into_iter().enumerate() {
+                        let bytes = unit.bytes();
+                        // A section carries the heading it was found under, so the request labels it the
+                        // way the owner's document does; a page has only its number.
+                        let named = |text: String| match unit.name {
+                            Some(name) => UnitText::named(unit.number, name, text),
+                            None => UnitText::new(unit.number, text),
+                        };
+                        if position == 0 {
+                            if let Some(pending) = pending
+                                && pending.total != bytes
+                            {
+                                // The extractor no longer produces the text the cursor was measured
+                                // against, although the source revision is unchanged. Continuing would
+                                // attribute the rest of the unit to offsets that moved.
+                                source.invalidate(emit);
+                                return Err(AttemptRefusal::SourceStopped);
+                            }
+                            if cursor == 0 && bytes <= room {
+                                used += bytes;
+                                chosen.push(named(unit.text));
+                                continue;
+                            }
+                            let available = room.saturating_sub(used);
+                            let Some(span) = UnitTextSpan::bounded(&unit.text, cursor, available)
+                            else {
+                                // The room is smaller than one addressable character of this unit.
+                                return Err(AttemptRefusal::report(
+                                    emit,
+                                    AnalysisError::ContextTooSmall,
+                                ));
+                            };
+                            chosen.push(named(unit.text[span.start..span.end].to_owned()));
+                            used += span.end - span.start;
+                            first_span = Some(span);
+                            if span.end < span.total {
+                                // The rest of this unit is the next request's first business.
+                                break;
+                            }
                             continue;
                         }
-                        let available = room.saturating_sub(used);
-                        let Some(span) = UnitTextSpan::bounded(&unit.text, cursor, available)
-                        else {
-                            // The room is smaller than one addressable character of this unit.
-                            return Err(AttemptRefusal::report(
-                                emit,
-                                AnalysisError::ContextTooSmall,
-                            ));
-                        };
-                        chosen.push(named(unit.text[span.start..span.end].to_owned()));
-                        used += span.end - span.start;
-                        first_span = Some(span);
-                        if span.end < span.total {
-                            // The rest of this unit is the next request's first business.
+                        if used + bytes > room {
                             break;
                         }
-                        continue;
+                        used += bytes;
+                        chosen.push(named(unit.text));
                     }
-                    if used + bytes > room {
-                        break;
+                    let request = match first_span {
+                        Some(span) => input.with_fragment(&chosen, span),
+                        None => input.with_units(&chosen),
+                    };
+                    let request = match request {
+                        Ok(request) => request,
+                        Err((error, refusal)) => {
+                            emit(ChatEvent::AnalysisRangeRefused(refusal));
+                            return Err(AttemptRefusal::report(emit, error));
+                        }
+                    };
+                    let range = request.range();
+                    let range_budget = request.range_budget();
+                    let messages = request.messages().to_vec();
+                    if let Some(run) = remote.as_ref() {
+                        match candidate_within_remote_limit(&remote, &messages, output_tokens) {
+                            Ok(Some(body)) if body > run.access.request_bytes_limit() => {
+                                if adaptive_steps >= MAX_ADAPTIVE_STEPS {
+                                    return Err(AttemptRefusal::report(
+                                        emit,
+                                        AnalysisError::InputTransportLimit,
+                                    ));
+                                }
+                                let Some(next) = shrink_remote_prompt_budget(
+                                    budget,
+                                    body,
+                                    raw_prompt_bytes(&messages),
+                                    run.access.request_bytes_limit(),
+                                ) else {
+                                    return Err(AttemptRefusal::report(
+                                        emit,
+                                        AnalysisError::InputTransportLimit,
+                                    ));
+                                };
+                                adaptive_budget = next;
+                                adaptive_steps += 1;
+                                continue;
+                            }
+                            Ok(_) => {}
+                            Err(()) => {
+                                return Err(AttemptRefusal::report(
+                                    emit,
+                                    AnalysisError::InputTransportLimit,
+                                ));
+                            }
+                        }
                     }
-                    used += bytes;
-                    chosen.push(named(unit.text));
+                    return Ok(Attempt {
+                        messages,
+                        range_budget,
+                        output_ceiling: budget.output_cap,
+                        commit: AttemptCommit::Pages {
+                            pages: chosen,
+                            range,
+                            total,
+                        },
+                    });
                 }
-                let request = match first_span {
-                    Some(span) => input.with_fragment(&chosen, span),
-                    None => input.with_units(&chosen),
-                };
-                let request = match request {
-                    Ok(request) => request,
-                    Err((error, refusal)) => {
-                        emit(ChatEvent::AnalysisRangeRefused(refusal));
-                        return Err(AttemptRefusal::report(emit, error));
-                    }
-                };
-                let range = request.range();
-                let range_budget = request.range_budget();
-                Ok(Attempt {
-                    messages: request.messages().to_vec(),
-                    range_budget,
-                    output_ceiling: budget.output_cap,
-                    commit: AttemptCommit::Pages {
-                        pages: chosen,
-                        range,
-                        total,
-                    },
-                })
             }
         }
     }

@@ -180,12 +180,22 @@ fn wide_remote_context_cannot_outgrow_the_reviewed_transport() {
     settle(&mut model);
 
     let coverage = model.chat_analysis_coverage().unwrap();
-    assert!(coverage.complete, "{coverage:?}");
+    assert!(
+        coverage.complete,
+        "{coverage:?} last_error={:?} wire={} review={:?}",
+        model.last_error,
+        wire.count(),
+        model.chat_remote_review()
+    );
     assert_eq!(coverage.covered_bytes, body.len() as u64);
     let requests = wire.bodies();
     assert!(requests.len() > 1);
     assert!(requests.last().unwrap().contains("APPROVED WORKSPACE TAIL"));
     assert!(requests.iter().all(|body| body.len() <= 64 * 1024));
+    assert!(
+        requests.iter().map(String::len).max().unwrap_or(0) > 20 * 1024,
+        "ranges should use the real approved limit instead of the old 10.5 KiB conservative cap"
+    );
 }
 
 #[test]
@@ -536,7 +546,7 @@ fn remote_workspace_edit_names_the_transport_limit_when_the_model_window_fits() 
     assert_eq!(diagnostic.model, EDIT_MODEL);
     assert_eq!(
         diagnostic.budget.prompt_byte_limit(),
-        Some(((rc_network::egress::INFERENCE_REQUEST_BYTES - 1024) / 6) as u64)
+        Some(rc_network::egress::INFERENCE_REQUEST_BYTES as u64)
     );
     assert!(diagnostic.range.is_none());
     assert_eq!(
@@ -833,4 +843,64 @@ fn a_reviewed_remote_whole_docx_container_sends_complete_extracted_text_once() {
     let coverage = model.chat_analysis_coverage().unwrap();
     assert!(coverage.complete, "{coverage:?}");
     assert_eq!((coverage.covered_units, coverage.total_units), (20, 20));
+}
+/// P1.3/P1.4: an escaping-heavy reviewed range is shrunk locally to the exact wire
+/// limit; no oversized candidate is ever sent as a provider probe and coverage still
+/// completes in several safe requests.
+#[test]
+fn remote_ranges_shrink_locally_for_json_expansion_without_provider_probe_requests() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, _, root) = routed_model(false, 200_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.connections[0].base_url.clone_from(&wire.url);
+    catalogue.models[0].context_tokens = Some(65_536);
+    let body = format!("{}\nJSON-EXPANSION-TAIL", "\\\\".repeat(70_000));
+    marked_panel(&mut model, root.path(), &[("controls.txt", &body)]);
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = QUESTION.into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    assert!(model.chat_remote_review().is_some());
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+    for _ in 0..64 {
+        if model.chat_analysis_coverage().is_some_and(|c| c.complete) {
+            break;
+        }
+        let outcome = model.chat_continue_original();
+        if outcome != CommandOutcome::Ok {
+            break;
+        }
+        settle(&mut model);
+        if model.chat_remote_review().is_some() {
+            assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+            settle(&mut model);
+        }
+    }
+    let coverage = model.chat_analysis_coverage().expect("coverage");
+    assert!(
+        coverage.complete,
+        "{coverage:?} last_error={:?} wire={} review={:?}",
+        model.last_error,
+        wire.count(),
+        model.chat_remote_review()
+    );
+    assert_eq!(coverage.covered_bytes, body.len() as u64);
+    let requests = wire.bodies();
+    assert!(
+        requests.len() > 1,
+        "the oversized source needs several ranges"
+    );
+    assert!(
+        requests.iter().all(|body| body.len() <= 64 * 1024),
+        "every actual request must obey the approved limit: {:?}",
+        requests.iter().map(String::len).collect::<Vec<_>>()
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|body| body.contains("JSON-EXPANSION-TAIL")),
+        "tail was never covered"
+    );
+    assert!(model.chat_analysis_coverage().unwrap().complete);
 }
