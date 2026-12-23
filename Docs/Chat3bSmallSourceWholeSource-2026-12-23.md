@@ -32,8 +32,14 @@ falls back to the existing progressive range schedule unchanged.
   technical-compression slice; the +1 is the new small-source test). This includes
   `analysis_budget` 13/0, `remote_workspace` 12/0 and progressive/document/workspace tests.
 - Full workspace/all-targets/Clippy/release evidence is recorded in `ImplementationStatus.md`
-  and `DevelopmentHandoff.md`; native Windows targeted tests and hosted CI are recorded in the
-  follow-up documentation after completion.
+  and `DevelopmentHandoff.md`.
+- Native Windows VM (`SLAVEK-WIN11`, Rust 1.100.1 MSVC, vcpkg OpenSSL 3.5.10
+  x64-windows-static-md) targeted tests on `fd44fef`: `whole_source_original_analysis`
+  2/0, `analysis_budget` 13/0, `remote_workspace` 12/0, progressive UI lifecycle 8/0.
+- Hosted CI for `fd44fef`: Quality gates `51314782983` success (Linux workspace and
+  Windows authentication guard; opt-in jobs skipped). The Linux UI regressions workflow
+  is path-filtered and did not trigger for this slice; its progressive lifecycle test ran
+  in the Linux workspace job.
 
 ## Remaining CHAT.3b work
 

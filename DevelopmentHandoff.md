@@ -8,7 +8,11 @@ moved to genuinely over-window sources; small-original/workspace-edit/transport-
 expectations updated for complete-source envelopes and exact serialized 64 KiB limits.
 Tests: new small-source acceptance 1/0; model::chat **352/0/12**; progressive UI lifecycle
 **8/0**. Gates (Linux, Rust 1.97.1): fmt clean, workspace **4,151 / 0 / 48**, all-targets
-**4,128 / 0 / 48**, strict Clippy and release clean. No paid calls. Windows/CI pending.
+**4,128 / 0 / 48**, strict Clippy and release clean. Native Windows VM `SLAVEK-WIN11` (Rust 1.100.1 MSVC, vcpkg OpenSSL 3.5.10
+x64-windows-static-md, fresh temporary `RCOMMANDER_CONFIG_DIR`, worktree
+`C:\Users\vmware\RCommander-p32` at `fd44fef`): `whole_source_original_analysis` 2/0,
+`analysis_budget` 13/0, `remote_workspace` 12/0, `ui::chat_window::clipboard_tests::progressive_lifecycle`
+8/0. No paid calls. Hosted CI for `fd44fef`: Quality gates run `51314782983` **success** (Linux workspace and Windows authentication guard success; opt-in Windows artifact/Real SFTP/headless UI snapshot jobs skipped). Linux UI regressions did not trigger for this slice because the changed paths are outside its workflow path filter; the full rcommander UI lifecycle test ran in the Linux workspace job. 
 Details: `Docs/Chat3bSmallSourceWholeSource-2026-12-23.md`.
 
 ## 2026-12-23 — CHAT.3b partial: automatic technical compression wiring
