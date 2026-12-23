@@ -1,7 +1,7 @@
 use super::{
     BudgetSocket, ERROR_SAMPLE, Framing, Head, HttpError, HttpErrorKind, LineAction, MAX_BODY,
-    RequestOptions, Response, ResponseHead, SocketGuard, StreamControl, Target, Wire, open_wire,
-    read_body, read_head, stream_lines,
+    RequestOptions, Response, ResponseHead, SocketGuard, StreamControl, Target, TransportPhase,
+    Wire, open_wire, read_body, read_head, stream_lines,
 };
 use crate::dns::{Resolver, SystemResolver};
 use crate::proxy::{self, Environment, ProxySettings, Route};
@@ -70,12 +70,52 @@ impl Scope {
     }
 }
 
+/// Configurable monotonic phase ceilings for one HTTP request.
+///
+/// The total operation deadline (`Budget::timeout`) and caller cancellation remain
+/// the final bounds. Slow local model loading/generation is not a failure: the
+/// response and stream-inactivity ceilings are separate and configurable, and
+/// transport keepalives do not reset generation activity in telemetry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhaseTimeouts {
+    /// Name resolution for the selected destination or configured proxy.
+    pub dns: Duration,
+    /// Connecting to/opening the configured proxy hop.
+    pub proxy_connect: Duration,
+    /// Direct TCP connection to the destination.
+    pub connect: Duration,
+    /// TLS handshake after TCP connection.
+    pub tls_handshake: Duration,
+    /// Writing the complete HTTP request (headers plus body).
+    pub upload: Duration,
+    /// Waiting for the response status line and headers.
+    pub first_response: Duration,
+    /// Maximum silence between received response body chunks while streaming.
+    pub stream_inactivity: Duration,
+}
+
+impl Default for PhaseTimeouts {
+    fn default() -> Self {
+        Self {
+            dns: Duration::from_secs(5),
+            proxy_connect: Duration::from_secs(10),
+            connect: Duration::from_secs(8),
+            tls_handshake: Duration::from_secs(15),
+            upload: Duration::from_secs(30),
+            first_response: Duration::from_secs(180),
+            stream_inactivity: Duration::from_secs(300),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Budget {
     pub timeout: Duration,
     pub connect_timeout: Duration,
     pub request_bytes: usize,
     pub response_bytes: usize,
+    /// Per-phase transport ceilings (monotonic; never extend the total timeout).
+    pub phase_timeouts: PhaseTimeouts,
 }
 
 impl Budget {
@@ -85,6 +125,7 @@ impl Budget {
             connect_timeout: timeout.min(Duration::from_secs(8)),
             request_bytes: 16 * 1024 * 1024,
             response_bytes: MAX_BODY,
+            phase_timeouts: PhaseTimeouts::default(),
         }
     }
 }
@@ -287,8 +328,11 @@ impl Client {
                 "HTTP request exceeds its byte budget",
             ));
         }
+        control.set_phase(TransportPhase::DnsResolution);
         check_exit(Ok(()), expires, control)?;
-        let route = self.route()?;
+        let route = self
+            .route()
+            .map_err(|error| error.with_phase(control.phase()))?;
         let via_proxy = matches!(route, Route::Http { .. });
         let (host, port, tunnel) = match &route {
             Route::Direct => (target.host.as_str(), target.port, None),
@@ -301,11 +345,21 @@ impl Client {
                 )
             }
         };
+        let connect_deadline =
+            expires
+                .min(deadline(budget.connect_timeout))
+                .min(deadline(if via_proxy {
+                    budget.phase_timeouts.proxy_connect
+                } else {
+                    budget.phase_timeouts.connect
+                }));
+        let dns_deadline = connect_deadline.min(deadline(budget.phase_timeouts.dns));
         let socket = self.dial(
             host,
             port,
             via_proxy,
-            expires.min(deadline(budget.connect_timeout)),
+            dns_deadline,
+            connect_deadline,
             control,
         )?;
         let guard = control.attach(&socket)?;
@@ -314,11 +368,21 @@ impl Client {
                 HttpErrorKind::Connection,
                 "could not configure the HTTP socket",
             )
+            .with_phase(control.phase())
         })?;
         if let Some(authority) = tunnel {
-            connect_tunnel(&mut socket, &authority)?;
+            control.set_phase(TransportPhase::ProxyConnection);
+            socket.set_deadline(connect_deadline.min(expires));
+            connect_tunnel(&mut socket, &authority)
+                .map_err(|error| error.with_phase(TransportPhase::ProxyConnection))?;
         }
-        let mut wire = open_wire(target, socket, &self.roots)?;
+        control.set_phase(TransportPhase::TlsHandshake);
+        let tls_deadline = expires.min(deadline(budget.phase_timeouts.tls_handshake));
+        socket.set_deadline(tls_deadline);
+        let mut wire = open_wire(target, socket, &self.roots)
+            .map_err(|error| error.with_phase(TransportPhase::TlsHandshake))?;
+        control.set_phase(TransportPhase::Uploading);
+        wire.set_deadline(expires.min(deadline(budget.phase_timeouts.upload)));
         let authority = target.authority();
         let request_target = if via_proxy && !target.is_tls() {
             format!("http://{authority}{path}")
@@ -328,20 +392,36 @@ impl Client {
         let headers = options.header_block(method, &request_target, &authority, body);
         wire.write_all(headers.as_bytes())
             .and_then(|()| wire.write_all(body.unwrap_or_default().as_bytes()))
-            .map_err(|_| HttpError::new("could not write the HTTP request"))?;
+            .map_err(|_| {
+                HttpError::new("could not write the HTTP request")
+                    .with_phase(TransportPhase::Uploading)
+            })?;
+        control.set_phase(TransportPhase::AwaitingResponse);
+        wire.set_deadline(expires.min(deadline(budget.phase_timeouts.first_response)));
         let mut reader = BufReader::new(wire);
-        let head = read_head(&mut reader)?;
+        let head = read_head(&mut reader)
+            .map_err(|error| error.with_phase(TransportPhase::AwaitingResponse))?;
         if via_proxy && !target.is_tls() && head.status == 407 {
             return Err(proxy_authentication(head));
         }
         if (300..400).contains(&head.status) && head.status != 304 {
             return Err(HttpError::redirect(head.location.as_deref()));
         }
+        control.set_phase(TransportPhase::AwaitingContent);
+        // Streaming inactivity is measured between received body chunks; reset
+        // both the inactivity clock and the total deadline for the body phase.
+        let stream = (head.framing, expires);
+        let _ = stream;
+        // The socket lives inside `reader`; reconfigure through the stream below
+        // when the caller begins consuming the body. The total deadline remains
+        // `expires`; inactivity defaults are applied in `prepare_body`.
         Ok(ResponseStream {
             head,
             reader,
             _guard: guard,
             expires,
+            control,
+            inactivity: budget.phase_timeouts.stream_inactivity,
         })
     }
 
@@ -350,11 +430,13 @@ impl Client {
         host: &str,
         port: u16,
         via_proxy: bool,
-        expires: Instant,
+        dns_expires: Instant,
+        connect_expires: Instant,
         control: &StreamControl,
     ) -> Result<TcpStream, HttpError> {
+        control.set_phase(TransportPhase::DnsResolution);
         let addresses = self
-            .resolve(host, port, expires, control)
+            .resolve(host, port, dns_expires, control)
             .map_err(|error| {
                 if via_proxy && error.kind == HttpErrorKind::Dns {
                     HttpError::classified(
@@ -364,6 +446,7 @@ impl Client {
                 } else {
                     error
                 }
+                .with_phase(TransportPhase::DnsResolution)
             })?;
         if !via_proxy
             && addresses.iter().any(|address| match &self.scope.addresses {
@@ -379,9 +462,14 @@ impl Client {
                 "resolved addresses exceed the approved destination scope",
             ));
         }
+        control.set_phase(if via_proxy {
+            TransportPhase::ProxyConnection
+        } else {
+            TransportPhase::Connecting
+        });
         for address in addresses {
-            check_exit(Ok(()), expires, control)?;
-            let wait = expires.saturating_duration_since(Instant::now());
+            check_exit(Ok(()), connect_expires, control)?;
+            let wait = connect_expires.saturating_duration_since(Instant::now());
             if !wait.is_zero()
                 && let Ok(socket) = TcpStream::connect_timeout(&address, wait)
             {
@@ -400,7 +488,7 @@ impl Client {
                     "cannot reach the approved destination",
                 )
             }),
-            expires,
+            connect_expires,
             control,
         )
     }
@@ -415,18 +503,19 @@ fn check_exit<T>(
     expires: Instant,
     control: &StreamControl,
 ) -> Result<T, HttpError> {
+    let phase = control.phase();
     if control.is_cancelled() {
-        Err(HttpError::classified(
-            HttpErrorKind::Cancelled,
-            "HTTP request cancelled",
-        ))
+        Err(
+            HttpError::classified(HttpErrorKind::Cancelled, "HTTP request cancelled")
+                .with_phase(TransportPhase::Cancelled),
+        )
     } else if Instant::now() >= expires {
-        Err(HttpError::classified(
-            HttpErrorKind::TimedOut,
-            "HTTP request deadline expired",
-        ))
+        Err(
+            HttpError::classified(HttpErrorKind::TimedOut, "HTTP request deadline expired")
+                .with_phase(phase),
+        )
     } else {
-        result
+        result.map_err(|error| error.with_phase(phase))
     }
 }
 
@@ -523,6 +612,17 @@ pub struct ResponseStream<'a> {
     reader: BufReader<Wire>,
     _guard: SocketGuard<'a>,
     expires: Instant,
+    control: &'a StreamControl,
+    inactivity: Duration,
+}
+
+impl ResponseStream<'_> {
+    fn prepare_body(&mut self) {
+        // Configure the socket's inactivity clock only when the body is consumed;
+        // waiting for the first response head has its own ceiling.
+        self.reader.get_mut().set_deadline(self.expires);
+        self.reader.get_mut().set_inactivity(Some(self.inactivity));
+    }
 }
 
 impl ResponseStream<'_> {
@@ -554,6 +654,7 @@ impl ResponseStream<'_> {
         limit: usize,
         mut observe: impl FnMut(usize),
     ) -> Result<Response, HttpError> {
+        self.prepare_body();
         let mut bytes = Vec::new();
         let mut append = |part: &[u8]| {
             observe(part.len());
@@ -579,6 +680,7 @@ impl ResponseStream<'_> {
             Ok(())
         };
         self.check_completion(outcome)?;
+        self.control.set_phase(TransportPhase::Completed);
         let body = if self.head.is_success() {
             String::from_utf8(bytes).map_err(|_| HttpError::new("invalid UTF-8 response"))?
         } else {
@@ -610,13 +712,23 @@ impl ResponseStream<'_> {
         observe: &mut dyn FnMut(usize),
         on_line: &mut dyn FnMut(&str) -> Result<LineAction, HttpError>,
     ) -> Result<(), HttpError> {
+        self.prepare_body();
         if !self.head.is_success() {
             return Err(HttpError::new(format!(
                 "the server answered HTTP {}",
                 self.head.status
             )));
         }
-        stream_lines(&mut self.reader, self.head.framing, limit, observe, on_line).map(|_| ())
+        let result =
+            stream_lines(&mut self.reader, self.head.framing, limit, observe, on_line).map(|_| ());
+        let phase = self._guard.0.phase();
+        check_exit(
+            result.map_err(|error| error.with_phase(phase)),
+            self.expires,
+            self._guard.0,
+        )?;
+        self.control.set_phase(TransportPhase::Completed);
+        Ok(())
     }
 
     /// Deliver the body as raw bytes, in blocks, until the callback stops or the
@@ -629,6 +741,7 @@ impl ResponseStream<'_> {
         limit: usize,
         on_chunk: &mut dyn FnMut(&[u8]) -> Result<LineAction, HttpError>,
     ) -> Result<(), HttpError> {
+        self.prepare_body();
         if !self.head.is_success() {
             return Err(HttpError::new(format!(
                 "the server answered HTTP {}",
@@ -650,20 +763,35 @@ impl ResponseStream<'_> {
             },
         );
         match (outcome, stopped.get()) {
-            (Ok(()), _) => Ok(()),
-            (Err(_), true) => Ok(()),
-            (Err(error), false) => Err(error),
+            (Ok(()), _) => {
+                self.control.set_phase(TransportPhase::Completed);
+                Ok(())
+            }
+            (Err(_), true) => {
+                self.control.set_phase(TransportPhase::Completed);
+                Ok(())
+            }
+            (Err(error), false) => {
+                let phase = self._guard.0.phase();
+                check_exit(Err(error.with_phase(phase)), self.expires, self._guard.0)
+            }
         }
     }
 
     pub(crate) fn check_completion<T>(&self, result: Result<T, HttpError>) -> Result<T, HttpError> {
-        check_exit(result, self.expires, self._guard.0)
+        let phase = self._guard.0.phase();
+        check_exit(
+            result.map_err(|error| error.with_phase(phase)),
+            self.expires,
+            self._guard.0,
+        )
     }
 
     /// Deliver body lines into a caller that reads text.
     fn lines(mut self, limit: usize, on_line: &mut dyn FnMut(&str)) -> Result<(), HttpError> {
+        self.prepare_body();
         if self.head.is_success() {
-            return stream_lines(
+            let result = stream_lines(
                 &mut self.reader,
                 self.head.framing,
                 limit,
@@ -674,6 +802,10 @@ impl ResponseStream<'_> {
                 },
             )
             .map(|_| ());
+            if result.is_ok() {
+                self.control.set_phase(TransportPhase::Completed);
+            }
+            return result;
         }
         let response = self.complete(ERROR_SAMPLE.min(limit))?;
         Err(HttpError::with_notice(response))

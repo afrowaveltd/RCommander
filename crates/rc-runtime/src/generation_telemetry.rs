@@ -86,6 +86,8 @@ pub struct GenerationStats {
     pub cached_input_tokens: Option<u64>,
     /// Characters of generated content observed locally (text and reasoning).
     pub characters: u64,
+    /// Localized i18n key for the current monotonic transport phase, when known.
+    pub transport_phase_code: Option<&'static str>,
 }
 
 impl GenerationStats {
@@ -131,11 +133,21 @@ pub struct GenerationTracker {
     last_rate: Option<f64>,
     ttft: Option<Duration>,
     first_visible: Option<Duration>,
+    transport_phase_code: Option<&'static str>,
 }
 
 impl GenerationTracker {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Record the current transport/protocol phase code for UI/telemetry display.
+    pub fn set_transport_phase(&mut self, code: &'static str) {
+        self.transport_phase_code = Some(code);
+    }
+
+    pub fn transport_phase_code(&self) -> Option<&'static str> {
+        self.transport_phase_code
     }
 
     pub fn is_idle(&self) -> bool {
@@ -537,6 +549,7 @@ impl GenerationTracker {
             reasoning_tokens: self.reasoning_total,
             cached_input_tokens: self.cached_total,
             characters: self.characters,
+            transport_phase_code: self.transport_phase_code,
         }
     }
 }
@@ -820,6 +833,29 @@ mod tests {
         assert!(stats.output_estimated);
         assert!(stats.active_duration >= ms(500));
         assert!(stats.rate.is_some());
+    }
+
+    #[test]
+    fn transport_phase_is_reported_in_the_live_snapshot_without_starting_generation() {
+        let base = base();
+        let mut tracker = GenerationTracker::new();
+        tracker.round_started(base, 100);
+        tracker.set_transport_phase("transport.phase.first_content");
+        let waiting = tracker.snapshot(base + ms(100));
+        assert_eq!(waiting.state, GenerationState::Waiting);
+        assert_eq!(
+            waiting.transport_phase_code,
+            Some("transport.phase.first_content")
+        );
+        assert!(waiting.active_duration.is_zero());
+        tracker.content(base + ms(300), 8, true);
+        tracker.set_transport_phase("transport.phase.generating");
+        let live = tracker.snapshot(base + ms(300));
+        assert_eq!(live.state, GenerationState::Generating);
+        assert_eq!(
+            live.transport_phase_code,
+            Some("transport.phase.generating")
+        );
     }
 
     #[test]

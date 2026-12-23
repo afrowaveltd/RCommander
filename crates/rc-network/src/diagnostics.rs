@@ -743,6 +743,7 @@ impl Probe {
             connect_timeout: self.timeout.min(Duration::from_secs(5)),
             request_bytes: 4096,
             response_bytes: PROBE_BODY,
+            phase_timeouts: Default::default(),
         };
         let client = Client::new(scope, settings.clone());
         match client.get(&self.destination.request_target(), budget, control) {

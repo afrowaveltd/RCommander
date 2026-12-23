@@ -436,7 +436,7 @@ impl Model {
         let requests = usage.requests.to_string();
         let reasoning = number(usage.reasoning_tokens);
         let cached = number(usage.cached_input_tokens);
-        self.tf(
+        let details = self.tf(
             "ai.usage.details",
             &[
                 ("ttft", &ttft),
@@ -448,7 +448,11 @@ impl Model {
                 ("reasoning", &reasoning),
                 ("cached", &cached),
             ],
-        )
+        );
+        match usage.transport_phase_code {
+            Some(code) => format!("{details} · {}", self.t(code)),
+            None => details,
+        }
     }
 
     /// Test seam: whether the cached indicator is invalidated by the next key change.

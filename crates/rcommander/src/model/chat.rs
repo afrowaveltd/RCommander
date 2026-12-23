@@ -5377,6 +5377,7 @@ impl Model {
                 }
                 Ok(ChatEvent::Activity) => {
                     job.last_activity = Instant::now();
+                    job.usage.set_transport_phase(job.control.phase().code());
                     if job.phase == ChatPhase::Waiting {
                         job.phase = ChatPhase::Active;
                     }
@@ -5392,6 +5393,7 @@ impl Model {
                 Ok(ChatEvent::RoundStarted(input, at)) => {
                     self.chat_session.provider_metrics = Default::default();
                     job.last_activity = Instant::now();
+                    job.usage.set_transport_phase(job.control.phase().code());
                     job.phase = ChatPhase::Waiting;
                     job.usage.round_started(at, input);
                     if let Err(message) =
@@ -5419,6 +5421,7 @@ impl Model {
                     // The provider produced something. A turn that streamed is never retried against
                     // another provider, because the work it already did would be done twice.
                     job.produced_output = true;
+                    job.usage.set_transport_phase(job.control.phase().code());
                     job.usage.content(at, text.chars().count(), true);
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
@@ -5429,12 +5432,14 @@ impl Model {
                 }
                 Ok(ChatEvent::GenerationContent { characters, at }) => {
                     job.last_activity = Instant::now();
+                    job.usage.set_transport_phase(job.control.phase().code());
                     job.usage.content(at, characters, false);
                 }
                 Ok(ChatEvent::ReasoningChunk(text, at)) => {
                     job.last_activity = Instant::now();
                     job.phase = ChatPhase::Reasoning;
                     job.produced_output |= !text.trim().is_empty();
+                    job.usage.set_transport_phase(job.control.phase().code());
                     job.usage.content(at, text.chars().count(), false);
                     self.chat_session.push_reasoning(&text);
                     changed = true;

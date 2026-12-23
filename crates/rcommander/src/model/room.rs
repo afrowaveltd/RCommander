@@ -827,16 +827,19 @@ impl Model {
                         changed = true;
                     }
                     Ok(RoomEvent::ProviderStarted(at)) => {
+                        job.usage.set_transport_phase(job.control.phase().code());
                         job.usage.round_started(at, job.prompt_estimate);
                         provider_started_event = true;
                         changed = true;
                     }
                     Ok(RoomEvent::Chunk { text, at }) => {
+                        job.usage.set_transport_phase(job.control.phase().code());
                         job.usage.content(at, text.chars().count(), true);
                         job.partial.push_str(&text);
                         changed = true;
                     }
                     Ok(RoomEvent::Reasoning { characters, at }) => {
+                        job.usage.set_transport_phase(job.control.phase().code());
                         job.usage.content(at, characters, false);
                         changed = true;
                     }

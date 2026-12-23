@@ -1563,9 +1563,15 @@ impl OllamaProvider {
                             reply.answer_tokens = chunk.answer_tokens;
                         }
                         if !chunk.text.is_empty() {
+                            if let Some(control) = control {
+                                control.set_phase(http::TransportPhase::Generating);
+                            }
                             on_event(StreamEvent::Text(&chunk.text));
                         }
                         if !chunk.reasoning.is_empty() {
+                            if let Some(control) = control {
+                                control.set_phase(http::TransportPhase::Reasoning);
+                            }
                             on_event(StreamEvent::Reasoning(&chunk.reasoning));
                             reply
                                 .reasoning

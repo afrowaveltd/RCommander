@@ -3,12 +3,12 @@
 mod client;
 
 pub use crate::proxy::ProxySettings;
-pub use client::{AddressScope, Budget, Client, ResponseStream, Scope};
+pub use client::{AddressScope, Budget, Client, PhaseTimeouts, ResponseStream, Scope};
 
 use crate::proxy::ProxyError;
 use std::io::{BufRead, Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -80,6 +80,72 @@ pub struct ResponseHead {
 impl ResponseHead {
     pub fn is_success(&self) -> bool {
         (200..300).contains(&self.status)
+    }
+}
+
+/// Monotonic transport/protocol phase observed by one in-flight request.
+///
+/// The phase is shared through [`StreamControl`] so generation telemetry and the
+/// user interface can report what the request is actually doing without reading
+/// provider-specific state. Keepalive/metadata activity never advances this to
+/// `Generating`; only generated content does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum TransportPhase {
+    #[default]
+    Idle = 0,
+    DnsResolution,
+    ProxyConnection,
+    Connecting,
+    TlsHandshake,
+    Uploading,
+    AwaitingResponse,
+    AwaitingContent,
+    Reasoning,
+    Generating,
+    StreamInactive,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+impl TransportPhase {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Idle => "transport.phase.idle",
+            Self::DnsResolution => "transport.phase.dns",
+            Self::ProxyConnection => "transport.phase.proxy",
+            Self::Connecting => "transport.phase.connect",
+            Self::TlsHandshake => "transport.phase.tls",
+            Self::Uploading => "transport.phase.upload",
+            Self::AwaitingResponse => "transport.phase.response",
+            Self::AwaitingContent => "transport.phase.first_content",
+            Self::Reasoning => "transport.phase.reasoning",
+            Self::Generating => "transport.phase.generating",
+            Self::StreamInactive => "transport.phase.inactive",
+            Self::Completed => "transport.phase.completed",
+            Self::Failed => "transport.phase.failed",
+            Self::Cancelled => "transport.phase.cancelled",
+        }
+    }
+
+    fn from_u8(value: u8) -> Self {
+        match value {
+            1 => Self::DnsResolution,
+            2 => Self::ProxyConnection,
+            3 => Self::Connecting,
+            4 => Self::TlsHandshake,
+            5 => Self::Uploading,
+            6 => Self::AwaitingResponse,
+            7 => Self::AwaitingContent,
+            8 => Self::Reasoning,
+            9 => Self::Generating,
+            10 => Self::StreamInactive,
+            11 => Self::Completed,
+            12 => Self::Failed,
+            13 => Self::Cancelled,
+            _ => Self::Idle,
+        }
     }
 }
 
@@ -343,6 +409,8 @@ pub struct HttpError {
     /// can authorize that destination explicitly, and the value is reduced to
     /// scheme/host/port/path: it can never carry credentials or a query string.
     pub redirect: Option<String>,
+    /// The monotonic transport phase in which this failure happened, when known.
+    pub phase: Option<TransportPhase>,
 }
 
 impl HttpError {
@@ -358,7 +426,16 @@ impl HttpError {
             notice: None,
             redirect: None,
             tls: None,
+            phase: None,
         }
+    }
+
+    /// Attach the phase in which the failure happened, if it is not already known.
+    pub fn with_phase(mut self, phase: TransportPhase) -> Self {
+        if self.phase.is_none() {
+            self.phase = Some(phase);
+        }
+        self
     }
 
     /// A TLS handshake failure with its classification.
@@ -532,6 +609,9 @@ struct BudgetSocket {
     socket: TcpStream,
     expires: Instant,
     cancelled: Arc<AtomicBool>,
+    control: StreamControl,
+    inactivity: Option<Duration>,
+    last_activity: Instant,
 }
 
 impl BudgetSocket {
@@ -541,18 +621,44 @@ impl BudgetSocket {
             socket,
             expires,
             cancelled: control.cancelled.clone(),
+            control: control.clone(),
+            inactivity: None,
+            last_activity: Instant::now(),
         })
+    }
+
+    fn set_deadline(&mut self, expires: Instant) {
+        self.expires = expires;
+    }
+
+    fn set_inactivity(&mut self, inactivity: Option<Duration>) {
+        self.inactivity = inactivity;
+        self.last_activity = Instant::now();
     }
 
     fn remaining(&self) -> std::io::Result<Duration> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
-        let wait = self.expires.saturating_duration_since(Instant::now());
+        let now = Instant::now();
+        let wait = self.expires.saturating_duration_since(now);
         if wait.is_zero() {
-            Err(std::io::ErrorKind::TimedOut.into())
-        } else {
-            Ok(wait)
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        if let Some(inactivity) = self.inactivity {
+            let idle_left = (self.last_activity + inactivity).saturating_duration_since(now);
+            if idle_left.is_zero() {
+                self.control.set_phase(TransportPhase::StreamInactive);
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            return Ok(wait.min(idle_left));
+        }
+        Ok(wait)
+    }
+
+    fn note_activity(&mut self, bytes: usize) {
+        if bytes > 0 {
+            self.last_activity = Instant::now();
         }
     }
 
@@ -576,29 +682,50 @@ impl BudgetSocket {
 
 impl Read for BudgetSocket {
     fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        #[cfg(windows)]
+        let result = {
+            #[cfg(windows)]
+            {
+                self.poll_io(|socket| socket.read(bytes))
+            }
+            #[cfg(not(windows))]
+            {
+                self.socket.set_read_timeout(Some(self.remaining()?))?;
+                self.socket.read(bytes)
+            }
+        };
+        if let Ok(read) = &result {
+            self.note_activity(*read);
+        } else if let Err(error) = &result
+            && matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+            && let Some(inactivity) = self.inactivity
+            && Instant::now() >= self.last_activity + inactivity
         {
-            self.poll_io(|socket| socket.read(bytes))
+            self.control.set_phase(TransportPhase::StreamInactive);
         }
-        #[cfg(not(windows))]
-        {
-            self.socket.set_read_timeout(Some(self.remaining()?))?;
-            self.socket.read(bytes)
-        }
+        result
     }
 }
 
 impl Write for BudgetSocket {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        #[cfg(windows)]
-        {
-            self.poll_io(|socket| socket.write(bytes))
+        let result = {
+            #[cfg(windows)]
+            {
+                self.poll_io(|socket| socket.write(bytes))
+            }
+            #[cfg(not(windows))]
+            {
+                self.socket.set_write_timeout(Some(self.remaining()?))?;
+                self.socket.write(bytes)
+            }
+        };
+        if let Ok(written) = &result {
+            self.note_activity(*written);
         }
-        #[cfg(not(windows))]
-        {
-            self.socket.set_write_timeout(Some(self.remaining()?))?;
-            self.socket.write(bytes)
-        }
+        result
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
@@ -611,6 +738,24 @@ enum Wire {
     Plain(BudgetSocket),
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     Tls(native_tls::TlsStream<BudgetSocket>),
+}
+
+impl Wire {
+    fn set_deadline(&mut self, expires: Instant) {
+        match self {
+            Self::Plain(stream) => stream.set_deadline(expires),
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            Self::Tls(stream) => stream.get_mut().set_deadline(expires),
+        }
+    }
+
+    fn set_inactivity(&mut self, inactivity: Option<Duration>) {
+        match self {
+            Self::Plain(stream) => stream.set_inactivity(inactivity),
+            #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+            Self::Tls(stream) => stream.get_mut().set_inactivity(inactivity),
+        }
+    }
 }
 
 impl Read for Wire {
@@ -755,6 +900,7 @@ pub fn get(target: &Target, path: &str, timeout: Duration) -> Result<Response, H
 pub struct StreamControl {
     cancelled: Arc<AtomicBool>,
     socket: Arc<Mutex<Option<TcpStream>>>,
+    phase: Arc<AtomicU8>,
 }
 
 impl StreamControl {
@@ -763,12 +909,26 @@ impl StreamControl {
     }
 
     pub fn cancel(&self) {
+        self.phase
+            .store(TransportPhase::Cancelled as u8, Ordering::Release);
         self.cancelled.store(true, Ordering::Release);
         if let Ok(mut slot) = self.socket.lock()
             && let Some(socket) = slot.take()
         {
             let _ = socket.shutdown(Shutdown::Both);
         }
+    }
+
+    /// Record the currently active monotonic transport/protocol phase.
+    pub fn set_phase(&self, phase: TransportPhase) {
+        if !self.is_cancelled() {
+            self.phase.store(phase as u8, Ordering::Release);
+        }
+    }
+
+    /// The most recently recorded phase, or [`TransportPhase::Idle`].
+    pub fn phase(&self) -> TransportPhase {
+        TransportPhase::from_u8(self.phase.load(Ordering::Acquire))
     }
 
     fn attach(&self, stream: &TcpStream) -> Result<SocketGuard<'_>, HttpError> {
@@ -784,11 +944,7 @@ impl StreamControl {
                 "stream control already owns an active request",
             ));
         }
-        *slot = Some(
-            stream
-                .try_clone()
-                .map_err(|e| HttpError::new(e.to_string()))?,
-        );
+        *slot = Some(stream.try_clone().map_err(io_error)?);
         Ok(SocketGuard(self))
     }
 }
@@ -869,7 +1025,7 @@ fn protocol_line(reader: &mut impl BufRead) -> Result<Vec<u8>, HttpError> {
     reader
         .take((MAX_HEADER_LINE + 1) as u64)
         .read_until(b'\n', &mut line)
-        .map_err(|e| HttpError::new(e.to_string()))?;
+        .map_err(io_error)?;
     if line.len() > MAX_HEADER_LINE || !line.ends_with(b"\r\n") {
         return Err(HttpError::new("oversized or incomplete HTTP protocol line"));
     }
@@ -1012,12 +1168,7 @@ fn read_body(
         }
         Framing::UntilEof => loop {
             if remaining == 0 {
-                if sample
-                    || reader
-                        .fill_buf()
-                        .map_err(|e| HttpError::new(e.to_string()))?
-                        .is_empty()
-                {
+                if sample || reader.fill_buf().map_err(io_error)?.is_empty() {
                     return Ok(());
                 }
                 return Err(HttpError::classified(
@@ -1026,9 +1177,7 @@ fn read_body(
                 ));
             }
             let size = remaining.min(buffer.len());
-            let n = reader
-                .read(&mut buffer[..size])
-                .map_err(|e| HttpError::new(e.to_string()))?;
+            let n = reader.read(&mut buffer[..size]).map_err(io_error)?;
             if n == 0 {
                 return Ok(());
             }
@@ -1074,9 +1223,7 @@ fn read_body(
                 return Ok(());
             }
             let mut crlf = [0; 2];
-            reader
-                .read_exact(&mut crlf)
-                .map_err(|e| HttpError::new(e.to_string()))?;
+            reader.read_exact(&mut crlf).map_err(io_error)?;
             if crlf != *b"\r\n" {
                 return Err(HttpError::new("invalid HTTP chunk terminator"));
             }
@@ -1092,9 +1239,7 @@ fn read_fixed(
 ) -> Result<(), HttpError> {
     while count > 0 {
         let size = count.min(buffer.len());
-        let n = reader
-            .read(&mut buffer[..size])
-            .map_err(|e| HttpError::new(e.to_string()))?;
+        let n = reader.read(&mut buffer[..size]).map_err(io_error)?;
         if n == 0 {
             return Err(HttpError::new("truncated HTTP response body"));
         }
@@ -1114,6 +1259,22 @@ pub enum LineAction {
 }
 
 /// Refuse more body than the consumer asked for.
+/// Classify a reader/writer failure; an I/O timeout is reported as the typed
+/// timeout/inactivity failure rather than a generic protocol error.
+fn io_error(error: std::io::Error) -> HttpError {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+    ) {
+        HttpError::classified(
+            HttpErrorKind::TimedOut,
+            "HTTP operation timed out or the response stream became inactive",
+        )
+    } else {
+        HttpError::new(error.to_string())
+    }
+}
+
 pub(crate) fn over_limit() -> HttpError {
     HttpError::classified(HttpErrorKind::Budget, "HTTP response body exceeds limit")
 }
@@ -1409,6 +1570,78 @@ mod tests {
         worker.join().unwrap();
     }
 
+    fn phase_client(addr: std::net::SocketAddr) -> Client {
+        let target = Target::parse(&format!("http://{addr}")).unwrap();
+        let scope = Scope::authorize(target, AddressScope::Loopback, |_| true).unwrap();
+        Client::new(scope, ProxySettings::Direct)
+    }
+
+    fn read_small_request(socket: &mut TcpStream) {
+        socket
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0_u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let Ok(read) = socket.read(&mut buffer) else {
+                return;
+            };
+            if read == 0 {
+                return;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+    }
+
+    #[test]
+    fn stream_inactivity_during_body_is_a_typed_phase_timeout() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            read_small_request(&mut socket);
+            let _ = socket.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhello",
+            );
+            let _ = socket.flush();
+            std::thread::sleep(Duration::from_millis(350));
+            let _ = socket.write_all(b"world");
+        });
+        let client = phase_client(addr);
+        let mut budget = Budget::new(Duration::from_secs(5));
+        budget.phase_timeouts.stream_inactivity = Duration::from_millis(80);
+        let control = StreamControl::default();
+        let started = Instant::now();
+        let error = client.get("/", budget, &control).unwrap_err();
+        assert_eq!(error.kind, HttpErrorKind::TimedOut, "{error:?}");
+        assert_eq!(error.phase, Some(TransportPhase::StreamInactive));
+        assert_eq!(control.phase(), TransportPhase::StreamInactive);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn waiting_for_the_first_response_has_its_own_phase_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            read_small_request(&mut socket);
+            std::thread::sleep(Duration::from_millis(350));
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+        });
+        let client = phase_client(addr);
+        let mut budget = Budget::new(Duration::from_secs(5));
+        budget.phase_timeouts.first_response = Duration::from_millis(80);
+        let control = StreamControl::default();
+        let started = Instant::now();
+        let error = client.get("/", budget, &control).unwrap_err();
+        assert_eq!(error.kind, HttpErrorKind::TimedOut, "{error:?}");
+        assert_eq!(error.phase, Some(TransportPhase::AwaitingResponse));
+        assert_eq!(control.phase(), TransportPhase::AwaitingResponse);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        server.join().unwrap();
+    }
     #[test]
     fn error_sample_stops_without_allocating_or_draining_the_advertised_chunk() {
         let mut body = std::io::Cursor::new(b"fffffff\r\nwait");

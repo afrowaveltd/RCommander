@@ -31,8 +31,9 @@ use super::destination::{DestinationError, Host, LogicalDestination, OriginScope
 use super::grant::{EgressGrant, GrantError, GrantExhausted, GrantState, GrantSummary};
 use crate::dns::{ResolveError, Resolver};
 use crate::http::{
-    AddressScope, Budget, Client, HttpError, HttpErrorKind, LineAction, ProxySettings,
-    RequestOptions, Response, ResponseHead, ResponseStream, Scope, StreamControl, Target,
+    AddressScope, Budget, Client, HttpError, HttpErrorKind, LineAction, PhaseTimeouts,
+    ProxySettings, RequestOptions, Response, ResponseHead, ResponseStream, Scope, StreamControl,
+    Target,
 };
 use crate::proxy::Environment;
 use rc_core::audit::{AuditLog, Verdict};
@@ -147,6 +148,7 @@ pub struct EgressRequest {
     response_bytes: u64,
     request_bytes: usize,
     purpose: String,
+    phase_timeouts: PhaseTimeouts,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +187,7 @@ impl EgressRequest {
             response_bytes: 4 * 1024 * 1024,
             request_bytes: 64 * 1024,
             purpose: operation.default_purpose().to_string(),
+            phase_timeouts: PhaseTimeouts::default(),
         }
     }
 
@@ -212,6 +215,12 @@ impl EgressRequest {
 
     pub fn with_purpose(mut self, purpose: impl Into<String>) -> Self {
         self.purpose = purpose.into();
+        self
+    }
+
+    /// Configure separate monotonic phase ceilings for this request.
+    pub fn with_phase_timeouts(mut self, timeouts: PhaseTimeouts) -> Self {
+        self.phase_timeouts = timeouts;
         self
     }
 
@@ -1913,6 +1922,7 @@ fn grant_budget(grant: &EgressGrant, request: &EgressRequest) -> Budget {
         connect_timeout: timeout.min(Duration::from_secs(8)),
         request_bytes,
         response_bytes: usize::try_from(response_bytes).unwrap_or(usize::MAX),
+        phase_timeouts: request.phase_timeouts,
     }
 }
 

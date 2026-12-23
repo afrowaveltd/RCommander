@@ -1292,6 +1292,15 @@ pub(super) fn usage_text(model: &Model) -> Option<String> {
         text.push_str(" · ");
         text.push_str(&model.t(usage.state.code()));
     }
+    if let Some(code) = usage.transport_phase_code
+        && matches!(
+            usage.state,
+            GenerationState::Waiting | GenerationState::Generating | GenerationState::Paused
+        )
+    {
+        text.push_str(" · ");
+        text.push_str(&model.t(code));
+    }
     Some(text)
 }
 
