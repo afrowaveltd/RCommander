@@ -573,6 +573,7 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             Dialog::GitClone(state) => git_clone(ui, model, state),
             Dialog::AgentApproval(state) => agent_approval(ui, model, state),
             Dialog::WorkloadApproval(state) => workload_approval(ui, model, state),
+            Dialog::AgentInbox(state) => agent_inbox(ui, model, state),
             Dialog::NewWorkload(state) => new_workload(ui, model, state),
             Dialog::WorkloadRescue(state) => workload_rescue(ui, model, state),
             Dialog::AiModel(state) => ai_model(ui, model, state),
@@ -1340,6 +1341,7 @@ fn title_for(model: &Model, dialog: &Dialog) -> String {
         Dialog::GitClone(_) => "git.clone.title",
         Dialog::AgentApproval(_) => "agent.approval.title",
         Dialog::WorkloadApproval(_) => "workload.approval.title",
+        Dialog::AgentInbox(_) => "inbox.title",
         Dialog::NewWorkload(_) => "workload.proposal.title",
         Dialog::WorkloadRescue(_) => "workload.rescue.title",
         Dialog::AiModel(_) => "ai.model.title",
@@ -6960,6 +6962,96 @@ fn new_workload_proposal(
             let edited = state.edited.clone();
             if ui.button(model.t("workload.proposal.use_edited")).clicked() {
                 action = decided(model, AssignmentDecision::Edited, Some(&edited));
+            }
+        }
+        if ui.button(model.t("dialog.config.cancel")).clicked() {
+            action = DialogAction::Close;
+        }
+    });
+    action
+}
+
+/// Draw one shared Agent Inbox question and send the owner's natural-language reply.
+///
+/// Interpretation and authorization stay in `AgentInbox`: this view only displays the
+/// durable request and passes the text to `Model::answer_agent_inbox`.
+fn agent_inbox(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    state: &mut crate::model::dialogs::AgentInboxState,
+) -> DialogAction {
+    let palette = crate::theme::Palette::for_model(model);
+    let request = state.request.clone();
+    egui::Grid::new("agent_inbox_grid")
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            for (label, value) in [
+                ("inbox.field.agent", request.agent_id.clone()),
+                ("inbox.field.project", request.project_id.clone()),
+                ("inbox.field.task", request.task_id.clone()),
+                ("inbox.field.checkpoint", request.checkpoint.clone()),
+                ("inbox.kind", request.kind.name().to_string()),
+                ("inbox.priority", request.priority.to_string()),
+            ] {
+                ui.label(
+                    egui::RichText::new(model.t(label))
+                        .small()
+                        .color(palette.hidden),
+                );
+                ui.label(egui::RichText::new(value).monospace().small());
+                ui.end_row();
+            }
+        });
+    ui.separator();
+    ui.label(egui::RichText::new(&request.prompt).strong());
+    if !request.description.is_empty() {
+        ui.label(egui::RichText::new(&request.description).italics());
+    }
+    if !request.options.is_empty() {
+        ui.separator();
+        ui.label(model.t("inbox.options"));
+        for (index, option) in request.options.iter().enumerate() {
+            ui.label(format!("{}. {}", index + 1, option.label));
+        }
+    }
+    if !request.permission_scope.is_empty() {
+        ui.label(
+            egui::RichText::new(request.permission_scope.join(", "))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    ui.separator();
+    ui.label(model.t("inbox.field.reply"));
+    ui.add(
+        egui::TextEdit::multiline(&mut state.reply)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .hint_text(model.t("inbox.reply_hint")),
+    );
+    if !state.status.is_empty() {
+        ui.label(egui::RichText::new(&state.status).color(palette.warning));
+    }
+    ui.separator();
+    let mut action = DialogAction::None;
+    ui.horizontal(|ui| {
+        if ui
+            .add(egui::Button::new(model.t("inbox.send")).fill(palette.accent))
+            .clicked()
+        {
+            match model.answer_agent_inbox(
+                &state.workload,
+                &state.request.id,
+                &state.reply,
+                state.request.task_revision,
+                &state.request.scope_digest,
+            ) {
+                crate::model::CommandOutcome::Ok => action = DialogAction::Close,
+                crate::model::CommandOutcome::Failed(message) => {
+                    state.status = message;
+                }
+                _ => {}
             }
         }
         if ui.button(model.t("dialog.config.cancel")).clicked() {

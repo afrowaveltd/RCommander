@@ -17,6 +17,7 @@ pub mod room;
 pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
+pub mod agentinbox;
 pub mod capabilities;
 pub mod chat;
 pub mod chat_recovery;

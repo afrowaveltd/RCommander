@@ -858,6 +858,20 @@ impl RCommanderApp {
                     }
                 });
             }
+            let pending = self.model.agent_inbox_pending_count();
+            if pending > 0 {
+                ui.separator();
+                let label = self
+                    .model
+                    .tf("inbox.indicator", &[("count", &pending.to_string())]);
+                if ui
+                    .button(label)
+                    .on_hover_text(self.model.t("inbox.title"))
+                    .clicked()
+                {
+                    self.model.open_next_agent_inbox();
+                }
+            }
             if let Some(command) = command {
                 ui.close();
                 self.pending_command = Some(command);

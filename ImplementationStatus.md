@@ -1,5 +1,14 @@
 # Implementation Status
 
+## 2026-12-23 — Agent Inbox desktop dialog, indicator and localized strings
+
+Desktop `AgentInbox` dialog with durable request snapshot and natural reply, model
+bridge through shared `AgentInbox`, top-bar `Inbox (N)` indicator, cancel action, EN/CS/
+AR keys in both trees (68/0 i18n), and 1/0 model bridge test. Long application menus now
+scroll vertically (`scrollable_menu_tests` 1/0). Not yet: reply appended to scheduler
+task context, session-store resume, task board virtualization; details in
+`Docs/AgentInboxDesktop-2026-12-23.md`. Local gates: workspace **4,203/0/48**, all-targets **4,180/0/48**, fmt/strict Clippy/release clean; Windows/CI recorded in the handoff after verification.
+
 ## 2026-12-23 — Long application menus get vertical scrolling
 
 Shared `ui::scrollable_menu` bounds long menu/context menus to 360 px with a vertical

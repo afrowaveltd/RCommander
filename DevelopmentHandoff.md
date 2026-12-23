@@ -1,3 +1,10 @@
+## 2026-12-23 — Agent Inbox desktop dialog and long menu scrolling
+
+Added desktop inbox dialog, model bridge, top-bar localized indicator, EN/CS/AR strings
+and a scrollable bounded menu helper with test. 1/0 model bridge, 1/0 menu scroll, i18n
+68/0. Remaining session/scheduler reply-context integration and task board documented in
+`Docs/AgentInboxDesktop-2026-12-23.md`. Local gates: workspace 4,203/0/48, all-targets 4,180/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-23 — Long menus scroll vertically
 
 Added bounded vertical scrolling for long application menus/context menus (top menu

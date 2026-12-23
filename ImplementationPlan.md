@@ -203,6 +203,15 @@ WaitService wake events (`inbox:<id>`). UI, session binding, localized desktop p
 automatic scheduler resume with reply context and remaining adapters/board stay open.
 See [Docs/P2AgentInbox-2026-12-23.md](Docs/P2AgentInbox-2026-12-23.md).
 
+### Agent Inbox desktop bridge note (2026-12-23)
+
+`Model::agent_inbox_requests`/`open_next_agent_inbox`/`answer_agent_inbox` connect the
+durable Agent Inbox to a desktop `Dialog::AgentInbox` with natural-language reply and a
+localized EN/CS/AR top-bar `Inbox (N)` indicator; shared inbox validation remains the
+only interpreter/authorization owner. Long application menus/context menus are bounded
+with vertical scrolling (`ui::scrollable_menu`). See
+[Docs/AgentInboxDesktop-2026-12-23.md](Docs/AgentInboxDesktop-2026-12-23.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

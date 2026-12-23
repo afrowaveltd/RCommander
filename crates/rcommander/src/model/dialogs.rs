@@ -90,6 +90,8 @@ pub enum Dialog {
     AgentApproval(AgentApprovalState),
     /// Ask the user to allow one consequential operation of a running workload (priority 1).
     WorkloadApproval(WorkloadApprovalState),
+    /// A durable agent question/approval from the shared Agent Inbox.
+    AgentInbox(AgentInboxState),
     /// Describe the result the owner wants, then review the proposal (priority 2).
     NewWorkload(NewWorkloadState),
     /// Review a recovery proposal for interrupted work (priority 3).
@@ -381,6 +383,16 @@ pub struct WorkloadApprovalState {
     /// Everything the owner is being asked about.
     pub request: rc_runtime::workload_approval::ApprovalRequest,
     /// Result of the last action, when one failed.
+    pub status: String,
+}
+
+/// One Agent Inbox question shown in the desktop dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentInboxState {
+    pub workload: String,
+    pub request: rc_core::workload::InboxRequestRecord,
+    pub reply: String,
+    /// Clarification or validation message shown under the reply field.
     pub status: String,
 }
 
