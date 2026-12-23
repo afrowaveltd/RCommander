@@ -7,7 +7,7 @@ settlement, existing quota ledger and Backend transport with JSON typed protocol
 default-false remote policy; integration test runs scheduler A/B/CI resume through this
 path with charged ledger and exact isolated context. `agent_provider` 5/0. GUI/session
 store/UI/inbox/adapters/handover/streaming-cancel and other priorities remain open; see
-`Docs/P2LiveSchedulerProvider-2026-12-23.md`. Local gates: workspace **4,195/0/48**, all-targets **4,172/0/48**, fmt/strict Clippy/release clean; CI/Windows evidence in final handoff.
+`Docs/P2LiveSchedulerProvider-2026-12-23.md`. Local gates: workspace **4,195/0/48**, all-targets **4,172/0/48**, fmt/strict Clippy/release clean. Windows VM on tree `bf50a44`: `agent_provider` **5/0**, `agent_scheduler` **6/0**. Hosted Quality gates `51418276667` on `bf50a44` success.
 
 ## 2026-12-23 — P2 stabilization, headless scheduler and composites
 Windows VM evidence (`SLAVEK-WIN11`, tree `82948c4`): `rc-core process_identity`
