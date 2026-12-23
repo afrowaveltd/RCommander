@@ -1,5 +1,14 @@
 # Implementation Status
 
+## 2026-12-23 — P2 live scheduler provider adapter
+
+`DispatchSchedulerProvider` reuses ModelCatalog resolution, Dispatcher admission/
+settlement, existing quota ledger and Backend transport with JSON typed protocol and
+default-false remote policy; integration test runs scheduler A/B/CI resume through this
+path with charged ledger and exact isolated context. `agent_provider` 5/0. GUI/session
+store/UI/inbox/adapters/handover/streaming-cancel and other priorities remain open; see
+`Docs/P2LiveSchedulerProvider-2026-12-23.md`. Local gates: workspace **4,195/0/48**, all-targets **4,172/0/48**, fmt/strict Clippy/release clean; CI/Windows evidence in final handoff.
+
 ## 2026-12-23 — P2 stabilization, headless scheduler and composites
 Windows VM evidence (`SLAVEK-WIN11`, tree `82948c4`): `rc-core process_identity`
 **3/0**, `rc-core workload::tests` **44/0** (including the five formerly failing

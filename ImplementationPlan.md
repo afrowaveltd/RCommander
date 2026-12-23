@@ -184,6 +184,15 @@ and [Docs/P2AgentScheduler-2026-12-23.md](Docs/P2AgentScheduler-2026-12-23.md).
 UI board, external event adapters, original-selection multi-document, remaining CHAT.3b
 matrix/OCR and P4 remain.
 
+### P2 live scheduler provider note (2026-12-23)
+
+`rc_runtime::agent_provider::DispatchSchedulerProvider` connects `AgentScheduler` to
+existing `ModelCatalog` resolution, `Dispatcher` admission/quota/receipts and the same
+`Backend` used by chat, with a strict JSON scheduler protocol and explicit
+`allow_remote` default-false policy. GUI/session-store binding, handover, streaming/
+cancellation through the scheduler trait, tools, task board UI and inbox remain.
+See [Docs/P2LiveSchedulerProvider-2026-12-23.md](Docs/P2LiveSchedulerProvider-2026-12-23.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

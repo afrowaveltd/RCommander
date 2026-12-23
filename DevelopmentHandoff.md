@@ -1,3 +1,10 @@
+## 2026-12-23 — P2 live scheduler provider adapter
+
+Added `DispatchSchedulerProvider` over existing ModelCatalog/Dispatcher/quota/Backend
+with JSON typed scheduler protocol; 5/0 tests including scheduler resume with exact
+isolated context and quota charging. Limits and next steps in
+`Docs/P2LiveSchedulerProvider-2026-12-23.md`. Local gates: workspace 4,195/0/48, all-targets 4,172/0/48, fmt/strict Clippy/release clean. CI/Windows evidence recorded after verification.
+
 ## 2026-12-23 — P2 process identity, crash-safe wait claims and headless scheduler
 Windows native result on tree `82948c4`: process_identity 3/0, workload 44/0
 (including all formerly failing dead-pid lease tests), agent_waits 16/0,
