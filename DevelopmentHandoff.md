@@ -1,4 +1,10 @@
 ## 2026-12-23 — P2 process identity, crash-safe wait claims and headless scheduler
+Windows native result on tree `82948c4`: process_identity 3/0, workload 44/0
+(including all formerly failing dead-pid lease tests), agent_waits 16/0,
+agent_scheduler 6/0. Local gates on 2b9d394: workspace 4,190/0/48, all-targets
+4,167/0/48, fmt/strict Clippy/release clean. Hosted Quality gates for `82948c4`
+run `51407039527`.
+
 
 Implemented shared process identity (Linux/Windows), durable claim/lease/fencing wait
 lifecycle with OutcomeUnknown protection, composite waits and a headless AgentScheduler

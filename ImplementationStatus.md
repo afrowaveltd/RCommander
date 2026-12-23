@@ -1,6 +1,14 @@
 # Implementation Status
 
 ## 2026-12-23 — P2 stabilization, headless scheduler and composites
+Windows VM evidence (`SLAVEK-WIN11`, tree `82948c4`): `rc-core process_identity`
+**3/0**, `rc-core workload::tests` **44/0** (including the five formerly failing
+dead-pid lease tests; fixed by shared process identity with SYNCHRONIZE access),
+`rc-runtime agent_waits` **16/0**, `agent_scheduler` **6/0**. Local gates:
+workspace **4,190 / 0 / 48**, all-targets **4,167 / 0 / 48**, fmt/strict Clippy/release
+clean. Hosted CI for code commit `82948c4`: Quality gates `51407039527` tracked in the
+handoff/final report (docs-only commit after it does not alter code).
+
 
 Cross-platform `rc_core::process_identity` shared by workload leases and WaitService
 (Linux boot-id/starttime/exit-code, Windows OpenProcess/GetProcessTimes/Wait/
