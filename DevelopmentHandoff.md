@@ -1,3 +1,10 @@
+## 2026-12-23 — P2 background scheduler worker, safe stop and telemetry
+
+Background `AgentJob` thread + poll in UI loop, safe-boundary stop, real active/waiting
+ms and measured speed persisted/displayed; 9/0 agentflow + 1/0 telemetry test. Limits:
+no streaming per-token speed/mid-call cancel, no interactive GUI pass, Priority 2 and
+HF not started. Details: `Docs/P2BackgroundAgentWorker-2026-12-23.md`. Local gates: workspace 4,216/0/48, all-targets 4,193/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — Next desktop milestone and Hugging Face roadmap
 
 Planning only. Read [HF.1–HF.12](Docs/HuggingFaceIntegration-2026-12-24.md) before the next

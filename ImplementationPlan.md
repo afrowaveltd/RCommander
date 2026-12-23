@@ -231,6 +231,16 @@ and the user guide
 Interactive GUI click-through, background scheduler worker, full history, wait
 adapters, limited conditional approval/reminders and earlier open priorities remain.
 
+### P2 background agent worker note (2026-12-23)
+
+Scheduler rounds run on a background thread (`AgentJob`, `poll_agent_jobs`) with a
+safe-boundary stop flag (`run_round_with_stop`/`stop_agent_worker`); desktop actions
+never wait on provider transport, and real active/waiting milliseconds plus measured
+last-step tok/s are persisted on `AgentTaskRecord` and shown in the task board. Safe
+stop does not interrupt an in-flight non-streaming call; streaming chunks are still
+open. See [Docs/P2BackgroundAgentWorker-2026-12-23.md](Docs/P2BackgroundAgentWorker-2026-12-23.md).
+HF.1–HF.4 were reviewed but not started; inbox list/history/filter/adapters remain.
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

@@ -1,5 +1,16 @@
 # Implementation Status
 
+## 2026-12-23 — P2 background scheduler worker, safe stop and telemetry
+
+Desktop scheduler rounds now run on a background `rc-agent-scheduler` thread polled
+from the frame loop; blocking recording backend test returns submit in <200 ms while a
+350 ms provider call runs, stop flag finishes/checkpoints the current step and leaves
+the next task Ready. Real active_ms/waiting_ms/speed_basis_points persisted and shown
+in the task board (Speed/Runtime/Waiting time), EN/CS/AR worker strings added.
+`model::agentflow` 9/0, telemetry scheduler test 1/0, i18n 68/0. Streaming chunk speed
+and mid-call cancel are not wired; Priority 2 inbox/adapters and HF.1–HF.4 not started.
+Details: `Docs/P2BackgroundAgentWorker-2026-12-23.md`. Local gates: workspace **4,216/0/48**, all-targets **4,193/0/48**, fmt/strict Clippy/release clean; CI/Windows recorded in handoff after verification.
+
 ## 2026-12-24 — HF.1–HF.12 planned, no runtime changes
 
 Added [the Hugging Face contract](Docs/HuggingFaceIntegration-2026-12-24.md) to phase 39

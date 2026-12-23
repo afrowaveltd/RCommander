@@ -777,6 +777,18 @@ pub struct AgentTaskRecord {
     pub attempts: u64,
     #[serde(default)]
     pub tokens: u64,
+    /// Real durable telemetry: first provider step start, accumulated active and
+    /// waiting milliseconds, and the last measured step speed in hundredths tok/s.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_since: Option<i64>,
+    #[serde(default)]
+    pub waiting_ms: u64,
+    #[serde(default)]
+    pub active_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed_basis_points: Option<u32>,
     pub created_at: i64,
     pub updated_at: i64,
 }

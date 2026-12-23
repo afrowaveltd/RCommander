@@ -336,6 +336,11 @@ impl AgentScheduler {
             error: None,
             attempts: 0,
             tokens: 0,
+            started_at: None,
+            waiting_since: None,
+            waiting_ms: 0,
+            active_ms: 0,
+            speed_basis_points: None,
             created_at: now,
             updated_at: now,
         };
@@ -401,9 +406,22 @@ impl AgentScheduler {
 
     /// Run dispatch rounds until no task is runnable without waiting.
     pub fn run_round(&self) -> Result<Vec<SchedulerEvent>, SchedulerError> {
+        self.run_round_with_stop(|| false)
+    }
+
+    /// Run rounds between safe boundaries, checking `should_stop` before each next
+    /// provider step. A provider call already in progress finishes and checkpoints;
+    /// no state is lost when the owner asks the background worker to stop.
+    pub fn run_round_with_stop(
+        &self,
+        should_stop: impl Fn() -> bool,
+    ) -> Result<Vec<SchedulerEvent>, SchedulerError> {
         let mut events = Vec::new();
         let mut guard_steps = 0usize;
         loop {
+            if should_stop() {
+                break;
+            }
             guard_steps += 1;
             if guard_steps > 512 {
                 return Err(SchedulerError::Invalid(
@@ -470,10 +488,20 @@ impl AgentScheduler {
                 attempt: task.attempts,
                 context: task.context.clone(),
             };
+            let provider_started = std::time::Instant::now();
             let reply = self
                 .provider
                 .run(&view, &binding)
                 .map_err(SchedulerError::Provider)?;
+            let elapsed = provider_started.elapsed();
+            let elapsed_ms = (elapsed.as_millis() as u64).max(1);
+            let elapsed_us = (elapsed.as_micros() as u64).max(1);
+            let speed_basis_points = reply
+                .tokens
+                .saturating_mul(100_000_000)
+                .checked_div(elapsed_us)
+                .unwrap_or(0)
+                .min(u64::from(u32::MAX)) as u32;
             match reply.action {
                 ProviderAction::Wait { kind, deadline } => {
                     let wait = self.service.register(
@@ -488,7 +516,8 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.wait_id = Some(wait.id.clone());
                         task.state = AgentTaskState::Waiting;
-                        task.attempts = task.attempts.saturating_add(1);
+                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        task.waiting_since = Some(now);
                         task.updated_at = now;
                     })?;
                     events.push(SchedulerEvent::TaskWaiting {
@@ -504,7 +533,8 @@ impl AgentScheduler {
                         task.result = Some(result.clone());
                         task.error = None;
                         task.state = AgentTaskState::Completed;
-                        task.attempts = task.attempts.saturating_add(1);
+                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        settle_waiting(task, now);
                         task.updated_at = now;
                     })?;
                     let _ = self.service.complete_task(
@@ -524,7 +554,8 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.error = Some(error.clone());
                         task.state = AgentTaskState::Failed;
-                        task.attempts = task.attempts.saturating_add(1);
+                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        settle_waiting(task, now);
                         task.updated_at = now;
                     })?;
                     let _ = self.service.complete_task(
@@ -590,7 +621,8 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.wait_id = Some(wait.id.clone());
                         task.state = AgentTaskState::Waiting;
-                        task.attempts = task.attempts.saturating_add(1);
+                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        task.waiting_since = Some(now);
                         task.updated_at = now;
                     })?;
                     events.push(SchedulerEvent::TaskWaiting {
@@ -605,7 +637,8 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.wait_targets = targets.clone();
                         task.state = AgentTaskState::Waiting;
-                        task.attempts = task.attempts.saturating_add(1);
+                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        task.waiting_since = Some(now);
                         task.updated_at = now;
                     })?;
                     events.push(SchedulerEvent::TaskWaitAll {
@@ -626,6 +659,7 @@ impl AgentScheduler {
                 self.update_task(&workload_id, &task.task_id, |task, now| {
                     task.state = AgentTaskState::OutcomeUnknown;
                     task.error = Some("resume_outcome_unknown".into());
+                    settle_waiting(task, now);
                     task.updated_at = now;
                 })?;
                 events.push(SchedulerEvent::TaskOutcomeUnknown {
@@ -663,6 +697,7 @@ impl AgentScheduler {
                         task.wait_id = None;
                         task.state = AgentTaskState::Paused;
                         task.error = Some(reason.clone());
+                        settle_waiting(task, now);
                         task.updated_at = now;
                     })?;
                     self.service.acknowledge(
@@ -691,6 +726,7 @@ impl AgentScheduler {
                         task.wait_id = None;
                         task.state = AgentTaskState::Ready;
                         task.error = None;
+                        settle_waiting(task, now);
                         task.updated_at = now;
                     })?;
                     self.service.acknowledge(
@@ -812,6 +848,7 @@ impl AgentScheduler {
                     task.context.push_str(&appendix);
                     task.wait_targets.clear();
                     task.state = AgentTaskState::Ready;
+                    settle_waiting(task, now);
                     task.updated_at = now;
                 })?;
                 events.push(SchedulerEvent::TaskResumed {
@@ -849,6 +886,7 @@ impl AgentScheduler {
             task.wait_id = None;
             task.wait_targets.clear();
             task.state = AgentTaskState::Paused;
+            settle_waiting(task, now);
             task.updated_at = now;
         })?;
         self.task(workload_id, task_id)?
@@ -905,6 +943,7 @@ impl AgentScheduler {
             task.wait_targets.clear();
             task.state = AgentTaskState::Cancelled;
             task.error = Some("cancelled".into());
+            settle_waiting(task, now);
             task.updated_at = now;
         })?;
         let _ = self.service.complete_task(
@@ -982,6 +1021,7 @@ impl AgentScheduler {
             task.wait_targets.clear();
             task.state = AgentTaskState::Ready;
             task.error = None;
+            settle_waiting(task, now);
             task.updated_at = now;
         })?;
         if let Some(request_id) = inbox_request
@@ -1016,6 +1056,26 @@ impl AgentScheduler {
         Ok(ready.into_iter().next())
     }
 }
+fn record_provider_step(
+    task: &mut AgentTaskRecord,
+    now: i64,
+    elapsed_ms: u64,
+    speed_basis_points: u32,
+) {
+    task.started_at.get_or_insert(now);
+    task.active_ms = task.active_ms.saturating_add(elapsed_ms);
+    task.speed_basis_points = Some(speed_basis_points);
+    task.attempts = task.attempts.saturating_add(1);
+}
+
+fn settle_waiting(task: &mut AgentTaskRecord, now: i64) {
+    if let Some(since) = task.waiting_since.take() {
+        task.waiting_ms = task
+            .waiting_ms
+            .saturating_add(((now - since).max(0) as u64).saturating_mul(1_000));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1735,5 +1795,58 @@ mod tests {
         restarted.run_round().unwrap();
         assert_eq!(provider.calls().len(), 1);
         let _ = journal;
+    }
+
+    #[test]
+    fn real_step_telemetry_records_active_speed_and_settled_waiting_time() {
+        let (_dir, _journal, clock, provider, scheduler) = fixture(vec![
+            (
+                "task",
+                ask_reply("ASKED", "Which option?", InboxExpected::Text),
+            ),
+            ("task", complete_reply("DONE", "RESULT", 4)),
+        ]);
+        scheduler
+            .submit_task_bound(
+                "project-a",
+                "task",
+                "agent",
+                "A",
+                "local",
+                1,
+                "CTX",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv".into(),
+                    task_revision: 1,
+                    scope_digest: "scope".into(),
+                    task_prompt: "Do it".into(),
+                },
+            )
+            .unwrap();
+        scheduler.run_round().unwrap();
+        let waiting = scheduler.task("project-a", "task").unwrap().unwrap();
+        assert!(waiting.active_ms >= 1);
+        assert!(waiting.speed_basis_points.is_some());
+        assert_eq!(waiting.waiting_since, Some(1_000));
+        let request = scheduler
+            .inbox()
+            .list("alice", "project-a")
+            .unwrap()
+            .remove(0);
+        clock.store(1_005, Ordering::Release);
+        scheduler
+            .inbox()
+            .answer_natural("alice", "project-a", &request.id, "option a", 1, "scope")
+            .unwrap();
+        scheduler.run_round().unwrap();
+        let done = scheduler.task("project-a", "task").unwrap().unwrap();
+        assert_eq!(done.state, AgentTaskState::Completed);
+        assert_eq!(done.waiting_ms, 5_000);
+        assert_eq!(done.waiting_since, None);
+        assert!(done.active_ms >= 2);
+        assert!(done.started_at.is_some());
+        assert!(done.speed_basis_points.is_some());
+        let _ = provider.calls().len();
     }
 }

@@ -636,6 +636,8 @@ pub struct Model {
     pub workload_approvals: workloadrun::WorkloadApprovals,
     /// Cached desktop Agent Task Board and live workflow draft/selection state.
     pub agent_ui: agentflow::AgentUiState,
+    /// Background scheduler worker; UI actions never block on provider transport.
+    pub agent_job: Option<agentflow::AgentJob>,
     /// A proposal request running on a worker thread (priority 2).
     pub proposal_job: Option<workloadrun::ProposalJob>,
     /// Balances the application has read, with when each was taken (priority 1 of the next
@@ -1004,6 +1006,7 @@ impl Model {
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             workload_approvals: workloadrun::WorkloadApprovals::default(),
             agent_ui: agentflow::AgentUiState::default(),
+            agent_job: None,
             proposal_job: None,
             balance_readings: Vec::new(),
             balance_job: None,

@@ -315,6 +315,16 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
             .small()
             .color(palette.hidden),
         );
+        if model.agent_worker_running() {
+            ui.label(
+                RichText::new(model.t("agent.board.worker_running"))
+                    .small()
+                    .color(palette.accent),
+            );
+            if ui.button(model.t("agent.board.stop_worker")).clicked() {
+                model.stop_agent_worker();
+            }
+        }
     });
     ui.horizontal_wrapped(|ui| {
         ui.label(model.t("agent.board.project"));
@@ -429,8 +439,30 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                 ))
                 .small(),
             );
+            let now = chrono::Local::now().timestamp();
+            let waiting_ms = row.task.waiting_ms.saturating_add(
+                row.task
+                    .waiting_since
+                    .map(|since| ((now - since).max(0) as u64).saturating_mul(1_000))
+                    .unwrap_or(0),
+            );
+            let speed = row
+                .task
+                .speed_basis_points
+                .map(|basis| format!("{:.2} tok/s", f64::from(basis) / 100.0))
+                .unwrap_or_else(|| "—".into());
+            let runtime = if row.task.started_at.is_some() || row.task.active_ms > 0 {
+                format_duration_ms(row.task.active_ms)
+            } else {
+                "—".into()
+            };
+            let waiting = if row.task.waiting_ms > 0 || row.task.waiting_since.is_some() {
+                format_duration_ms(waiting_ms)
+            } else {
+                "—".into()
+            };
             ui.label(format!(
-                "{}: {}  {}: {}  {}: {}  {}: {}  {}: —  {}: —",
+                "{}: {}  {}: {}  {}: {}  {}: {}  {}: {}  {}: {}  {}: {}  {}: {}",
                 model.t("agent.board.status"),
                 model.t(state_key(row.task.state)),
                 model.t("agent.board.attempts"),
@@ -440,7 +472,17 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                 model.t("agent.board.tokens"),
                 row.task.tokens,
                 model.t("agent.board.speed"),
+                speed,
+                model.t("agent.board.runtime"),
+                runtime,
                 model.t("agent.board.waiting_time"),
+                waiting,
+                model.t("agent.board.provider"),
+                row.provider
+                    .as_deref()
+                    .zip(row.model.as_deref())
+                    .map(|(provider, model)| format!("{provider}/{model}"))
+                    .unwrap_or_else(|| "—".into()),
             ));
             if let Some(result) = &row.task.result {
                 ui.label(
@@ -565,6 +607,14 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                 }
             }
         }
+    }
+}
+
+fn format_duration_ms(ms: u64) -> String {
+    if ms < 1_000 {
+        format!("{ms} ms")
+    } else {
+        format!("{:.1} s", ms as f64 / 1_000.0)
     }
 }
 

@@ -2993,3 +2993,6 @@ authors = ["RCommander contributors"]
 "agent.state.failed" = "Selhalo"
 "agent.state.cancelled" = "Zrušeno"
 "agent.state.outcome_unknown" = "Výsledek neznámý"
+"agent.board.worker_running" = "Agent worker běží…"
+"agent.board.stop_worker" = "Zastavit worker"
+"agent.worker.error_disconnected" = "Agent worker se neočekávaně ukončil; úloha zůstává v durable ledgeru."

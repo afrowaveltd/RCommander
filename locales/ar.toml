@@ -2940,3 +2940,6 @@ authors = ["RCommander contributors"]
 "agent.state.failed" = "فشل"
 "agent.state.cancelled" = "ملغى"
 "agent.state.outcome_unknown" = "النتيجة غير معروفة"
+"agent.board.worker_running" = "عامل الوكيل يعمل…"
+"agent.board.stop_worker" = "إيقاف العامل"
+"agent.worker.error_disconnected" = "توقف عامل الوكيل بشكل غير متوقع؛ تبقى المهمة في السجل الدائم."

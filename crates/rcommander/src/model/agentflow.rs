@@ -9,6 +9,8 @@ use rc_core::workload::{AgentTaskRecord, AgentTaskState, InboxRequestRecord, Jou
 use rc_runtime::agent_provider::DispatchSchedulerProvider;
 use rc_runtime::agent_scheduler::{AgentScheduler, ModelBinding, TaskBinding};
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +30,13 @@ pub struct AgentSnapshot {
     pub tasks: Vec<AgentTaskRow>,
     pub inbox: Vec<InboxRequestRecord>,
     pub pending_inbox: usize,
+}
+
+/// One background scheduler round. The UI polls it without blocking.
+pub struct AgentJob {
+    receiver: Receiver<Result<Vec<rc_runtime::agent_scheduler::SchedulerEvent>, String>>,
+    stop: Arc<AtomicBool>,
+    pub started_at: Instant,
 }
 
 pub struct AgentUiState {
@@ -233,24 +242,72 @@ impl Model {
         ))
     }
 
-    /// Run one scheduler round over ready durable tasks and refresh the board snapshot.
+    /// Start one background scheduler round; returns immediately even on a slow provider.
     pub fn run_agent_tasks(&mut self) -> CommandOutcome {
-        let result = {
-            let scheduler = match self.build_agent_scheduler() {
-                Ok(scheduler) => scheduler,
-                Err(error) => return CommandOutcome::Failed(error),
-            };
-            scheduler.run_round()
+        if self.agent_job.is_some() {
+            return CommandOutcome::Ok;
+        }
+        let scheduler = match self.build_agent_scheduler() {
+            Ok(scheduler) => scheduler,
+            Err(error) => return CommandOutcome::Failed(error),
         };
-        match result {
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = stop.clone();
+        let (sender, receiver) = mpsc::channel();
+        let spawned = std::thread::Builder::new()
+            .name("rc-agent-scheduler".into())
+            .spawn(move || {
+                let result = scheduler
+                    .run_round_with_stop(move || thread_stop.load(Ordering::Acquire))
+                    .map_err(|error| error.to_string());
+                let _ = sender.send(result);
+            });
+        match spawned {
             Ok(_) => {
+                self.agent_job = Some(AgentJob {
+                    receiver,
+                    stop,
+                    started_at: Instant::now(),
+                });
                 self.invalidate_agent_snapshot();
                 CommandOutcome::Ok
             }
-            Err(error) => {
+            Err(error) => CommandOutcome::Failed(error.to_string()),
+        }
+    }
+
+    /// Poll the background scheduler worker; true when it delivered a result.
+    pub fn poll_agent_jobs(&mut self) -> bool {
+        let Some(job) = self.agent_job.as_ref() else {
+            return false;
+        };
+        match job.receiver.try_recv() {
+            Ok(result) => {
+                self.agent_job = None;
                 self.invalidate_agent_snapshot();
-                CommandOutcome::Failed(error.to_string())
+                if let Err(error) = result {
+                    self.report_error(error);
+                }
+                true
             }
+            Err(TryRecvError::Empty) => false,
+            Err(TryRecvError::Disconnected) => {
+                self.agent_job = None;
+                self.invalidate_agent_snapshot();
+                self.report_error(self.t("agent.worker.error_disconnected"));
+                true
+            }
+        }
+    }
+
+    pub fn agent_worker_running(&self) -> bool {
+        self.agent_job.is_some()
+    }
+
+    /// Ask the worker to stop at the next safe boundary (after a call in progress).
+    pub fn stop_agent_worker(&mut self) {
+        if let Some(job) = &self.agent_job {
+            job.stop.store(true, Ordering::Release);
         }
     }
 
@@ -578,6 +635,19 @@ mod tests {
         model
     }
 
+    fn wait_agent(model: &mut Model) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            model.poll_agent_jobs();
+            if !model.agent_worker_running() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "agent worker did not finish");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        model.poll_agent_jobs();
+    }
+
     const ASK_BRANCH: &str = r#"{"action":"ask","context":"A-CONTEXT|ASKED","ask":{"kind":"question","prompt":"Which branch should I use?","description":"Please answer.","expected":{"kind":"text"},"dedupe_key":"q1"}}"#;
 
     #[test]
@@ -598,6 +668,7 @@ mod tests {
             "Find the right branch",
         );
         assert_eq!(outcome, CommandOutcome::Ok);
+        wait_agent(&mut model);
         assert_eq!(backend.calls().len(), 1);
         let snapshot = model.agent_snapshot();
         assert_eq!(snapshot.tasks.len(), 1);
@@ -628,6 +699,7 @@ mod tests {
             ),
             CommandOutcome::Ok
         );
+        wait_agent(&mut model);
         let calls = backend.calls();
         assert_eq!(calls.len(), 2);
         assert!(calls[1].1.contains(&format!("USER_REPLY[{}]", request.id)));
@@ -668,6 +740,7 @@ mod tests {
             "conv-a",
             "Ask A",
         );
+        wait_agent(&mut model);
         model.submit_agent_task(
             "project-b",
             "task-b",
@@ -677,6 +750,7 @@ mod tests {
             "conv-b",
             "Do B",
         );
+        wait_agent(&mut model);
         let snapshot = model.agent_snapshot();
         let b = snapshot
             .tasks
@@ -700,6 +774,7 @@ mod tests {
             request.task_revision,
             &request.scope_digest,
         );
+        wait_agent(&mut model);
         let calls = backend.calls();
         assert_eq!(calls.len(), 3);
         assert!(calls[2].1.contains("USER_REPLY") && calls[2].1.contains("branch-b"));
@@ -726,6 +801,7 @@ mod tests {
             "conv-a",
             "Ask A",
         );
+        wait_agent(&mut first);
         let request = first.agent_snapshot().inbox[0].clone();
         drop(first);
         let second_backend = Arc::new(ScriptedBackend::new(vec![
@@ -746,6 +822,7 @@ mod tests {
             ),
             CommandOutcome::Ok
         );
+        wait_agent(&mut restarted);
         assert_eq!(second_backend.calls().len(), 1);
         assert!(second_backend.calls()[0].1.contains("feature/restart"));
         let task = restarted.agent_snapshot().tasks[0].task.clone();
@@ -757,6 +834,7 @@ mod tests {
         let mut third = model(dir.path(), third_backend.clone());
         assert_eq!(third.agent_snapshot().pending_inbox, 0);
         third.run_agent_tasks();
+        wait_agent(&mut third);
         assert_eq!(third_backend.calls().len(), 0);
     }
 
@@ -777,11 +855,13 @@ mod tests {
             "conv-a",
             "Publish release",
         );
+        wait_agent(&mut model);
         let request = model.agent_snapshot().inbox[0].clone();
         assert_eq!(
             model.revise_agent_task("project-a", "task-a", "Draft release notes only"),
             CommandOutcome::Ok
         );
+        wait_agent(&mut model);
         let snapshot = model.agent_snapshot();
         assert_eq!(
             snapshot.inbox[0].status,
@@ -821,6 +901,7 @@ mod tests {
             "conv-a",
             "Ask A",
         );
+        wait_agent(&mut model);
         let request = model.agent_snapshot().inbox[0].clone();
         // Foreign owner cannot see the request in this profile's snapshot/UI bridge.
         let journal = Journal::in_profile(dir.path());
@@ -842,6 +923,7 @@ mod tests {
             request.task_revision,
             &request.scope_digest,
         );
+        wait_agent(&mut model);
         assert_eq!(
             backend.calls().len(),
             1,
@@ -964,6 +1046,124 @@ mod tests {
                 .tasks
                 .iter()
                 .any(|row| row.task.task_id == "task-extra")
+        );
+    }
+
+    struct SlowBackend {
+        delay: Duration,
+        content: String,
+        calls: Mutex<usize>,
+    }
+
+    impl rc_runtime::Backend for SlowBackend {
+        fn chat(
+            &self,
+            _resolved: &ResolvedModel,
+            _request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            *self.calls.lock().unwrap() += 1;
+            std::thread::sleep(self.delay);
+            Ok(ChatReply {
+                content: self.content.clone(),
+                model: "tiny:1b".into(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(10),
+                answer_tokens: Some(5),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    #[test]
+    fn blocking_provider_does_not_block_desktop_actions_and_records_telemetry() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(SlowBackend {
+            delay: Duration::from_millis(350),
+            content: r#"{"action":"wait","context":"WAIT-CTX","wait":{"kind":"event","key":"ci:1","deadline":9999999999}}"#.into(),
+            calls: Mutex::new(0),
+        });
+        let mut model = model(dir.path(), Arc::new(ScriptedBackend::new(vec![])));
+        model.ai_backend = Some(backend.clone());
+        let started = Instant::now();
+        let outcome = model.submit_agent_task(
+            "project-a",
+            "task-a",
+            "A",
+            "agent-a",
+            "tiny",
+            "conv-a",
+            "Long task",
+        );
+        let action_elapsed = started.elapsed();
+        assert_eq!(outcome, CommandOutcome::Ok);
+        assert!(
+            action_elapsed < Duration::from_millis(200),
+            "submit returned after {action_elapsed:?}, not blocked by provider"
+        );
+        assert!(model.agent_worker_running());
+        let snapshot_started = Instant::now();
+        let _ = model.agent_snapshot();
+        assert!(
+            snapshot_started.elapsed() < Duration::from_millis(100),
+            "snapshot/render must not wait for the worker"
+        );
+        wait_agent(&mut model);
+        assert_eq!(*backend.calls.lock().unwrap(), 1);
+        let task = model.agent_snapshot().tasks[0].task.clone();
+        assert_eq!(task.state, AgentTaskState::Waiting);
+        assert!(task.active_ms >= 300, "active_ms={}", task.active_ms);
+        assert!(task.speed_basis_points.is_some());
+        assert!(task.waiting_since.is_some());
+        assert!(task.started_at.is_some());
+    }
+
+    #[test]
+    fn stop_worker_finishes_current_step_and_does_not_start_the_next() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(SlowBackend {
+            delay: Duration::from_millis(180),
+            content: r#"{"action":"complete","context":"DONE","result":"OK"}"#.into(),
+            calls: Mutex::new(0),
+        });
+        let mut model = model(dir.path(), Arc::new(ScriptedBackend::new(vec![])));
+        model.ai_backend = Some(backend.clone());
+        // Queue two ready tasks directly in the ledger; start one background round.
+        {
+            let scheduler = model.build_agent_scheduler().unwrap();
+            scheduler
+                .submit_task("project-a", "task-1", "agent", "A", "tiny", 10, "ONE")
+                .unwrap();
+            scheduler
+                .submit_task("project-b", "task-2", "agent", "B", "tiny", 1, "TWO")
+                .unwrap();
+        }
+        model.run_agent_tasks();
+        // Let the first provider call start, then ask to stop at the safe boundary.
+        std::thread::sleep(Duration::from_millis(40));
+        model.stop_agent_worker();
+        wait_agent(&mut model);
+        assert_eq!(
+            *backend.calls.lock().unwrap(),
+            1,
+            "stop flag prevents the second provider step"
+        );
+        let snapshot = model.agent_snapshot();
+        let one = snapshot
+            .tasks
+            .iter()
+            .find(|row| row.task.task_id == "task-1")
+            .unwrap();
+        let two = snapshot
+            .tasks
+            .iter()
+            .find(|row| row.task.task_id == "task-2")
+            .unwrap();
+        assert_eq!(one.task.state, AgentTaskState::Completed);
+        assert_eq!(
+            two.task.state,
+            AgentTaskState::Ready,
+            "queued work is preserved"
         );
     }
 

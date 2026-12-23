@@ -1727,6 +1727,11 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_workload_runs() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // The agent scheduler runs provider steps on its own thread; polling never blocks
+        // the render thread and keeps progress/telemetry visible.
+        if self.model.poll_agent_jobs() || self.model.agent_worker_running() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         if self.model.poll_balance_read() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
