@@ -2,6 +2,20 @@
 
 ## 2026-12-23 — CHAT.3b / P1.2+P3 partial: workspace whole prompt with extracted documents
 
+CI evidence for P1.2 commit `290c840`: Quality gates run `51336945796` **success**
+(Linux workspace and Windows authentication guard success; opt-in jobs skipped), Linux
+UI regressions run `51336945728` **success**. Native Windows VM (`SLAVEK-WIN11`,
+cargo 1.100.1 MSVC, vcpkg OpenSSL 3.5.10 x64-windows-static-md,
+`C:\Users\vmware\RCommander-main`, tree `32683f0` containing this slice and the
+workspace whole-prompt slice): rc-network `reviewed_inference` **3/0**, rc-llm
+`reviewed_` **5/0**, rcommander `remote_workspace` **15/0**, rcommander
+`document_pages` **33/0/2 ignored**, rc-i18n **68/0**. An initial Windows run of the
+new large-body egress tests failed because the test HTTP fixture read only one 4 KiB
+chunk and closed with unread request bytes (Windows reset the socket); fixture fixed in
+`32683f0` to drain headers plus Content-Length body before answering. This is test
+harness evidence, not a product failure.
+
+
 Workspace whole-prompt path now includes extracted PDF/DOCX/ODT/XLSX/PPTX content
 through rc_viewer alongside plain text copies, renders unit labels/textless notes,
 uses the finite extracted-text ceiling and sends all fitting workspace files in one

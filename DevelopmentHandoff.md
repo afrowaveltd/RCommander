@@ -1,5 +1,14 @@
 ## 2026-12-23 — CHAT.3b / P1.2+P3 partial: workspace whole prompt with documents
 
+CI evidence for P1.2 container slice `290c840`: Quality gates `51336945796` success,
+Linux UI regressions `51336945728` success. Windows VM targeted tests on tree `32683f0`
+(three unpushed commits after `290c840` included for evidence): rc-network 3/0,
+rc-llm 5/0, rcommander remote_workspace 15/0, document_pages 33/0/2 ignored, rc-i18n
+68/0. Test fixture `32683f0` drains full request bodies so Windows no longer resets
+large reviewed-body HTTP tests. Local gates for workspace whole-document slice
+`da8ec55`: workspace 4,159/0/48, all-targets 4,136/0/48, fmt/strict Clippy/release clean.
+
+
 Extended workspace whole-source prompt to include extracted document containers with
 unit labels/textless notes and finite extracted-volume cap; combined with plain text
 in one measured request when all fit. Preserved workspace review/no-history boundaries
