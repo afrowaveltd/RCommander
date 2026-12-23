@@ -551,7 +551,7 @@ mod tests {
         // Whole source with history at 65% + document 20% = 85% is sent whole
         // even if a configured threshold were 50%; threshold is not a hard max.
         let whole = ContextBudgetService::measure(&facts(Some(1_000), 650 + 200));
-        let mut low_trigger = policy.clone();
+        let mut low_trigger = policy;
         low_trigger.trigger_percent = 50;
         assert_eq!(
             plan_whole_source(&whole, &whole, &low_trigger),

@@ -825,6 +825,7 @@ mod tests {
                     target_percent: 50,
                     technical: true,
                 },
+                technical: None,
             },
         );
         let usage = model.tf("room.context_usage", &[("used", "550"), ("window", "1000")]);

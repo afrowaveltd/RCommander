@@ -241,6 +241,24 @@ accuracy upgrades, small/document/remote whole paths and the rest of the mandato
 matrix remain; CHAT.3b stays partial. See
 [Docs/Chat3bContextIndicator-2026-12-22.md](Docs/Chat3bContextIndicator-2026-12-22.md).
 
+### CHAT.3b implementation note — automatic technical compression wiring (2026-12-23, partial)
+
+`TechnicalCompressionSettings` (default enabled, 90% trigger, 60% target) is now applied by
+the shared history projection used by direct/routed chat and room turns:
+`project_with_technical` preserves mandatory instructions, active turn/whole source, tool
+contracts and output reserve, deterministically shortens only older history toward the exact
+target on 90%+/predictive overflow, reports before/after occupancy, freed/target/mandatory
+tokens and a mandatory-exceeds-target flag on request/room context, and updates the context
+indicator's last compression/freed fields. Economic profiles stay separate (Disabled economic
+still compresses technically; disabled technical keeps fit-only projection). Options → Models
+configures enable/trigger/target with validation; EN/CS/AR synced. Room digests re-check the
+target when protected content allows. Tests: rc-runtime chat_context 9/0, rcommander technical
+compression 3/0, room technical protection 1/0, context_indicator 4/0; workspace 4,150/0/48,
+all-targets 4,127/0/48, fmt/Clippy/release clean. Remaining: small/container/multi-document/
+multimodal whole-source, exact remote serialized-body transport, adaptive range sizing,
+provider/tokenizer accuracy and full matrix. Details:
+`Docs/Chat3bTechnicalCompression-2026-12-23.md`.
+
 ### CHAT.3a.1 — Active project takeover (2026-12-21, planned)
 
 When work continues under another model, agent or provider, transfer the

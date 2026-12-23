@@ -158,12 +158,12 @@ impl Model {
             workspace_bytes,
             source_count,
             source_bytes,
-            technical: self.settings.agent.technical_compression.clone(),
+            technical: self.settings.agent.technical_compression,
         }
     }
 
     fn measure_chat_context(&self, key: &ContextIndicatorKey) -> ContextIndicator {
-        let technical = self.settings.agent.technical_compression.clone();
+        let technical = self.settings.agent.technical_compression;
         let Some(profile) = self
             .effective_catalogue()
             .models
@@ -299,9 +299,34 @@ impl Model {
             state,
             technical,
             technical_outcome,
-            last_compression: None,
-            freed_tokens: 0,
+            last_compression: self
+                .chat_session
+                .last_compression
+                .as_ref()
+                .map(|report| self.technical_compression_label(report)),
+            freed_tokens: self
+                .chat_session
+                .last_compression
+                .map_or(0, |report| report.freed_tokens),
         }
+    }
+
+    fn technical_compression_label(
+        &self,
+        report: &rc_runtime::chat_context::TechnicalCompressionReport,
+    ) -> String {
+        let key = if report.mandatory_exceeds_target {
+            "context.compression.mandatory"
+        } else {
+            "context.compression.technical"
+        };
+        self.tf(
+            key,
+            &[
+                ("before", &report.before_percent.to_string()),
+                ("after", &report.after_percent.to_string()),
+            ],
+        )
     }
 
     /// The independent indicator for one room agent's own binding (CHAT.3b room rule).
@@ -357,7 +382,7 @@ impl Model {
             ..ContextBudgetFacts::default()
         };
         let measurement = ContextBudgetService::measure(&facts);
-        let technical = self.settings.agent.technical_compression.clone();
+        let technical = self.settings.agent.technical_compression;
         let technical_outcome = evaluate_technical_compression(
             &technical,
             measurement.total_tokens,
@@ -381,14 +406,20 @@ impl Model {
         } else {
             ContextIndicatorState::Normal
         };
+        let last_compression = session
+            .contexts
+            .get(participant)
+            .and_then(|context| context.technical);
         Some(ContextIndicator {
             measurement,
             model_label: format!("{} · {}", binding.provider(), info.model),
             state,
             technical,
             technical_outcome,
-            last_compression: None,
-            freed_tokens: 0,
+            last_compression: last_compression
+                .as_ref()
+                .map(|report| self.technical_compression_label(report)),
+            freed_tokens: last_compression.map_or(0, |report| report.freed_tokens),
         })
     }
 
@@ -432,6 +463,59 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indicator_reports_last_technical_compression_and_freed_tokens() {
+        use rc_core::config::Settings;
+        use rc_core::location::Location;
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.agent.model = "tiny:1b".into();
+        settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection {
+                id: "default".into(),
+                kind: rc_core::providers::ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                ..Default::default()
+            }],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "tiny".into(),
+                connection_id: "default".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                context_tokens: Some(1_000),
+                max_output_tokens: Some(100),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut model = Model::for_test(
+            settings,
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        model.chat_session.last_compression =
+            Some(rc_runtime::chat_context::TechnicalCompressionReport {
+                trigger_percent: 90,
+                target_percent: 60,
+                predictive_overflow: false,
+                before_percent: 91,
+                after_percent: 58,
+                freed_tokens: 321,
+                target_tokens: 600,
+                mandatory_tokens: 110,
+                mandatory_exceeds_target: false,
+            });
+        let indicator = model.chat_context_indicator();
+        assert_eq!(indicator.freed_tokens, 321);
+        let label = indicator.last_compression.expect("compression label");
+        assert!(
+            !label.is_empty(),
+            "the indicator names the last technical compression"
+        );
+    }
 
     #[test]
     fn indicator_updates_on_draft_change_and_uses_the_cached_measurement_otherwise() {

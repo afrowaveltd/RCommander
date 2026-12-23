@@ -1,5 +1,38 @@
 # Implementation Status
 
+## 2026-12-23 — CHAT.3b partial: automatic technical compression wiring
+
+Wired `TechnicalCompressionSettings` (default enabled, 90% trigger, 60% target) into the
+shared request projection (`rc_runtime::chat_context::project_with_technical`) consumed by
+direct/routed chat and room workers. Mandatory system instructions, complete active turn/
+whole source, tool schema/result reserve and output allowance are never shortened; older
+history is deterministically condensed with the existing relevance/recency group selection
+and exact excerpts at exact 90%+ occupancy or predictive overflow. 90% is not a hard maximum:
+a fitting complete source stays whole. Protected mandatory content above target is preserved
+and reported with `mandatory_exceeds_target`; a tiny target keeps the latest fitting history
+group rather than erasing all context. `TechnicalCompressionReport` (before/after occupancy,
+freed/target/mandatory tokens, trigger/target percentages, predictive flag) flows through
+`RequestContextDiagnostics`, `ChatSession.last_compression` and the cached context indicator
+(`last_compression`, `freed_tokens`); room reports it on `RoomTurnContext` and re-checks the
+target after its digest when protected content fits. Economic `Disabled` profiles still
+compress technically; disabled technical keeps ordinary fit-only projection. Options → Models
+adds localized enable/trigger/target controls with validation and clamping; EN/CS/AR synced
+in both locale trees.
+
+Tests: rc-runtime `chat_context` **9/0** (89/90/91% exact, 60% target, mandatory preservation
+and achievable report, disabled policy, predictive overflow, recent-group retention);
+rcommander `technical_compression` **3/0** (direct and routed chat shortening + indicator
+freed tokens; disabled keeps fitting history; indicator report); room
+`technical_compression_protects_room_context_even_when_economic_compression_is_disabled`
+**1/0**. Focused `model::chat` **351/0/12**, `model::room` **31/0/1**,
+`model::context_indicator` **4/0**, `ui::dialogs` **29/0**, `rc-i18n` **68/0**, rc-core
+`technical_` **3/0**. Local gates (Linux, Rust 1.97.1): fmt, workspace **4,150 / 0 / 48**,
+all-targets **4,127 / 0 / 48**, strict Clippy and release build clean. No paid calls; no
+production provider config changed. Native Windows VM and hosted CI pending. Details:
+`Docs/Chat3bTechnicalCompression-2026-12-23.md`. Next: remaining CHAT.3b whole-source paths
+(small originals, document containers, multi-document/multimodal), exact remote serialized
+body transport, adaptive ranges, accuracy upgrades and matrix.
+
 ## 2026-12-23 — P3 live generation telemetry (implemented and locally verified)
 
 Replaced `ChatUsage::snapshot()`'s completion-only counter with the shared headless

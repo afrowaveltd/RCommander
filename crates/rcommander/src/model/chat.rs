@@ -293,6 +293,8 @@ pub struct ChatSession {
     generation_override: Option<GenerationOverride>,
     generation_diagnostics: Option<GenerationDiagnostics>,
     request_context: Option<RequestContextDiagnostics>,
+    /// What the last technical history compression changed, kept for the context details.
+    pub(crate) last_compression: Option<rc_runtime::chat_context::TechnicalCompressionReport>,
     /// The budget the running (or last) analysis turn works within.
     ///
     /// Reported by the worker before its first request and kept for the analysis details, so the
@@ -761,6 +763,7 @@ impl ChatSession {
         self.generation_override = None;
         self.generation_diagnostics = None;
         self.request_context = None;
+        self.last_compression = None;
         self.analysis_context = None;
         self.analysis_stage_failure = None;
         self.continuation_record = None;
@@ -3568,6 +3571,7 @@ impl Model {
             });
             let clipboard_local = self.t("ai.chat.clipboard.local_only");
             let private_local = self.t("ai.privacy.local_only");
+            let technical_compression = self.settings.agent.technical_compression;
             std::thread::spawn(move || {
                 let mut pass = pass;
                 if remote.is_some() {
@@ -3815,6 +3819,7 @@ impl Model {
                 } else {
                     reviewed_context.map(|limit| {
                         generation::ProjectionBudget::new(limit, reviewed_output_cap.unwrap_or(1))
+                            .with_technical(technical_compression)
                     })
                 };
                 let mut emit = |event: ChatEvent| {
@@ -4663,6 +4668,7 @@ impl Model {
                     .effective_capabilities()
                     .contains(&rc_core::model_catalog::Capability::ToolCalling)
         });
+        let technical_compression = self.settings.agent.technical_compression;
         let worker = std::thread::spawn(move || {
             let mut pass = pass;
             let mut generation_plan = generation_plan;
@@ -4909,8 +4915,10 @@ impl Model {
             let projection_budget = match &generation {
                 _ if progressive => None,
                 Some(generation) => generation.projection_budget(),
-                None => planned_context
-                    .map(|limit| generation::ProjectionBudget::new(limit, max_output)),
+                None => planned_context.map(|limit| {
+                    generation::ProjectionBudget::new(limit, max_output)
+                        .with_technical(technical_compression)
+                }),
             };
             let dispatcher = Dispatcher::new(backend.clone());
             let mut rounds = 0u64;
@@ -6233,6 +6241,9 @@ impl Model {
                     }
                 }
                 Ok(ChatEvent::RequestContext(context)) => {
+                    if let Some(report) = context.technical {
+                        self.chat_session.last_compression = Some(report);
+                    }
                     self.chat_session.request_context = Some(*context);
                     changed = true;
                 }
@@ -13256,6 +13267,115 @@ mod tests {
             assert_eq!(diagnostic.budget.context, recommendation.tokens.get());
         }
         assert_eq!(supplied_volumes, [Some(2 * body.len() as u64); 2]);
+    }
+
+    #[test]
+    fn technical_compression_shortens_old_chat_history_and_updates_the_indicator() {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+        for routed in [false, true] {
+            let (_dir, mut model, provider) = generation_fixture(routed, 2048);
+            let binding = model.chat_generation_bindings().remove(0);
+            let saved = GenerationPreferences {
+                working_context: NonZeroU64::new(1536),
+                max_generated: NonZeroU64::new(64),
+                ..GenerationPreferences::default()
+            };
+            model
+                .settings
+                .agent
+                .generation_profiles
+                .set(binding, None, saved);
+            model.chat_session.context_free = true;
+            for index in 0..5 {
+                model.chat().push(
+                    super::Speaker::User,
+                    format!("old history {index} {}", "value ".repeat(100)),
+                );
+                model.chat().push(
+                    super::Speaker::Model,
+                    format!("old answer {index} {}", "detail ".repeat(100)),
+                );
+            }
+            model.chat().input = "Current question about value.".into();
+            assert_eq!(model.chat_send(), super::CommandOutcome::Ok);
+            settle(&mut model);
+            let calls = provider.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1, "error: {:?}", model.last_error);
+            let request = &calls[0];
+            let kept_history = request
+                .messages
+                .iter()
+                .filter(|message| message.content.contains("old history"))
+                .count();
+            assert!(
+                (1..5).contains(&kept_history),
+                "older history was shortened, not dropped or untouched: {kept_history}"
+            );
+            let context = model.chat_request_context().expect("request context");
+            assert_eq!(context.shortfall, None);
+            assert!(
+                context.share.occupied() <= 1536 * 60 / 100,
+                "target occupancy 60%: {} of 1536",
+                context.share.occupied()
+            );
+            let report = context.technical.expect("technical report");
+            assert!(report.freed_tokens > 0);
+            assert!(report.before_percent >= 90);
+            assert_eq!(model.chat_session.last_compression, Some(report));
+        }
+    }
+
+    #[test]
+    fn disabled_technical_compression_keeps_a_fitting_chat_history() {
+        use rc_core::generation::*;
+        use std::num::NonZeroU64;
+        let (_dir, mut model, provider) = generation_fixture(true, 2048);
+        let binding = model.chat_generation_bindings().remove(0);
+        let saved = GenerationPreferences {
+            working_context: NonZeroU64::new(1536),
+            max_generated: NonZeroU64::new(64),
+            ..GenerationPreferences::default()
+        };
+        model
+            .settings
+            .agent
+            .generation_profiles
+            .set(binding, None, saved);
+        model.settings.agent.technical_compression.enabled = false;
+        model.chat_session.context_free = true;
+        for index in 0..5 {
+            model.chat().push(
+                super::Speaker::User,
+                format!("old history {index} {}", "value ".repeat(100)),
+            );
+            model.chat().push(
+                super::Speaker::Model,
+                format!("old answer {index} {}", "detail ".repeat(100)),
+            );
+        }
+        model.chat().input = "Current question about value.".into();
+        assert_eq!(model.chat_send(), super::CommandOutcome::Ok);
+        settle(&mut model);
+        let calls = provider.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "error: {:?}", model.last_error);
+        let kept_history = calls[0]
+            .messages
+            .iter()
+            .filter(|message| message.content.contains("old history"))
+            .count();
+        assert!(
+            kept_history >= 4,
+            "no 60% target compression when disabled: {kept_history}"
+        );
+        let context = model.chat_request_context().expect("request context");
+        assert!(
+            context.share.occupied() > 1536 * 60 / 100,
+            "disabled policy kept more than the 60% target: {}",
+            context.share.occupied()
+        );
+        assert_eq!(context.technical, None);
+        assert_eq!(model.chat_session.last_compression, None);
     }
 
     #[test]

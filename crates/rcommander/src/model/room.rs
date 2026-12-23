@@ -37,6 +37,8 @@ pub struct RoomTurnContext {
     pub digest_covered_through: Option<u64>,
     /// The economic-compression decision and its resolved profile, kept for inspection.
     pub compression: RoomCompression,
+    /// What technical history compression changed for this turn, when it ran.
+    pub technical: Option<rc_runtime::chat_context::TechnicalCompressionReport>,
 }
 
 /// What the compression policy decided for this turn, and whether technical fit also forced work.
@@ -526,6 +528,7 @@ impl Model {
         let control = StreamControl::default();
         let worker_control = control.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
+        let technical_compression = self.settings.agent.technical_compression;
         std::thread::spawn(move || {
             if let Some(transfer) = approved_transfer {
                 // The owner approved this exact transfer payload. It already fits the target
@@ -613,10 +616,13 @@ impl Model {
                     .resolved
                     .working_context
                     .and_then(|_| diagnostic.projection_budget()),
-                (None, Some((window, source))) => Some(generation::ProjectionBudget::new(
-                    (window, source),
-                    requested_output.unwrap_or(1),
-                )),
+                (None, Some((window, source))) => Some(
+                    generation::ProjectionBudget::new(
+                        (window, source),
+                        requested_output.unwrap_or(1),
+                    )
+                    .with_technical(technical_compression),
+                ),
                 _ => None,
             };
             let Some(budget) = budget else {
@@ -644,6 +650,7 @@ impl Model {
                     return;
                 }
             };
+            let mut technical_report = projection.technical;
             let visible_prior = framed_prompt_tokens(&messages[1..current]);
             let technical_before = projection.share.history < visible_prior;
             let covered = digest
@@ -678,11 +685,39 @@ impl Model {
                         .as_ref()
                         .is_none_or(|current| candidate.covered_through > current.covered_through);
                     if extends
-                        && let Ok((candidate_projection, candidate_messages, candidate_current)) =
+                        && let Ok((mut candidate_projection, candidate_messages, candidate_current)) =
                             project_view(Some(&candidate))
                     {
+                        if let Some(existing) = technical_report {
+                            let mandatory_after = candidate_projection
+                                .share
+                                .occupied()
+                                .saturating_sub(candidate_projection.share.history);
+                            if mandatory_after <= existing.target_tokens
+                                && let Ok(adjusted) =
+                                    budget.project_to_target(&candidate_messages, candidate_current)
+                            {
+                                candidate_projection = adjusted;
+                            }
+                        }
                         let _ = sender.send(RoomEvent::Digest(Box::new(candidate.clone())));
                         digest = Some(candidate);
+                        if let Some(report) = candidate_projection.technical {
+                            technical_report = Some(report);
+                        } else if let Some(mut report) = technical_report {
+                            let mandatory_after = candidate_projection
+                                .share
+                                .occupied()
+                                .saturating_sub(candidate_projection.share.history);
+                            report.mandatory_tokens = mandatory_after;
+                            report.mandatory_exceeds_target =
+                                mandatory_after > report.target_tokens;
+                            report.after_percent = occupancy_percent(
+                                candidate_projection.share.occupied(),
+                                candidate_projection.share.window,
+                            );
+                            technical_report = Some(report);
+                        }
                         projection = candidate_projection;
                         messages = candidate_messages;
                         current = candidate_current;
@@ -706,6 +741,7 @@ impl Model {
                     target_percent: compression_profile.target_percent.value,
                     technical,
                 },
+                technical: technical_report,
             })));
             let request = ChatRequest::new(request_model, projection.messages);
             let request = match &diagnostics {
@@ -2958,6 +2994,81 @@ mod tests {
             assert_eq!(usage.digest_version.is_some(), expected_digest);
             assert_eq!(usage.compacted, expected_digest);
             assert!(!usage.compression.technical);
+        }
+    }
+
+    #[test]
+    fn technical_compression_protects_room_context_even_when_economic_compression_is_disabled() {
+        use rc_core::compression::{EconomicMode, Overrides};
+        use std::sync::atomic::AtomicBool;
+        for enabled in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let called = Arc::new(AtomicBool::new(false));
+            let mut model = model(dir.path());
+            model.settings.agent.technical_compression.enabled = enabled;
+            model.set_ai_provider(Some(Arc::new(WindowedProvider {
+                windows: HashMap::from([("m1".to_string(), 1_000u64)]),
+                max_generated: 16,
+                seen: seen.clone(),
+                called,
+            })));
+            model.settings.agent.compression.connections.insert(
+                "http://127.0.0.1:11434".into(),
+                Overrides {
+                    mode: Some(EconomicMode::Disabled),
+                    ..Overrides::default()
+                },
+            );
+            model.open_room();
+            let a = model
+                .room_add_agent("Anchor", "reviewer", "m1", "Ollama")
+                .unwrap();
+            model.room_session.as_mut().unwrap().bindings.insert(
+                a.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", "m1").unwrap(),
+            );
+            {
+                let room = model.room_mut().unwrap();
+                let text = "detail ".repeat(20);
+                for round in 0..11 {
+                    room.ask(
+                        "owner",
+                        ComposerChoice::PublicTo(a.clone()),
+                        format!("{round} {text}"),
+                    )
+                    .unwrap();
+                    room.commit_reply(&a, format!("{round} {text}"), None)
+                        .unwrap();
+                }
+            }
+            model
+                .room_send(ComposerChoice::PublicTo(a.clone()), "final question")
+                .unwrap();
+            settle_room(&mut model);
+            let usage = model.room_context(&a).expect("room usage").clone();
+            assert_eq!(usage.compression.mode, EconomicMode::Disabled);
+            if enabled {
+                let report = usage.technical.expect("technical compression ran");
+                assert!(report.freed_tokens > 0);
+                assert!(
+                    usage.share.occupied() <= 1_000 * 60 / 100,
+                    "technical target occupancy: {}",
+                    usage.share.occupied()
+                );
+                assert!(usage.compacted);
+                assert!(usage.compression.technical);
+            } else {
+                assert_eq!(usage.technical, None);
+                assert_eq!(usage.digest_version, None, "no economic digest either");
+                assert!(
+                    usage.share.occupied() > 1_000 * 60 / 100,
+                    "disabled policy kept the fitting history: {}",
+                    usage.share.occupied()
+                );
+                assert!(!usage.compacted);
+                assert!(!usage.compression.technical);
+            }
         }
     }
 

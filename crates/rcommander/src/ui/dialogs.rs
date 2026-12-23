@@ -2682,6 +2682,49 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     {
         state.draft.agent.allow_remote_models = allow_remote;
     }
+    ui.add_space(8.0);
+    ui.label(
+        egui::RichText::new(model.t("settings.technical.title"))
+            .strong()
+            .color(palette.accent),
+    );
+    ui.label(
+        egui::RichText::new(model.t("settings.technical.help"))
+            .small()
+            .color(palette.hidden),
+    );
+    {
+        let tech = &mut state.draft.agent.technical_compression;
+        ui.checkbox(&mut tech.enabled, model.t("settings.technical.enabled"));
+        ui.add_enabled_ui(tech.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(model.t("settings.technical.trigger"));
+                let mut trigger = u32::from(tech.trigger_percent);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut trigger)
+                            .range(2..=100)
+                            .suffix(" %"),
+                    )
+                    .changed()
+                {
+                    tech.trigger_percent = trigger.min(100) as u8;
+                    if tech.target_percent >= tech.trigger_percent {
+                        tech.target_percent = tech.trigger_percent.saturating_sub(1).max(1);
+                    }
+                }
+                ui.label(model.t("settings.technical.target"));
+                let mut target = u32::from(tech.target_percent);
+                if ui
+                    .add(egui::DragValue::new(&mut target).range(1..=99).suffix(" %"))
+                    .changed()
+                {
+                    tech.target_percent =
+                        target.min(u32::from(tech.trigger_percent.saturating_sub(1).max(1))) as u8;
+                }
+            });
+        });
+    }
     // The optional rescue worker: a model that may summarise an interrupted workload and suggest the
     // next executable step. "None" is the normal setting — every recovery fact is durable and the
     // deterministic proposal always exists — and a selector is the only way to choose one without
@@ -4983,6 +5026,11 @@ fn options(
         }
         if let Err(issue) = state.draft.agent.model_catalog.validate() {
             state.routing_status = model.tf("ai.route.issue", &[("reason", &format!("{issue:?}"))]);
+            state.tab = OptionsTab::Models;
+            return DialogAction::None;
+        }
+        if let Err(error) = state.draft.agent.technical_compression.validate() {
+            state.routing_status = error.to_string();
             state.tab = OptionsTab::Models;
             return DialogAction::None;
         }

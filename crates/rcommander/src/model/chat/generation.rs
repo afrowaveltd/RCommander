@@ -12,7 +12,9 @@ use rc_core::model_catalog::ProbedCapacity;
 use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url};
 use rc_llm::{ChatRequest, LlmError, Message, Provider, ToolSpec};
 use rc_runtime::analysis_budget::AnalysisBudget;
-use rc_runtime::chat_context::{ProjectionError, WindowShare, WindowShortfall};
+use rc_runtime::chat_context::{
+    ProjectionError, TechnicalCompressionReport, WindowShare, WindowShortfall,
+};
 use rc_runtime::original_analysis::{AnalysisError, AnalysisRangeBudget, RangeRefusal};
 use rc_runtime::workspace_synthesis::SynthesisRequestBudget;
 use rc_runtime::{Backend, DispatchRequest, LlmBackend};
@@ -103,6 +105,8 @@ pub(crate) struct GenerationDiagnostics {
     pub legacy_direct: bool,
     /// What the application recommended for this turn, and why, when it made a recommendation.
     pub recommendation: Option<rc_core::generation::ContextRecommendation>,
+    /// Owner-configured technical history-compression policy for this binding.
+    pub technical: rc_core::compression::TechnicalCompressionSettings,
 }
 
 /// What the catalogue states about one binding's window, in two different kinds of statement.
@@ -137,6 +141,8 @@ pub(crate) struct GenerationPlan {
     weights_bytes: Option<u64>,
     /// Source bytes this turn expects to read, when the workspace knows them.
     data_bytes: Option<u64>,
+    /// Owner-configured technical history-compression policy.
+    technical: rc_core::compression::TechnicalCompressionSettings,
 }
 
 impl GenerationPlan {
@@ -178,6 +184,7 @@ impl GenerationPlan {
             hard_output: hard_output.and_then(NonZeroU64::new),
             weights_bytes,
             data_bytes: None,
+            technical: app.settings.agent.technical_compression,
         };
         if let Some(window) = managed.and_then(NonZeroU64::new) {
             plan.use_provider_window(window);
@@ -437,6 +444,7 @@ impl GenerationPlan {
             requested_output_cap,
             legacy_direct,
             recommendation,
+            technical: self.technical,
         }))
     }
 }
@@ -475,7 +483,7 @@ impl GenerationDiagnostics {
             .max_generated
             .or(self.resolved.answer_reserve)
             .map_or(1, NonZeroU64::get);
-        Some(ProjectionBudget::new((window, source), reserved))
+        Some(ProjectionBudget::new((window, source), reserved).with_technical(self.technical))
     }
 
     pub(crate) fn direct(&self, mut request: ChatRequest) -> ChatRequest {
@@ -555,6 +563,8 @@ pub(crate) struct RequestContextDiagnostics {
     pub source: WorkingContextSource,
     pub share: WindowShare,
     pub shortfall: Option<WindowShortfall>,
+    /// What technical compression changed for this request, when the policy evaluated it.
+    pub technical: Option<TechnicalCompressionReport>,
 }
 
 #[derive(Debug)]
@@ -585,6 +595,7 @@ pub(crate) struct ProjectionBudget {
     window: u64,
     source: WorkingContextSource,
     reserved: u64,
+    technical: rc_core::compression::TechnicalCompressionSettings,
 }
 
 impl ProjectionBudget {
@@ -593,7 +604,21 @@ impl ProjectionBudget {
             window,
             source,
             reserved,
+            // Callers wire the owner's saved policy explicitly; low-level callers keep the
+            // historical fit-only behaviour unless they opt in.
+            technical: rc_core::compression::TechnicalCompressionSettings {
+                enabled: false,
+                ..Default::default()
+            },
         }
+    }
+
+    pub fn with_technical(
+        mut self,
+        technical: rc_core::compression::TechnicalCompressionSettings,
+    ) -> Self {
+        self.technical = technical;
+        self
     }
 
     /// Fit one room request into this binding's window without tools.
@@ -602,7 +627,31 @@ impl ProjectionBudget {
         messages: &[Message],
         current: usize,
     ) -> Result<rc_runtime::chat_context::Projection, ProjectionError> {
-        rc_runtime::chat_context::project(messages, current, self.window, self.reserved, &[])
+        rc_runtime::chat_context::project_with_technical(
+            messages,
+            current,
+            self.window,
+            self.reserved,
+            &[],
+            &self.technical,
+        )
+    }
+
+    /// Project a request and enforce the configured technical target even if the trigger
+    /// threshold is no longer crossed after another compaction step.
+    pub(crate) fn project_to_target(
+        &self,
+        messages: &[Message],
+        current: usize,
+    ) -> Result<rc_runtime::chat_context::Projection, ProjectionError> {
+        rc_runtime::chat_context::project_within_technical_target(
+            messages,
+            current,
+            self.window,
+            self.reserved,
+            &[],
+            &self.technical,
+        )
     }
 
     /// The binding's resolved working window, in tokens.
@@ -622,30 +671,32 @@ pub(super) fn project_request(
     let Some(budget) = budget else {
         return Ok(messages.to_vec());
     };
-    let report = |share, shortfall| {
+    let report = |share, shortfall, technical| {
         let _ = sender.send(ChatEvent::RequestContext(Box::new(
             RequestContextDiagnostics {
                 model: model.to_owned(),
                 source: budget.source,
                 share,
                 shortfall,
+                technical,
             },
         )));
     };
-    match rc_runtime::chat_context::project(
+    match rc_runtime::chat_context::project_with_technical(
         messages,
         current,
         budget.window,
         budget.reserved,
         tools,
+        &budget.technical,
     ) {
         Ok(projection) => {
-            report(projection.share, None);
+            report(projection.share, None, projection.technical);
             Ok(projection.messages)
         }
         Err(error) => {
             if let ProjectionError::TooSmall { share, shortfall } = error {
-                report(share, Some(shortfall));
+                report(share, Some(shortfall), None);
             }
             Err(error)
         }

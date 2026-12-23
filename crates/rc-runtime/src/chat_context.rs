@@ -1,5 +1,9 @@
 //! A bounded projection of chat history for a single model request.
 
+use rc_core::compression::{
+    TechnicalCompressionOutcome, TechnicalCompressionSettings, evaluate_technical_compression,
+    occupancy_percent,
+};
 use rc_llm::{Message, Role, ToolSpec};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -118,10 +122,28 @@ pub enum ProjectionError {
     },
 }
 
+/// What automatic technical history compression did to one request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TechnicalCompressionReport {
+    pub trigger_percent: u8,
+    pub target_percent: u8,
+    /// True when the trigger was a projected overflow instead of occupancy.
+    pub predictive_overflow: bool,
+    pub before_percent: u8,
+    pub after_percent: u8,
+    pub freed_tokens: u64,
+    pub target_tokens: u64,
+    pub mandatory_tokens: u64,
+    /// True when protected mandatory content alone exceeds the target occupancy.
+    pub mandatory_exceeds_target: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Projection {
     pub messages: Vec<Message>,
     pub share: WindowShare,
+    /// Present when the technical policy evaluated the request (even if nothing was freed).
+    pub technical: Option<TechnicalCompressionReport>,
 }
 
 /// Keep the system instructions and the entire current turn. Fit eligible
@@ -136,9 +158,55 @@ pub fn project(
     output: u64,
     tools: &[ToolSpec],
 ) -> Result<Projection, ProjectionError> {
-    // The active turn begins after the system instructions, so an index at the
-    // system message or beyond the list is a caller error rather than a statement
-    // about how much the model can hold.
+    let disabled = TechnicalCompressionSettings {
+        enabled: false,
+        ..TechnicalCompressionSettings::default()
+    };
+    project_with_technical(messages, current, context, output, tools, &disabled)
+}
+
+/// Project one request and apply the independent technical-compression policy.
+///
+/// Mandatory content (system instructions, the whole active turn including a complete
+/// analyzed document, tool schema/results reserve and the output allowance) is never removed.
+/// Only older history is deterministically shortened to the configured target occupancy,
+/// using the existing relevance/recency selection and exact-excerpt rules. A complete source
+/// that fits with its reserves is never split by the trigger threshold.
+pub fn project_with_technical(
+    messages: &[Message],
+    current: usize,
+    context: u64,
+    output: u64,
+    tools: &[ToolSpec],
+    settings: &TechnicalCompressionSettings,
+) -> Result<Projection, ProjectionError> {
+    project_internal(messages, current, context, output, tools, settings, false)
+}
+
+/// Apply the technical target even when the trigger threshold is no longer crossed.
+///
+/// Used after a deterministic digest/projection step added mandatory tokens back, so the
+/// combined result still honours the configured target when protected content allows it.
+pub fn project_within_technical_target(
+    messages: &[Message],
+    current: usize,
+    context: u64,
+    output: u64,
+    tools: &[ToolSpec],
+    settings: &TechnicalCompressionSettings,
+) -> Result<Projection, ProjectionError> {
+    project_internal(messages, current, context, output, tools, settings, true)
+}
+
+fn project_internal(
+    messages: &[Message],
+    current: usize,
+    context: u64,
+    output: u64,
+    tools: &[ToolSpec],
+    settings: &TechnicalCompressionSettings,
+    force_target: bool,
+) -> Result<Projection, ProjectionError> {
     if current == 0 {
         return Err(ProjectionError::Incomplete);
     }
@@ -163,7 +231,7 @@ pub fn project(
         active_turn: framed_prompt_tokens(active),
         history: 0,
     };
-    let mut remaining =
+    let capacity_for_history =
         context
             .checked_sub(share.occupied())
             .ok_or_else(|| ProjectionError::TooSmall {
@@ -174,61 +242,135 @@ pub fn project(
         .get(1..current)
         .ok_or(ProjectionError::Incomplete)?;
     let prior_tokens = framed_prompt_tokens(prior);
-    if prior_tokens <= remaining {
-        share.history = prior_tokens;
-        return Ok(Projection {
-            messages: messages.to_vec(),
-            share,
+    let mandatory = share.occupied();
+    let before_total = mandatory.saturating_add(prior_tokens);
+    let current_tokens = before_total.saturating_sub(share.active_turn);
+    let outcome =
+        evaluate_technical_compression(settings, current_tokens, share.active_turn, context);
+    let target_percent = match outcome {
+        TechnicalCompressionOutcome::Compress {
+            trigger_percent,
+            target_percent,
+            ..
+        } => Some((trigger_percent, target_percent)),
+        TechnicalCompressionOutcome::Disabled | TechnicalCompressionOutcome::BelowThreshold => None,
+    };
+    let target_tokens = settings.enabled.then(|| {
+        (u128::from(context) * u128::from(settings.target_percent))
+            .div_ceil(100)
+            .min(u128::from(u64::MAX)) as u64
+    });
+    let forced = force_target
+        && settings.enabled
+        && target_percent.is_none()
+        && target_tokens.is_some_and(|target| before_total > target);
+    let mut report = None;
+    let history_limit = if target_percent.is_some() || forced {
+        let (trigger_percent, target_percent) =
+            target_percent.unwrap_or((settings.trigger_percent, settings.target_percent));
+        let target_tokens = target_tokens.unwrap_or(context);
+        let mandatory_exceeds_target = mandatory > target_tokens;
+        let cap = target_tokens.saturating_sub(mandatory);
+        report = Some(TechnicalCompressionReport {
+            trigger_percent,
+            target_percent,
+            predictive_overflow: current_tokens.saturating_add(share.active_turn) > context,
+            before_percent: occupancy_percent(before_total, context),
+            after_percent: occupancy_percent(before_total, context),
+            freed_tokens: 0,
+            target_tokens,
+            mandatory_tokens: mandatory,
+            mandatory_exceeds_target,
         });
-    }
-
-    let history_room = remaining;
-    let terms = keywords(&question.content);
-    let mut groups = Vec::new();
-    let mut start = 0;
-    while start < prior.len() {
-        let length = if prior[start].role == Role::System {
-            1
-        } else {
-            prior[start + 1..]
+        capacity_for_history.min(cap)
+    } else {
+        capacity_for_history
+    };
+    let mut remaining = history_limit;
+    share.history = if prior_tokens <= remaining {
+        prior_tokens
+    } else {
+        let terms = keywords(&question.content);
+        let mut groups = Vec::new();
+        let mut start = 0;
+        while start < prior.len() {
+            let length = if prior[start].role == Role::System {
+                1
+            } else {
+                prior[start + 1..]
+                    .iter()
+                    .take_while(|message| message.role == Role::Assistant)
+                    .count()
+                    + 1
+            };
+            let group = &prior[start..start + length];
+            let relevance = group
                 .iter()
-                .take_while(|message| message.role == Role::Assistant)
-                .count()
-                + 1
-        };
-        let group = &prior[start..start + length];
-        let relevance = group
-            .iter()
-            .map(|message| keywords(&message.content).intersection(&terms).count())
-            .sum::<usize>();
-        groups.push((relevance, start, group));
-        start += length;
-    }
-    // Relevant history takes priority, with recency as the tie-breaker.
-    groups.sort_unstable_by_key(|&(relevance, start, _)| std::cmp::Reverse((relevance, start)));
-    let mut chosen = Vec::new();
-    for (relevance, start, group) in groups {
-        let cost = group.iter().map(message_tokens).sum::<u64>();
-        if cost <= remaining {
-            remaining -= cost;
-            chosen.push((start, group.to_vec()));
-        } else if relevance > 0 && group[0].role != Role::System {
-            let excerpt = excerpt(group, &terms);
-            let cost = message_tokens(&excerpt);
+                .map(|message| keywords(&message.content).intersection(&terms).count())
+                .sum::<usize>();
+            groups.push((relevance, start, group));
+            start += length;
+        }
+        // Relevant history takes priority, with recency as the tie-breaker.
+        groups.sort_unstable_by_key(|&(relevance, start, _)| std::cmp::Reverse((relevance, start)));
+        let mut chosen = Vec::new();
+        let mut kept_tokens = 0u64;
+        for &(relevance, start, group) in &groups {
+            let cost = group.iter().map(message_tokens).sum::<u64>();
             if cost <= remaining {
                 remaining -= cost;
-                chosen.push((start, vec![excerpt]));
+                kept_tokens = kept_tokens.saturating_add(cost);
+                chosen.push((start, group.to_vec()));
+            } else if relevance > 0 && group[0].role != Role::System {
+                let excerpt = excerpt(group, &terms);
+                let cost = message_tokens(&excerpt);
+                if cost <= remaining {
+                    remaining -= cost;
+                    kept_tokens = kept_tokens.saturating_add(cost);
+                    chosen.push((start, vec![excerpt]));
+                }
             }
         }
+        // A target smaller than one full group must not erase the entire recent context when
+        // the real window can still hold the latest group; the target is a goal, not a cap.
+        if chosen.is_empty()
+            && report
+                .as_ref()
+                .is_some_and(|report| !report.mandatory_exceeds_target)
+            && let Some(&(_, start, group)) = groups.iter().max_by_key(|(_, start, _)| *start)
+        {
+            let cost = group.iter().map(message_tokens).sum::<u64>();
+            if cost <= capacity_for_history {
+                kept_tokens = cost;
+                chosen.push((start, group.to_vec()));
+            }
+        }
+        chosen.sort_unstable_by_key(|(start, _)| *start);
+        let mut projected = vec![system.clone()];
+        projected.extend(chosen.into_iter().flat_map(|(_, messages)| messages));
+        projected.extend_from_slice(active);
+        if let Some(report) = &mut report {
+            report.freed_tokens = prior_tokens.saturating_sub(kept_tokens);
+            report.after_percent =
+                occupancy_percent(mandatory.saturating_add(kept_tokens), context);
+        }
+        return Ok(Projection {
+            messages: projected,
+            share: WindowShare {
+                history: kept_tokens,
+                ..share
+            },
+            technical: report,
+        });
+    };
+    if let Some(report) = &mut report {
+        report.freed_tokens = 0;
+        report.after_percent = occupancy_percent(mandatory.saturating_add(share.history), context);
     }
-    chosen.sort_unstable_by_key(|(start, _)| *start);
-    let mut projected = vec![system.clone()];
-    projected.extend(chosen.into_iter().flat_map(|(_, messages)| messages));
-    projected.extend_from_slice(active);
-    share.history = history_room - remaining;
     Ok(Projection {
-        messages: projected,
+        messages: messages.to_vec(),
         share,
+        technical: report,
     })
 }
 
@@ -378,6 +520,136 @@ mod tests {
         };
         assert_eq!(shortfall, WindowShortfall::Turn);
         assert!(share.required() > share.window);
+    }
+
+    fn history_message(tokens: u64) -> Message {
+        Message::user("a".repeat(((tokens.saturating_sub(4)) * 4) as usize))
+    }
+
+    #[test]
+    fn technical_compression_triggers_exactly_at_90_and_shortens_history_to_60() {
+        let settings = TechnicalCompressionSettings::default();
+        let system = Message::system("s".repeat(40)); // 14 tokens
+        let question = Message::user("q".repeat(40)); // 14 tokens
+        let build = |last_history_tokens: u64| {
+            let mut messages = vec![system.clone()];
+            for _ in 0..7 {
+                messages.push(history_message(104));
+            }
+            messages.push(history_message(last_history_tokens));
+            messages.push(question.clone());
+            messages
+        };
+        // mandatory = 14 + 14 + 100 output = 128 tokens.
+        // 89%: 128 + 7*104 + 34 = 890
+        let below = build(34);
+        let projection =
+            project_with_technical(&below, below.len() - 1, 1_000, 100, &[], &settings)
+                .expect("89% fits");
+        assert_eq!(projection.share.occupied(), 890);
+        assert_eq!(projection.technical, None);
+        assert_eq!(projection.messages, below);
+
+        // exactly 90%: 128 + 7*104 + 44 = 900
+        let exact = build(44);
+        let projection =
+            project_with_technical(&exact, exact.len() - 1, 1_000, 100, &[], &settings)
+                .expect("90% compresses");
+        let report = projection.technical.expect("technical report");
+        assert_eq!(report.trigger_percent, 90);
+        assert_eq!(report.target_percent, 60);
+        assert!(!report.predictive_overflow);
+        assert_eq!(report.before_percent, 90);
+        assert_eq!(report.freed_tokens, 900 - 128 - projection.share.history);
+        assert!(report.freed_tokens > 0);
+        assert!(
+            projection.share.occupied() <= 600,
+            "target occupancy 60%: {}",
+            projection.share.occupied()
+        );
+        assert_eq!(report.after_percent, 59);
+        assert_eq!(projection.messages.first(), Some(&system));
+        assert_eq!(projection.messages.last(), Some(&question));
+
+        // one token over 90%: 128 + 7*104 + 45 = 901
+        let over = build(45);
+        let projection = project_with_technical(&over, over.len() - 1, 1_000, 100, &[], &settings)
+            .expect("91% compresses");
+        let report = projection.technical.expect("technical report");
+        assert_eq!(report.before_percent, 91);
+        assert!(projection.share.occupied() <= 600);
+    }
+
+    #[test]
+    fn technical_compression_keeps_mandatory_content_and_reports_the_achievable_target() {
+        let settings = TechnicalCompressionSettings::default();
+        let system = Message::system("s".repeat(40));
+        let document = Message::user("d".repeat(2_984)); // 750 tokens active turn
+        let mut messages = vec![system.clone()];
+        messages.push(history_message(100));
+        messages.push(document.clone());
+        // mandatory = 14 + 750 + 100 output = 864 (86%); full request = 964 (97%).
+        let projection = project_with_technical(&messages, 2, 1_000, 100, &[], &settings)
+            .expect("source fits and is preserved");
+        assert_eq!(projection.messages.first(), Some(&system));
+        assert_eq!(projection.messages.last(), Some(&document));
+        assert_eq!(
+            projection.messages.len(),
+            2,
+            "only older history was dropped"
+        );
+        let report = projection.technical.expect("policy evaluated");
+        assert!(report.mandatory_exceeds_target);
+        assert_eq!(report.mandatory_tokens, 864);
+        assert_eq!(report.target_tokens, 600);
+        assert_eq!(report.freed_tokens, 100);
+        assert_eq!(report.after_percent, 87);
+        assert_eq!(projection.share.occupied(), 864);
+    }
+
+    #[test]
+    fn disabled_technical_policy_leaves_history_to_the_fit_projection() {
+        let settings = TechnicalCompressionSettings {
+            enabled: false,
+            ..TechnicalCompressionSettings::default()
+        };
+        let system = Message::system("s".repeat(40));
+        let question = Message::user("q".repeat(40));
+        let mut messages = vec![system.clone()];
+        for _ in 0..8 {
+            messages.push(history_message(104));
+        }
+        messages.push(question.clone());
+        // 128 + 832 = 960 (96%) and it still fits the window.
+        let projection =
+            project_with_technical(&messages, messages.len() - 1, 1_000, 100, &[], &settings)
+                .expect("fits");
+        assert_eq!(projection.share.occupied(), 960);
+        assert_eq!(projection.messages, messages);
+        assert_eq!(projection.technical, None);
+    }
+
+    #[test]
+    fn predictive_overflow_below_90_compresses_older_history_before_sending() {
+        let settings = TechnicalCompressionSettings::default();
+        let system = Message::system("s".repeat(40));
+        let question = Message::user("q".repeat(2_400)); // ~604 tokens active turn
+        let mut messages = vec![system.clone()];
+        for _ in 0..3 {
+            messages.push(history_message(100));
+        }
+        messages.push(question.clone());
+        // mandatory = 14 + 604 + 100 = 718; history = 300; total = 1018 > 1000.
+        let projection =
+            project_with_technical(&messages, messages.len() - 1, 1_000, 100, &[], &settings)
+                .expect("predictive overflow compresses");
+        let report = projection.technical.expect("policy evaluated");
+        assert!(report.predictive_overflow);
+        assert_eq!(report.before_percent, 102);
+        assert_eq!(report.target_tokens, 600);
+        assert!(report.mandatory_exceeds_target);
+        assert!(projection.messages.contains(&question));
+        assert_eq!(projection.messages.first(), Some(&system));
     }
 
     #[test]

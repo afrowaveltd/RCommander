@@ -744,7 +744,7 @@ mod tests {
 /// Defaults are enabled, 90% trigger and 60% target. The threshold is a safe
 /// compression opportunity, not a provider maximum: a complete source that fits
 /// with its required reserves is never split solely because inserting it crosses it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TechnicalCompressionSettings {
     pub enabled: bool,

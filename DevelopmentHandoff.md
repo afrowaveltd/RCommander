@@ -1,3 +1,23 @@
+## 2026-12-23 — CHAT.3b partial: automatic technical compression wiring
+
+Connected `TechnicalCompressionSettings` (enabled true, 90% trigger, 60% target) to shared
+`project_with_technical` used by direct/routed chat and rooms: only older history is
+deterministically shortened at exact 90%+/predictive overflow to the target; instructions,
+active turn/whole source, tools and output reserve stay mandatory; a fitting source is not
+split; mandatory > target is preserved and reported; tiny targets retain the latest fitting
+group. Report carries before/after occupancy and freed/target/mandatory tokens into
+`RequestContextDiagnostics`, `ChatSession.last_compression`, context indicator
+(`last_compression`/`freed_tokens`) and `RoomTurnContext`; room re-checks target after digest
+when protected content fits. Economic Disabled still protects technically; technical
+Disabled keeps fit-only projection. Options → Models exposes enable/trigger/target with
+validation; EN/CS/AR synced. Tests: rc-runtime chat_context **9/0**, rcommander
+technical_compression **3/0**, room technical protection **1/0**, context_indicator **4/0**,
+ui::dialogs **29/0**, rc-i18n **68/0**; focused model::chat **351/0/12**, model::room
+**31/0/1**. Gates (Linux, Rust 1.97.1): fmt clean, workspace **4,150 / 0 / 48**, all-targets
+**4,127 / 0 / 48**, strict Clippy and release clean. No paid calls. Windows VM/CI pending.
+Next: remaining CHAT.3b whole-source/transport/accuracy slices or owner P2/P4 work. Details:
+`Docs/Chat3bTechnicalCompression-2026-12-23.md`.
+
 ## 2026-12-23 — P3 live generation telemetry implemented locally
 
 Shared `rc_runtime::generation_telemetry` tracker with monotonic provider-receipt
