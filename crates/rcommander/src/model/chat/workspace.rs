@@ -363,10 +363,82 @@ impl Model {
         }
         let mut files = Vec::new();
         let mut document_tokens = 0u64;
+        let mut extracted_bytes = 0u64;
         for file in &workspace.files {
             let target = TextTarget::capture(&file.copy, policy, now)?;
-            if captured_document_format(&target, policy, now)?.is_some() {
-                return Err(WorkspacePromptError::NeedsRanges);
+            if let Some(format) = captured_document_format(&target, policy, now)? {
+                // The container's own extracted text is the source volume; compressed
+                // bytes on disk are not what the model receives. Extraction uses the
+                // existing rc_viewer reader with no macros/active content.
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let document = rc_viewer::Document::open(target.path(), format, &cancel)
+                    .map_err(|_| WorkspacePromptError::NeedsRanges)?;
+                let total = document.units();
+                if total == 0 {
+                    return Err(WorkspacePromptError::NeedsRanges);
+                }
+                let extraction = document
+                    .extract(1, total, &cancel)
+                    .map_err(|_| WorkspacePromptError::NeedsRanges)?;
+                if !extraction.coverage.complete() {
+                    return Err(WorkspacePromptError::NeedsRanges);
+                }
+                let (noun, one, textless) = match document.unit() {
+                    rc_viewer::LocationUnit::Page => {
+                        ("pages", "page", "(no text layer on this page)")
+                    }
+                    rc_viewer::LocationUnit::Section => {
+                        ("sections", "section", "(no text in this section)")
+                    }
+                    rc_viewer::LocationUnit::SheetRange => (
+                        "sheet ranges",
+                        "sheet range",
+                        "(no text in this sheet range)",
+                    ),
+                    rc_viewer::LocationUnit::Slide => {
+                        ("slides", "slide", "(no text on this slide)")
+                    }
+                };
+                let mut text = String::new();
+                for (index, block) in extraction.blocks.iter().enumerate() {
+                    let position = match block.location.name() {
+                        Some(name) if !name.trim().is_empty() => {
+                            format!("{one} {}: {name}", index + 1)
+                        }
+                        _ => format!("{one} {}", index + 1),
+                    };
+                    text.push_str(&format!("--- {position} ---\n"));
+                    if block.content == rc_viewer::Content::Text {
+                        text.push_str(block.text.trim_end());
+                        if !block.text.ends_with('\n') {
+                            text.push('\n');
+                        }
+                    } else {
+                        text.push_str(textless);
+                        text.push('\n');
+                    }
+                }
+                extracted_bytes = extracted_bytes.saturating_add(text.len() as u64);
+                if extracted_bytes > MAX_ANALYSIS_SOURCE_BYTES as u64 {
+                    return Err(WorkspacePromptError::NeedsRanges);
+                }
+                let _ = self.audit().record(
+                    "ui:workspace-context",
+                    "read",
+                    &file.copy.display().to_string(),
+                    "local model context",
+                    rc_core::audit::Verdict::Approved,
+                    "owner-selected copy; whole extracted document read",
+                );
+                document_tokens = document_tokens.saturating_add(estimate_text_tokens(&text));
+                files.push(serde_json::json!({
+                    "file": file.relative,
+                    "format": format.suffix(),
+                    "unit": noun,
+                    "units": total,
+                    "text": text
+                }));
+                continue;
             }
             let read = target.read_analysis_source(policy, now)?;
             let _ = self.audit().record(

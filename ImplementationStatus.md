@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-23 — CHAT.3b / P1.2+P3 partial: workspace whole prompt with extracted documents
+
+Workspace whole-prompt path now includes extracted PDF/DOCX/ODT/XLSX/PPTX content
+through rc_viewer alongside plain text copies, renders unit labels/textless notes,
+uses the finite extracted-text ceiling and sends all fitting workspace files in one
+measured request (e.g. workbook + explaining Markdown, `.h` + `.c`). Review/no-history
+workspace boundaries and range fallback preserved; container XML never reaches the
+model. New multi-file workbook+notes one-request test; small workspace PDF now verifies
+whole extracted page prompt; old byte-journal test uses over-window PDF so progressive
+recovery stays covered. `document_pages` **33/0/2 ignored**; local gates: workspace
+**4,159 / 0 / 48**, all-targets **4,136 / 0 / 48**, fmt/strict Clippy/release clean.
+No paid calls. Remaining: original-selection multi-source grouping, PDF pre-approval
+volume, adaptive range sizing/timeouts, OCR/multimodal, matrix, P2/P4. Details:
+`Docs/Chat3bWorkspaceDocuments-2026-12-23.md`.
+
 ## 2026-12-23 — CHAT.3b / P1.2 partial: whole-document-first document containers
 
 Document containers (PDF/DOCX/ODT/XLSX/PPTX) now use a broker-audited application

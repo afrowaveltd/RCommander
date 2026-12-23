@@ -1,3 +1,15 @@
+## 2026-12-23 — CHAT.3b / P1.2+P3 partial: workspace whole prompt with documents
+
+Extended workspace whole-source prompt to include extracted document containers with
+unit labels/textless notes and finite extracted-volume cap; combined with plain text
+in one measured request when all fit. Preserved workspace review/no-history boundaries
+and progressive fallback. New workbook+Markdown one-request test; adapted small
+workspace PDF/byte-journal fixtures. document_pages 33/0/2 ignored; local workspace
+**4,159 / 0 / 48**, all-targets **4,136 / 0 / 48**, fmt/strict Clippy/release clean.
+Remaining: original-selection multi-source grouping, PDF pre-approval volume, adaptive
+range sizing/timeouts, OCR/multimodal, matrix, P2/P4. Details:
+`Docs/Chat3bWorkspaceDocuments-2026-12-23.md`.
+
 ## 2026-12-23 — CHAT.3b / P1.2 partial: whole-document-first containers
 
 Added application whole-document extraction path through broker (`read_document_whole`,

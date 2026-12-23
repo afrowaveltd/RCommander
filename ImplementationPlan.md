@@ -217,6 +217,18 @@ preview/approval, OCR/multimodal choices, multi-document grouping, P1.3 residual
 sizing/timeouts and P2/P4 remain. See
 [Docs/Chat3bDocumentContainers-2026-12-23.md](Docs/Chat3bDocumentContainers-2026-12-23.md).
 
+### CHAT.3b / P1.2+P3 implementation note — workspace whole prompt with documents (2026-12-23, partial)
+
+Workspace whole-prompt analysis now extracts document containers (PDF/DOCX/ODT/XLSX/
+PPTX through rc_viewer, no macros) alongside text copies and sends every fitting file
+together in one measured untrusted-data prompt, preserving unit labels and textless
+notes and using extracted volume rather than compressed container bytes. A workbook
+plus explaining Markdown is verified in one request. Existing workspace review/no-
+history boundaries and range fallback are preserved. Original-selection multi-source
+grouping, PDF pre-approval exact volume, adaptive range sizing, timeouts, OCR/
+multimodal, matrix/P2/P4 remain. See
+[Docs/Chat3bWorkspaceDocuments-2026-12-23.md](Docs/Chat3bWorkspaceDocuments-2026-12-23.md).
+
 ### CHAT.3b — Adaptive context management and whole-source analysis (2026-12-22, planned)
 
 Extend the shared context/analysis infrastructure so the application uses the real

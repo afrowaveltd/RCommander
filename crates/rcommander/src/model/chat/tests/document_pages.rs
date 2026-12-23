@@ -80,21 +80,18 @@ fn a_small_workspace_pdf_is_read_as_pages_even_with_a_text_extension() {
     settle(&mut model);
 
     let requests = calls.lock().unwrap();
-    assert!(
-        requests
-            .iter()
-            .any(|request| request.contains("PAGE ONE: the quarterly figures"))
-    );
-    assert!(requests.iter().all(|request| !request.contains("%PDF-")));
-    let sources = model.chat_analysis_sources();
-    assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].state, SourceState::Complete);
     assert_eq!(
-        sources[0].unit,
-        Some(rc_runtime::analysis_sources::SourceUnit::Pages)
+        requests.len(),
+        1,
+        "the small complete workspace PDF fits one whole request"
     );
-    assert_eq!(sources[0].covered, 3);
-    assert_eq!(model.chat_analysis_coverage().unwrap().covered_bytes, 0);
+    let body = &requests[0];
+    assert!(body.contains("PAGE ONE: the quarterly figures"), "{body}");
+    assert!(body.contains("PAGE TWO: the audit opinion"), "{body}");
+    assert!(body.contains("PAGE THREE: the appendix"), "{body}");
+    assert!(body.contains("--- page 1 ---"), "{body}");
+    assert!(body.contains("--- page 3 ---"), "{body}");
+    assert!(requests.iter().all(|request| !request.contains("%PDF-")));
     assert!(!model.chat_can_continue_analysis());
 }
 
@@ -162,7 +159,7 @@ fn workspace_pdf_findings_from_an_older_byte_journal_cannot_be_resumed() {
     if !model.workspace_recovery_supported() {
         return;
     }
-    let pdf = report();
+    let pdf = long_report("REPORT");
     std::fs::write(dir.path().join("report.pdf"), &pdf).unwrap();
     mark(&mut model, dir.path(), "report.pdf");
     assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
@@ -2248,5 +2245,46 @@ fn a_complete_document_over_sixteen_units_is_sent_whole_when_it_fits() {
     assert_eq!(
         coverage.document_unit,
         Some(rc_runtime::analysis_sources::SourceUnit::Pages)
+    );
+}
+/// P1.2/P3 cross-file scenario: a workbook and an explaining document selected in
+/// one workspace are both sent in the same whole prompt when they fit together.
+#[test]
+fn workspace_whole_prompt_combines_workbook_and_explaining_text_in_one_request() {
+    let (mut model, calls, dir) = small_window_model(16_384);
+    if !model.workspace_recovery_supported() {
+        return;
+    }
+    let sheet = format!("sheet value 1 250 Kč {}", "row ".repeat(80));
+    std::fs::write(
+        dir.path().join("figures.xlsx"),
+        crate::model::toolchat::synthetic_xlsx_sheets(&[("Data", &sheet)]),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("notes.md"),
+        "# Notes\nEXPLAINING NOTES: the figure is a quarterly total.\n",
+    )
+    .unwrap();
+    mark(&mut model, dir.path(), "figures.xlsx");
+    model.left.selection.toggle("notes.md");
+    assert_eq!(model.process_with_agent(), CommandOutcome::Ok);
+    model.chat().input = "Compare the workbook with the notes".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    let requests = calls.lock().unwrap();
+    assert_eq!(requests.len(), 1, "both fitting files share one request");
+    let body = &requests[0];
+    assert!(body.contains("figures.xlsx"), "{body}");
+    assert!(body.contains("notes.md"), "{body}");
+    assert!(body.contains("sheet value 1 250 Kč"), "{body}");
+    assert!(
+        body.contains("EXPLAINING NOTES: the figure is a quarterly total."),
+        "{body}"
+    );
+    assert!(body.contains("--- sheet range 1: Data!A1:A1 ---"), "{body}");
+    assert!(
+        !body.contains("xl/worksheets"),
+        "container XML must not reach the model"
     );
 }
