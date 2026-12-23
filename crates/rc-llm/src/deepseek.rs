@@ -361,7 +361,12 @@ impl Provider for DeepSeekProvider {
         control: &StreamControl,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        let (body, options) = self.chat_payload(request, true)?;
+        let body =
+            crate::reviewed_request_body(rc_core::providers::ProviderKind::DeepSeek, request)?;
+        let options = self
+            .options(true)?
+            .content_type("application/json")
+            .map_err(LlmError::from_http)?;
         let response = super::reviewed_stream(
             access,
             self,

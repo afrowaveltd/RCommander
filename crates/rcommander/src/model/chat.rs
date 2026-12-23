@@ -3158,7 +3158,8 @@ impl Model {
             // selected window has room for the complete document and its reserve. Reviewed
             // remote runs keep their separate reviewed source scope (no implicit history).
             let mut pass = pass;
-            if remote.is_none() {
+            let include_history = remote.as_ref().is_none_or(|run| run.include_history);
+            if include_history {
                 for line in &self.chat_session.lines {
                     if line.text.is_empty() || line.streaming {
                         continue;

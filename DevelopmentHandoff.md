@@ -1,3 +1,17 @@
+## 2026-12-23 — CHAT.3b / P1.3 partial: reviewed remote inference transport
+
+Implemented exact serialized reviewed provider body sizing shared across all reviewed
+adapters, explicit bounded request-body approval (`approve_inference_with_limit`, default
+64 KiB, finite 32 MiB max, per-request and total request budgets), exact HTTP
+request-target accounting, remote original whole-source history disclosure with preview
+metadata and digest revalidation, and exact-body whole-source capacity decision. Key
+recording HTTP test receives one complete request (1.2 MB/~300k tokens + ~100k history).
+Focused: rc-network 3/0 + 1/0, rc-llm 5/0, rcommander remote_workspace 15/0; local
+workspace **4,156 / 0 / 48**, all-targets **4,133 / 0 / 48**, fmt/strict Clippy/release
+clean. No paid calls. Remaining: remote range exact shrink, phase-specific timeouts,
+document containers/multi-document/full matrix, P2/P4. Details:
+`Docs/Chat3bRemoteInferenceTransport-2026-12-23.md`.
+
 ## 2026-12-23 — CHAT.3b partial: small-source whole-source-first
 
 Removed the 128 KiB lower band from original-selection whole-source-first: every authorized

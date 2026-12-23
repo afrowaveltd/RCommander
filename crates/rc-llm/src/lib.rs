@@ -1724,6 +1724,55 @@ fn stream_chunk(value: &serde_json::Value) -> Option<StreamChunk> {
     Some(chunk)
 }
 
+/// Build the exact UTF-8 JSON body a reviewed streaming request sends to one provider kind.
+///
+/// The reviewed transport approves a specific serialized request size before the owner
+/// confirmation. Every reviewed adapter constructs its outbound body through this function
+/// (Ollama through `chat_body_streaming`), so the measured byte length is the byte length
+/// placed on the wire instead of a byte-per-token or six-times-escape guess.
+pub fn reviewed_request_body(
+    kind: ProviderKind,
+    request: &ChatRequest,
+) -> Result<String, LlmError> {
+    match kind {
+        ProviderKind::Ollama | ProviderKind::OllamaCloud => {
+            validate_generation(request)?;
+            Ok(chat_body_streaming(request))
+        }
+        ProviderKind::DeepSeek => {
+            if request.requested_runtime_context.is_some() || request.max_output_tokens == Some(0) {
+                return Err(LlmError::new(
+                    "invalid DeepSeek generation limit or runtime context",
+                ));
+            }
+            let mut body = openai_chat::request_body(request, true);
+            body["stream_options"] = serde_json::json!({"include_usage": true});
+            Ok(body.to_string())
+        }
+        ProviderKind::Strata => {
+            if request.requested_runtime_context.is_some()
+                || request.max_output_tokens == Some(0)
+                || request.reasoning.is_some()
+            {
+                return Err(LlmError::new(
+                    "reviewed Strata inference requires provider-default reasoning and context",
+                ));
+            }
+            let mut body = openai_chat::request_body(request, true);
+            body["stream_options"] = serde_json::json!({"include_usage": true});
+            Ok(body.to_string())
+        }
+    }
+}
+
+/// Exact byte length of [`reviewed_request_body`] without retaining the body buffer.
+pub fn reviewed_request_bytes(
+    kind: ProviderKind,
+    request: &ChatRequest,
+) -> Result<usize, LlmError> {
+    reviewed_request_body(kind, request).map(|body| body.len())
+}
+
 /// The `/api/chat` body asking for a stream.
 pub fn chat_body_streaming(request: &ChatRequest) -> String {
     let mut body: serde_json::Value =

@@ -2921,3 +2921,5 @@ authors = ["RCommander contributors"]
 "settings.technical.target" = "Cílová obsazenost"
 "context.compression.technical" = "technická {before} % → {after} %"
 "context.compression.mandatory" = "technická {before} % → {after} % (povinný obsah přesahuje cíl)"
+"ai.remote.review.size" = "Data: {sources} zdrojů, {bytes} bajtů; odhad {tokens} tokenů; kapacita kontextu {capacity} tokenů; schválený rozpočet požadavku až {request_limit} bajtů."
+"ai.remote.review.history" = "Historie konverzace je součástí tohoto recenzovaného jednoho požadavku: {messages} zpráv, odhad {tokens} tokenů."

@@ -2926,3 +2926,5 @@ authors = ["RCommander contributors"]
 "settings.technical.target" = "Target occupancy"
 "context.compression.technical" = "technical {before}% → {after}%"
 "context.compression.mandatory" = "technical {before}% → {after}% (mandatory content exceeds target)"
+"ai.remote.review.size" = "Data: {sources} source(s), {bytes} bytes; estimated {tokens} tokens; context capacity {capacity} tokens; approved request budget up to {request_limit} bytes."
+"ai.remote.review.history" = "Conversation history included in this reviewed single request: {messages} messages, estimated {tokens} tokens."

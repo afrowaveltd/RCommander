@@ -61,8 +61,18 @@ pub const INFERENCE_EXCHANGE_SECONDS: u64 = 120;
 /// Total response budget of one owner-approved inference grant.
 pub const INFERENCE_GRANT_BYTES: u64 = 128 * 1024 * 1024;
 
-/// Maximum serialized JSON body in a reviewed inference request.
+/// Maximum serialized JSON body in a reviewed inference request by default.
 pub const INFERENCE_REQUEST_BYTES: usize = 64 * 1024;
+
+/// Finite upper bound for an owner-approved larger reviewed inference body.
+///
+/// A reviewed run may approve the exact size of one request or a bounded analysis up to
+/// this ceiling. It is not a general network limit and applies only to `InferenceAccess`
+/// grants; ordinary tools and egress operations keep their own limits.
+pub const INFERENCE_MAX_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+
+/// Total outbound request budget of one owner-approved inference grant.
+pub const INFERENCE_GRANT_REQUEST_BYTES: u64 = 128 * 1024 * 1024;
 
 /// The caller's identity, supplied by the runtime that admitted it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -533,6 +543,7 @@ pub struct InferenceAccess {
     grant: String,
     destination: LogicalDestination,
     model: String,
+    max_request_bytes: usize,
 }
 
 impl InferenceAccess {
@@ -544,6 +555,11 @@ impl InferenceAccess {
         &self.model
     }
 
+    /// Owner-approved maximum serialized JSON body size for this inference access.
+    pub fn request_bytes_limit(&self) -> usize {
+        self.max_request_bytes
+    }
+
     pub fn revoke(&self) {
         self.broker.revoke(&self.grant);
         self.broker.end_session(&self.session);
@@ -553,21 +569,29 @@ impl InferenceAccess {
     pub fn can_continue(&self) -> bool {
         let inner = lock(&self.broker.inner);
         let now = (inner.clock)();
-        let request = self.request();
+        let request = self.request_with_body(self.max_request_bytes);
         check_caller_policy(&inner, &self.session, &request, now).is_ok()
             && select_grants(&inner, &self.session, &request, now).is_ok_and(|indices| {
                 indices.into_iter().any(|index| {
                     let state = &inner.grants[index];
                     let budget = grant_budget(&state.grant, &request);
                     state.check_budget(budget.response_bytes as u64).is_ok()
+                        && state
+                            .check_request_budget(budget.request_bytes as u64)
+                            .is_ok()
                 })
             })
     }
 
-    fn request(&self) -> EgressRequest {
+    fn request_with_body(&self, body_bytes: usize) -> EgressRequest {
+        // The HTTP transport budget includes the request target as well as the body;
+        // the owner approved a serialized body limit, so add the exact target length
+        // here and keep the grant's own per-request ceiling equal to the same sum.
+        let target_bytes = self.destination.request_target().len();
         EgressRequest::for_destination(WebOperation::Inference, self.destination.clone())
             .with_timeout(Duration::from_secs(120))
             .with_response_limit(2 * 1024 * 1024)
+            .with_request_limit(body_bytes.saturating_add(target_bytes))
     }
 
     pub fn post<'a>(
@@ -577,7 +601,8 @@ impl InferenceAccess {
         body: &str,
         options: &RequestOptions,
     ) -> Result<EgressResponse<'a>, EgressError> {
-        if body.len() > INFERENCE_REQUEST_BYTES
+        if body.len() > self.max_request_bytes
+            || body.len() > INFERENCE_MAX_REQUEST_BYTES
             || !serde_json::from_str::<serde_json::Value>(body).is_ok_and(|value| {
                 value.get("model").and_then(serde_json::Value::as_str) == Some(self.model.as_str())
                     && value.get("tools").is_none()
@@ -588,7 +613,7 @@ impl InferenceAccess {
             ));
         }
         self.broker
-            .authorize_controlled(&self.session, self.request(), control)
+            .authorize_controlled(&self.session, self.request_with_body(body.len()), control)
             .map_err(EgressError::Denied)?
             .open(proxy, None, control, Method::JsonPost, Some(body), options)
     }
@@ -873,10 +898,12 @@ impl AuthorizedEgress {
             result = Err(cancelled_exchange());
         }
         let error = result.as_ref().err();
+        let request_bytes = self.budget.request_bytes as u64;
         self.settle(
             &mut inner,
             status,
             bytes,
+            request_bytes,
             error.map(EgressError::code),
             error.map_or("", redirect_target),
         );
@@ -888,6 +915,7 @@ impl AuthorizedEgress {
         inner: &mut Inner,
         status: Option<u16>,
         bytes: u64,
+        request_bytes: u64,
         error: Option<&str>,
         redirect: &str,
     ) {
@@ -904,7 +932,12 @@ impl AuthorizedEgress {
             inner.active.remove(&id);
         }
         let state = &mut inner.grants[self.grant_index];
-        state.settle(self.budget.response_bytes as u64, bytes);
+        state.settle_with_request(
+            self.budget.response_bytes as u64,
+            bytes,
+            self.budget.request_bytes as u64,
+            request_bytes,
+        );
         let status = status.map_or_else(
             || "no-response".to_string(),
             |status| format!("status={status}"),
@@ -936,8 +969,14 @@ impl Drop for AuthorizedEgress {
         if !self.settled {
             // An unused permit has no body. An abandoned dispatched exchange
             // may have buffered unread data or unwound in a consumer callback.
-            let bytes = if self.active.is_some() {
+            let dispatched = self.active.is_some();
+            let bytes = if dispatched {
                 self.budget.response_bytes as u64
+            } else {
+                0
+            };
+            let request_bytes = if dispatched {
+                self.budget.request_bytes as u64
             } else {
                 0
             };
@@ -946,6 +985,7 @@ impl Drop for AuthorizedEgress {
                 &mut lock(&shared),
                 None,
                 bytes,
+                request_bytes,
                 Some("egress.abandoned"),
                 "",
             );
@@ -1271,6 +1311,24 @@ impl EgressBroker {
         model: &str,
         requests: u64,
     ) -> Result<InferenceAccess, EgressError> {
+        self.approve_inference_with_limit(destination, model, requests, INFERENCE_REQUEST_BYTES)
+    }
+
+    /// Register owner approval for reviewed inference with an explicit serialized
+    /// JSON body limit for that review. The limit is finite and cannot exceed
+    /// [`INFERENCE_MAX_REQUEST_BYTES`]; ordinary grants are unaffected.
+    pub fn approve_inference_with_limit(
+        self: &Arc<Self>,
+        destination: LogicalDestination,
+        model: &str,
+        requests: u64,
+        max_request_bytes: usize,
+    ) -> Result<InferenceAccess, EgressError> {
+        if max_request_bytes == 0 || max_request_bytes > INFERENCE_MAX_REQUEST_BYTES {
+            return Err(EgressError::Unavailable(
+                "inference request limit is outside the reviewed range".into(),
+            ));
+        }
         validate_inference_destination(&destination)?;
         let mut inner = lock(&self.inner);
         let handle = inner.next_handle();
@@ -1281,6 +1339,7 @@ impl EgressBroker {
         } else {
             Zone::Public
         };
+        let target_bytes = destination.request_target().len();
         let permission = EgressGrant::new(
             &grant,
             "owner approved scoped chat inference",
@@ -1291,7 +1350,9 @@ impl EgressBroker {
         .until(now.saturating_add(INFERENCE_GRANT_SECONDS))
         .requests(requests)
         .deadline(Duration::from_secs(INFERENCE_EXCHANGE_SECONDS))
-        .total_bytes(INFERENCE_GRANT_BYTES);
+        .total_bytes(INFERENCE_GRANT_BYTES)
+        .request_bytes(max_request_bytes.saturating_add(target_bytes))
+        .total_request_bytes(INFERENCE_GRANT_REQUEST_BYTES);
         permission
             .validate()
             .map_err(|error| EgressError::Unavailable(error.to_string()))?;
@@ -1321,6 +1382,7 @@ impl EgressBroker {
             grant,
             destination,
             model: model.to_owned(),
+            max_request_bytes,
         })
     }
 
@@ -1817,7 +1879,7 @@ fn reserve_grant(
             continue;
         }
         let budget = grant_budget(&state.grant, request);
-        match state.take(budget.response_bytes as u64) {
+        match state.take_with_request(budget.response_bytes as u64, budget.request_bytes as u64) {
             Ok(()) => return Ok((index, budget)),
             Err(reason) => {
                 exhausted.get_or_insert_with(|| DenialReason::GrantExhausted {
@@ -1841,10 +1903,15 @@ fn grant_budget(grant: &EgressGrant, request: &EgressRequest) -> Budget {
         .map_or(request.response_bytes, |limit| {
             request.response_bytes.min(limit)
         });
+    let request_bytes = grant
+        .max_request_bytes
+        .map_or(request.request_bytes, |limit| {
+            request.request_bytes.min(limit)
+        });
     Budget {
         timeout,
         connect_timeout: timeout.min(Duration::from_secs(8)),
-        request_bytes: request.request_bytes,
+        request_bytes,
         response_bytes: usize::try_from(response_bytes).unwrap_or(usize::MAX),
     }
 }
@@ -1857,8 +1924,12 @@ fn check_grant_budgets(
     let mut exhausted = None;
     for &index in candidates {
         let state = &grants[index];
-        let bytes = grant_budget(&state.grant, request).response_bytes as u64;
-        match state.check_budget(bytes) {
+        let budget = grant_budget(&state.grant, request);
+        let bytes = budget.response_bytes as u64;
+        match state
+            .check_budget(bytes)
+            .and_then(|()| state.check_request_budget(budget.request_bytes as u64))
+        {
             Ok(()) => return Ok(()),
             Err(reason) => exhausted.get_or_insert_with(|| DenialReason::GrantExhausted {
                 id: state.grant.id.clone(),

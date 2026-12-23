@@ -186,6 +186,10 @@ impl Model {
                     sources: Vec::new(),
                     workspace: Some((workspace, WorkspaceReview::Complete(prompt))),
                     composer,
+                    include_history: false,
+                    history_digest: 0,
+                    history_messages: 0,
+                    history_tokens: 0,
                 });
                 return CommandOutcome::Ok;
             }
@@ -213,12 +217,22 @@ impl Model {
             }
         }
         let text_only = !self.chat_session.read_original;
+        let include_history = !text_only && !sources.is_empty();
+        let (history_digest, history_messages, history_tokens) = if include_history {
+            self.remote_history_snapshot()
+        } else {
+            (0, 0, 0)
+        };
         self.chat_session.pending_remote = Some(Review {
             target,
             input,
             sources: if text_only { Vec::new() } else { sources },
             workspace: None,
             composer,
+            include_history,
+            history_digest,
+            history_messages,
+            history_tokens,
         });
         if text_only && self.settings.agent.allow_remote_models {
             // The profile already authorizes ordinary remote chat. The broker still limits

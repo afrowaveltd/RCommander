@@ -1,5 +1,26 @@
 # Implementation Status
 
+## 2026-12-23 — CHAT.3b / P1.3 partial: reviewed remote inference exact body and request-byte approval
+
+Added exact reviewed provider body constructors (`rc_llm::reviewed_request_body/bytes`)
+shared by Ollama/OllamaCloud, DeepSeek and Strata reviewed paths; explicit bounded
+approval `EgressBroker::approve_inference_with_limit` (default 64 KiB preserved,
+finite max 32 MiB); per-request and total request-byte accounting on egress grants;
+HTTP transport budget includes exact request-target bytes so exactly 64 KiB passes and
+64 KiB+1 is refused with zero connections; 128 KiB and 1 MiB explicit approvals pass
+their exact limit and refuse +1. Remote original-source review preview now reports
+source count/bytes, estimated tokens, window capacity, bounded request budget and
+explicitly lists included authorized transcript history; confirm revalidates the
+history digest and source/binding state. Remote whole-source analysis uses exact
+serialized body bytes against the approved limit; the recording HTTP key test gets
+one complete request with a 1.2 MB/~300k-token Unicode document and ~100k-token
+history. Tests: rc-network reviewed_inference 3/0, explicit_request_budgets 1/0,
+rc-llm reviewed_ 5/0, rcommander remote_workspace 15/0 (including key remote test and
+history invalidation). Local gates: workspace **4,156 / 0 / 48**, all-targets
+**4,133 / 0 / 48**, fmt/strict Clippy/release clean. No paid calls. Details:
+`Docs/Chat3bRemoteInferenceTransport-2026-12-23.md`. Next: exact adaptive remote range
+sizing/timeouts, document containers, multi-document, matrix/P2.
+
 ## 2026-12-23 — CHAT.3b partial: small-source whole-source-first
 
 Removed the artificial 128 KiB lower boundary from the original-selection whole-source-first

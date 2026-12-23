@@ -183,6 +183,25 @@ separately. Chat and room wire timestamped events; every room agent has independ
 Details and test evidence: `Docs/LiveGenerationTelemetry-2026-12-23.md`. A clickable task-board
 detail surface and mid-stream provider token parsing remain open.
 
+### CHAT.3b / P1.3 implementation note — reviewed remote inference transport slice (2026-12-23, partial)
+
+Reviewed remote inference now measures the exact serialized provider body through
+`rc_llm::reviewed_request_body` (Ollama/OllamaCloud/DeepSeek/Strata reviewed paths share
+the constructor) and approves an explicit finite per-review body limit via
+`EgressBroker::approve_inference_with_limit` (default stays 64 KiB; finite maximum
+32 MiB). Egress grants track per-request and total request bytes separately from
+response bytes; HTTP transport includes the exact request-target length so an exact
+64-KiB body is admitted while +1 byte is refused before opening a socket. Remote
+original-source review preview shows source count/bytes/estimated tokens/context
+capacity/request budget and explicitly includes authorized transcript history with a
+digest revalidation before confirm; workspace/composer no-history scopes are preserved.
+The remote whole-source path uses exact serialized body bytes against the approved
+limit and real window; the recording HTTP acceptance test received one complete
+request with >1.2 MB/~300k-token document and ~100k-token history. Remote range
+conservative sizing, phase-specific timeouts, document containers, multi-document
+grouping, full matrix and P2/P4 remain. See
+[Docs/Chat3bRemoteInferenceTransport-2026-12-23.md](Docs/Chat3bRemoteInferenceTransport-2026-12-23.md).
+
 ### CHAT.3b — Adaptive context management and whole-source analysis (2026-12-22, planned)
 
 Extend the shared context/analysis infrastructure so the application uses the real

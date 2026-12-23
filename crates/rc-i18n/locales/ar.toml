@@ -2868,3 +2868,5 @@ authors = ["RCommander contributors"]
 "settings.technical.target" = "الهدف"
 "context.compression.technical" = "تقني {before}% → {after}%"
 "context.compression.mandatory" = "تقني {before}% → {after}% (المحتوى الإلزامي يتجاوز الهدف)"
+"ai.remote.review.size" = "البيانات: {sources} مصدر، {bytes} بايت؛ تقدير {tokens} رمزًا؛ سعة السياق {capacity} رمزًا؛ ميزانية الطلب المعتمدة حتى {request_limit} بايت."
+"ai.remote.review.history" = "سجل المحادثة مشمول في هذا الطلب الواحد المراجَع: {messages} رسالة، تقدير {tokens} رمزًا."

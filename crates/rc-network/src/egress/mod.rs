@@ -34,8 +34,9 @@ pub use address::{AddressClass, AddressRefusal, Zone};
 pub use broker::{
     AuthorizedEgress, CallerScope, CallerSession, DenialReason, DownloadEffect, EgressAccess,
     EgressBroker, EgressDenial, EgressError, EgressRequest, EgressResponse,
-    INFERENCE_EXCHANGE_SECONDS, INFERENCE_GRANT_BYTES, INFERENCE_GRANT_SECONDS,
-    INFERENCE_REQUEST_BYTES, InferenceAccess, Remedy, exact_origin, max_origins, supported_schemes,
+    INFERENCE_EXCHANGE_SECONDS, INFERENCE_GRANT_BYTES, INFERENCE_GRANT_REQUEST_BYTES,
+    INFERENCE_GRANT_SECONDS, INFERENCE_MAX_REQUEST_BYTES, INFERENCE_REQUEST_BYTES, InferenceAccess,
+    Remedy, exact_origin, max_origins, supported_schemes,
 };
 pub use destination::{
     DestinationError, Host, LogicalDestination, OriginScope, Scheme, parse_host,

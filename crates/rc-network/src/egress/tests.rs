@@ -66,6 +66,128 @@ fn reviewed_inference_uses_only_its_own_request_budget() {
     remote.assert_no_connection();
 }
 
+fn inference_body_of_length(length: usize) -> String {
+    let empty = serde_json::json!({"model":"fixture","pad":""}).to_string();
+    assert!(length >= empty.len());
+    let body = serde_json::json!({
+        "model": "fixture",
+        "pad": "x".repeat(length - empty.len())
+    })
+    .to_string();
+    assert_eq!(body.len(), length);
+    body
+}
+
+#[test]
+fn reviewed_inference_default_limit_accepts_exactly_64_kib_and_refuses_one_more_byte() {
+    let remote = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", 10);
+    let broker = Arc::new(EgressBroker::new(
+        policy(),
+        Arc::new(crate::dns::SystemResolver),
+    ));
+    let destination = LogicalDestination::parse(&remote.url()).unwrap();
+    let access = broker.approve_inference(destination, "fixture", 8).unwrap();
+    assert_eq!(access.request_bytes_limit(), 64 * 1024);
+    let control = StreamControl::default();
+    for length in [64 * 1024 - 1, 64 * 1024] {
+        let body = inference_body_of_length(length);
+        let response = access
+            .post(
+                ProxySettings::Direct,
+                &control,
+                &body,
+                &RequestOptions::new(),
+            )
+            .unwrap()
+            .complete_limited(8)
+            .unwrap();
+        assert_eq!(response.status, 200);
+    }
+    assert_eq!(remote.connections(), 2);
+    let over = inference_body_of_length(64 * 1024 + 1);
+    assert!(
+        access
+            .post(
+                ProxySettings::Direct,
+                &control,
+                &over,
+                &RequestOptions::new()
+            )
+            .is_err()
+    );
+    assert_eq!(
+        remote.connections(),
+        2,
+        "an over-limit request never opens a socket"
+    );
+    access.revoke();
+}
+
+#[test]
+fn reviewed_inference_explicit_approval_allows_128_kib_and_1_mib_bounded_requests() {
+    for (limit, accepted) in [(128 * 1024, 128 * 1024), (1024 * 1024, 1024 * 1024)] {
+        let remote = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}", 10);
+        let broker = Arc::new(EgressBroker::new(
+            policy(),
+            Arc::new(crate::dns::SystemResolver),
+        ));
+        let destination = LogicalDestination::parse(&remote.url()).unwrap();
+        let access = broker
+            .approve_inference_with_limit(destination, "fixture", 4, limit)
+            .unwrap();
+        assert_eq!(access.request_bytes_limit(), limit);
+        let control = StreamControl::default();
+        let body = inference_body_of_length(accepted);
+        assert_eq!(
+            access
+                .post(
+                    ProxySettings::Direct,
+                    &control,
+                    &body,
+                    &RequestOptions::new()
+                )
+                .unwrap()
+                .complete_limited(8)
+                .unwrap()
+                .status,
+            200
+        );
+        let over = inference_body_of_length(accepted + 1);
+        assert!(
+            access
+                .post(
+                    ProxySettings::Direct,
+                    &control,
+                    &over,
+                    &RequestOptions::new()
+                )
+                .is_err()
+        );
+        assert_eq!(remote.connections(), 1);
+        access.revoke();
+    }
+    let broker = Arc::new(EgressBroker::new(
+        policy(),
+        Arc::new(crate::dns::SystemResolver),
+    ));
+    let destination = LogicalDestination::parse("http://127.0.0.1:1/api/chat").unwrap();
+    assert!(
+        broker
+            .approve_inference_with_limit(destination.clone(), "fixture", 1, 0)
+            .is_err()
+    );
+    assert!(
+        broker
+            .approve_inference_with_limit(
+                destination,
+                "fixture",
+                1,
+                INFERENCE_MAX_REQUEST_BYTES + 1
+            )
+            .is_err()
+    );
+}
+
 #[test]
 fn explicit_inference_review_satisfies_network_question_but_not_policy_denial() {
     use rc_core::policy::{Grant, Operation};
@@ -1543,10 +1665,10 @@ fn settlement_is_idempotent_under_repeated_finish() {
     );
     let inner = Arc::clone(&authorized.inner);
     let mut guard = lock(&inner);
-    authorized.settle(&mut guard, Some(200), 5, None, "");
+    authorized.settle(&mut guard, Some(200), 5, 0, None, "");
     let after_first = (guard.grants[0].requests(), guard.grants[0].bytes_used());
     let remaining_first = guard.grants[0].remaining_bytes();
-    authorized.settle(&mut guard, Some(200), 5, None, "");
+    authorized.settle(&mut guard, Some(200), 5, 0, None, "");
     assert_eq!(
         (guard.grants[0].requests(), guard.grants[0].bytes_used()),
         after_first,

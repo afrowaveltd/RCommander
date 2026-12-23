@@ -40,6 +40,13 @@ pub struct EgressGrant {
     pub max_response_bytes: Option<u64>,
     /// Ceiling over every response the grant has carried.
     pub max_total_bytes: Option<u64>,
+    /// Per-request outbound HTTP request budget (request target plus JSON body).
+    ///
+    /// `None` keeps the historical request-level default; reviewed inference sets an
+    /// explicit owner-approved body size here (plus the exact request-target length).
+    pub max_request_bytes: Option<usize>,
+    /// Ceiling over every outbound request budget the grant has carried.
+    pub max_total_request_bytes: Option<u64>,
     /// Absolute per-request deadline.
     pub deadline: Option<Duration>,
 }
@@ -62,6 +69,8 @@ impl EgressGrant {
             max_requests: None,
             max_response_bytes: None,
             max_total_bytes: None,
+            max_request_bytes: None,
+            max_total_request_bytes: None,
             deadline: None,
         }
     }
@@ -105,6 +114,18 @@ impl EgressGrant {
         self
     }
 
+    /// Bound the transport request budget (request target plus serialized body) per exchange.
+    pub fn request_bytes(mut self, bytes: usize) -> Self {
+        self.max_request_bytes = Some(bytes);
+        self
+    }
+
+    /// Bound the total outbound request budget across the grant's exchanges.
+    pub fn total_request_bytes(mut self, bytes: u64) -> Self {
+        self.max_total_request_bytes = Some(bytes);
+        self
+    }
+
     pub fn deadline(mut self, deadline: Duration) -> Self {
         self.deadline = Some(deadline);
         self
@@ -136,7 +157,11 @@ impl EgressGrant {
         if self.max_requests == Some(0) {
             return Err(GrantError::EmptyBudget);
         }
-        if self.max_response_bytes == Some(0) || self.max_total_bytes == Some(0) {
+        if self.max_response_bytes == Some(0)
+            || self.max_total_bytes == Some(0)
+            || self.max_request_bytes == Some(0)
+            || self.max_total_request_bytes == Some(0)
+        {
             return Err(GrantError::EmptyBudget);
         }
         if self.deadline == Some(Duration::ZERO) {
@@ -184,6 +209,8 @@ pub struct GrantState {
     requests: u64,
     bytes_used: u64,
     bytes_reserved: u64,
+    request_bytes_used: u64,
+    request_bytes_reserved: u64,
 }
 
 impl GrantState {
@@ -194,6 +221,8 @@ impl GrantState {
             requests: 0,
             bytes_used: 0,
             bytes_reserved: 0,
+            request_bytes_used: 0,
+            request_bytes_reserved: 0,
         }
     }
 
@@ -203,6 +232,19 @@ impl GrantState {
 
     pub fn bytes_used(&self) -> u64 {
         self.bytes_used
+    }
+
+    pub fn request_bytes_used(&self) -> u64 {
+        self.request_bytes_used
+    }
+
+    pub fn remaining_request_bytes(&self) -> Option<u64> {
+        self.grant.max_total_request_bytes.map(|max| {
+            max.saturating_sub(
+                self.request_bytes_used
+                    .saturating_add(self.request_bytes_reserved),
+            )
+        })
     }
 
     /// Remaining requests, if the grant counts them.
@@ -220,11 +262,7 @@ impl GrantState {
     }
 
     pub(super) fn check_budget(&self, bytes: u64) -> Result<(), GrantExhausted> {
-        if let Some(remaining) = self.remaining_requests()
-            && remaining == 0
-        {
-            return Err(GrantExhausted::Requests);
-        }
+        self.check_request_budget(0)?;
         if let Some(remaining) = self.remaining_bytes()
             && bytes > remaining
         {
@@ -233,11 +271,36 @@ impl GrantState {
         Ok(())
     }
 
-    /// Claim one request and reserve `bytes` of the total budget.
+    pub(super) fn check_request_budget(&self, bytes: u64) -> Result<(), GrantExhausted> {
+        if let Some(remaining) = self.remaining_requests()
+            && remaining == 0
+        {
+            return Err(GrantExhausted::Requests);
+        }
+        if let Some(remaining) = self.remaining_request_bytes()
+            && bytes > remaining
+        {
+            return Err(GrantExhausted::Bytes);
+        }
+        Ok(())
+    }
+
+    /// Claim one request and reserve `bytes` of the total response budget.
     pub fn take(&mut self, bytes: u64) -> Result<(), GrantExhausted> {
-        self.check_budget(bytes)?;
+        self.take_with_request(bytes, 0)
+    }
+
+    /// Claim one request and reserve both response and outbound request budgets.
+    pub fn take_with_request(
+        &mut self,
+        response_bytes: u64,
+        request_bytes: u64,
+    ) -> Result<(), GrantExhausted> {
+        self.check_budget(response_bytes)?;
+        self.check_request_budget(request_bytes)?;
         self.requests = self.requests.saturating_add(1);
-        self.bytes_reserved = self.bytes_reserved.saturating_add(bytes);
+        self.bytes_reserved = self.bytes_reserved.saturating_add(response_bytes);
+        self.request_bytes_reserved = self.request_bytes_reserved.saturating_add(request_bytes);
         Ok(())
     }
 
@@ -255,10 +318,22 @@ impl GrantState {
 
     /// Replace a reservation with the bytes actually transferred.
     pub fn settle(&mut self, reserved: u64, actual: u64) {
-        self.bytes_reserved = self.bytes_reserved.saturating_sub(reserved);
+        self.settle_with_request(reserved, actual, 0, 0);
+    }
+
+    pub fn settle_with_request(
+        &mut self,
+        reserved_response: u64,
+        actual_response: u64,
+        reserved_request: u64,
+        actual_request: u64,
+    ) {
+        self.bytes_reserved = self.bytes_reserved.saturating_sub(reserved_response);
         // The transport enforces the per-request ceiling, so the transferred
         // count is the amount that counts against the grant.
-        self.bytes_used = self.bytes_used.saturating_add(actual);
+        self.bytes_used = self.bytes_used.saturating_add(actual_response);
+        self.request_bytes_reserved = self.request_bytes_reserved.saturating_sub(reserved_request);
+        self.request_bytes_used = self.request_bytes_used.saturating_add(actual_request);
     }
 
     /// Rate of consumption, for diagnostics and the security page.
@@ -397,6 +472,35 @@ mod tests {
         assert_eq!(state.remaining_bytes(), Some(750));
         state.take(600).unwrap();
         assert_eq!(state.remaining_bytes(), Some(150));
+    }
+
+    #[test]
+    fn explicit_request_budgets_are_reserved_and_settled_with_response_bytes() {
+        let mut state = GrantState::new(
+            grant()
+                .requests(2)
+                .request_bytes(100)
+                .total_request_bytes(500)
+                .total_bytes(1_000),
+        );
+        state.take_with_request(100, 300).unwrap();
+        assert_eq!(state.remaining_request_bytes(), Some(200));
+        assert_eq!(
+            state.take_with_request(100, 201),
+            Err(GrantExhausted::Bytes)
+        );
+        state.settle_with_request(100, 50, 300, 250);
+        assert_eq!(state.bytes_used(), 50);
+        assert_eq!(state.request_bytes_used(), 250);
+        assert_eq!(state.remaining_request_bytes(), Some(250));
+        state.take_with_request(100, 250).unwrap();
+        assert_eq!(state.settle_with_request(100, 10, 250, 240), ());
+        assert_eq!(state.request_bytes_used(), 490);
+        assert_eq!(state.remaining_requests(), Some(0));
+        let invalid = grant().request_bytes(0);
+        assert_eq!(invalid.validate(), Err(GrantError::EmptyBudget));
+        let invalid = grant().total_request_bytes(0);
+        assert_eq!(invalid.validate(), Err(GrantError::EmptyBudget));
     }
 
     #[test]

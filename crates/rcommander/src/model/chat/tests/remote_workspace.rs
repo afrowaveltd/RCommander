@@ -641,3 +641,115 @@ fn reopening_remote_workspace_keeps_coverage_and_needs_new_authorization() {
     assert!(wire.bodies()[1].contains(&format!("New bytes start at {confirmed}")));
     assert!(reopened.chat_analysis_coverage().unwrap().complete);
 }
+/// CHAT.3b / P1.3 key acceptance: one authorized 300k-token document plus ~100k-token
+/// history to a 1M-window remote model must cross the reviewed wire as exactly one
+/// complete serialized HTTP request, measured by the actual adapter body.
+#[test]
+fn a_reviewed_remote_whole_source_sends_complete_300k_document_and_history_once() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, _calls, root) = routed_model(false, 50_000_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.connections[0].base_url.clone_from(&wire.url);
+    catalogue.models[0].context_tokens = Some(1_048_576);
+    catalogue.models[0].provider_context_tokens = Some(1_048_576);
+    catalogue.models[0].max_output_tokens = Some(512);
+    let head = "BEGIN-ž🙂 REMOTE DOKUMENT\n";
+    let middle = "\nSTŘED REMOTE DOKUMENTU — 1 250 Kč\n";
+    let tail = "\nKONEC-س REMOTE DOKUMENTU\n";
+    let fill_a = 600_000;
+    let fill_b = 1_200_000 - head.len() - middle.len() - tail.len() - fill_a;
+    let document = format!(
+        "{head}{}{middle}{}{tail}",
+        "a".repeat(fill_a),
+        "b".repeat(fill_b)
+    );
+    marked_panel(&mut model, root.path(), &[("remote-whole.txt", &document)]);
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().lines.push(ChatLine::new(
+        Speaker::User,
+        "HISTORIE-REMOTE ".to_string() + &"h".repeat(200_000),
+    ));
+    model.chat().lines.push(ChatLine::new(
+        Speaker::Model,
+        "ODPOVĚĎ-REMOTE ".to_string() + &"g".repeat(200_000),
+    ));
+    model.chat().input = QUESTION.into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    let review = model
+        .chat_remote_review()
+        .expect("large reviewed disclosure");
+    assert!(review.contains("remote-whole.txt"), "{review}");
+    assert!(review.contains("1200000"), "{review}");
+    assert!(review.contains("Conversation history included"), "{review}");
+    assert!(review.contains("1048576"), "{review}");
+    assert_eq!(wire.count(), 0);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+    let requests = wire.requests.lock().unwrap().clone();
+    let inference: Vec<&(String, String)> = requests
+        .iter()
+        .filter(|(start, _)| start.starts_with("POST /api/chat "))
+        .collect();
+    assert_eq!(
+        inference.len(),
+        1,
+        "exactly one reviewed HTTP inference request: {inference:?}"
+    );
+    let (_, body) = inference[0];
+    assert!(body.len() > 1_200_000, "body bytes {}", body.len());
+    assert!(body.contains("BEGIN-ž🙂 REMOTE DOKUMENT"));
+    assert!(body.contains("STŘED REMOTE DOKUMENTU"));
+    assert!(body.contains("KONEC-س REMOTE DOKUMENTU"));
+    assert!(body.contains("HISTORIE-REMOTE"));
+    assert!(body.contains("ODPOVĚĎ-REMOTE"));
+    let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(payload["model"], "tiny:1b");
+    assert_eq!(payload["stream"], true);
+    assert!(payload.get("tools").is_none());
+    let expected = serde_json::to_string(&document).unwrap();
+    let expected = expected.trim_matches('"');
+    assert!(
+        body.contains(expected),
+        "complete document appears verbatim in the HTTP body"
+    );
+}
+#[test]
+fn a_changed_history_invalidates_the_reviewed_whole_source_before_any_http_request() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, _calls, root) = routed_model(false, 100_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.connections[0].base_url.clone_from(&wire.url);
+    catalogue.models[0].context_tokens = Some(1_048_576);
+    catalogue.models[0].max_output_tokens = Some(512);
+    marked_panel(
+        &mut model,
+        root.path(),
+        &[("scope.txt", "AUTHORIZED ORIGINAL SCOPE")],
+    );
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model
+        .chat()
+        .lines
+        .push(ChatLine::new(Speaker::User, "APPROVED HISTORY"));
+    model.chat().input = QUESTION.into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    let review = model.chat_remote_review().expect("review");
+    assert!(review.contains("Conversation history included"), "{review}");
+    model
+        .chat()
+        .lines
+        .push(ChatLine::new(Speaker::User, "NEW HISTORY AFTER REVIEW"));
+    assert!(matches!(
+        model.chat_confirm_remote_review(),
+        CommandOutcome::Failed(_)
+    ));
+    assert_eq!(wire.count(), 0);
+    assert!(model.egress_broker().grants().is_empty());
+    assert_eq!(model.chat().input, QUESTION);
+    // The draft and source remain recoverable for a fresh preview.
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    assert!(model.chat_remote_review().is_some());
+}

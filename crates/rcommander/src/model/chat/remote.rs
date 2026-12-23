@@ -1,6 +1,6 @@
 //! Reviewed disclosure for one file-analysis objective and its continuations.
 
-use super::{CommandOutcome, Model, Pin, ProgressiveSession, Side, TurnSelection};
+use super::{CommandOutcome, Model, Pin, ProgressiveSession, Side, Speaker, TurnSelection};
 use rc_core::ai_configuration::ChatPreference;
 use rc_core::providers::{ProviderConnection, ResolvedModel, normalize_base_url, resolve};
 use rc_core::workspace::Workspace;
@@ -38,6 +38,13 @@ pub(super) struct Review {
     input: String,
     workspace: Option<(Workspace, WorkspaceReview)>,
     composer: Option<ComposerReview>,
+    /// Original-source remote analysis may include the authorized transcript in the
+    /// single reviewed whole-source request; workspace/composer scopes keep their old
+    /// no-history boundary unless explicitly designed later.
+    include_history: bool,
+    history_digest: u64,
+    history_messages: u64,
+    history_tokens: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -65,6 +72,7 @@ pub(crate) struct RemoteRun {
     pub workspace_prompt: Option<String>,
     pub workspace_versions: Option<Vec<WorkspaceVersion>>,
     pub workspace_edits: bool,
+    pub include_history: bool,
     composer: Option<ComposerReview>,
     /// Present when this run was reviewed for a project folder rather than one turn.
     pub project: Option<ProjectRemoteScope>,
@@ -93,6 +101,7 @@ impl RemoteRun {
             workspace_prompt: None,
             workspace_versions: None,
             workspace_edits: false,
+            include_history: false,
             composer: None,
             project: Some(ProjectRemoteScope { root }),
         }
@@ -571,6 +580,10 @@ impl Model {
                 },
             )),
             composer,
+            include_history: false,
+            history_digest: 0,
+            history_messages: 0,
+            history_tokens: 0,
         });
         CommandOutcome::Ok
     }
@@ -703,6 +716,12 @@ impl Model {
         } else {
             None
         };
+        let include_history = !workspace_mode && !input.is_empty() && !sources.is_empty();
+        let (history_digest, history_messages, history_tokens) = if include_history {
+            self.remote_history_snapshot()
+        } else {
+            (0, 0, 0)
+        };
         self.chat_session.pending_consent = None;
         self.chat_session.pending_remote = Some(Review {
             target,
@@ -710,8 +729,82 @@ impl Model {
             input,
             workspace,
             composer: None,
+            include_history,
+            history_digest,
+            history_messages,
+            history_tokens,
         });
         CommandOutcome::Ok
+    }
+
+    fn remote_history_snapshot(&self) -> (u64, u64, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let mut messages = 0u64;
+        let mut tokens = 0u64;
+        for line in &self.chat_session.lines {
+            if line.text.is_empty() || line.streaming {
+                continue;
+            }
+            match line.speaker {
+                Speaker::User | Speaker::Model => {
+                    messages = messages.saturating_add(1);
+                    tokens = tokens.saturating_add(
+                        rc_runtime::context_budget::estimate_text_tokens(&line.text),
+                    );
+                    let speaker = match line.speaker {
+                        Speaker::User => 0u8,
+                        Speaker::Model => 1u8,
+                        Speaker::System => 2u8,
+                    };
+                    speaker.hash(&mut hasher);
+                    line.text.hash(&mut hasher);
+                }
+                Speaker::System => {}
+            }
+        }
+        (hasher.finish(), messages, tokens)
+    }
+
+    fn remote_request_size_bound(&self, review: &Review) -> usize {
+        let mut bytes = 32 * 1024usize;
+        bytes = bytes.saturating_add(review.input.len().saturating_mul(6));
+        if let Some((workspace, _)) = &review.workspace {
+            for file in &workspace.files {
+                if let Ok(metadata) = std::fs::metadata(&file.copy) {
+                    bytes = bytes.saturating_add(
+                        usize::try_from(metadata.len())
+                            .unwrap_or(usize::MAX)
+                            .saturating_mul(6),
+                    );
+                }
+            }
+            if let Some((_, WorkspaceReview::Complete(prompt))) = &review.workspace {
+                bytes = bytes.saturating_add(prompt.len().saturating_mul(6));
+            }
+        }
+        for source in self.chat_session.sources.sources() {
+            if review.sources.contains(&source.id())
+                && let Ok(metadata) = std::fs::metadata(source.path())
+            {
+                bytes = bytes.saturating_add(
+                    usize::try_from(metadata.len())
+                        .unwrap_or(usize::MAX)
+                        .saturating_mul(6),
+                );
+            }
+        }
+        if review.include_history {
+            for line in &self.chat_session.lines {
+                if !line.text.is_empty() && !line.streaming {
+                    bytes = bytes.saturating_add(line.text.len().saturating_mul(6));
+                }
+            }
+        }
+        bytes.clamp(
+            rc_network::egress::INFERENCE_REQUEST_BYTES,
+            rc_network::egress::INFERENCE_MAX_REQUEST_BYTES,
+        )
     }
 
     pub(crate) fn chat_remote_review(&self) -> Option<String> {
@@ -763,6 +856,66 @@ impl Model {
                 ),
             ],
         );
+        let source_count = if let Some((workspace, _)) = &review.workspace {
+            workspace.files.len()
+        } else {
+            review.sources.len()
+        };
+        let source_bytes = if let Some((workspace, _)) = &review.workspace {
+            workspace
+                .files
+                .iter()
+                .filter_map(|file| std::fs::metadata(&file.copy).ok())
+                .map(|metadata| metadata.len())
+                .fold(0u64, u64::saturating_add)
+        } else {
+            self.chat_session
+                .sources
+                .sources()
+                .iter()
+                .filter(|source| review.sources.contains(&source.id()))
+                .filter_map(|source| std::fs::metadata(source.path()).ok())
+                .map(|metadata| metadata.len())
+                .fold(0u64, u64::saturating_add)
+        };
+        let estimated_tokens = source_bytes / 3 + review.history_tokens;
+        let capacity = review
+            .target
+            .resolved
+            .as_ref()
+            .and_then(|resolved| {
+                self.effective_catalogue()
+                    .models
+                    .into_iter()
+                    .find(|profile| profile.id == resolved.model_id)
+                    .and_then(|profile| profile.effective_context_tokens())
+            })
+            .map(|tokens| tokens.to_string())
+            .unwrap_or_else(|| self.t("context.unknown"));
+        text.push_str("\n\n");
+        text.push_str(&self.tf(
+            "ai.remote.review.size",
+            &[
+                ("sources", &source_count.to_string()),
+                ("bytes", &source_bytes.to_string()),
+                ("tokens", &estimated_tokens.to_string()),
+                ("capacity", &capacity),
+                (
+                    "request_limit",
+                    &self.remote_request_size_bound(review).to_string(),
+                ),
+            ],
+        ));
+        if review.include_history {
+            text.push('\n');
+            text.push_str(&self.tf(
+                "ai.remote.review.history",
+                &[
+                    ("messages", &review.history_messages.to_string()),
+                    ("tokens", &review.history_tokens.to_string()),
+                ],
+            ));
+        }
         if matches!(review.workspace, Some((_, WorkspaceReview::Ranges { .. }))) {
             text.push_str("\n\n");
             text.push_str(&self.t("ai.remote.workspace_batches"));
@@ -825,11 +978,22 @@ impl Model {
             || (review.composer.is_none()
                 && review.target.resolved.is_none()
                 && self.settings.agent.model != review.target.model)
+            || (review.include_history && self.remote_history_snapshot().0 != review.history_digest)
         {
             return self.remote_scope_error();
         }
         let text_only =
             review.composer.is_some() && review.workspace.is_none() && review.sources.is_empty();
+        let workspace_complete = matches!(
+            review.workspace.as_ref(),
+            Some((_, WorkspaceReview::Complete(_)))
+        );
+        let single_request = text_only || workspace_complete;
+        let request_limit = if single_request || self.chat_session.read_original {
+            self.remote_request_size_bound(&review)
+        } else {
+            rc_network::egress::INFERENCE_REQUEST_BYTES
+        };
         let (workspace_prompt, workspace_versions) =
             if let Some((workspace, review_mode)) = review.workspace {
                 if self.chat_session.context_free
@@ -879,14 +1043,11 @@ impl Model {
                 }
                 (None, None)
             };
-        let access = match self.egress_broker().approve_inference(
+        let access = match self.egress_broker().approve_inference_with_limit(
             review.target.destination.clone(),
             &review.target.model,
-            if text_only || workspace_prompt.is_some() {
-                1
-            } else {
-                REVIEW_EXCHANGES
-            },
+            if single_request { 1 } else { REVIEW_EXCHANGES },
+            request_limit,
         ) {
             Ok(access) => access,
             Err(error) => {
@@ -921,6 +1082,7 @@ impl Model {
                 workspace_prompt,
                 workspace_versions,
                 workspace_edits: edits,
+                include_history: review.include_history,
                 composer: review.composer,
                 project: None,
             })),

@@ -353,16 +353,7 @@ impl Provider for StrataProvider {
         control: &StreamControl,
         on_event: &mut dyn FnMut(StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        if request.requested_runtime_context.is_some()
-            || request.max_output_tokens == Some(0)
-            || request.reasoning.is_some()
-        {
-            return Err(LlmError::new(
-                "reviewed Strata inference requires provider-default reasoning and context",
-            ));
-        }
-        let mut body = openai_chat::request_body(request, true);
-        body["stream_options"] = json!({"include_usage":true});
+        let body = crate::reviewed_request_body(rc_core::providers::ProviderKind::Strata, request)?;
         let options = self
             .options(true, true)?
             .content_type("application/json")
@@ -371,7 +362,7 @@ impl Provider for StrataProvider {
             access,
             self,
             request,
-            &body.to_string(),
+            &body,
             self.proxy.clone(),
             &options,
             control,

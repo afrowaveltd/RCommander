@@ -23,7 +23,6 @@ use rc_runtime::analysis_sources::{SourceId, SourceSnapshot, SourceUnit};
 use rc_runtime::context_budget::{
     CapacitySource, ContextBudgetFacts, ContextBudgetService, MeasurementAccuracy,
     estimate_message_tokens, estimate_messages_tokens, estimate_text_tokens,
-    serialized_request_bytes,
 };
 use rc_runtime::document_analysis::{UnitCheckpoint, UnitText, UnitTextSpan};
 use rc_runtime::original_analysis::{
@@ -1237,43 +1236,55 @@ impl ProgressivePass {
                                 .saturating_add(document_tokens),
                         )
                         .max(4);
-                    let remote_transport = self.session.remote.is_some();
-                    let facts = ContextBudgetFacts {
-                        max_context_tokens: Some(budget.context),
-                        capacity_source: if self.context_limit.is_some() {
-                            CapacitySource::ModelCatalogue
-                        } else {
-                            CapacitySource::ConservativeFallback
-                        },
-                        accuracy: MeasurementAccuracy::Estimated,
-                        instructions_tokens,
-                        history_tokens,
-                        document_tokens,
-                        active_turn_tokens,
-                        output_reserve_tokens: output_tokens,
-                        reasoning_reserve_tokens: budget.reasoning_reserve,
-                        reasoning_inside_output_budget: true,
-                        transport_limit_bytes: remote_transport
-                            .then_some(rc_network::egress::INFERENCE_REQUEST_BYTES),
-                        request_bytes: if remote_transport {
-                            serialized_request_bytes(&messages).map(|bytes| bytes + 1024)
-                        } else {
-                            None
-                        },
-                        ..ContextBudgetFacts::default()
-                    };
-                    let measured = ContextBudgetService::measure(&facts);
-                    if measured.whole_request_fits() {
-                        let range_budget = request.range_budget();
-                        return Ok(Attempt {
-                            messages: request.into_messages(),
-                            range_budget,
-                            output_ceiling: budget.output_cap,
-                            commit: AttemptCommit::Bytes {
-                                range: whole,
-                                total: total_bytes,
+                    let remote_transport = self.session.remote.as_ref();
+                    let exact_body_bytes = remote_transport.and_then(|run| {
+                        let request =
+                            rc_llm::ChatRequest::new(run.target.model.clone(), messages.clone())
+                                .max_output_tokens(output_tokens);
+                        rc_llm::reviewed_request_bytes(run.target.connection.kind, &request).ok()
+                    });
+                    if remote_transport.is_some() && exact_body_bytes.is_none() {
+                        // A reviewed body that cannot be serialized with a known provider
+                        // envelope cannot be measured honestly; fall through to the range
+                        // path, which handles the provider error.
+                    } else {
+                        let facts = ContextBudgetFacts {
+                            max_context_tokens: Some(budget.context),
+                            capacity_source: if self.context_limit.is_some() {
+                                CapacitySource::ModelCatalogue
+                            } else {
+                                CapacitySource::ConservativeFallback
                             },
-                        });
+                            accuracy: MeasurementAccuracy::Estimated,
+                            instructions_tokens,
+                            history_tokens,
+                            document_tokens,
+                            active_turn_tokens,
+                            output_reserve_tokens: output_tokens,
+                            reasoning_reserve_tokens: budget.reasoning_reserve,
+                            reasoning_inside_output_budget: true,
+                            transport_limit_bytes: remote_transport
+                                .map(|run| run.access.request_bytes_limit()),
+                            request_bytes: if remote_transport.is_some() {
+                                exact_body_bytes
+                            } else {
+                                None
+                            },
+                            ..ContextBudgetFacts::default()
+                        };
+                        let measured = ContextBudgetService::measure(&facts);
+                        if measured.whole_request_fits() {
+                            let range_budget = request.range_budget();
+                            return Ok(Attempt {
+                                messages: request.into_messages(),
+                                range_budget,
+                                output_ceiling: budget.output_cap,
+                                commit: AttemptCommit::Bytes {
+                                    range: whole,
+                                    total: total_bytes,
+                                },
+                            });
+                        }
                     }
                 }
                 let input = match checkpoint.prepare_measured(
