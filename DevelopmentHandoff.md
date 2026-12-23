@@ -1,3 +1,14 @@
+## 2026-12-23 — P2 process identity, crash-safe wait claims and headless scheduler
+
+Implemented shared process identity (Linux/Windows), durable claim/lease/fencing wait
+lifecycle with OutcomeUnknown protection, composite waits and a headless AgentScheduler
+with recording-provider scenarios A–F. Tests locally: workload 44/0, process_identity
+4/0, agent_waits 16/0, agent_scheduler 6/0; workspace 4,190/0/48, all-targets
+4,167/0/48, fmt/clippy/release clean. Windows VM run (including formerly failing
+workload dead-pid lease tests), CI and remaining limitations/next steps:
+`Docs/P2ProcessIdentityAndWaitRecovery-2026-12-23.md`,
+`Docs/P2AgentScheduler-2026-12-23.md`.
+
 ## 2026-12-23 — P1.3/P1.4 adaptive progressive + phase timeouts + P2 wait service
 Evidence update: hosted Linux UI regressions `51379397601` and Quality gates
 `51379397502` both success on `61acacc`;

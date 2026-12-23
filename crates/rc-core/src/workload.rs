@@ -561,9 +561,14 @@ pub enum WaitKind {
     WaitUntil { at: i64 },
     /// Complete when a local file reaches the requested presence state.
     File { path: String, present: bool },
-    /// Complete when a local process is observed gone (Linux /proc; other
-    /// platforms report Unknown instead of pretending it exited).
-    Process { pid: u32 },
+    /// Complete when a captured local process identity is observed gone.
+    /// `started` is the shared platform creation token; a changed token means the
+    /// original process was replaced (PID reuse), not that it still runs.
+    Process {
+        pid: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        started: Option<String>,
+    },
     /// Complete when the target workload task records a terminal outcome.
     Agent {
         workload_id: String,
@@ -571,6 +576,21 @@ pub enum WaitKind {
     },
     /// Complete when an authorized external event is delivered under `key`.
     Event { key: String },
+    /// Composite: all referenced sibling waits in this workload reached a terminal
+    /// outcome; succeeds only when every child succeeded.
+    All { children: Vec<String> },
+    /// Composite: succeeds on the first child terminal success; fails only when all
+    /// children are terminal without a success.
+    Any { children: Vec<String> },
+    /// Composite: succeeds once `required` children succeeded; fails when the
+    /// remaining children can no longer reach that count.
+    Quorum {
+        children: Vec<String>,
+        required: u32,
+    },
+    /// Continue a named next task after a dependency wait reaches terminal success;
+    /// the dependency itself is preserved independently.
+    ContinueWith { wait_id: String, next_task: String },
 }
 
 impl WaitKind {
@@ -582,6 +602,10 @@ impl WaitKind {
             WaitKind::Process { .. } => "process",
             WaitKind::Agent { .. } => "agent",
             WaitKind::Event { .. } => "event",
+            WaitKind::All { .. } => "wait_all",
+            WaitKind::Any { .. } => "wait_any",
+            WaitKind::Quorum { .. } => "wait_quorum",
+            WaitKind::ContinueWith { .. } => "continue_with",
         }
     }
 }
@@ -592,9 +616,18 @@ impl WaitKind {
 pub enum WaitStatus {
     Pending,
     Ready,
+    /// A worker holds a durable lease to resume this wake; the event is retained
+    /// until the work is acknowledged or the lease is safely recovered.
+    Claimed,
+    /// The worker recorded that context/provider resumption started.
+    Resuming,
+    /// Terminal acknowledged/consumed wake (never silently lost before ack).
     Consumed,
     Cancelled,
     TimedOut,
+    /// A crashed resume may have sent an external/charged effect and its outcome is
+    /// not known; it is never auto-retried without an explicit decision.
+    OutcomeUnknown,
 }
 
 impl WaitStatus {
@@ -602,9 +635,12 @@ impl WaitStatus {
         match self {
             WaitStatus::Pending => "pending",
             WaitStatus::Ready => "ready",
+            WaitStatus::Claimed => "claimed",
+            WaitStatus::Resuming => "resuming",
             WaitStatus::Consumed => "consumed",
             WaitStatus::Cancelled => "cancelled",
             WaitStatus::TimedOut => "timed_out",
+            WaitStatus::OutcomeUnknown => "outcome_unknown",
         }
     }
 }
@@ -645,9 +681,91 @@ pub struct WaitRecord {
     /// Monotonic wake counter; duplicate events cannot increment it twice.
     #[serde(default)]
     pub wake_generation: u64,
+    /// Worker that currently owns the claim/resume lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_by: Option<String>,
+    /// Durable claim lease expiry (unix seconds); a crash lets another worker reclaim
+    /// only after this time, with a new fencing attempt number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_until: Option<i64>,
+    /// Fencing token incremented on every claim/reclaim.
+    #[serde(default)]
+    pub claim_attempt: u64,
+    /// When the worker started resuming context for this wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_started_at: Option<i64>,
+    /// True once a potentially charged/external effect may have started.
+    #[serde(default)]
+    pub external_effect_started: bool,
+    /// Authorized receipt/id of the external effect, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_receipt: Option<String>,
+    /// Durable result recorded before acknowledgement; a reclaimed worker can finish
+    /// acknowledgement without repeating the effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_result: Option<WaitOutcome>,
+    /// When the wake was finally acknowledged/consumed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_at: Option<i64>,
     /// Last verified event/detail code (never credentials or prompt content).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event: Option<String>,
+}
+
+/// Durable scheduler state of one logical agent task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentTaskState {
+    Ready,
+    Waiting,
+    Completed,
+    Failed,
+    Cancelled,
+    OutcomeUnknown,
+}
+
+impl AgentTaskState {
+    pub fn name(self) -> &'static str {
+        match self {
+            AgentTaskState::Ready => "ready",
+            AgentTaskState::Waiting => "waiting",
+            AgentTaskState::Completed => "completed",
+            AgentTaskState::Failed => "failed",
+            AgentTaskState::Cancelled => "cancelled",
+            AgentTaskState::OutcomeUnknown => "outcome_unknown",
+        }
+    }
+}
+
+/// One task owned by a logical agent and a project, stored in the existing
+/// workload record so scheduling state and waits share one lock and checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentTaskRecord {
+    pub task_id: String,
+    pub agent_id: String,
+    pub project_id: String,
+    /// Logical provider binding name resolved by the scheduler, never a credential.
+    pub provider_binding: String,
+    pub priority: i64,
+    pub state: AgentTaskState,
+    /// Opaque task working-context checkpoint (scrubbed before persistence).
+    #[serde(default)]
+    pub context: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_id: Option<String>,
+    /// Dependent agent tasks for a WaitAll-style delegation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wait_targets: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub attempts: u64,
+    #[serde(default)]
+    pub tokens: u64,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 /// One workload: an ordered set of steps with a shared objective.
@@ -683,6 +801,9 @@ pub struct Workload {
     /// Durable typed waits owned by this workload's agent tasks.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub waits: Vec<WaitRecord>,
+    /// Headless scheduler tasks owned by this workload.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_tasks: Vec<AgentTaskRecord>,
     /// Terminal outcomes of tasks used for dependent-agent waits. Additive and
     /// protected by the same workload lock/revision writer.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -715,6 +836,7 @@ impl Workload {
             assignment: None,
             steps: Vec::new(),
             waits: Vec::new(),
+            agent_tasks: Vec::new(),
             task_outcomes: BTreeMap::new(),
             delivered_events: BTreeMap::new(),
             last_durability: None,
@@ -1037,25 +1159,36 @@ fn holder_pid(holder: &str) -> Option<u32> {
     name.strip_prefix("pid-")?.parse().ok()
 }
 
+/// Creation token carried by a holder string written by this build.
+fn holder_process_started(holder: &str) -> Option<&str> {
+    holder
+        .split_once(":id=")
+        .map(|(_, started)| started.trim())
+        .filter(|started| !started.is_empty())
+}
+
 /// When a holder string claims the lease was taken or last renewed.
 fn lock_taken_at(holder: &str) -> Option<i64> {
     holder.split('@').nth(1)?.split(':').next()?.parse().ok()
 }
 
-/// True when this process exists.
-///
-/// Only a positive answer is trusted: on a platform that cannot answer, `None` means "I do
-/// not know", and a writer is never displaced on the strength of a guess.
-fn pid_alive(pid: u32) -> Option<bool> {
-    #[cfg(target_os = "linux")]
-    {
-        Some(Path::new(&format!("/proc/{pid}")).exists())
+/// Format the durable holder claim with this process's creation identity.
+fn claim_holder(owner: &str, now: i64, nonce: &str) -> String {
+    let identity = crate::process_identity::ProcessIdentity::current();
+    match identity.started {
+        Some(started) => format!("{owner}@{now}:{nonce}:id={started}"),
+        None => format!("{owner}@{now}:{nonce}"),
     }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = pid;
-        None
-    }
+}
+
+/// True only when the claim names a PID and the shared process identity verifies
+/// that the original process is gone or replaced by a different one. A permission
+/// error or an unobservable platform keeps the claim live (fail closed).
+fn holder_process_confirmed_gone(holder: &str) -> bool {
+    let Some(pid) = holder_pid(holder) else {
+        return false;
+    };
+    crate::process_identity::process_status(pid, holder_process_started(holder)).is_confirmed_gone()
 }
 
 /// A unique, un-guessable suffix so two writers taking over at the same instant differ.
@@ -1171,7 +1304,7 @@ impl Journal {
         std::fs::create_dir_all(&self.directory)
             .map_err(|error| WorkloadError::NotPersisted(error.to_string()))?;
         let path = self.directory.join(format!("{}.lock", workload_key(id)));
-        let holder = format!("{}@{now}:{}", self.owner, nonce());
+        let holder = claim_holder(&self.owner, now, &nonce());
         match self.create_claim(&path, &holder) {
             Ok(()) => {
                 return Ok(LockGuard {
@@ -1186,11 +1319,10 @@ impl Journal {
             Err(_) => {}
         }
         let existing = std::fs::read_to_string(&path).unwrap_or_default();
-        if let Some(pid) = holder_pid(&existing)
-            && pid_alive(pid) != Some(false)
-        {
-            // Either the process is alive, or we cannot tell. Both mean "do not displace".
-            // A claim held by *this* process is refused too: one writer per workload.
+        if holder_pid(&existing).is_some() && !holder_process_confirmed_gone(&existing) {
+            // The original process is alive, or its identity cannot be verified (for
+            // example access denied). Both mean "do not displace". A claim held by
+            // *this* process is refused too: one writer per workload.
             return Err(WorkloadError::Locked(existing));
         }
         // The claim states when it was taken; that is the lease clock. The file's own
@@ -1261,7 +1393,7 @@ impl Journal {
         if !guard.still_held() {
             return Err(WorkloadError::LeaseLost(guard.holder.clone()));
         }
-        let holder = format!("{}@{now}:{}", self.owner, nonce());
+        let holder = claim_holder(&self.owner, now, &nonce());
         let temporary = guard.path.with_extension(format!("lock.renew-{}", nonce()));
         let written = (|| -> std::io::Result<()> {
             let mut file = std::fs::File::create(&temporary)?;
@@ -2350,8 +2482,23 @@ fn scrub_workload(workload: &mut Workload) -> usize {
         if let Some(event) = &mut wait.last_event {
             apply(event);
         }
+        if let Some(claimed) = &mut wait.claimed_by {
+            apply(claimed);
+        }
+        if let Some(receipt) = &mut wait.resume_receipt {
+            apply(receipt);
+        }
         if let Some(WaitOutcome::Failed(detail)) = &mut wait.outcome {
             apply(detail);
+        }
+    }
+    for task in &mut workload.agent_tasks {
+        apply(&mut task.context);
+        if let Some(result) = &mut task.result {
+            apply(result);
+        }
+        if let Some(error) = &mut task.error {
+            apply(error);
         }
     }
     for outcome in workload.task_outcomes.values_mut() {
@@ -2677,6 +2824,34 @@ mod tests {
             Ok(_) => panic!("a live writer must not be displaced by elapsed time alone"),
         }
         drop(held);
+    }
+
+    #[test]
+    fn a_claim_with_a_replaced_process_identity_is_taken_over_even_with_a_live_pid() {
+        let (_profile, journal) = journal();
+        // The PID is this live process, but the creation token is different: the
+        // original holder process is gone and the PID was reused. PID alone must not
+        // keep the stale claim alive.
+        let path = lock_path(&journal, "w1");
+        std::fs::create_dir_all(journal.directory()).unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "pid-{}@0:leftover:id=forged-creation-token",
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64
+            + LOCK_TTL_SECONDS * 2;
+        let guard = journal.acquire("w1", now).unwrap();
+        assert!(
+            guard.displaced().is_some(),
+            "the replaced holder is displaced"
+        );
     }
 
     #[test]

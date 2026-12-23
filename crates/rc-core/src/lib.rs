@@ -63,6 +63,7 @@ pub mod ops;
 pub mod original_text;
 pub mod plugin;
 pub mod policy;
+pub mod process_identity;
 pub mod prompt;
 pub mod provider_capacity;
 pub mod provider_definition;

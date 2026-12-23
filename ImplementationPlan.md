@@ -167,6 +167,23 @@ Remote review extracts PDF text volume once through rc_viewer at explicit review
 a >16 MiB text source is verified to continue through safe progressive ranges.
 See [Docs/Chat3bPdfReviewAndLargeSources-2026-12-23.md](Docs/Chat3bPdfReviewAndLargeSources-2026-12-23.md).
 
+### P2 implementation note — shared process identity, wait recovery and headless scheduler (2026-12-23)
+
+`rc_core::process_identity` now captures PID plus platform creation token (Linux boot id
++ `/proc` starttime/zombie exit code; Windows OpenProcess/GetProcessTimes/Wait/
+GetExitCodeProcess) and distinguishes Running/Exited/Replaced/AccessDenied/Unknown;
+workload leases and WaitService share it. WaitService gained durable Claimed/Resuming/
+OutcomeUnknown states with owner+lease+fencing attempt, begin/record/acknowledge crash
+recovery, never auto-retrying unknown external effects, and composite WaitAll/Any/
+Quorum/ContinueWith with cycle/dependency validation. `agent_scheduler::AgentScheduler`
+adds a headless one-slot scheduler over the same workload ledger with isolated task
+context, provider bindings, priority/fair dispatch, WaitAll delegation, authorization/
+binding recheck and recording-provider scenarios A–F. See
+[Docs/P2ProcessIdentityAndWaitRecovery-2026-12-23.md](Docs/P2ProcessIdentityAndWaitRecovery-2026-12-23.md)
+and [Docs/P2AgentScheduler-2026-12-23.md](Docs/P2AgentScheduler-2026-12-23.md).
+UI board, external event adapters, original-selection multi-document, remaining CHAT.3b
+matrix/OCR and P4 remain.
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

@@ -1,0 +1,1081 @@
+//! Headless asynchronous agent scheduler (P2).
+//!
+//! Tasks, their isolated working context and their typed waits live in the existing
+//! workload journal. The scheduler executes one provider step synchronously only when
+//! a task is Ready; waiting performs no model call and holds no slot. A waiting task
+//! releases its inference slot for any other ready project/agent, and restarts verify
+//! durable wait/claim state before restoring the exact saved task context.
+
+use crate::agent_waits::{ClaimBatch, WaitClock, WaitError, WaitService};
+use rc_core::workload::{
+    AgentTaskRecord, AgentTaskState, Journal, WaitKind, WaitOutcome, Workload, WorkloadError,
+};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SchedulerError {
+    Ledger(WorkloadError),
+    Wait(WaitError),
+    Invalid(String),
+    Conflict(String),
+    Missing(String),
+    Provider(String),
+}
+
+impl std::fmt::Display for SchedulerError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SchedulerError::Ledger(error) => write!(formatter, "{error}"),
+            SchedulerError::Wait(error) => write!(formatter, "{error}"),
+            SchedulerError::Invalid(reason) => write!(formatter, "scheduler.invalid: {reason}"),
+            SchedulerError::Conflict(reason) => write!(formatter, "scheduler.conflict: {reason}"),
+            SchedulerError::Missing(reason) => write!(formatter, "scheduler.missing: {reason}"),
+            SchedulerError::Provider(reason) => write!(formatter, "scheduler.provider: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for SchedulerError {}
+impl From<WorkloadError> for SchedulerError {
+    fn from(error: WorkloadError) -> Self {
+        SchedulerError::Ledger(error)
+    }
+}
+impl From<WaitError> for SchedulerError {
+    fn from(error: WaitError) -> Self {
+        SchedulerError::Wait(error)
+    }
+}
+
+/// Logical provider/model binding resolved only when a task is about to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ModelBinding {
+    pub provider: String,
+    pub model: String,
+    pub context_tokens: u64,
+}
+
+/// Immutable task view passed to a provider adapter; the scheduler never mixes
+/// another task's context into it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskView {
+    pub workload_id: String,
+    pub task_id: String,
+    pub agent_id: String,
+    pub project_id: String,
+    pub priority: i64,
+    pub attempt: u64,
+    pub context: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProviderAction {
+    Wait {
+        kind: WaitKind,
+        deadline: Option<i64>,
+    },
+    Complete {
+        result: String,
+    },
+    Fail {
+        error: String,
+    },
+    WaitAll {
+        targets: Vec<(String, String)>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderReply {
+    pub context: String,
+    pub tokens: u64,
+    pub action: ProviderAction,
+}
+
+/// Recording/mock/local provider adapter used by the headless scheduler.
+pub trait SchedulerProvider: Send + Sync {
+    fn run(&self, task: &TaskView, binding: &ModelBinding) -> Result<ProviderReply, String>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SchedulerEvent {
+    TaskWaiting {
+        workload_id: String,
+        task_id: String,
+        wait_id: String,
+    },
+    TaskResumed {
+        workload_id: String,
+        task_id: String,
+        attempt: u64,
+    },
+    TaskWaitAll {
+        workload_id: String,
+        task_id: String,
+        targets: Vec<(String, String)>,
+    },
+    TaskCompleted {
+        workload_id: String,
+        task_id: String,
+        result: String,
+    },
+    TaskFailed {
+        workload_id: String,
+        task_id: String,
+        error: String,
+    },
+    TaskOutcomeUnknown {
+        workload_id: String,
+        task_id: String,
+        wait_id: String,
+    },
+}
+
+pub struct AgentScheduler {
+    journal: Journal,
+    clock: WaitClock,
+    service: WaitService,
+    provider: Arc<dyn SchedulerProvider>,
+    bindings: Arc<RwLock<BTreeMap<String, ModelBinding>>>,
+    authorizer: Arc<dyn Fn(&AgentTaskRecord) -> bool + Send + Sync>,
+    worker_id: String,
+    loaded_model: Mutex<Option<String>>,
+    model_loads: Mutex<u64>,
+}
+
+impl AgentScheduler {
+    pub fn new(
+        journal: Journal,
+        clock: WaitClock,
+        provider: Arc<dyn SchedulerProvider>,
+        bindings: BTreeMap<String, ModelBinding>,
+        worker_id: impl Into<String>,
+    ) -> Self {
+        let service = WaitService::new(journal.clone(), clock.clone());
+        Self {
+            journal,
+            clock,
+            service,
+            provider,
+            bindings: Arc::new(RwLock::new(bindings)),
+            authorizer: Arc::new(|_| true),
+            worker_id: worker_id.into(),
+            loaded_model: Mutex::new(None),
+            model_loads: Mutex::new(0),
+        }
+    }
+
+    pub fn with_authorizer(
+        mut self,
+        authorizer: Arc<dyn Fn(&AgentTaskRecord) -> bool + Send + Sync>,
+    ) -> Self {
+        self.authorizer = authorizer;
+        self
+    }
+
+    pub fn bindings(&self) -> Arc<RwLock<BTreeMap<String, ModelBinding>>> {
+        self.bindings.clone()
+    }
+
+    pub fn wait_service(&self) -> &WaitService {
+        &self.service
+    }
+
+    pub fn journal(&self) -> &Journal {
+        &self.journal
+    }
+
+    pub fn model_loads(&self) -> u64 {
+        *self.model_loads.lock().unwrap()
+    }
+
+    pub fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    fn save_workload(
+        &self,
+        guard: &rc_core::workload::LockGuard,
+        workload: &mut Workload,
+    ) -> Result<(), SchedulerError> {
+        self.journal.save(guard, workload, self.now())?;
+        Ok(())
+    }
+
+    /// Submit a Ready task with its own isolated working context.
+    // The arguments mirror the persisted task identity/record fields directly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_task(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+        agent_id: &str,
+        project_id: &str,
+        provider_binding: &str,
+        priority: i64,
+        context: impl Into<String>,
+    ) -> Result<AgentTaskRecord, SchedulerError> {
+        if [workload_id, task_id, agent_id, project_id, provider_binding]
+            .iter()
+            .any(|value| value.trim().is_empty() || value.chars().any(char::is_control))
+        {
+            return Err(SchedulerError::Invalid(
+                "task identities must be short non-empty identifiers".into(),
+            ));
+        }
+        let now = self.now();
+        let guard = self.journal.acquire(workload_id, now)?;
+        let mut workload = if self.journal.path_for(workload_id).exists() {
+            self.journal.load(workload_id)?
+        } else {
+            Workload::new(workload_id, "durable agent scheduler", now)
+        };
+        if workload
+            .agent_tasks
+            .iter()
+            .any(|task| task.task_id == task_id)
+        {
+            return Err(SchedulerError::Conflict(format!(
+                "task {task_id} already exists in {workload_id}"
+            )));
+        }
+        let record = AgentTaskRecord {
+            task_id: task_id.to_string(),
+            agent_id: agent_id.to_string(),
+            project_id: project_id.to_string(),
+            provider_binding: provider_binding.to_string(),
+            priority,
+            state: AgentTaskState::Ready,
+            context: context.into(),
+            wait_id: None,
+            wait_targets: Vec::new(),
+            result: None,
+            error: None,
+            attempts: 0,
+            tokens: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        workload.agent_tasks.push(record.clone());
+        self.save_workload(&guard, &mut workload)?;
+        Ok(record)
+    }
+
+    pub fn task(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+    ) -> Result<Option<AgentTaskRecord>, SchedulerError> {
+        Ok(self
+            .journal
+            .load(workload_id)?
+            .agent_tasks
+            .into_iter()
+            .find(|task| task.task_id == task_id))
+    }
+
+    pub fn tasks(&self) -> Result<Vec<(String, AgentTaskRecord)>, SchedulerError> {
+        let (readable, _) = self.journal.scan();
+        let mut out = Vec::new();
+        for workload in readable {
+            for task in workload.agent_tasks {
+                out.push((workload.id.clone(), task));
+            }
+        }
+        Ok(out)
+    }
+
+    fn update_task<T>(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+        update: impl FnOnce(&mut AgentTaskRecord, i64) -> T,
+    ) -> Result<T, SchedulerError> {
+        let now = self.now();
+        let guard = self.journal.acquire(workload_id, now)?;
+        let mut workload = self.journal.load(workload_id)?;
+        let task = workload
+            .agent_tasks
+            .iter_mut()
+            .find(|task| task.task_id == task_id)
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))?;
+        let value = update(task, now);
+        self.save_workload(&guard, &mut workload)?;
+        Ok(value)
+    }
+
+    fn task_for_wait(
+        &self,
+        wait_id: &str,
+    ) -> Result<Option<(String, AgentTaskRecord)>, SchedulerError> {
+        for (workload_id, task) in self.tasks()? {
+            if task.wait_id.as_deref() == Some(wait_id) {
+                return Ok(Some((workload_id, task)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run dispatch rounds until no task is runnable without waiting.
+    pub fn run_round(&self) -> Result<Vec<SchedulerEvent>, SchedulerError> {
+        let mut events = Vec::new();
+        let mut guard_steps = 0usize;
+        loop {
+            guard_steps += 1;
+            if guard_steps > 512 {
+                return Err(SchedulerError::Invalid(
+                    "scheduler did not reach a quiescent state within 512 steps".into(),
+                ));
+            }
+            let _ = self.service.poll()?;
+            self.resume_claimed_waits(&mut events)?;
+            self.resolve_wait_all(&mut events)?;
+            let Some((workload_id, task)) = self.next_ready_task()? else {
+                break;
+            };
+            let binding = self
+                .bindings
+                .read()
+                .map_err(|_| SchedulerError::Invalid("binding lock poisoned".into()))?
+                .get(&task.provider_binding)
+                .cloned();
+            if !(self.authorizer)(&task) {
+                self.update_task(&workload_id, &task.task_id, |task, now| {
+                    task.state = AgentTaskState::Failed;
+                    task.error = Some("authorization_denied".into());
+                    task.updated_at = now;
+                })?;
+                events.push(SchedulerEvent::TaskFailed {
+                    workload_id: workload_id.clone(),
+                    task_id: task.task_id.clone(),
+                    error: "authorization_denied".into(),
+                });
+                continue;
+            }
+            let Some(binding) = binding else {
+                self.update_task(&workload_id, &task.task_id, |task, now| {
+                    task.state = AgentTaskState::Failed;
+                    task.error = Some("provider_binding_unavailable".into());
+                    task.updated_at = now;
+                })?;
+                events.push(SchedulerEvent::TaskFailed {
+                    workload_id,
+                    task_id: task.task_id,
+                    error: "provider_binding_unavailable".into(),
+                });
+                continue;
+            };
+            if let Ok(mut loaded) = self.loaded_model.lock()
+                && loaded.as_deref() != Some(binding.model.as_str())
+            {
+                if let Ok(mut loads) = self.model_loads.lock() {
+                    *loads = loads.saturating_add(1);
+                }
+                *loaded = Some(binding.model.clone());
+            }
+            let view = TaskView {
+                workload_id: workload_id.clone(),
+                task_id: task.task_id.clone(),
+                agent_id: task.agent_id.clone(),
+                project_id: task.project_id.clone(),
+                priority: task.priority,
+                attempt: task.attempts,
+                context: task.context.clone(),
+            };
+            let reply = self
+                .provider
+                .run(&view, &binding)
+                .map_err(SchedulerError::Provider)?;
+            match reply.action {
+                ProviderAction::Wait { kind, deadline } => {
+                    let wait = self.service.register(
+                        &workload_id,
+                        &task.task_id,
+                        &task.agent_id,
+                        kind,
+                        deadline,
+                    )?;
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.context = reply.context;
+                        task.tokens = task.tokens.saturating_add(reply.tokens);
+                        task.wait_id = Some(wait.id.clone());
+                        task.state = AgentTaskState::Waiting;
+                        task.attempts = task.attempts.saturating_add(1);
+                        task.updated_at = now;
+                    })?;
+                    events.push(SchedulerEvent::TaskWaiting {
+                        workload_id,
+                        task_id: task.task_id,
+                        wait_id: wait.id,
+                    });
+                }
+                ProviderAction::Complete { result } => {
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.context = reply.context;
+                        task.tokens = task.tokens.saturating_add(reply.tokens);
+                        task.result = Some(result.clone());
+                        task.error = None;
+                        task.state = AgentTaskState::Completed;
+                        task.attempts = task.attempts.saturating_add(1);
+                        task.updated_at = now;
+                    })?;
+                    let _ = self.service.complete_task(
+                        &workload_id,
+                        &task.task_id,
+                        WaitOutcome::Succeeded,
+                    )?;
+                    events.push(SchedulerEvent::TaskCompleted {
+                        workload_id,
+                        task_id: task.task_id,
+                        result,
+                    });
+                }
+                ProviderAction::Fail { error } => {
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.context = reply.context;
+                        task.tokens = task.tokens.saturating_add(reply.tokens);
+                        task.error = Some(error.clone());
+                        task.state = AgentTaskState::Failed;
+                        task.attempts = task.attempts.saturating_add(1);
+                        task.updated_at = now;
+                    })?;
+                    let _ = self.service.complete_task(
+                        &workload_id,
+                        &task.task_id,
+                        WaitOutcome::Failed(error.clone()),
+                    )?;
+                    events.push(SchedulerEvent::TaskFailed {
+                        workload_id,
+                        task_id: task.task_id,
+                        error,
+                    });
+                }
+                ProviderAction::WaitAll { targets } => {
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.context = reply.context;
+                        task.tokens = task.tokens.saturating_add(reply.tokens);
+                        task.wait_targets = targets.clone();
+                        task.state = AgentTaskState::Waiting;
+                        task.attempts = task.attempts.saturating_add(1);
+                        task.updated_at = now;
+                    })?;
+                    events.push(SchedulerEvent::TaskWaitAll {
+                        workload_id,
+                        task_id: task.task_id,
+                        targets,
+                    });
+                }
+            }
+        }
+        Ok(events)
+    }
+
+    fn resume_claimed_waits(&self, events: &mut Vec<SchedulerEvent>) -> Result<(), SchedulerError> {
+        let batch: ClaimBatch = self.service.claim_ready(&self.worker_id, 300)?;
+        for unknown in batch.outcome_unknown {
+            if let Some((workload_id, task)) = self.task_for_wait(&unknown.id)? {
+                self.update_task(&workload_id, &task.task_id, |task, now| {
+                    task.state = AgentTaskState::OutcomeUnknown;
+                    task.error = Some("resume_outcome_unknown".into());
+                    task.updated_at = now;
+                })?;
+                events.push(SchedulerEvent::TaskOutcomeUnknown {
+                    workload_id,
+                    task_id: task.task_id,
+                    wait_id: unknown.id,
+                });
+            }
+        }
+        for claimed in batch.claimed {
+            let wait = &claimed.record;
+            let Some((workload_id, task)) = self.task_for_wait(&wait.id)? else {
+                // Not a scheduler-owned wait; acknowledge it back so another owner
+                // can claim it on the next poll rather than leaving it stranded.
+                if let Some(owner) = self
+                    .journal
+                    .scan()
+                    .0
+                    .into_iter()
+                    .find(|workload| workload.waits.iter().any(|item| item.id == wait.id))
+                    .map(|workload| workload.id)
+                {
+                    let _ = self.service.acknowledge(
+                        &owner,
+                        &wait.id,
+                        &self.worker_id,
+                        wait.claim_attempt,
+                    );
+                }
+                continue;
+            };
+            self.update_task(&workload_id, &task.task_id, |task, now| {
+                task.wait_id = None;
+                task.state = AgentTaskState::Ready;
+                task.error = None;
+                task.updated_at = now;
+            })?;
+            self.service.acknowledge(
+                &workload_id,
+                &wait.id,
+                &self.worker_id,
+                wait.claim_attempt,
+            )?;
+            events.push(SchedulerEvent::TaskResumed {
+                workload_id,
+                task_id: task.task_id,
+                attempt: wait.claim_attempt,
+            });
+        }
+        Ok(())
+    }
+
+    fn resolve_wait_all(&self, events: &mut Vec<SchedulerEvent>) -> Result<(), SchedulerError> {
+        let tasks = self.tasks()?;
+        for (workload_id, task) in tasks {
+            if task.state != AgentTaskState::Waiting || task.wait_targets.is_empty() {
+                continue;
+            }
+            let mut results = Vec::new();
+            let mut all_done = true;
+            for (target_workload, target_task) in &task.wait_targets {
+                let loaded = self.journal.load(target_workload).ok();
+                let outcome = loaded
+                    .as_ref()
+                    .and_then(|workload| workload.task_outcomes.get(target_task).cloned());
+                match outcome {
+                    Some(outcome) => {
+                        let result = loaded
+                            .as_ref()
+                            .and_then(|workload| {
+                                workload
+                                    .agent_tasks
+                                    .iter()
+                                    .find(|task| &task.task_id == target_task)
+                                    .and_then(|task| task.result.clone())
+                            })
+                            .unwrap_or_default();
+                        results.push(format!(
+                            "{target_workload}/{target_task}: {outcome:?} {result}"
+                        ))
+                    }
+                    None => {
+                        all_done = false;
+                        break;
+                    }
+                }
+            }
+            if all_done {
+                let appendix = format!("\nDELEGATED_RESULTS\n{}", results.join("\n"));
+                self.update_task(&workload_id, &task.task_id, |task, now| {
+                    task.context.push_str(&appendix);
+                    task.wait_targets.clear();
+                    task.state = AgentTaskState::Ready;
+                    task.updated_at = now;
+                })?;
+                events.push(SchedulerEvent::TaskResumed {
+                    workload_id,
+                    task_id: task.task_id,
+                    attempt: 0,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn next_ready_task(&self) -> Result<Option<(String, AgentTaskRecord)>, SchedulerError> {
+        let mut ready: Vec<(String, AgentTaskRecord)> = self
+            .tasks()?
+            .into_iter()
+            .filter(|(_, task)| task.state == AgentTaskState::Ready)
+            .collect();
+        ready.sort_by(|left, right| {
+            right
+                .1
+                .priority
+                .cmp(&left.1.priority)
+                .then_with(|| left.1.updated_at.cmp(&right.1.updated_at))
+                .then_with(|| left.1.task_id.cmp(&right.1.task_id))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+        Ok(ready.into_iter().next())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::{BTreeMap, HashMap, VecDeque};
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+
+    struct RecordingProvider {
+        replies: Mutex<HashMap<String, VecDeque<ProviderReply>>>,
+        calls: Mutex<Vec<(String, String, String)>>,
+    }
+
+    impl RecordingProvider {
+        fn new(replies: Vec<(&str, ProviderReply)>) -> Self {
+            let mut map: HashMap<String, VecDeque<ProviderReply>> = HashMap::new();
+            for (task, reply) in replies {
+                map.entry(task.to_string()).or_default().push_back(reply);
+            }
+            Self {
+                replies: Mutex::new(map),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, String, String)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl SchedulerProvider for RecordingProvider {
+        fn run(&self, task: &TaskView, binding: &ModelBinding) -> Result<ProviderReply, String> {
+            self.calls.lock().unwrap().push((
+                task.task_id.clone(),
+                task.context.clone(),
+                binding.model.clone(),
+            ));
+            self.replies
+                .lock()
+                .unwrap()
+                .get_mut(&task.task_id)
+                .and_then(VecDeque::pop_front)
+                .ok_or_else(|| format!("no scripted reply for {}", task.task_id))
+        }
+    }
+
+    fn bindings() -> BTreeMap<String, ModelBinding> {
+        BTreeMap::from([(
+            "local".into(),
+            ModelBinding {
+                provider: "ollama".into(),
+                model: "tiny:1b".into(),
+                context_tokens: 4_096,
+            },
+        )])
+    }
+
+    fn fixture(
+        replies: Vec<(&str, ProviderReply)>,
+    ) -> (
+        tempfile::TempDir,
+        Journal,
+        Arc<AtomicI64>,
+        Arc<RecordingProvider>,
+        AgentScheduler,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = Journal::at(dir.path().join("workloads"));
+        let clock = Arc::new(AtomicI64::new(1_000));
+        let provider = Arc::new(RecordingProvider::new(replies));
+        let service_clock = clock.clone();
+        let scheduler = AgentScheduler::new(
+            journal.clone(),
+            Arc::new(move || service_clock.load(Ordering::Acquire)),
+            provider.clone(),
+            bindings(),
+            "worker-1",
+        );
+        (dir, journal, clock, provider, scheduler)
+    }
+
+    fn wait_reply(context: &str, key: &str, deadline: Option<i64>, tokens: u64) -> ProviderReply {
+        ProviderReply {
+            context: context.into(),
+            tokens,
+            action: ProviderAction::Wait {
+                kind: WaitKind::Event { key: key.into() },
+                deadline,
+            },
+        }
+    }
+
+    fn complete_reply(context: &str, result: &str, tokens: u64) -> ProviderReply {
+        ProviderReply {
+            context: context.into(),
+            tokens,
+            action: ProviderAction::Complete {
+                result: result.into(),
+            },
+        }
+    }
+
+    #[test]
+    fn scenario_a_one_slot_two_projects_waits_without_model_calls_and_restores_context() {
+        let (_dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "ci-wait",
+                wait_reply("A-CONTEXT|WAITING-CI", "ci:run-1", Some(2_800), 12),
+            ),
+            (
+                "edit",
+                complete_reply("B-CONTEXT|SAFE-POINT", "B-RESULT", 8),
+            ),
+            (
+                "ci-wait",
+                complete_reply("A-CONTEXT|WAITING-CI|CI-SUCCESS", "A-RESULT", 7),
+            ),
+        ]);
+        scheduler
+            .submit_task(
+                "project-a",
+                "ci-wait",
+                "agent-1",
+                "A",
+                "local",
+                10,
+                "A-CONTEXT",
+            )
+            .unwrap();
+        scheduler
+            .submit_task("project-b", "edit", "agent-1", "B", "local", 1, "B-CONTEXT")
+            .unwrap();
+        let events = scheduler.run_round().unwrap();
+        assert!(events.iter().any(|event| matches!(event, SchedulerEvent::TaskWaiting { task_id, .. } if task_id == "ci-wait")));
+        assert!(events.iter().any(|event| matches!(event, SchedulerEvent::TaskCompleted { task_id, .. } if task_id == "edit")));
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 2, "A waits and releases the slot for B");
+        assert_eq!(calls[0].0, "ci-wait");
+        assert_eq!(calls[0].1, "A-CONTEXT");
+        assert_eq!(calls[1].0, "edit");
+        assert_eq!(calls[1].1, "B-CONTEXT");
+        let a = scheduler.task("project-a", "ci-wait").unwrap().unwrap();
+        assert_eq!(a.state, AgentTaskState::Waiting);
+        assert_eq!(a.context, "A-CONTEXT|WAITING-CI");
+        let b = scheduler.task("project-b", "edit").unwrap().unwrap();
+        assert_eq!(b.state, AgentTaskState::Completed);
+        assert_eq!(b.context, "B-CONTEXT|SAFE-POINT");
+        assert_eq!(b.result.as_deref(), Some("B-RESULT"));
+        assert_eq!(a.tokens, 12);
+        assert_eq!(b.tokens, 8);
+        assert_eq!(
+            scheduler.model_loads(),
+            1,
+            "small pause must not reload the same model"
+        );
+
+        assert_eq!(
+            scheduler
+                .wait_service()
+                .deliver_event("project-a", "ci:run-1", WaitOutcome::Succeeded)
+                .unwrap(),
+            crate::agent_waits::EventDelivery::Delivered { ready_waits: 1 }
+        );
+        assert_eq!(provider.calls().len(), 2, "no model request during waiting");
+        let events = scheduler.run_round().unwrap();
+        assert!(events.iter().any(|event| matches!(event, SchedulerEvent::TaskResumed { task_id, .. } if task_id == "ci-wait")));
+        assert!(events.iter().any(|event| matches!(event, SchedulerEvent::TaskCompleted { task_id, .. } if task_id == "ci-wait")));
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].0, "ci-wait");
+        assert_eq!(
+            calls[2].1, "A-CONTEXT|WAITING-CI",
+            "the exact saved context is restored, not B's context"
+        );
+        let a = scheduler.task("project-a", "ci-wait").unwrap().unwrap();
+        assert_eq!(a.state, AgentTaskState::Completed);
+        assert_eq!(a.result.as_deref(), Some("A-RESULT"));
+        assert_eq!(a.tokens, 19);
+        assert_eq!(scheduler.model_loads(), 1);
+        assert_eq!(
+            scheduler
+                .wait_service()
+                .deliver_event("project-a", "ci:run-1", WaitOutcome::Succeeded)
+                .unwrap(),
+            crate::agent_waits::EventDelivery::Duplicate
+        );
+        assert_eq!(
+            provider.calls().len(),
+            3,
+            "duplicate CI event causes no extra run"
+        );
+    }
+
+    #[test]
+    fn scenario_b_three_logical_agents_share_one_model_with_independent_stats() {
+        let (_dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            ("t1", complete_reply("C1", "R1", 5)),
+            ("t2", complete_reply("C2", "R2", 7)),
+            ("t3", complete_reply("C3", "R3", 9)),
+        ]);
+        scheduler
+            .submit_task("p1", "t1", "agent-1", "P1", "local", 3, "CTX1")
+            .unwrap();
+        scheduler
+            .submit_task("p2", "t2", "agent-2", "P2", "local", 2, "CTX2")
+            .unwrap();
+        scheduler
+            .submit_task("p3", "t3", "agent-3", "P3", "local", 1, "CTX3")
+            .unwrap();
+        let events = scheduler.run_round().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, SchedulerEvent::TaskCompleted { .. }))
+                .count(),
+            3
+        );
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(
+            calls.iter().map(|call| call.0.as_str()).collect::<Vec<_>>(),
+            vec!["t1", "t2", "t3"]
+        );
+        for (task, ctx, agent, tokens) in [
+            ("p1", "t1", "agent-1", 5u64),
+            ("p2", "t2", "agent-2", 7u64),
+            ("p3", "t3", "agent-3", 9u64),
+        ] {
+            let record = scheduler.task(task, ctx).unwrap().unwrap();
+            assert_eq!(record.agent_id, agent);
+            assert_eq!(record.tokens, tokens);
+            let call = calls.iter().find(|call| call.0 == ctx).unwrap();
+            assert_eq!(call.1, format!("CTX{}", &ctx[1..]));
+        }
+        assert_eq!(
+            scheduler.model_loads(),
+            1,
+            "one loaded local model serves all agents"
+        );
+    }
+
+    #[test]
+    fn scenario_c_wait_all_delegation_resumes_main_only_after_all_children() {
+        let (_dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "main",
+                ProviderReply {
+                    context: "MAIN".into(),
+                    tokens: 4,
+                    action: ProviderAction::WaitAll {
+                        targets: vec![
+                            ("c1".into(), "child1".into()),
+                            ("c2".into(), "child2".into()),
+                            ("c3".into(), "child3".into()),
+                        ],
+                    },
+                },
+            ),
+            ("child1", complete_reply("C1", "R1", 3)),
+            ("child2", complete_reply("C2", "R2", 3)),
+            (
+                "child3",
+                wait_reply("C3-WAIT-FOR-USER", "user:answer", Some(5_000), 2),
+            ),
+            ("child3", complete_reply("C3-ANSWERED", "R3", 4)),
+            ("main", complete_reply("MAIN+RESULTS", "FINAL", 6)),
+        ]);
+        scheduler
+            .submit_task("main", "main", "main-agent", "MAIN", "local", 100, "START")
+            .unwrap();
+        scheduler
+            .submit_task("c1", "child1", "agent-1", "C1", "local", 10, "C1")
+            .unwrap();
+        scheduler
+            .submit_task("c2", "child2", "agent-2", "C2", "local", 9, "C2")
+            .unwrap();
+        scheduler
+            .submit_task("c3", "child3", "agent-3", "C3", "local", 8, "C3")
+            .unwrap();
+        scheduler.run_round().unwrap();
+        let main = scheduler.task("main", "main").unwrap().unwrap();
+        assert_eq!(main.state, AgentTaskState::Waiting);
+        assert_eq!(main.wait_targets.len(), 3);
+        let c1 = scheduler.task("c1", "child1").unwrap().unwrap();
+        let c2 = scheduler.task("c2", "child2").unwrap().unwrap();
+        let c3 = scheduler.task("c3", "child3").unwrap().unwrap();
+        assert_eq!(
+            (c1.state, c2.state, c3.state),
+            (
+                AgentTaskState::Completed,
+                AgentTaskState::Completed,
+                AgentTaskState::Waiting
+            )
+        );
+        let calls = provider.calls();
+        assert_eq!(calls.iter().filter(|call| call.0 == "main").count(), 1);
+        assert_eq!(calls.iter().filter(|call| call.0 == "child3").count(), 1);
+        // Main consumes no tokens while the third child waits for the user.
+        scheduler
+            .wait_service()
+            .deliver_event("c3", "user:answer", WaitOutcome::Succeeded)
+            .unwrap();
+        scheduler.run_round().unwrap();
+        let main = scheduler.task("main", "main").unwrap().unwrap();
+        assert_eq!(main.state, AgentTaskState::Completed);
+        assert_eq!(main.result.as_deref(), Some("FINAL"));
+        let calls = provider.calls();
+        assert_eq!(calls.iter().filter(|call| call.0 == "main").count(), 2);
+        let resumed_context = &calls.last().unwrap().1;
+        assert!(resumed_context.contains("DELEGATED_RESULTS"));
+        assert!(resumed_context.contains("R1"));
+        assert!(resumed_context.contains("R2"));
+        assert!(resumed_context.contains("R3"));
+    }
+
+    #[test]
+    fn scenario_d_event_while_stopped_and_restart_restore_ready_work_once() {
+        let (_dir, journal, clock, _provider, scheduler) = fixture(vec![(
+            "task",
+            wait_reply("SAVED-CONTEXT", "ci:restart", None, 1),
+        )]);
+        scheduler
+            .submit_task("project-a", "task", "agent", "A", "local", 1, "START")
+            .unwrap();
+        scheduler.run_round().unwrap();
+        assert_eq!(
+            scheduler.task("project-a", "task").unwrap().unwrap().state,
+            AgentTaskState::Waiting
+        );
+        drop(scheduler);
+        // RC is off; the event is verified/delivered through the durable wait owner.
+        let service = WaitService::new(journal.clone(), {
+            let clock = clock.clone();
+            Arc::new(move || clock.load(Ordering::Acquire))
+        });
+        service
+            .deliver_event("project-a", "ci:restart", WaitOutcome::Succeeded)
+            .unwrap();
+        // Restart with a fresh provider recording only the post-restart run.
+        let provider = Arc::new(RecordingProvider::new(vec![(
+            "task",
+            complete_reply("SAVED-CONTEXT|DONE", "RESULT", 2),
+        )]));
+        let service_clock = clock.clone();
+        let restarted = AgentScheduler::new(
+            journal.clone(),
+            Arc::new(move || service_clock.load(Ordering::Acquire)),
+            provider.clone(),
+            bindings(),
+            "worker-restarted",
+        );
+        let events = restarted.run_round().unwrap();
+        assert!(events.iter().any(|event| matches!(event, SchedulerEvent::TaskResumed { task_id, .. } if task_id == "task")));
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].1, "SAVED-CONTEXT");
+        let task = restarted.task("project-a", "task").unwrap().unwrap();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.context, "SAVED-CONTEXT|DONE");
+        // Second run does nothing and never repeats the provider call.
+        restarted.run_round().unwrap();
+        assert_eq!(provider.calls().len(), 1);
+    }
+
+    #[test]
+    fn scenario_e_crash_after_claim_reclaims_without_duplicate_provider_call() {
+        let (_dir, journal, clock, _provider, scheduler) =
+            fixture(vec![("task", wait_reply("WAIT-CTX", "ci:crash", None, 1))]);
+        scheduler
+            .submit_task("project-a", "task", "agent", "A", "local", 1, "START")
+            .unwrap();
+        scheduler.run_round().unwrap();
+        drop(scheduler);
+        let old_service = WaitService::new(journal.clone(), {
+            let clock = clock.clone();
+            Arc::new(move || clock.load(Ordering::Acquire))
+        });
+        old_service
+            .deliver_event("project-a", "ci:crash", WaitOutcome::Succeeded)
+            .unwrap();
+        let old_claim = old_service.claim_ready("old-worker", 60).unwrap();
+        assert_eq!(old_claim.claimed.len(), 1);
+        let old_attempt = old_claim.claimed[0].record.claim_attempt;
+        let wait_id = old_claim.claimed[0].record.id.clone();
+        // Crash before resume; another scheduler claims after lease expiry.
+        clock.store(1_061, Ordering::Release);
+        let provider = Arc::new(RecordingProvider::new(vec![(
+            "task",
+            complete_reply("WAIT-CTX|RESUMED", "DONE", 2),
+        )]));
+        let service_clock = clock.clone();
+        let restarted = AgentScheduler::new(
+            journal.clone(),
+            Arc::new(move || service_clock.load(Ordering::Acquire)),
+            provider.clone(),
+            bindings(),
+            "worker-restarted",
+        );
+        restarted.run_round().unwrap();
+        assert_eq!(provider.calls().len(), 1);
+        assert_eq!(provider.calls()[0].1, "WAIT-CTX");
+        assert!(matches!(
+            old_service.acknowledge("project-a", &wait_id, "old-worker", old_attempt),
+            Err(WaitError::Conflict(_))
+        ));
+        assert_eq!(
+            restarted.task("project-a", "task").unwrap().unwrap().state,
+            AgentTaskState::Completed
+        );
+    }
+
+    #[test]
+    fn scenario_f_revoked_authorization_or_removed_binding_blocks_resume_without_provider_call() {
+        let (dir, journal, clock, provider, scheduler) = fixture(vec![
+            ("task-a", wait_reply("A-CTX", "evt:a", None, 1)),
+            ("task-b", wait_reply("B-CTX", "evt:b", None, 1)),
+        ]);
+        let allowed = Arc::new(AtomicBool::new(true));
+        let auth = allowed.clone();
+        let scheduler = scheduler.with_authorizer(Arc::new(move |_| auth.load(Ordering::Acquire)));
+        scheduler
+            .submit_task("project-a", "task-a", "agent-a", "A", "local", 1, "START-A")
+            .unwrap();
+        scheduler
+            .submit_task(
+                "project-b",
+                "task-b",
+                "agent-b",
+                "B",
+                "other-binding",
+                1,
+                "START-B",
+            )
+            .unwrap();
+        let _ = dir;
+        scheduler.run_round().unwrap();
+        assert_eq!(
+            scheduler
+                .task("project-b", "task-b")
+                .unwrap()
+                .unwrap()
+                .state,
+            AgentTaskState::Failed
+        );
+        assert_eq!(
+            scheduler
+                .task("project-b", "task-b")
+                .unwrap()
+                .unwrap()
+                .error
+                .as_deref(),
+            Some("provider_binding_unavailable")
+        );
+        assert_eq!(provider.calls().len(), 1);
+        assert_eq!(
+            scheduler
+                .task("project-a", "task-a")
+                .unwrap()
+                .unwrap()
+                .state,
+            AgentTaskState::Waiting
+        );
+        allowed.store(false, Ordering::Release);
+        scheduler
+            .wait_service()
+            .deliver_event("project-a", "evt:a", WaitOutcome::Succeeded)
+            .unwrap();
+        let calls_before = provider.calls().len();
+        scheduler.run_round().unwrap();
+        let task = scheduler.task("project-a", "task-a").unwrap().unwrap();
+        assert_eq!(task.state, AgentTaskState::Failed);
+        assert_eq!(task.error.as_deref(), Some("authorization_denied"));
+        assert_eq!(
+            provider.calls().len(),
+            calls_before,
+            "revoked task never reaches provider"
+        );
+        let _ = (journal, clock);
+    }
+}

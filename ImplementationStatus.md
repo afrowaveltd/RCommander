@@ -1,5 +1,22 @@
 # Implementation Status
 
+## 2026-12-23 — P2 stabilization, headless scheduler and composites
+
+Cross-platform `rc_core::process_identity` shared by workload leases and WaitService
+(Linux boot-id/starttime/exit-code, Windows OpenProcess/GetProcessTimes/Wait/
+GetExitCodeProcess); dead/replaced/access-denied/unknown distinguished; dead-pid lease
+takeover now uses it and a replaced-creation-token test passes. WaitService statuses
+Claimed/Resuming/OutcomeUnknown with owner+lease+attempt fencing, crash recovery at
+every boundary, no auto-retry of unknown external effects, and composite WaitAll/Any/
+Quorum/ContinueWith with cycle rejection. Headless `AgentScheduler` over existing
+workload ledger passes recording-provider scenarios A–F (single-slot two projects,
+three agents one model, WaitAll user wait, restart event while stopped, crash after
+claim, revoked authorization/removed binding). Local tests: rc-core workload 44/0,
+process_identity 4/0, agent_waits 16/0, agent_scheduler 6/0; workspace **4,190/0/48**,
+all-targets **4,167/0/48**, fmt/strict clippy/release clean. Windows VM + hosted CI
+evidence recorded in the handoff after verification. Details:
+`Docs/P2ProcessIdentityAndWaitRecovery-2026-12-23.md`, `Docs/P2AgentScheduler-2026-12-23.md`.
+
 ## 2026-12-23 — CHAT.3b P1.3/P1.4 adaptive exact progressive requests
 Hosted CI and native Windows evidence for these slices: on `61acacc`, Linux UI
 regressions `51379397601` **success**; Quality gates `51379397502` **success**
