@@ -476,6 +476,8 @@ pub struct GenerationMetrics {
     pub prompt_duration: Option<Duration>,
     pub generation_duration: Option<Duration>,
     pub reasoning_tokens: Option<u64>,
+    /// Cached prompt tokens the provider reports, when it exposes them.
+    pub cached_input_tokens: Option<u64>,
 }
 
 impl GenerationMetrics {
@@ -483,6 +485,7 @@ impl GenerationMetrics {
         self.prompt_duration = measured.prompt_duration.or(self.prompt_duration);
         self.generation_duration = measured.generation_duration.or(self.generation_duration);
         self.reasoning_tokens = measured.reasoning_tokens.or(self.reasoning_tokens);
+        self.cached_input_tokens = measured.cached_input_tokens.or(self.cached_input_tokens);
     }
 }
 
@@ -1539,6 +1542,7 @@ impl OllamaProvider {
                             .as_u64()
                             .map(Duration::from_nanos),
                         reasoning_tokens: None,
+                        cached_input_tokens: None,
                     };
                     if metrics != GenerationMetrics::default() {
                         on_event(StreamEvent::Metrics(metrics));

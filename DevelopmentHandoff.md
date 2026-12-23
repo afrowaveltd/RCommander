@@ -1,3 +1,22 @@
+## 2026-12-23 — P3 live generation telemetry implemented locally
+
+Shared `rc_runtime::generation_telemetry` tracker with monotonic provider-receipt
+timestamps from worker events to chat/room; active generation time excludes known waits,
+adaptive silence pauses while keeping the last rate, live local estimate (`≈`) is replaced
+by provider-confirmed tokens/duration when available (exact vs approximate vs `—`), plus
+TTFT/first-visible/active/waiting/total, requests, reasoning and cached input tokens
+(counted separately, never double-counted). Chat usage line shows live rate and localized
+hover details; room agents have independent counters and roster rate/state stats. EN/CS/AR
+in both locale trees. Red evidence: live-rate assertion failed on old completion-only
+counter. Tests: rc-runtime generation_telemetry **10/0**; rcommander chat_usage_ **2/0**,
+live usage completion/stop **1/0**, two room agents independent **1/0**; focused model::chat
+**349/0/12**, model::room **29/0/1**, ui::room_window **7/0**, ui::chat_window **49/0**,
+rc-llm **72/0/1**, rc-i18n **68/0**. Gates (Linux, Rust 1.97.1): fmt clean, workspace
+**4,142 / 0 / 48**, all-targets **4,119 / 0 / 48**, strict Clippy and release clean. No
+paid calls. Native Windows VM and hosted CI not yet run for this commit. Remaining:
+clickable detail/task-board surface and mid-stream token counts. Next: CHAT.3b technical
+compression wiring. Details: `Docs/LiveGenerationTelemetry-2026-12-23.md`.
+
 ## 2026-12-22 — CHAT.3b partial second slice: cached live context indicator and details
 
 CI evidence for code commit `e505cae`: Quality gates `51199703054` success, Linux UI

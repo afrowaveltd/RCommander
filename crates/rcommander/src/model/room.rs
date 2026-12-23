@@ -20,10 +20,12 @@ use rc_core::generation::{GenerationBinding, GenerationTask};
 use rc_core::providers::{ProviderConnection, ProviderKind};
 use rc_llm::{ChatRequest, Message, Provider, StreamControl, StreamEvent};
 use rc_runtime::chat_context::{WindowShare, framed_prompt_tokens};
+use rc_runtime::generation_telemetry::{GenerationStats, GenerationTracker};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Instant;
 
 /// What one room turn actually spent inside its own binding's window.
 #[derive(Clone, Debug)]
@@ -50,6 +52,17 @@ pub struct RoomCompression {
     pub technical: bool,
 }
 
+/// Provider usage and timing reported when one room request finishes.
+#[derive(Clone, Copy, Debug)]
+pub struct RoomReplyUsage {
+    pub at: Instant,
+    pub input: Option<u64>,
+    pub output: Option<u64>,
+    pub generation: Option<std::time::Duration>,
+    pub reasoning: Option<u64>,
+    pub cached_input: Option<u64>,
+}
+
 /// One event from the worker thread of the current room speaker.
 pub enum RoomEvent {
     /// A new version of this participant's private digest, after reference validation and save.
@@ -57,11 +70,18 @@ pub enum RoomEvent {
     /// The projected request's window use, before any text streams.
     Context(Box<RoomTurnContext>),
     /// The actual provider request has started for this turn.
-    ProviderStarted,
+    ProviderStarted(Instant),
     /// A piece of the answer as it arrives; only the current speaker ever sends these.
-    Chunk(String),
+    Chunk { text: String, at: Instant },
+    /// Provider-supplied reasoning content: counts for speed but is not shown as an answer.
+    Reasoning { characters: usize, at: Instant },
+    /// Provider-reported usage for the finished request.
+    ReplyUsage(RoomReplyUsage),
     /// The turn ended, with the final reply or a provider error.
-    Done(Result<String, String>),
+    Done {
+        result: Result<String, String>,
+        at: Instant,
+    },
 }
 
 /// One provider turn in progress for the current room speaker.
@@ -72,6 +92,26 @@ pub struct RoomJob {
     pub control: StreamControl,
     /// Text streamed so far for this turn, before any final reply is committed.
     pub partial: String,
+    /// Independent live speed/usage statistics for this participant's turn.
+    usage: GenerationTracker,
+    prompt_estimate: u64,
+}
+
+impl RoomJob {
+    pub fn new(
+        participant: ParticipantId,
+        receiver: Receiver<RoomEvent>,
+        control: StreamControl,
+    ) -> Self {
+        Self {
+            participant,
+            receiver,
+            control,
+            partial: String::new(),
+            usage: GenerationTracker::default(),
+            prompt_estimate: 0,
+        }
+    }
 }
 
 impl std::fmt::Debug for RoomJob {
@@ -90,6 +130,8 @@ pub struct RoomSession {
     pub(crate) bindings: HashMap<ParticipantId, GenerationBinding>,
     /// The last projected window use for each participant that has answered in this session.
     pub(crate) contexts: HashMap<ParticipantId, RoomTurnContext>,
+    /// Independent generation telemetry for each participant's latest or active turn.
+    pub(crate) generation_usage: HashMap<ParticipantId, GenerationStats>,
     pub job: Option<RoomJob>,
     pub notice: Option<String>,
     /// True when the room came from disk and has not been resumed or replaced.
@@ -127,6 +169,7 @@ impl Model {
                     open: true,
                     bindings,
                     contexts: HashMap::new(),
+                    generation_usage: HashMap::new(),
                     job: None,
                     notice,
                     restored: true,
@@ -158,6 +201,7 @@ impl Model {
                     open: true,
                     bindings,
                     contexts: HashMap::new(),
+                    generation_usage: HashMap::new(),
                     job: None,
                     notice: None,
                     restored: false,
@@ -487,20 +531,48 @@ impl Model {
                 // The owner approved this exact transfer payload. It already fits the target
                 // window (full history or reduced with lookup), so no second projection or
                 // digest compression runs here.
-                let _ = sender.send(RoomEvent::ProviderStarted);
+                let _ = sender.send(RoomEvent::ProviderStarted(Instant::now()));
                 let request = ChatRequest::new(request_model.clone(), transfer.messages);
+                let mut metrics = rc_llm::GenerationMetrics::default();
                 let result = {
                     let mut on_event = |event: StreamEvent<'_>| {
-                        if let StreamEvent::Text(text) = event {
-                            let _ = sender.send(RoomEvent::Chunk(text.to_string()));
+                        let at = Instant::now();
+                        match event {
+                            StreamEvent::Text(text) => {
+                                let _ = sender.send(RoomEvent::Chunk {
+                                    text: text.to_string(),
+                                    at,
+                                });
+                            }
+                            StreamEvent::Reasoning(text) => {
+                                let _ = sender.send(RoomEvent::Reasoning {
+                                    characters: text.chars().count(),
+                                    at,
+                                });
+                            }
+                            StreamEvent::Metrics(measured) => metrics.merge(measured),
+                            _ => {}
                         }
                     };
                     provider
                         .chat_stream_controlled(&request, &worker_control, &mut on_event)
-                        .map(|reply| reply.content)
+                        .map(|reply| {
+                            let _ = sender.send(RoomEvent::ReplyUsage(RoomReplyUsage {
+                                at: Instant::now(),
+                                input: reply.prompt_tokens,
+                                output: reply.answer_tokens,
+                                generation: metrics.generation_duration,
+                                reasoning: metrics.reasoning_tokens,
+                                cached_input: metrics.cached_input_tokens,
+                            }));
+                            reply.content
+                        })
                         .map_err(|error| error.to_string())
                 };
-                let _ = sender.send(RoomEvent::Done(result));
+                let _ = sender.send(RoomEvent::Done {
+                    result,
+                    at: Instant::now(),
+                });
                 return;
             }
             let planned_limit = plan.working_context_limit();
@@ -529,7 +601,10 @@ impl Model {
                         .get(key)
                         .cloned()
                         .unwrap_or_else(|| error.to_string());
-                    let _ = sender.send(RoomEvent::Done(Err(message)));
+                    let _ = sender.send(RoomEvent::Done {
+                        result: Err(message),
+                        at: Instant::now(),
+                    });
                     return;
                 }
             };
@@ -545,7 +620,10 @@ impl Model {
                 _ => None,
             };
             let Some(budget) = budget else {
-                let _ = sender.send(RoomEvent::Done(Err(unknown_context)));
+                let _ = sender.send(RoomEvent::Done {
+                    result: Err(unknown_context),
+                    at: Instant::now(),
+                });
                 return;
             };
             let digest_limit_chars = (budget.window_tokens() / 4).clamp(64, 1024) as usize * 4;
@@ -559,7 +637,10 @@ impl Model {
             let (mut projection, mut messages, mut current) = match project_view(digest.as_ref()) {
                 Ok(value) => value,
                 Err(error) => {
-                    let _ = sender.send(RoomEvent::Done(Err(refusals.for_error(&error))));
+                    let _ = sender.send(RoomEvent::Done {
+                        result: Err(refusals.for_error(&error)),
+                        at: Instant::now(),
+                    });
                     return;
                 }
             };
@@ -631,27 +712,50 @@ impl Model {
                 Some(diagnostic) => diagnostic.direct(request),
                 None => request,
             };
-            let _ = sender.send(RoomEvent::ProviderStarted);
+            let _ = sender.send(RoomEvent::ProviderStarted(Instant::now()));
+            let mut metrics = rc_llm::GenerationMetrics::default();
             let result = {
                 let mut on_event = |event: StreamEvent<'_>| {
-                    if let StreamEvent::Text(text) = event {
-                        let _ = sender.send(RoomEvent::Chunk(text.to_string()));
+                    let at = Instant::now();
+                    match event {
+                        StreamEvent::Text(text) => {
+                            let _ = sender.send(RoomEvent::Chunk {
+                                text: text.to_string(),
+                                at,
+                            });
+                        }
+                        StreamEvent::Reasoning(text) => {
+                            let _ = sender.send(RoomEvent::Reasoning {
+                                characters: text.chars().count(),
+                                at,
+                            });
+                        }
+                        StreamEvent::Metrics(measured) => metrics.merge(measured),
+                        _ => {}
                     }
                 };
                 provider
                     .chat_stream_controlled(&request, &worker_control, &mut on_event)
-                    .map(|reply| reply.content)
+                    .map(|reply| {
+                        let _ = sender.send(RoomEvent::ReplyUsage(RoomReplyUsage {
+                            at: Instant::now(),
+                            input: reply.prompt_tokens,
+                            output: reply.answer_tokens,
+                            generation: metrics.generation_duration,
+                            reasoning: metrics.reasoning_tokens,
+                            cached_input: metrics.cached_input_tokens,
+                        }));
+                        reply.content
+                    })
                     .map_err(|error| error.to_string())
             };
-            let _ = sender.send(RoomEvent::Done(result));
+            let _ = sender.send(RoomEvent::Done {
+                result,
+                at: Instant::now(),
+            });
         });
         if let Some(session) = &mut self.room_session {
-            session.job = Some(RoomJob {
-                participant,
-                receiver,
-                control,
-                partial: String::new(),
-            });
+            session.job = Some(RoomJob::new(participant, receiver, control));
         }
     }
 
@@ -662,6 +766,7 @@ impl Model {
         let mut received_digest: Option<RoomDigest> = None;
         let mut received_context: Option<(ParticipantId, RoomTurnContext)> = None;
         let mut provider_started_event = false;
+        let mut done_at = Instant::now();
         let finished = {
             let Some(session) = &mut self.room_session else {
                 return false;
@@ -676,18 +781,42 @@ impl Model {
                         changed = true;
                     }
                     Ok(RoomEvent::Context(context)) => {
+                        job.prompt_estimate = context
+                            .share
+                            .instructions
+                            .saturating_add(context.share.history)
+                            .saturating_add(context.share.active_turn)
+                            .saturating_add(context.share.tool_schema);
                         received_context = Some((job.participant.clone(), *context));
                         changed = true;
                     }
-                    Ok(RoomEvent::ProviderStarted) => {
+                    Ok(RoomEvent::ProviderStarted(at)) => {
+                        job.usage.round_started(at, job.prompt_estimate);
                         provider_started_event = true;
                         changed = true;
                     }
-                    Ok(RoomEvent::Chunk(text)) => {
+                    Ok(RoomEvent::Chunk { text, at }) => {
+                        job.usage.content(at, text.chars().count(), true);
                         job.partial.push_str(&text);
                         changed = true;
                     }
-                    Ok(RoomEvent::Done(result)) => {
+                    Ok(RoomEvent::Reasoning { characters, at }) => {
+                        job.usage.content(at, characters, false);
+                        changed = true;
+                    }
+                    Ok(RoomEvent::ReplyUsage(usage)) => {
+                        job.usage.finish_round(
+                            usage.at,
+                            usage.input,
+                            usage.output,
+                            usage.generation,
+                            usage.reasoning,
+                            usage.cached_input,
+                        );
+                        changed = true;
+                    }
+                    Ok(RoomEvent::Done { result, at }) => {
+                        done_at = at;
                         break Some((
                             job.participant.clone(),
                             std::mem::take(&mut job.partial),
@@ -696,6 +825,7 @@ impl Model {
                     }
                     Err(TryRecvError::Empty) => break None,
                     Err(TryRecvError::Disconnected) => {
+                        done_at = Instant::now();
                         break Some((
                             job.participant.clone(),
                             std::mem::take(&mut job.partial),
@@ -752,6 +882,22 @@ impl Model {
             Some(result) => result,
             None => Err(disconnected),
         };
+        if let Some(session) = &mut self.room_session {
+            if let Some(job) = &mut session.job {
+                if result.is_ok() {
+                    job.usage.complete(done_at);
+                } else {
+                    job.usage.interrupt(done_at);
+                }
+                let snapshot = job.usage.snapshot(done_at);
+                if snapshot.has_activity() {
+                    session
+                        .generation_usage
+                        .insert(participant.clone(), snapshot);
+                }
+            }
+            session.job = None;
+        }
         if self.active_transfer.is_some()
             && result.is_ok()
             && let Err(message) = self.transfer_round_started(now)
@@ -766,9 +912,6 @@ impl Model {
             self.transfer_turn_fenced = true;
             self.report_error(message);
             return true;
-        }
-        if let Some(session) = &mut self.room_session {
-            session.job = None;
         }
         let (room_error, provider_error) = match result {
             Ok(text) => {
@@ -823,6 +966,20 @@ impl Model {
             .and_then(|session| session.contexts.get(id))
     }
 
+    /// Independent live or last completed generation statistics for one room agent.
+    pub fn room_generation_usage(&self, id: &str) -> Option<GenerationStats> {
+        let session = self.room_session.as_ref()?;
+        if let Some(job) = &session.job
+            && job.participant == id
+        {
+            let snapshot = job.usage.snapshot(Instant::now());
+            if snapshot.has_activity() {
+                return Some(snapshot);
+            }
+        }
+        session.generation_usage.get(id).copied()
+    }
+
     /// Stop the current stream and keep its partial text, labelled interrupted.
     ///
     /// The worker is cancelled and detached, so a late chunk or completion cannot reach the room.
@@ -830,7 +987,7 @@ impl Model {
     pub fn room_interrupt(&mut self) -> Result<(), String> {
         let not_open = self.t("room.not_open");
         let no_speaker = self.t("room.no_speaker");
-        let Some(job) = self
+        let Some(mut job) = self
             .room_session
             .as_mut()
             .and_then(|session| session.job.take())
@@ -849,10 +1006,18 @@ impl Model {
         }
         let participant = job.participant;
         let partial = job.partial;
+        let now = Instant::now();
+        job.usage.interrupt(now);
+        let snapshot = job.usage.snapshot(now);
         let result = {
             let Some(session) = &mut self.room_session else {
                 return Err(not_open);
             };
+            if snapshot.has_activity() {
+                session
+                    .generation_usage
+                    .insert(participant.clone(), snapshot);
+            }
             session.restored = false;
             session.room.interrupt(&participant, partial)
         };
@@ -2954,6 +3119,50 @@ mod tests {
             3,
             "one provider call per slot, no extra call after the round returns"
         );
+    }
+
+    #[test]
+    fn two_room_agents_keep_independent_generation_statistics() {
+        use std::sync::atomic::AtomicBool;
+        let dir = tempfile::tempdir().unwrap();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let called = Arc::new(AtomicBool::new(false));
+        let mut model = model(dir.path());
+        model.set_ai_provider(Some(Arc::new(WindowedProvider {
+            windows: HashMap::from([
+                ("shared".to_string(), 100_000u64),
+                ("other".to_string(), 50_000u64),
+            ]),
+            max_generated: 16,
+            seen,
+            called,
+        })));
+        model.open_room();
+        let a = model
+            .room_add_agent("Reviewer", "reviewer", "shared", "Ollama")
+            .unwrap();
+        let b = model
+            .room_add_agent("Challenger", "challenger", "other", "Ollama")
+            .unwrap();
+        for (id, name) in [(&a, "shared"), (&b, "other")] {
+            model.room_session.as_mut().unwrap().bindings.insert(
+                id.clone(),
+                GenerationBinding::new(None, "ollama", "http://127.0.0.1:11434", name).unwrap(),
+            );
+        }
+        model
+            .room_send(ComposerChoice::AskEveryone, "one round")
+            .unwrap();
+        settle_room(&mut model);
+        let first = model.room_generation_usage(&a).expect("agent a usage");
+        let second = model.room_generation_usage(&b).expect("agent b usage");
+        assert_eq!(first.requests, 1);
+        assert_eq!(second.requests, 1);
+        assert!(first.output.is_some_and(|tokens| tokens > 0));
+        assert!(second.output.is_some_and(|tokens| tokens > 0));
+        assert_ne!(first.output, second.output);
+        assert!(first.rate.is_some());
+        assert!(second.rate.is_some());
     }
 
     #[test]

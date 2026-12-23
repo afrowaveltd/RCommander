@@ -392,6 +392,34 @@ impl Model {
         })
     }
 
+    /// Localized detailed generation statistics for hover/details surfaces.
+    pub fn generation_usage_details(&self, usage: &super::chat::ChatUsageSnapshot) -> String {
+        use rc_runtime::generation_telemetry::format_duration;
+        let number =
+            |value: Option<u64>| value.map_or_else(|| "—".into(), |value| value.to_string());
+        let active = format_duration(Some(usage.active_duration));
+        let waiting = format_duration(Some(usage.waiting_duration));
+        let total = format_duration(Some(usage.total_duration));
+        let ttft = format_duration(usage.ttft);
+        let visible = format_duration(usage.first_visible);
+        let requests = usage.requests.to_string();
+        let reasoning = number(usage.reasoning_tokens);
+        let cached = number(usage.cached_input_tokens);
+        self.tf(
+            "ai.usage.details",
+            &[
+                ("ttft", &ttft),
+                ("visible", &visible),
+                ("active", &active),
+                ("waiting", &waiting),
+                ("total", &total),
+                ("requests", &requests),
+                ("reasoning", &reasoning),
+                ("cached", &cached),
+            ],
+        )
+    }
+
     /// Test seam: whether the cached indicator is invalidated by the next key change.
     #[cfg(test)]
     pub(crate) fn context_indicator_cache_matches(&self) -> bool {

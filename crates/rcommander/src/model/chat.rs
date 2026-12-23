@@ -1035,94 +1035,10 @@ thread_local! {
     static NEXT_REQUEST: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Numeric-only telemetry for one chat turn. Each provider invocation is counted once.
-#[derive(Default)]
-struct ChatUsage {
-    input: u64,
-    output: u64,
-    input_estimated: bool,
-    output_estimated: bool,
-    output_unknown: bool,
-    generation_duration: Duration,
-    generation_unknown: bool,
-    rounds: u64,
-    active: Option<(u64, u64)>,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ChatUsageSnapshot {
-    pub input: u64,
-    pub output: Option<u64>,
-    pub input_estimated: bool,
-    pub output_estimated: bool,
-    /// Generated tokens per measured provider generation second.
-    pub rate: Option<f64>,
-}
-
-impl ChatUsage {
-    fn start(&mut self, input: u64) {
-        self.active = Some((input, 0));
-    }
-
-    fn chunk(&mut self, count: usize) {
-        if let Some((_, characters)) = &mut self.active {
-            *characters = characters.saturating_add(count as u64);
-        }
-    }
-
-    fn finish(&mut self, input: Option<u64>, output: Option<u64>, generation: Option<Duration>) {
-        let Some((estimated_input, characters)) = self.active.take() else {
-            return;
-        };
-        self.rounds = self.rounds.saturating_add(1);
-        self.input = self.input.saturating_add(input.unwrap_or(estimated_input));
-        self.input_estimated |= input.is_none();
-        if let Some(count) = output {
-            self.output = self.output.saturating_add(count);
-        } else if characters > 0 {
-            self.output = self.output.saturating_add(characters.div_ceil(4));
-            self.output_estimated = true;
-        } else {
-            self.output_unknown = true;
-        }
-        if let Some(duration) = generation.filter(|duration| !duration.is_zero()) {
-            self.generation_duration = self.generation_duration.saturating_add(duration);
-        } else {
-            self.generation_unknown = true;
-        }
-    }
-
-    fn snapshot(&self) -> Option<ChatUsageSnapshot> {
-        if self.rounds == 0 && self.active.is_none() {
-            return None;
-        }
-        let (input, output) = match self.active {
-            Some((input, characters)) => (
-                self.input.saturating_add(input),
-                self.output.saturating_add(characters.div_ceil(4)),
-            ),
-            None => (self.input, self.output),
-        };
-        let output = (!self.output_unknown).then_some(output);
-        let seconds = self.generation_duration.as_secs_f64();
-        let rate = output
-            .filter(|count| {
-                *count > 0
-                    && seconds > 0.0
-                    && self.active.is_none()
-                    && !self.output_estimated
-                    && !self.generation_unknown
-            })
-            .map(|count| count as f64 / seconds);
-        Some(ChatUsageSnapshot {
-            input,
-            output,
-            input_estimated: self.input_estimated || self.active.is_some(),
-            output_estimated: self.output_estimated || self.active.is_some(),
-            rate,
-        })
-    }
-}
+use rc_runtime::generation_telemetry::GenerationTracker;
+pub use rc_runtime::generation_telemetry::{
+    GenerationState as ChatGenerationState, GenerationStats as ChatUsageSnapshot,
+};
 
 /// One answer being streamed.
 struct ChatJob {
@@ -1160,7 +1076,7 @@ struct ChatJob {
     produced_output: bool,
     /// True when a tool round or workspace action already had a possible side effect.
     side_effects: bool,
-    usage: ChatUsage,
+    usage: GenerationTracker,
     workspace: Option<WorkspaceProcessing>,
     routed_worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -1462,16 +1378,22 @@ pub(crate) enum ChatEvent {
     Activity,
     LoadDuration(Duration),
     ProviderMetrics(rc_llm::GenerationMetrics),
-    Chunk(String),
+    Chunk(String, Instant),
+    /// Hidden generated content that advances telemetry without changing the transcript.
+    GenerationContent {
+        characters: usize,
+        at: Instant,
+    },
     /// A tool call is about to be dispatched. The label is the server/tool name; arguments are not
     /// part of this event or of recovery.
     ToolStarted(String),
     /// A piece of a separate reasoning field the provider supplied.
-    ReasoningChunk(String),
+    ReasoningChunk(String, Instant),
     /// Text the provider is producing for the range being read, with its character count.
     AnalysisOutput {
         characters: usize,
         text: String,
+        at: Instant,
     },
     AnalysisRange {
         /// Which source this range came from. Its own checkpoint advanced; no other.
@@ -1550,8 +1472,8 @@ pub(crate) enum ChatEvent {
     AnalysisRetry {
         output_tokens: u64,
     },
-    RoundStarted(u64),
-    RoundUsage(Option<u64>, Option<u64>, Option<Duration>),
+    RoundStarted(u64, Instant),
+    RoundUsage(Option<u64>, Option<u64>, Option<Duration>, Instant),
     /// No file data was sent. An explicit file turn may offer the exact unverified binding
     /// for an owner decision; ordinary private history and clipboard turns cannot.
     PrivateTurnRefused(String, Option<Box<remote::Target>>),
@@ -1613,17 +1535,24 @@ pub(crate) enum ChatEvent {
 }
 
 fn provider_event(event: StreamEvent<'_>, progressive: bool) -> ChatEvent {
+    // Timestamp as close to provider receipt as possible: the UI may poll the channel
+    // much later when it is busy, and that render delay must not distort the rate.
+    let at = Instant::now();
     match event {
         StreamEvent::Activity => ChatEvent::Activity,
         StreamEvent::Text(text) if progressive => ChatEvent::AnalysisOutput {
             characters: text.chars().count(),
             text: text.to_string(),
+            at,
         },
-        StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string()),
-        // Reasoning is only ever what the provider sent. In an analysis pass it is noise
-        // about a range, so it counts as activity instead of being shown.
-        StreamEvent::Reasoning(_) if progressive => ChatEvent::Activity,
-        StreamEvent::Reasoning(text) => ChatEvent::ReasoningChunk(text.to_string()),
+        StreamEvent::Text(text) => ChatEvent::Chunk(text.to_string(), at),
+        // Reasoning is only ever what the provider sent. In an analysis pass it is not shown
+        // but still counts as generated content for live speed measurement.
+        StreamEvent::Reasoning(text) if progressive => ChatEvent::GenerationContent {
+            characters: text.chars().count(),
+            at,
+        },
+        StreamEvent::Reasoning(text) => ChatEvent::ReasoningChunk(text.to_string(), at),
         StreamEvent::LoadDuration(duration) => ChatEvent::LoadDuration(duration),
         StreamEvent::Metrics(metrics) => ChatEvent::ProviderMetrics(metrics),
     }
@@ -1867,7 +1796,10 @@ impl Model {
 
     pub fn chat_usage(&self) -> Option<ChatUsageSnapshot> {
         match &self.chat_session.job {
-            Some(job) => job.usage.snapshot(),
+            Some(job) => {
+                let snapshot = job.usage.snapshot(Instant::now());
+                snapshot.has_activity().then_some(snapshot)
+            }
             None => self.chat_session.last_usage,
         }
     }
@@ -3960,6 +3892,7 @@ impl Model {
                         let stream_sender = stream_sender.clone();
                         let _ = stream_sender.send(ChatEvent::RoundStarted(
                             estimate_prompt_tokens(&request.messages),
+                            Instant::now(),
                         ));
                         let mut metrics = rc_llm::GenerationMetrics::default();
                         let mut on_event = |event: StreamEvent<'_>| {
@@ -3987,6 +3920,7 @@ impl Model {
                                     reply.prompt_tokens,
                                     reply.answer_tokens,
                                     metrics.generation_duration,
+                                    Instant::now(),
                                 ));
                             })
                             .map_err(|error| {
@@ -4088,7 +4022,7 @@ impl Model {
                 .unwrap_or_default(),
             produced_output: false,
             side_effects: false,
-            usage: ChatUsage::default(),
+            usage: GenerationTracker::default(),
             workspace: active_workspace.then(WorkspaceProcessing::default),
             routed_worker,
         });
@@ -5074,7 +5008,8 @@ impl Model {
                         .map_err(|denial| super::toolchat::RoundError::Message(denial.message))?;
                 }
                 let now = chrono::Local::now().timestamp();
-                let _ = stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens));
+                let _ =
+                    stream_sender.send(ChatEvent::RoundStarted(one.prompt_tokens, Instant::now()));
                 // The ledger is held twice and briefly: once to admit and reserve, once to settle.
                 // It is *not* held while the provider generates, so opening Configuration during a
                 // long answer — or a long progressive analysis — does not wait for the model.
@@ -5102,6 +5037,7 @@ impl Model {
                             reply.prompt_tokens,
                             reply.answer_tokens,
                             metrics.generation_duration,
+                            Instant::now(),
                         ));
                         let _ = worker_sender.send(ChatEvent::Receipt(Box::new(receipt.clone())));
                         Ok(super::toolchat::RoundReply {
@@ -5422,11 +5358,11 @@ impl Model {
                     self.chat_session.provider_metrics.merge(metrics);
                     changed = true;
                 }
-                Ok(ChatEvent::RoundStarted(input)) => {
+                Ok(ChatEvent::RoundStarted(input, at)) => {
                     self.chat_session.provider_metrics = Default::default();
                     job.last_activity = Instant::now();
                     job.phase = ChatPhase::Waiting;
-                    job.usage.start(input);
+                    job.usage.round_started(at, input);
                     if let Err(message) =
                         self.transfer_round_started(chrono::Local::now().timestamp())
                     {
@@ -5435,17 +5371,24 @@ impl Model {
                     }
                     changed = true;
                 }
-                Ok(ChatEvent::RoundUsage(input, output, generation)) => {
-                    job.usage.finish(input, output, generation);
+                Ok(ChatEvent::RoundUsage(input, output, generation, at)) => {
+                    job.usage.finish_round(
+                        at,
+                        input,
+                        output,
+                        generation,
+                        self.chat_session.provider_metrics.reasoning_tokens,
+                        self.chat_session.provider_metrics.cached_input_tokens,
+                    );
                     changed = true;
                 }
-                Ok(ChatEvent::Chunk(text)) => {
+                Ok(ChatEvent::Chunk(text, at)) => {
                     job.last_activity = Instant::now();
                     job.phase = ChatPhase::Output;
                     // The provider produced something. A turn that streamed is never retried against
                     // another provider, because the work it already did would be done twice.
                     job.produced_output = true;
-                    job.usage.chunk(text.chars().count());
+                    job.usage.content(at, text.chars().count(), true);
                     if let Some(line) = self.chat_session.lines.last_mut()
                         && line.streaming
                     {
@@ -5453,17 +5396,26 @@ impl Model {
                         changed = true;
                     }
                 }
-                Ok(ChatEvent::ReasoningChunk(text)) => {
+                Ok(ChatEvent::GenerationContent { characters, at }) => {
+                    job.last_activity = Instant::now();
+                    job.usage.content(at, characters, false);
+                }
+                Ok(ChatEvent::ReasoningChunk(text, at)) => {
                     job.last_activity = Instant::now();
                     job.phase = ChatPhase::Reasoning;
                     job.produced_output |= !text.trim().is_empty();
+                    job.usage.content(at, text.chars().count(), false);
                     self.chat_session.push_reasoning(&text);
                     changed = true;
                 }
-                Ok(ChatEvent::AnalysisOutput { characters, text }) => {
+                Ok(ChatEvent::AnalysisOutput {
+                    characters,
+                    text,
+                    at,
+                }) => {
                     job.last_activity = Instant::now();
                     job.phase = ChatPhase::Output;
-                    job.usage.chunk(characters);
+                    job.usage.content(at, characters, true);
                     if !text.is_empty() {
                         // Reading and synthesis both stream visible text; the synthesis text is
                         // shown in the same live entry that the final answer replaces.
@@ -6364,7 +6316,14 @@ impl Model {
             }
         }
         if finished {
-            self.chat_session.last_usage = job.usage.snapshot();
+            let now = Instant::now();
+            if failure.is_none() && done {
+                job.usage.complete(now);
+            } else {
+                job.usage.interrupt(now);
+            }
+            let snapshot = job.usage.snapshot(now);
+            self.chat_session.last_usage = snapshot.has_activity().then_some(snapshot);
             let state = if done {
                 workspace_checkpoint::State::Paused
             } else {
@@ -6618,7 +6577,10 @@ impl Model {
         self.chat_authorization_invalidated = Default::default();
         let mut job = self.chat_session.job.take();
         if let Some(job) = &mut job {
-            self.chat_session.last_usage = job.usage.snapshot();
+            let now = Instant::now();
+            job.usage.interrupt(now);
+            let snapshot = job.usage.snapshot(now);
+            self.chat_session.last_usage = snapshot.has_activity().then_some(snapshot);
             if job.workspace.is_some() {
                 self.chat_session.workspace_drain = job.routed_worker.take();
             }
@@ -12418,37 +12380,71 @@ mod tests {
     fn chat_usage_accumulates_rounds_and_replaces_estimates_with_reported_counts() {
         use super::*;
         for measured in [false, true] {
-            let mut usage = ChatUsage::default();
-            usage.start(100);
-            usage.chunk(8);
-            let live = usage.snapshot().unwrap();
+            let base = Instant::now();
+            let mut usage = GenerationTracker::new();
+            usage.round_started(base, 100);
+            usage.content(base + Duration::from_millis(100), 8, true);
+            let live = usage.snapshot(base + Duration::from_millis(200));
             assert_eq!((live.input, live.output), (100, Some(2)));
             assert!(live.input_estimated && live.output_estimated);
-            assert_eq!(live.rate, None);
-            usage.finish(
+            assert!(
+                live.rate.is_some(),
+                "live generation must report a rate while streaming"
+            );
+            assert!(live.rate_estimated);
+            usage.finish_round(
+                base + Duration::from_millis(200),
                 Some(120),
                 Some(10),
                 measured.then_some(Duration::from_secs(2)),
+                None,
+                None,
             );
-            usage.start(200);
-            usage.chunk(4);
-            usage.finish(Some(240), Some(20), Some(Duration::from_secs(3)));
-            let done = usage.snapshot().unwrap();
+            usage.round_started(base + Duration::from_millis(300), 200);
+            usage.content(base + Duration::from_millis(400), 4, true);
+            usage.finish_round(
+                base + Duration::from_millis(400),
+                Some(240),
+                Some(20),
+                Some(Duration::from_secs(3)),
+                None,
+                None,
+            );
+            usage.complete(base + Duration::from_millis(500));
+            let done = usage.snapshot(base + Duration::from_millis(500));
             assert_eq!((done.input, done.output), (360, Some(30)));
             assert!(!done.input_estimated && !done.output_estimated);
-            assert_eq!(done.rate, measured.then_some(6.0));
+            if measured {
+                assert_eq!(done.rate, Some(6.0));
+                assert!(!done.rate_estimated);
+            } else {
+                let local = done
+                    .rate
+                    .expect("a locally measured estimate replaces missing provider duration");
+                assert!(local > 0.0);
+                assert!(done.rate_estimated);
+            }
         }
     }
 
     #[test]
     fn chat_usage_missing_counts_and_incomplete_rounds_are_not_exact() {
         use super::*;
-        let mut usage = ChatUsage::default();
-        assert!(usage.snapshot().is_none());
-        usage.start(50);
-        assert_eq!(usage.snapshot().unwrap().rate, None);
-        usage.finish(None, None, Some(Duration::from_secs(1)));
-        let done = usage.snapshot().unwrap();
+        let base = Instant::now();
+        let mut usage = GenerationTracker::new();
+        assert!(!usage.snapshot(base).has_activity());
+        usage.round_started(base, 50);
+        assert_eq!(usage.snapshot(base + Duration::from_millis(10)).rate, None);
+        usage.finish_round(
+            base + Duration::from_secs(1),
+            None,
+            None,
+            Some(Duration::from_secs(1)),
+            None,
+            None,
+        );
+        usage.complete(base + Duration::from_secs(1));
+        let done = usage.snapshot(base + Duration::from_secs(1));
         assert_eq!(done.output, None);
         assert!(done.input_estimated);
         assert_eq!(done.rate, None);
@@ -12522,7 +12518,7 @@ mod tests {
             required_tools: Vec::new(),
             produced_output: false,
             side_effects: false,
-            usage: ChatUsage::default(),
+            usage: GenerationTracker::default(),
             workspace: None,
             routed_worker: None,
         });
@@ -12574,11 +12570,13 @@ mod tests {
                 required_tools: Vec::new(),
                 produced_output: false,
                 side_effects: false,
-                usage: ChatUsage::default(),
+                usage: GenerationTracker::default(),
                 workspace: None,
                 routed_worker: None,
             });
-            sender.send(ChatEvent::Chunk("partial".into())).unwrap();
+            sender
+                .send(ChatEvent::Chunk("partial".into(), Instant::now()))
+                .unwrap();
             if limited {
                 sender
                     .send(ChatEvent::Done(Box::new(ChatReply {
@@ -12638,7 +12636,7 @@ mod tests {
             required_tools: Vec::new(),
             produced_output: false,
             side_effects: false,
-            usage: ChatUsage::default(),
+            usage: GenerationTracker::default(),
             workspace: None,
             routed_worker: None,
         });

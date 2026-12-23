@@ -34,7 +34,7 @@ fn job_model() -> (tempfile::TempDir, Model, std::sync::mpsc::Sender<ChatEvent>)
         required_tools: Vec::new(),
         produced_output: false,
         side_effects: false,
-        usage: ChatUsage::default(),
+        usage: GenerationTracker::default(),
         workspace: None,
         routed_worker: None,
     });
@@ -92,7 +92,7 @@ fn the_joined_answer_wins_over_raw_chunks_and_a_missing_stream() {
     for chunk in ["", "Hello Hello world"] {
         let model = finish(
             vec![
-                ChatEvent::Chunk(chunk.into()),
+                ChatEvent::Chunk(chunk.into(), Instant::now()),
                 ChatEvent::AnswerContinued {
                     continuations: 1,
                     incomplete: false,
@@ -113,7 +113,10 @@ fn the_joined_answer_wins_over_raw_chunks_and_a_missing_stream() {
 #[test]
 fn rejected_code_stays_out_of_the_answer_and_copy() {
     let events = vec![
-        ChatEvent::Chunk("```powershell\n$na```powershell\ninvalid".into()),
+        ChatEvent::Chunk(
+            "```powershell\n$na```powershell\ninvalid".into(),
+            Instant::now(),
+        ),
         ChatEvent::AnswerContinued {
             continuations: 1,
             incomplete: true,
@@ -132,7 +135,7 @@ fn rejected_code_stays_out_of_the_answer_and_copy() {
 #[test]
 fn reasoning_without_visible_text_does_not_finish_as_an_answer() {
     for reason in ["stop", "length", "max_tokens", "max_output_tokens"] {
-        let events = vec![ChatEvent::ReasoningChunk("fixture".into())];
+        let events = vec![ChatEvent::ReasoningChunk("fixture".into(), Instant::now())];
         let model = finish(events, "", reason);
         let note = model.chat_session.lines.last().unwrap();
         assert_eq!(note.speaker, Speaker::System);
@@ -162,7 +165,7 @@ fn reasoning_token_counts_are_evidence_even_without_a_reasoning_stream() {
         "the generation limit is named: {:?}",
         model.last_error
     );
-    let events = vec![ChatEvent::ReasoningChunk("fixture".into())];
+    let events = vec![ChatEvent::ReasoningChunk("fixture".into(), Instant::now())];
     let complete = finish(events, "Here it is.", "stop");
     assert!(complete.last_error.is_none());
     assert_eq!(
@@ -292,7 +295,7 @@ fn a_context_rejection_is_distinct_from_a_generic_bad_request() {
 fn an_exported_continued_answer_is_written_once() {
     let (profile, mut model) = finish_with_dir(
         vec![
-            ChatEvent::Chunk("Hello ".into()),
+            ChatEvent::Chunk("Hello ".into(), Instant::now()),
             ChatEvent::AnswerContinued {
                 continuations: 1,
                 incomplete: false,
@@ -328,7 +331,10 @@ fn an_exported_continued_answer_is_written_once() {
 fn a_cancelled_continuation_keeps_the_accepted_prefix_once() {
     let (_profile, mut model, sender) = job_model();
     sender
-        .send(ChatEvent::Chunk("```powershell\n$na".into()))
+        .send(ChatEvent::Chunk(
+            "```powershell\n$na".into(),
+            Instant::now(),
+        ))
         .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while model.chat_session.lines[1].text.is_empty() {
@@ -366,4 +372,40 @@ fn a_cancelled_continuation_keeps_the_accepted_prefix_once() {
         "the stop is stated: {:?}",
         model.chat_session.lines
     );
+}
+
+#[test]
+fn live_usage_reports_a_rate_before_completion_and_keeps_it_after_stop() {
+    use rc_runtime::generation_telemetry::GenerationState;
+    let (_profile, mut model, sender) = job_model();
+    let base = Instant::now();
+    sender
+        .send(ChatEvent::RoundStarted(100, base - Duration::from_secs(1)))
+        .unwrap();
+    sender
+        .send(ChatEvent::Chunk(
+            "Hello world".into(),
+            base - Duration::from_millis(500),
+        ))
+        .unwrap();
+    sender
+        .send(ChatEvent::Chunk(
+            " again".into(),
+            base - Duration::from_millis(400),
+        ))
+        .unwrap();
+    assert!(model.poll_chat());
+    let live = model.chat_usage().expect("live usage");
+    assert_eq!(live.state, GenerationState::Generating);
+    assert_eq!(live.requests, 1);
+    assert!(live.rate.is_some(), "live rate during generation");
+    assert!(live.rate_estimated);
+    assert!(live.ttft.is_some());
+    assert!(live.first_visible.is_some());
+    assert!(live.active_duration > Duration::ZERO);
+    assert_eq!(model.chat_stop(), CommandOutcome::Ok);
+    let stopped = model.chat_usage().expect("stopped usage is preserved");
+    assert_eq!(stopped.state, GenerationState::Interrupted);
+    assert!(stopped.rate.is_some());
+    assert_eq!(stopped.output, Some(5));
 }

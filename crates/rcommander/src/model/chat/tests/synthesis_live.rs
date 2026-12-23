@@ -87,7 +87,7 @@ fn job(receiver: std::sync::mpsc::Receiver<ChatEvent>) -> ChatJob {
         required_tools: Vec::new(),
         produced_output: false,
         side_effects: false,
-        usage: ChatUsage::default(),
+        usage: GenerationTracker::default(),
         workspace: None,
         routed_worker: None,
     }
@@ -118,6 +118,7 @@ fn the_synthesis_events_render_live_text_and_leave_one_answer_line() {
         .send(ChatEvent::AnalysisOutput {
             characters: 5,
             text: "half ".into(),
+            at: Instant::now(),
         })
         .unwrap();
     model.poll_chat();

@@ -140,6 +140,9 @@ impl Completion {
             prompt_duration: timing("prompt_ms"),
             generation_duration: timing("predicted_ms"),
             reasoning_tokens: usage["completion_tokens_details"]["reasoning_tokens"].as_u64(),
+            cached_input_tokens: usage["prompt_tokens_details"]["cached_tokens"]
+                .as_u64()
+                .or_else(|| usage["prompt_cache_hit_tokens"].as_u64()),
         };
         if metrics != GenerationMetrics::default() {
             on_event(StreamEvent::Metrics(metrics));

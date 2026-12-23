@@ -35,6 +35,7 @@ pub mod context_budget;
 pub mod dispatch;
 pub mod document_analysis;
 pub mod document_draft;
+pub mod generation_telemetry;
 pub mod local_service;
 pub mod model_install;
 pub mod model_library;

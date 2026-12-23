@@ -128,6 +128,61 @@ The next dependency-ready roadmap stage is CHAT.4; no CHAT.3 code scope is
 expanded by these notes.
 
 
+### Owner priorities 2026-12-23 — P4 pinned context (planned)
+
+The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,
+decisions, task briefs and authorized artifact references in original wording. Pins carry one of
+four scopes (User, Project, Chat, Agent), deduplicate across scopes, never gain authority over
+their source, and never silently widen disclosure to other participants or providers. Sources
+support a pinned revision or follow-current-revision mode with verified identity/permission,
+change marking, token-cost recalculation, consent/preview invalidation and an explicit unavailable
+state. Pinned mandatory items are measured by `ContextBudgetService` before planning compression
+and are preserved verbatim by both economic and technical compression; a capacity overflow lists
+components/shortfall and offers unpin, scope change, larger model window, another authorized
+provider, explicit alternate representation or pause — never an automatic disclosure change. Pins
+survive restart and interact safely with export/import, relative references, device transfer and
+project recovery (no credentials, grants unauthorized files or other users' private data). UI
+surfaces pin/unpin from message/document/file context menus, a chat pin glyph, and a pinned-context
+overview linked to `ContextDetails`. Depends on CHAT.3b context budget and existing privacy/grant
+owners.
+
+### Owner priorities 2026-12-23 — P2 durable asynchronous agent runtime (planned)
+
+Extend the existing workload ledger/scheduler, handover queue, recovery/checkpoint, receipts and
+lifecycle owners (16.20, 16.27–16.30, 25.5–25.12) with typed durable agent tasks: stable logical
+agent identity separated from a running model instance and attempt; typed states including
+Created/Queued/Ready/Running/WaitingForEvent/WaitingForProcess/WaitingForResource/WaitingForProvider/
+WaitingForQuota/WaitingForAgent/WaitingForUser/WaitingForApproval/Suspended/Resuming/Cancelling/
+Cancelled/Completed/Failed/OutcomeUnknown; and a shared headless WaitService for typed supported
+events (process exit/code, file change, transfer completion, GitHub Actions/CI, service/provider
+availability, quota reset, resource slot, another agent's task, user answer, approval, timer,
+authorized plugin event). Waiting is deterministic program code with zero LLM token requests,
+does not block one OS thread per long wait, grants no new permission, and survives GUI/app/OS
+restart, network/provider/storage outages by verifying real state and authorization — a restored
+wait never starts a second build or commit and an unknown outcome is never auto-retried. Composite
+waits (WaitAll/WaitAny/WaitQuorum/WaitUntil/Delay/ContinueWith) distinguish completion, success,
+failure, cancellation and timeout, detect cycles and handle event-before-registration, duplicate/
+late events, timeout races and restart. The scheduler safely switches a model between independent
+tasks at safe points with priority/fairness/quotas/resources/model keep-warm and no per-waiting-task
+model instance. Conditional wake policies allow deterministic completion on verified success and
+agent resume with untrusted diagnostics on failure without widening consent. Cancellation tokens
+propagate per wait/task/dependent group, distinguish stopping observation from cancelling the
+external operation, and preserve independent work. Existing task/workload board shows state,
+wait reason, timings, dependencies, tokens and controls over the shared runtime API. Acceptance
+uses controlled clocks, mock adapters and recording providers; no paid calls.
+
+### Owner priorities 2026-12-23 — P3 live generation telemetry (2026-12-23, implementation note)
+
+`rc_runtime::generation_telemetry` now measures live per-attempt generation speed from monotonic
+provider-receipt timestamps: active generation time excludes queue/connect/load/prompt/approval/
+tool/MCP/other waits, adaptive silence detection pauses without dropping the last rate, while
+streaming uses a qualified local estimate and completion replaces it with provider-confirmed
+tokens/duration when available (exact `312.8`, approximate `≈ 312.8`, unavailable `—`), with
+TTFT/first-visible/active/waiting/total time, reasoning/cached tokens and request counts kept
+separately. Chat and room wire timestamped events; every room agent has independent counters.
+Details and test evidence: `Docs/LiveGenerationTelemetry-2026-12-23.md`. A clickable task-board
+detail surface and mid-stream provider token parsing remain open.
+
 ### CHAT.3b — Adaptive context management and whole-source analysis (2026-12-22, planned)
 
 Extend the shared context/analysis infrastructure so the application uses the real

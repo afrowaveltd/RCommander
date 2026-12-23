@@ -1,5 +1,40 @@
 # Implementation Status
 
+## 2026-12-23 — P3 live generation telemetry (implemented and locally verified)
+
+Replaced `ChatUsage::snapshot()`'s completion-only counter with the shared headless
+`rc_runtime::generation_telemetry::GenerationTracker`. Stream events carry monotonic
+provider-receipt instants from the worker (`Chunk`, `ReasoningChunk`, `AnalysisOutput`,
+hidden `GenerationContent`, `RoundStarted`, `RoundUsage`; room `Chunk`, `Reasoning`,
+`ReplyUsage`, `Done`), so polling/UI latency cannot distort measured speed. Active
+generation time starts at first generated content (visible or provider reasoning) and
+excludes queue/connect/load/prompt/approval/tool/MCP/other waits; adaptive silence
+(`max(15s, 4x observed interval)`, cap 300s) reports `Paused` and keeps the last usable
+rate; keepalive/empty events never start the clock. Live output uses a qualified local
+character estimate (`≈`), replaced after the round by provider tokens and duration when
+available (exact without `≈`; one missing => qualified estimate; neither => `—`).
+Reasoning tokens are separate and never double-counted; cached input tokens are parsed
+where exposed. Stats include request count, TTFT, first-visible, active/waiting/total
+time, average/current/provider rates. Chat shows the live rate plus localized hover
+details; each room agent keeps an independent counter and roster stats with hover details.
+EN/CS/AR keys added to both locale trees.
+
+Red evidence: updated usage test asserted a live rate during streaming and failed against
+the previous implementation (`live.rate == None`). New/updated tests: rc-runtime
+`generation_telemetry` **10/0** (rates 0.1–1000 tok/s live, 30s tool wait excluded,
+reasoning/visible split, missing duration/tokens estimates, adaptive silence/resume,
+irregular blocks/keepalive, two independent instances, interruption, formatting);
+rcommander `chat_usage_` **2/0**, `live_usage_reports_a_rate_before_completion_and_keeps_it_after_stop`
+**1/0**, `two_room_agents_keep_independent_generation_statistics` **1/0**; focused
+`model::chat` **349/0/12**, `model::room` **29/0/1**, `ui::room_window` **7/0**,
+`ui::chat_window` **49/0**, `rc-llm` **72/0/1**, `rc-i18n` **68/0**.
+Local gates (Linux, rustc/cargo 1.97.1): fmt clean, workspace **4,142 / 0 / 48**,
+all-targets **4,119 / 0 / 48**, strict Clippy clean, release build clean. No paid calls;
+no production provider configuration changed. Native Windows VM and hosted CI for this
+commit are pending. Remaining: clickable per-task detail surface/benchmark aggregation and
+mid-stream provider token counts. Next ready step: CHAT.3b automatic technical compression
+wiring into chat/room request assembly. Details: `Docs/LiveGenerationTelemetry-2026-12-23.md`.
+
 ## 2026-12-22 — CHAT.3b partial: cached live context indicator and details dialog
 
 CI evidence for second-slice code commit `e505cae`: Quality gates run `51199703054`

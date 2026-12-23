@@ -1091,8 +1091,18 @@ fn chat_status(
                 .on_hover_text(hint);
         }
         if let Some(usage) = usage_text(model) {
+            let hint = model
+                .chat_usage()
+                .map(|stats| {
+                    format!(
+                        "{}\n{}",
+                        model.t("ai.usage.hint"),
+                        model.generation_usage_details(&stats)
+                    )
+                })
+                .unwrap_or_else(|| model.t("ai.usage.hint"));
             ui.add(egui::Label::new(RichText::new(usage).small()).wrap())
-                .on_hover_text(model.t("ai.usage.hint"));
+                .on_hover_text(hint);
         }
         if let Some(wait) = wait {
             ui.spinner();
@@ -1258,6 +1268,7 @@ fn recovery_line(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
 }
 
 pub(super) fn usage_text(model: &Model) -> Option<String> {
+    use rc_runtime::generation_telemetry::{GenerationState, format_rate};
     let usage = model.chat_usage()?;
     let input = format!(
         "{}{}",
@@ -1268,13 +1279,20 @@ pub(super) fn usage_text(model: &Model) -> Option<String> {
         || "—".into(),
         |count| format!("{}{count}", if usage.output_estimated { "≈" } else { "" }),
     );
-    let rate = usage
-        .rate
-        .map_or_else(|| "—".into(), |rate| format!("{rate:.1}"));
-    Some(model.tf(
+    let rate = format_rate(usage.rate, usage.rate_estimated).unwrap_or_else(|| "—".into());
+    let mut text = model.tf(
         "ai.usage.status",
         &[("input", &input), ("output", &output), ("rate", &rate)],
-    ))
+    );
+    if matches!(
+        usage.state,
+        GenerationState::Paused | GenerationState::Waiting
+    ) && usage.rate.is_some()
+    {
+        text.push_str(" · ");
+        text.push_str(&model.t(usage.state.code()));
+    }
+    Some(text)
 }
 
 /// The prompt catalogue: category tabs, a search field, the list and a preview.

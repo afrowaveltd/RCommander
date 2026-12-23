@@ -222,6 +222,40 @@ pub fn show(ctx: &Context, model: &mut Model, state: &mut RoomUi) {
                                             if usage.compacted {
                                                 ui.weak(model.t("room.context_compacted"));
                                             }
+                                            if let Some(stats) =
+                                                model.room_generation_usage(&participant.id)
+                                            {
+                                                let rate = rc_runtime::generation_telemetry::format_rate(
+                                                    stats.rate,
+                                                    stats.rate_estimated,
+                                                )
+                                                .unwrap_or_else(|| "—".into());
+                                                let output = stats.output.map_or_else(
+                                                    || "—".into(),
+                                                    |count| {
+                                                        format!(
+                                                            "{}{count}",
+                                                            if stats.output_estimated { "≈" } else { "" }
+                                                        )
+                                                    },
+                                                );
+                                                let active = rc_runtime::generation_telemetry::format_duration(
+                                                    Some(stats.active_duration),
+                                                );
+                                                let state = model.t(stats.state.code()).to_string();
+                                                let line = model.tf(
+                                                    "room.generation_usage",
+                                                    &[
+                                                        ("rate", &rate),
+                                                        ("state", &state),
+                                                        ("output", &output),
+                                                        ("active", &active),
+                                                    ],
+                                                );
+                                                ui.weak(line).on_hover_text(
+                                                    model.generation_usage_details(&stats),
+                                                );
+                                            }
                                             ui.weak(
                                                 model.tf(
                                                     "room.compression",
@@ -692,12 +726,9 @@ mod tests {
         let (_sender, receiver) = std::sync::mpsc::channel();
         if let Some(session) = model.room_session.as_mut() {
             session.notice = None;
-            session.job = Some(crate::model::room::RoomJob {
-                participant: agent,
-                receiver,
-                control: Default::default(),
-                partial: "Half an answer".into(),
-            });
+            let mut job = crate::model::room::RoomJob::new(agent, receiver, Default::default());
+            job.partial = "Half an answer".into();
+            session.job = Some(job);
         }
         let interrupt = model.t("room.interrupt");
         let stopped = model.t("room.round_stopped");
