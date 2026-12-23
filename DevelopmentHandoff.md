@@ -1,3 +1,9 @@
+## 2026-12-23 — Long menus scroll vertically
+
+Added bounded vertical scrolling for long application menus/context menus (top menu
+groups >10 items, panel folder/row context menus, drive menu); UI regression test
+`scrollable_menu_tests` passes. Then continues with the next P2 step.
+
 ## 2026-12-23 — P2 Agent Inbox core
 
 Durable inbox core with natural owner replies separate from deterministic authorization,

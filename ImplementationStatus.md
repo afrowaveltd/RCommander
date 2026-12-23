@@ -1,5 +1,13 @@
 # Implementation Status
 
+## 2026-12-23 — Long application menus get vertical scrolling
+
+Shared `ui::scrollable_menu` bounds long menu/context menus to 360 px with a vertical
+scrollbar; applied to top menu groups longer than ten commands, panel folder and row
+context menus, and drive selector menus. Short menus stay unchanged (no scrollbar when
+content fits). UI test `ui::scrollable_menu_tests` verifies a 25-entry menu stays bounded
+and keeps every entry inside the scroll area while all entries are laid out.
+
 ## 2026-12-23 — P2 Agent Inbox core (durable requests, natural replies, wake events)
 
 `AgentInbox` over `Workload.inbox_requests` with stable IDs, owner/task/revision/scope

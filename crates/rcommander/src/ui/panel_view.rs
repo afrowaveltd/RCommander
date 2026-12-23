@@ -96,20 +96,22 @@ pub fn show(
         // Right-clicking the empty space below the rows (or the panel border) offers the
         // operations that are about the directory itself, not about one row.
         background.context_menu(|ui| {
-            ui.set_min_width(230.0);
-            for item in folder_menu_items(model, side) {
-                if !model.allows(side, &item.command) {
-                    continue;
+            super::scrollable_menu(ui, |ui| {
+                ui.set_min_width(230.0);
+                for item in folder_menu_items(model, side) {
+                    if !model.allows(side, &item.command) {
+                        continue;
+                    }
+                    if item.separator {
+                        ui.separator();
+                    }
+                    if menu_entry(ui, item.icon, &item.label) {
+                        model.focus = side;
+                        actions.push(PanelAction::Command(item.command));
+                        ui.close();
+                    }
                 }
-                if item.separator {
-                    ui.separator();
-                }
-                if menu_entry(ui, item.icon, &item.label) {
-                    model.focus = side;
-                    actions.push(PanelAction::Command(item.command));
-                    ui.close();
-                }
-            }
+            });
         });
         tabs_row(ui, model, side, palette, rtl, &mut actions);
         path_row(ui, model, side, palette, active, rtl, &mut actions);
@@ -264,37 +266,39 @@ fn path_row(
                 format!("{} {root}", model.t("panel.drives"))
             };
             ui.menu_button(drive_caption, |ui| {
-                // One policy for both selectors: the same rows the combo shows, so a volume cannot
-                // be reachable from one control and missing from the other.
-                let volumes: Vec<rc_core::drive::Volume> = model
-                    .volume_selector_rows()
-                    .iter()
-                    .map(|(volume, _)| volume.clone())
-                    .collect();
-                if volumes.is_empty() {
-                    ui.label(model.t("panel.no_drives"));
-                }
-                for volume in volumes {
-                    let current = model
-                        .panel(side)
-                        .location()
-                        .as_path()
-                        .is_some_and(|p| p.starts_with(&volume.root));
-                    if ui
-                        .selectable_label(current, volume.display_name())
-                        .clicked()
-                    {
-                        let settings = model.settings.clone();
-                        let location = rc_core::location::Location::local(&volume.root);
-                        match model.panel_mut(side).open(location, &settings) {
-                            Ok(()) => {
-                                model.focus = side;
-                                ui.close();
+                super::scrollable_menu(ui, |ui| {
+                    // One policy for both selectors: the same rows the combo shows, so a volume cannot
+                    // be reachable from one control and missing from the other.
+                    let volumes: Vec<rc_core::drive::Volume> = model
+                        .volume_selector_rows()
+                        .iter()
+                        .map(|(volume, _)| volume.clone())
+                        .collect();
+                    if volumes.is_empty() {
+                        ui.label(model.t("panel.no_drives"));
+                    }
+                    for volume in volumes {
+                        let current = model
+                            .panel(side)
+                            .location()
+                            .as_path()
+                            .is_some_and(|p| p.starts_with(&volume.root));
+                        if ui
+                            .selectable_label(current, volume.display_name())
+                            .clicked()
+                        {
+                            let settings = model.settings.clone();
+                            let location = rc_core::location::Location::local(&volume.root);
+                            match model.panel_mut(side).open(location, &settings) {
+                                Ok(()) => {
+                                    model.focus = side;
+                                    ui.close();
+                                }
+                                Err(e) => model.report_error(e.to_string()),
                             }
-                            Err(e) => model.report_error(e.to_string()),
                         }
                     }
-                }
+                });
             });
         }
         if editing {
@@ -1317,49 +1321,51 @@ fn show_row_context_menu(
         model.sources.actions(model.panel(side).location(), entry)
     };
     response.context_menu(|ui| {
-        ui.set_min_width(230.0);
-        for item in row_menu_items(model, side, entry) {
-            if !model.allows(side, &item.command) {
-                continue;
-            }
-            if item.separator {
-                ui.separator();
-            }
-            if menu_entry(ui, item.icon, &item.label) {
-                model.focus = side;
-                model.panel_mut(side).set_cursor(index);
-                if item.command == "cm_Return" {
-                    actions.push(PanelAction::Enter);
-                } else {
-                    actions.push(PanelAction::Command(item.command));
+        super::scrollable_menu(ui, |ui| {
+            ui.set_min_width(230.0);
+            for item in row_menu_items(model, side, entry) {
+                if !model.allows(side, &item.command) {
+                    continue;
                 }
-                ui.close();
-            }
-        }
-        if !verbs.is_empty() {
-            ui.separator();
-            for verb in &verbs {
-                if ui.button(&verb.label).clicked() {
-                    model.focus = side;
-                    model.panel_mut(side).set_cursor(index);
-                    actions.push(PanelAction::SourceCommand(verb.command.clone()));
-                    ui.close();
+                if item.separator {
+                    ui.separator();
                 }
-            }
-        }
-        let desktop = desktop_menu_items(model, side, entry);
-        if !desktop.is_empty() {
-            ui.separator();
-            ui.label(egui::RichText::new(model.t("cmd.system_actions")).weak());
-            for item in desktop {
                 if menu_entry(ui, item.icon, &item.label) {
                     model.focus = side;
                     model.panel_mut(side).set_cursor(index);
-                    actions.push(PanelAction::Command(item.command));
+                    if item.command == "cm_Return" {
+                        actions.push(PanelAction::Enter);
+                    } else {
+                        actions.push(PanelAction::Command(item.command));
+                    }
                     ui.close();
                 }
             }
-        }
+            if !verbs.is_empty() {
+                ui.separator();
+                for verb in &verbs {
+                    if ui.button(&verb.label).clicked() {
+                        model.focus = side;
+                        model.panel_mut(side).set_cursor(index);
+                        actions.push(PanelAction::SourceCommand(verb.command.clone()));
+                        ui.close();
+                    }
+                }
+            }
+            let desktop = desktop_menu_items(model, side, entry);
+            if !desktop.is_empty() {
+                ui.separator();
+                ui.label(egui::RichText::new(model.t("cmd.system_actions")).weak());
+                for item in desktop {
+                    if menu_entry(ui, item.icon, &item.label) {
+                        model.focus = side;
+                        model.panel_mut(side).set_cursor(index);
+                        actions.push(PanelAction::Command(item.command));
+                        ui.close();
+                    }
+                }
+            }
+        });
     });
 }
 

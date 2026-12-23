@@ -828,26 +828,33 @@ impl RCommanderApp {
             let mut command: Option<String> = None;
             for &(group, actions) in crate::model::actions::ACTION_GROUPS {
                 ui.menu_button(self.model.t(group), |ui| {
-                    for &(action, key) in actions {
-                        if action == "cm_ChatFiles" && !self.model.any_panel_shows_chat() {
-                            continue;
+                    let draw = |ui: &mut egui::Ui, command: &mut Option<String>| {
+                        for &(action, key) in actions {
+                            if action == "cm_ChatFiles" && !self.model.any_panel_shows_chat() {
+                                continue;
+                            }
+                            if action == "cm_RecoverWorkspace"
+                                && !self.model.workspace_recovery_supported()
+                            {
+                                continue;
+                            }
+                            if matches!(
+                                action,
+                                "cm_ReviewWorkspace" | "cm_OpenWorkspace" | "cm_DiscardWorkspace"
+                            ) && self.model.agent_workspace.is_none()
+                            {
+                                continue;
+                            }
+                            if ui.button(self.model.t(key)).clicked() {
+                                *command = Some(action.to_owned());
+                                ui.close();
+                            }
                         }
-                        if action == "cm_RecoverWorkspace"
-                            && !self.model.workspace_recovery_supported()
-                        {
-                            continue;
-                        }
-                        if matches!(
-                            action,
-                            "cm_ReviewWorkspace" | "cm_OpenWorkspace" | "cm_DiscardWorkspace"
-                        ) && self.model.agent_workspace.is_none()
-                        {
-                            continue;
-                        }
-                        if ui.button(self.model.t(key)).clicked() {
-                            command = Some(action.to_owned());
-                            ui.close();
-                        }
+                    };
+                    if actions.len() > 10 {
+                        super::scrollable_menu(ui, |ui| draw(ui, &mut command));
+                    } else {
+                        draw(ui, &mut command);
                     }
                 });
             }
