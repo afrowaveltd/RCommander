@@ -1185,6 +1185,8 @@ impl ProgressivePass {
         // Read before the source is borrowed mutably: the objective belongs to the session and the
         // source is a field of it.
         let objective = self.session.objective.clone();
+        let history = self.session.history.clone();
+        let remote = self.session.remote.clone();
         let source = &mut self.session.sources[position];
         // A name of its own: the prompt reference borrows it for the duration of the preparation,
         // and the source is borrowed mutably for the checkpoint behind it.
@@ -1220,12 +1222,12 @@ impl ProgressivePass {
                         total_bytes,
                         budget,
                         output_tokens,
-                        &self.session.history,
+                        &history,
                         &whole,
                     );
                     let messages = request.messages().to_vec();
                     let input_tokens = estimate_messages_tokens(&messages);
-                    let history_tokens = estimate_messages_tokens(&self.session.history);
+                    let history_tokens = estimate_messages_tokens(&history);
                     let instructions_tokens =
                         messages.first().map(estimate_message_tokens).unwrap_or(0);
                     let document_tokens = estimate_text_tokens(&whole.text);
@@ -1386,6 +1388,123 @@ impl ProgressivePass {
                     // nothing to read.
                     return Err(AttemptRefusal::SourceStopped);
                 };
+                // CHAT.3b / P1.2: whole-document-first when the extracted content actually fits
+                // the measured target window, mandatory history and output reserve. The small fixed
+                // page-range band is not a reason to split a short document across many requests.
+                if checkpoint.is_fresh()
+                    && total > 0
+                    && let Ok(whole) = round.read_document_whole(
+                        &document,
+                        &target.path().to_string_lossy(),
+                        self.connection.as_deref(),
+                        control,
+                    )
+                    && whole.total == total
+                    && !whole.truncated
+                    && whole.units.len() == total as usize
+                    && whole.revision == document.source().revision
+                {
+                    let unit = match whole.unit {
+                        rc_viewer::LocationUnit::Page => {
+                            rc_runtime::analysis_sources::SourceUnit::Pages
+                        }
+                        rc_viewer::LocationUnit::Section => {
+                            rc_runtime::analysis_sources::SourceUnit::Sections
+                        }
+                        rc_viewer::LocationUnit::SheetRange => {
+                            rc_runtime::analysis_sources::SourceUnit::SheetRanges
+                        }
+                        rc_viewer::LocationUnit::Slide => {
+                            rc_runtime::analysis_sources::SourceUnit::Slides
+                        }
+                    };
+                    let unit_texts: Vec<UnitText> = whole
+                        .units
+                        .iter()
+                        .map(|unit| match &unit.name {
+                            Some(name) => {
+                                UnitText::named(unit.number, name.clone(), unit.text.clone())
+                            }
+                            None => UnitText::new(unit.number, unit.text.clone()),
+                        })
+                        .collect();
+                    let request = rc_runtime::document_analysis::whole_document_request(
+                        prompt_ref,
+                        instructions,
+                        &objective,
+                        unit,
+                        total,
+                        budget,
+                        output_tokens,
+                        &history,
+                        &unit_texts,
+                    );
+                    let messages = request.messages().to_vec();
+                    let input_tokens = estimate_messages_tokens(&messages);
+                    let history_tokens = estimate_messages_tokens(&history);
+                    let instructions_tokens =
+                        messages.first().map(estimate_message_tokens).unwrap_or(0);
+                    let document_tokens = unit_texts
+                        .iter()
+                        .map(|unit| estimate_text_tokens(&unit.text))
+                        .fold(0u64, u64::saturating_add);
+                    let active_turn_tokens = input_tokens
+                        .saturating_sub(
+                            instructions_tokens
+                                .saturating_add(history_tokens)
+                                .saturating_add(document_tokens),
+                        )
+                        .max(4);
+                    let exact_body_bytes = remote.as_ref().and_then(|run| {
+                        let request =
+                            rc_llm::ChatRequest::new(run.target.model.clone(), messages.clone())
+                                .max_output_tokens(output_tokens);
+                        rc_llm::reviewed_request_bytes(run.target.connection.kind, &request).ok()
+                    });
+                    if remote.is_some() && exact_body_bytes.is_none() {
+                        // Fall through to the range schedule, which handles provider errors.
+                    } else {
+                        let facts = ContextBudgetFacts {
+                            max_context_tokens: Some(budget.context),
+                            capacity_source: if self.context_limit.is_some() {
+                                CapacitySource::ModelCatalogue
+                            } else {
+                                CapacitySource::ConservativeFallback
+                            },
+                            accuracy: MeasurementAccuracy::Estimated,
+                            instructions_tokens,
+                            history_tokens,
+                            document_tokens,
+                            active_turn_tokens,
+                            output_reserve_tokens: output_tokens,
+                            reasoning_reserve_tokens: budget.reasoning_reserve,
+                            reasoning_inside_output_budget: true,
+                            transport_limit_bytes: remote
+                                .as_ref()
+                                .map(|run| run.access.request_bytes_limit()),
+                            request_bytes: if remote.is_some() {
+                                exact_body_bytes
+                            } else {
+                                None
+                            },
+                            ..ContextBudgetFacts::default()
+                        };
+                        if ContextBudgetService::measure(&facts).whole_request_fits() {
+                            let range = request.range();
+                            let range_budget = request.range_budget();
+                            return Ok(Attempt {
+                                messages,
+                                range_budget,
+                                output_ceiling: budget.output_cap,
+                                commit: AttemptCommit::Pages {
+                                    pages: unit_texts,
+                                    range,
+                                    total,
+                                },
+                            });
+                        }
+                    }
+                }
                 // The cursor the previous fragment committed, before this request replaces it.
                 let pending = checkpoint.fragment();
                 let input = match checkpoint.prepare(

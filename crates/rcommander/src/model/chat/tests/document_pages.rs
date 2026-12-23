@@ -268,12 +268,24 @@ fn a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes() {
             "the byte reader's NUL refusal is not how a document should be read"
         );
     }
+    // A short complete PDF fits the measured window and is delivered whole in one request.
+    assert_eq!(
+        requests.len(),
+        1,
+        "the complete small document fits one request"
+    );
     let first = &requests[0];
     assert!(first.contains("--- page 1 ---"), "{first}");
+    assert!(first.contains("--- page 2 ---"), "{first}");
+    assert!(first.contains("--- page 3 ---"), "{first}");
     assert!(first.contains("PAGE ONE"), "{first}");
     assert!(
         first.contains("Document pages: 3"),
         "the reader states the document's own page count: {first}"
+    );
+    assert!(
+        first.contains("Complete document follows; all 3 pages are included"),
+        "the model is told this is the complete document: {first}"
     );
 
     // Every page was read, in order, and the reading reached the last one.
@@ -281,12 +293,6 @@ fn a_selected_pdf_is_read_one_page_range_at_a_time_and_never_as_bytes() {
     for marker in ["PAGE ONE", "PAGE TWO", "PAGE THREE"] {
         assert!(all.contains(marker), "{marker} was never read");
     }
-    assert!(
-        requests
-            .iter()
-            .any(|request| request.contains("This is the last page")),
-        "the final page is named as the end of the document"
-    );
 
     // What the owner is shown counts pages, not bytes of a container.
     let progress = progress_of(&model).expect("the turn reports its own progress");
@@ -1355,8 +1361,8 @@ fn an_oversized_pdf_page_is_continued_without_reading_the_container() {
         eprintln!("skipped: poppler-utils is not installed on this machine");
         return;
     }
-    let pages: Vec<String> = (1..=2)
-        .map(|number| format!("PAGE {number}: {}", "detail ".repeat(500)))
+    let pages: Vec<String> = (1..=4)
+        .map(|number| format!("PAGE {number}: {}", "detail ".repeat(2500)))
         .collect();
     let borrowed: Vec<&str> = pages.iter().map(String::as_str).collect();
     let (mut model, calls, dir) = small_window_model(4_096);
@@ -1387,7 +1393,7 @@ fn an_oversized_pdf_page_is_continued_without_reading_the_container() {
     );
     let coverage = model.chat_analysis_coverage().unwrap();
     assert!(coverage.complete, "{coverage:?}");
-    assert_eq!((coverage.covered_units, coverage.total_units), (2, 2));
+    assert_eq!((coverage.covered_units, coverage.total_units), (4, 4));
     assert_eq!(
         coverage.document_unit,
         Some(rc_runtime::analysis_sources::SourceUnit::Pages)
@@ -1427,7 +1433,7 @@ fn oversized_workbook_deck_and_odf_units_are_read_in_fragments() {
         zip.finish().unwrap().into_inner()
     }
 
-    let body = format!("{}THE-END-OF-THE-UNIT", "detail ".repeat(400));
+    let body = format!("{}THE-END-OF-THE-UNIT", "detail ".repeat(2500));
     let cases: Vec<(
         &str,
         Vec<u8>,
@@ -1875,7 +1881,7 @@ fn workspace_odt(marker: &str) -> Vec<u8> {
         write!(
             zip,
             "<t:h>Heading {number}</t:h><t:p>{marker} {number}: {}</t:p>",
-            "body ".repeat(70)
+            "body ".repeat(500)
         )
         .unwrap();
     }
@@ -2209,4 +2215,38 @@ fn a_real_process_kill_during_workspace_analysis_keeps_data_and_reports_uncertai
         "the owner is told which range is uncertain: {notice}"
     );
     assert!(entry.total > entry.confirmed, "the analysis is incomplete");
+}
+/// CHAT.3b / P1.2: a complete document with more than sixteen units that fits the real
+/// window is delivered whole in one request; the old 16-unit page band is not a split reason.
+#[test]
+fn a_complete_document_over_sixteen_units_is_sent_whole_when_it_fits() {
+    if !poppler() {
+        eprintln!("skipped: poppler-utils is not installed on this machine");
+        return;
+    }
+    let (mut model, calls, dir) = small_window_model(32_768);
+    let pages = long_report("WHOLE PAGE");
+    std::fs::write(dir.path().join("whole.pdf"), pages).unwrap();
+    mark(&mut model, dir.path(), "whole.pdf");
+    analyse(&mut model, "Summarize the whole document");
+
+    let requests = calls.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        1,
+        "the full fitting document is one request"
+    );
+    let body = &requests[0];
+    assert!(body.contains("Complete document follows; all 20 pages are included"));
+    assert!(body.contains("--- page 1 ---"));
+    assert!(body.contains("--- page 20 ---"));
+    assert!(body.contains("WHOLE PAGE 20:"));
+    assert!(!body.contains("This request covers part of"));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!((coverage.covered_units, coverage.total_units), (20, 20));
+    assert_eq!(
+        coverage.document_unit,
+        Some(rc_runtime::analysis_sources::SourceUnit::Pages)
+    );
 }

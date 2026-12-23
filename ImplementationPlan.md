@@ -202,6 +202,21 @@ conservative sizing, phase-specific timeouts, document containers, multi-documen
 grouping, full matrix and P2/P4 remain. See
 [Docs/Chat3bRemoteInferenceTransport-2026-12-23.md](Docs/Chat3bRemoteInferenceTransport-2026-12-23.md).
 
+### CHAT.3b / P1.2 implementation note — whole-document-first for containers (2026-12-23, partial)
+
+PDF/DOCX/ODT/XLSX/PPTX extracted documents now use the same measured whole-source-
+first decision as text: the application reader can extract every structural unit
+through the broker with a finite 16 MiB ceiling, label units/sections/sheet
+ranges/slides in one request, and include authorized history; when the extracted
+content plus mandatory reserves fits the real window (and exact remote request body
+fits the approved limit), it is sent whole even above 16 units; otherwise the existing
+adaptive range/fragment fallback runs. A 20-page PDF fitting a 32K window is verified
+as one complete request. A continuation bug that dropped an opened document's volume
+from the recommendation was fixed for Read turns. Remote exact extracted-volume
+preview/approval, OCR/multimodal choices, multi-document grouping, P1.3 residual range
+sizing/timeouts and P2/P4 remain. See
+[Docs/Chat3bDocumentContainers-2026-12-23.md](Docs/Chat3bDocumentContainers-2026-12-23.md).
+
 ### CHAT.3b — Adaptive context management and whole-source analysis (2026-12-22, planned)
 
 Extend the shared context/analysis infrastructure so the application uses the real

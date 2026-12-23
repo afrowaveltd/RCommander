@@ -417,6 +417,62 @@ impl ToolRound {
         }
     }
 
+    /// Read the complete extracted text of an approved document on the application's own
+    /// behalf for whole-source-first analysis. Uses the same broker, audit, pinned document
+    /// and revision checks as a range; only the application's finite whole-source ceiling
+    /// applies and no model-facing tool can request it.
+    pub(in crate::model) fn read_document_whole(
+        &self,
+        document: &Arc<Document>,
+        spelling: &str,
+        connection: Option<&str>,
+        control: &StreamControl,
+    ) -> Result<super::document::UnitRead, DocumentRangeError> {
+        let mut request = ToolCallRequest::new(
+            format!(
+                "analysis-document-whole-{}-{}",
+                std::process::id(),
+                super::NEXT_TOOL_CALL.fetch_add(1, Ordering::Relaxed)
+            ),
+            SERVER,
+            super::document::TOOL,
+            json!({"path": spelling, "whole": true}),
+        );
+        request.danger = Some(Danger::ReadOnly);
+        request.trust = ToolTrust::Allow;
+        request.model.clone_from(&self.model);
+        request.connection_id = connection.map(str::to_string);
+        let mut audit = self.audit.clone();
+        let transport = OriginalReadTransport::one_document(
+            spelling.to_owned(),
+            document.clone(),
+            self.policy.clone(),
+            rc_core::original_text::MAX_ANALYSIS_SOURCE_BYTES,
+        );
+        match ToolBroker::new(transport).call_controlled(
+            &self.policy,
+            &mut audit,
+            &request,
+            control,
+            || chrono::Utc::now().timestamp(),
+            || self.admit(control),
+        ) {
+            ToolOutcome::Ran { result, .. } => {
+                super::document::UnitRead::from_json(&result).map_err(DocumentRangeError::Message)
+            }
+            ToolOutcome::Denied { denial, .. } => Err(DocumentRangeError::Message(denial.message)),
+            ToolOutcome::NeedsApproval { question, .. } => {
+                Err(DocumentRangeError::Message(question))
+            }
+            ToolOutcome::Failed { error, .. }
+                if error == super::document::describe(&DocumentError::Changed) =>
+            {
+                Err(DocumentRangeError::Changed)
+            }
+            ToolOutcome::Failed { error, .. } => Err(DocumentRangeError::Message(error)),
+        }
+    }
+
     /// Read one unit range of an approved document on the application's own behalf.
     ///
     /// The same broker, audit and policy path the byte reader uses, with the page vocabulary on the

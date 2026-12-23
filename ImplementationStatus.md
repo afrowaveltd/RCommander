@@ -1,5 +1,26 @@
 # Implementation Status
 
+## 2026-12-23 — CHAT.3b / P1.2 partial: whole-document-first document containers
+
+Document containers (PDF/DOCX/ODT/XLSX/PPTX) now use a broker-audited application
+whole-document read preserving unit labels/names/revisions and finite 16 MiB extracted
+text ceiling, assemble one measured request with authorized history when the complete
+extracted content fits the real window/output reserve/exact remote body limit, and
+fall back to adaptive range/fragment reading only when it does not. Fixed missing
+re-opened document volume on Read continuations that lost extracted-volume
+recommendation evidence. Remote review now reports extracted text volume for
+DOCX/XLSX/PPTX/ODF when available (rather than compressed container bytes) and sizes
+the approved request bound from it; a compressed 20-section DOCX is verified as one
+reviewed HTTP request with all sections and complete coverage. New 20-page fitting PDF
+acceptance test receives one complete request (all 20 pages, no fragments); existing
+progressive fallback fixtures were enlarged so both paths stay genuinely tested.
+Document suites: 31/0/2 ignored, new whole test 1/0, remote docx test 1/0, remote
+module 15/0 (including key original whole-source/history). Local gates: workspace
+**4,158 / 0 / 48**, all-targets **4,135 / 0 / 48**, fmt/strict Clippy/release clean.
+No paid calls. Remaining: PDF exact pre-approval volume, OCR/multimodal, multi-document
+grouping, remaining P1.3/P1.2 matrix and P2/P4. Details:
+`Docs/Chat3bDocumentContainers-2026-12-23.md`.
+
 ## 2026-12-23 — CHAT.3b / P1.3 partial: reviewed remote inference exact body and request-byte approval
 
 Added exact reviewed provider body constructors (`rc_llm::reviewed_request_body/bytes`)

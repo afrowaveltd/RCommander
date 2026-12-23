@@ -113,6 +113,8 @@ pub(super) struct ApprovedDocuments {
     max_bytes: usize,
     /// Tool calls can name a cursor. The progressive scheduler still requests complete units.
     allow_fragments: bool,
+    /// Only the application's own progressive reader may request the whole extracted document.
+    allow_whole: bool,
 }
 
 impl ApprovedDocuments {
@@ -127,6 +129,7 @@ impl ApprovedDocuments {
             unopenable: BTreeMap::new(),
             max_bytes: MAX_CALL_BYTES,
             allow_fragments: true,
+            allow_whole: false,
         };
         for (spelling, path) in targets {
             let Some(format) = document_format(path) else {
@@ -166,6 +169,7 @@ impl ApprovedDocuments {
             unopenable: BTreeMap::new(),
             max_bytes,
             allow_fragments: false,
+            allow_whole: true,
         }
     }
 
@@ -288,11 +292,22 @@ impl ApprovedDocuments {
             .get("path")
             .and_then(Value::as_str)
             .ok_or("Name one of the approved documents with `path`.")?;
-        if args
-            .keys()
-            .any(|key| !matches!(key.as_str(), "path" | "first_unit" | "last_unit" | "cursor"))
+        let whole = args.get("whole").and_then(Value::as_bool).unwrap_or(false);
+        if args.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "path" | "first_unit" | "last_unit" | "cursor" | "whole"
+            )
+        }) || (whole
+            && (args.contains_key("first_unit")
+                || args.contains_key("last_unit")
+                || args.contains_key("cursor")
+                || !self.allow_whole))
         {
             return Err("Unsupported document-reading argument.".into());
+        }
+        if whole {
+            return self.read_whole(spelling);
         }
         if let Some(cursor) = args.get("cursor") {
             if !self.allow_fragments
@@ -314,6 +329,59 @@ impl ApprovedDocuments {
             let wanted = unit_argument(args.get("last_unit"), first)?;
             self.read(spelling, first, wanted, None)
         }
+    }
+
+    /// Read the complete extracted text of one approved document for whole-source-first
+    /// analysis. This path is never offered to a model-facing tool call (`allow_whole` is
+    /// false there), keeps the document's own unit labels and revision, and still enforces
+    /// the finite extracted-text safety ceiling of the application-owned reader.
+    fn read_whole(&self, spelling: &str) -> Result<Value, String> {
+        let Some(approved) = self.open.get(spelling) else {
+            return match self.unopenable.get(spelling) {
+                Some(error) => Err(describe(error)),
+                None => Err("Only the exact approved documents may be read.".into()),
+            };
+        };
+        let document = approved.document.as_ref();
+        let total = document.units();
+        if total == 0 {
+            return Err("The document declares no units to read.".into());
+        }
+        let cancel = AtomicBool::new(false);
+        let mut units = Vec::new();
+        let mut bytes = 0usize;
+        for number in 1..=total {
+            let block = document
+                .unit_at(number, &cancel)
+                .map_err(|error| describe(&error))?;
+            bytes = bytes.saturating_add(block.text.len());
+            if bytes > self.max_bytes {
+                return Err("THE_WHOLE_DOCUMENT_EXCEEDS_THE_APPLICATION_READ_CEILING".into());
+            }
+            units.push(ReadUnit {
+                number,
+                name: block.location.name(),
+                text: block.text,
+                has_text: block.content == Content::Text,
+            });
+        }
+        let no_text_layer = units.iter().all(|unit| !unit.has_text);
+        let read = UnitRead {
+            path: approved.spelling.clone(),
+            format: document.source().format,
+            unit: document.unit(),
+            revision: document.source().revision.clone(),
+            total,
+            first: 1,
+            last: total,
+            units,
+            text_bytes: bytes,
+            maximum_bytes: self.max_bytes,
+            truncated: false,
+            next_unit: None,
+            no_text_layer,
+        };
+        Ok(read.to_json())
     }
 
     /// Read a unit range, in the vocabulary a caller can act on.

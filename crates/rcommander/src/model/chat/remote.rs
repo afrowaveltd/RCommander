@@ -737,6 +737,25 @@ impl Model {
         CommandOutcome::Ok
     }
 
+    /// Extracted text volume of one pinned document container, when its format reports it.
+    ///
+    /// A compressed container's on-disk bytes are a poor approval bound: a small DOCX can
+    /// extract to a large amount of text. The review opens the authorized target through the
+    /// same viewer reader and reports its extracted volume; PDF (on-demand extraction) stays
+    /// unknown until read so its container bound remains conservative.
+    fn source_extracted_volume(
+        &self,
+        source: &rc_runtime::analysis_sources::AnalysisSource,
+    ) -> Option<u64> {
+        let target = source.target()?;
+        let now = chrono::Utc::now().timestamp();
+        let format =
+            crate::model::toolchat::captured_document_format(target, &self.policy, now).ok()??;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let document = rc_viewer::Document::open(target.path(), format, &cancel).ok()?;
+        document.text_bytes()
+    }
+
     fn remote_history_snapshot(&self) -> (u64, u64, u64) {
         use std::hash::{Hash, Hasher};
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -787,11 +806,12 @@ impl Model {
             if review.sources.contains(&source.id())
                 && let Ok(metadata) = std::fs::metadata(source.path())
             {
-                bytes = bytes.saturating_add(
-                    usize::try_from(metadata.len())
-                        .unwrap_or(usize::MAX)
-                        .saturating_mul(6),
-                );
+                let disk = usize::try_from(metadata.len()).unwrap_or(usize::MAX);
+                let extracted = self
+                    .source_extracted_volume(source)
+                    .and_then(|bytes| usize::try_from(bytes).ok())
+                    .unwrap_or(0);
+                bytes = bytes.saturating_add(disk.max(extracted).saturating_mul(6));
             }
         }
         if review.include_history {
@@ -874,8 +894,14 @@ impl Model {
                 .sources()
                 .iter()
                 .filter(|source| review.sources.contains(&source.id()))
-                .filter_map(|source| std::fs::metadata(source.path()).ok())
-                .map(|metadata| metadata.len())
+                .map(|source| {
+                    if let Some(extracted) = self.source_extracted_volume(source) {
+                        return extracted;
+                    }
+                    std::fs::metadata(source.path())
+                        .map(|metadata| metadata.len())
+                        .unwrap_or(0)
+                })
                 .fold(0u64, u64::saturating_add)
         };
         let estimated_tokens = source_bytes / 3 + review.history_tokens;

@@ -1,3 +1,19 @@
+## 2026-12-23 — CHAT.3b / P1.2 partial: whole-document-first containers
+
+Added application whole-document extraction path through broker (`read_document_whole`,
+preserving unit names/labels/textless flags/revision, finite 16 MiB ceiling), runtime
+whole-document request builder, and measured whole-first decision in progressive
+Document handling with existing range/fragment fallback preserved. Fixed reopened
+document volume for continuation recommendations. Remote review now measures extracted
+volume for container formats (DOCX/XLSX/PPTX/ODF) for preview/token estimate/approved
+request bound; compressed DOCX whole-source reviewed test passes. New 20-page/32K
+acceptance one request; document_pages 31/0/2 ignored; remote module 15/0; local
+workspace **4,158 / 0 / 48**, all-targets **4,135 / 0 / 48**, fmt/strict Clippy/release
+clean. Remaining: PDF exact pre-approval volume, OCR/multimodal, multi-document
+grouping, remaining P1.3 matrix, P2/P4. Details:
+`Docs/Chat3bDocumentContainers-2026-12-23.md`.
+
+
 ## 2026-12-23 — CHAT.3b / P1.3 partial: reviewed remote inference transport
 
 Implemented exact serialized reviewed provider body sizing shared across all reviewed

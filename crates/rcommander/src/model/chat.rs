@@ -3629,8 +3629,19 @@ impl Model {
                         .iter()
                         .all(|source| source.findings.is_empty() && source.covered_units() == 0)
                 });
+                let needs_open = pass.as_ref().is_some_and(|pass| {
+                    pass.session.sources.iter().any(|source| {
+                        matches!(
+                            &source.reader,
+                            progressive::SourceReader::Document(document)
+                                if document.document.is_none()
+                                    && document.unreadable.is_none()
+                                    && source.failed.is_none()
+                        )
+                    })
+                });
                 if generation_plan.is_some()
-                    && fresh
+                    && (fresh || (needs_open && analysis_operation == AnalysisOperation::Read))
                     && let Some(pass) = &mut pass
                 {
                     let mut emit = |event| {
@@ -4771,8 +4782,19 @@ impl Model {
                     .iter()
                     .all(|source| source.findings.is_empty() && source.covered_units() == 0)
             });
+            let needs_open = pass.as_ref().is_some_and(|pass| {
+                pass.session.sources.iter().any(|source| {
+                    matches!(
+                        &source.reader,
+                        progressive::SourceReader::Document(document)
+                            if document.document.is_none()
+                                && document.unreadable.is_none()
+                                && source.failed.is_none()
+                    )
+                })
+            });
             if reviewed.is_none()
-                && fresh
+                && (fresh || (needs_open && analysis_operation == AnalysisOperation::Read))
                 && let Some(pass) = &mut pass
             {
                 let mut emit = |event| {

@@ -753,3 +753,84 @@ fn a_changed_history_invalidates_the_reviewed_whole_source_before_any_http_reque
     assert_eq!(model.chat_send(), CommandOutcome::Ok);
     assert!(model.chat_remote_review().is_some());
 }
+#[test]
+fn a_reviewed_remote_whole_docx_container_sends_complete_extracted_text_once() {
+    let wire = ReviewedWire::start(Duration::ZERO);
+    let (mut model, _calls, root) = routed_model(false, 50_000_000);
+    let catalogue = &mut model.settings.agent.model_catalog;
+    catalogue.connections[0].base_url.clone_from(&wire.url);
+    catalogue.models[0].context_tokens = Some(1_048_576);
+    catalogue.models[0].provider_context_tokens = Some(1_048_576);
+    catalogue.models[0].max_output_tokens = Some(512);
+    let mut sections: Vec<(String, String)> = (1..=20)
+        .map(|number| {
+            (
+                format!("Heading {number}"),
+                format!("SECTION-{number} {}-END-{number}", "detail ".repeat(400)),
+            )
+        })
+        .collect();
+    sections[0].1 = format!("DOCX-BEGIN {}\n{}", sections[0].1, "alpha ".repeat(200));
+    sections[19].1 = format!("{}\nDOCX-END-20", sections[19].1);
+    let borrowed: Vec<(&str, &str)> = sections
+        .iter()
+        .map(|(heading, body)| (heading.as_str(), body.as_str()))
+        .collect();
+    let bytes = crate::model::toolchat::synthetic_docx_sections(&borrowed);
+    let path = root.path().join("whole-sections.docx");
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(bytes.len() < 100_000, "container bytes are compressed");
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let opened =
+        rc_viewer::Document::open(&path, rc_viewer::DocumentFormat::Docx, &cancel).unwrap();
+    let extracted = opened
+        .text_bytes()
+        .expect("docx reports extracted text volume");
+    assert!(
+        extracted > bytes.len() as u64,
+        "the extracted text ({extracted}) must exceed the compressed container ({})",
+        bytes.len()
+    );
+    marked_panel(&mut model, root.path(), &[]);
+    model.left.selection.toggle("whole-sections.docx");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = QUESTION.into();
+    model.chat().remote_model_selected = true;
+    assert_eq!(model.chat_send(), CommandOutcome::Ok);
+    let review = model.chat_remote_review().expect("document review");
+    assert!(review.contains("whole-sections.docx"), "{review}");
+    assert!(
+        review.contains(&format!("{extracted} bytes")),
+        "the review reports extracted volume, not container bytes: {review}"
+    );
+    assert_eq!(wire.count(), 0);
+    assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
+    settle(&mut model);
+    let requests = wire.requests.lock().unwrap().clone();
+    let inference: Vec<&String> = requests
+        .iter()
+        .filter(|(start, _)| start.starts_with("POST /api/chat "))
+        .map(|(_, body)| body)
+        .collect();
+    assert_eq!(
+        inference.len(),
+        1,
+        "complete fitting document is one request"
+    );
+    let body = inference[0];
+    for marker in [
+        "DOCX-BEGIN",
+        "SECTION-1 ",
+        "SECTION-10 ",
+        "SECTION-20 ",
+        "DOCX-END-20",
+        "--- section 1: Heading 1 ---",
+        "--- section 20: Heading 20 ---",
+    ] {
+        assert!(body.contains(marker), "missing {marker} in body");
+    }
+    assert!(!body.contains("This request covers part of"));
+    let coverage = model.chat_analysis_coverage().unwrap();
+    assert!(coverage.complete, "{coverage:?}");
+    assert_eq!((coverage.covered_units, coverage.total_units), (20, 20));
+}
