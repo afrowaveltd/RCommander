@@ -17,6 +17,7 @@ pub mod room;
 pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
+pub mod agentflow;
 pub mod agentinbox;
 pub mod capabilities;
 pub mod chat;
@@ -633,6 +634,8 @@ pub struct Model {
     pub workload_runs: rc_runtime::workload_exec::RunRegistry,
     /// Approval questions a running workload is waiting for (priority 1).
     pub workload_approvals: workloadrun::WorkloadApprovals,
+    /// Cached desktop Agent Task Board and live workflow draft/selection state.
+    pub agent_ui: agentflow::AgentUiState,
     /// A proposal request running on a worker thread (priority 2).
     pub proposal_job: Option<workloadrun::ProposalJob>,
     /// Balances the application has read, with when each was taken (priority 1 of the next
@@ -1000,6 +1003,7 @@ impl Model {
             workload_handovers: std::collections::BTreeMap::new(),
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             workload_approvals: workloadrun::WorkloadApprovals::default(),
+            agent_ui: agentflow::AgentUiState::default(),
             proposal_job: None,
             balance_readings: Vec::new(),
             balance_job: None,

@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-23 — P2 live agent workflow, task board and snapshot cache
+
+Completed the durable ask→wait→reply→resume→complete loop across scheduler, dispatch
+provider, inbox, wait service and desktop Model; durable task fields (owner,
+conversation, revision, scope digest, assignment), provider `ask` protocol, reply
+appended once to the exact task context, stale revision invalidation, pause/resume/
+cancel/priority/revise, snapshot cache with TTL/source invalidation and no render-time
+journal scans, virtualized task board UI with new-task form/detail/actions, EN/CS/AR
+keys in both trees. Model-level recording-backend integration tests A–F **7/0**, plus
+targeted agent_inbox 6/0, agent_scheduler 9/0, agent_provider 5/0, agent_waits 16/0,
+workload_view 7/0, i18n 68/0. Interactive GUI click-through not performed; background
+worker, full history, wait adapters/conditional approval/reminders remain. Details:
+`Docs/P2LiveAgentWorkflow-2026-12-23.md`; user guide
+`Docs/LiveAgentWorkflowTryIt-2026-12-23.md`. Local gates: workspace **4,213/0/48**, all-targets **4,190/0/48**, fmt/strict Clippy/release clean; CI/Windows evidence in handoff after verification.
+
 ## 2026-12-23 — Agent Inbox desktop dialog, indicator and localized strings
 
 Desktop `AgentInbox` dialog with durable request snapshot and natural reply, model

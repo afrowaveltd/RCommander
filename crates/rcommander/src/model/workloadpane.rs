@@ -284,7 +284,7 @@ impl Model {
     /// Routing without a ledger would promise capacity nobody accounted for, so a ledger that
     /// cannot be read is an error the status view shows rather than an empty ledger that looks
     /// like unlimited budget.
-    fn workload_quota(&mut self) -> Result<rc_core::quota::QuotaLedger, String> {
+    pub(crate) fn workload_quota(&mut self) -> Result<rc_core::quota::QuotaLedger, String> {
         let shared = self.quota_ledger()?;
         match shared {
             Some(ledger) => Ok(ledger

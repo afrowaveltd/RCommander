@@ -249,6 +249,8 @@ pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
 
 /// The shared drawing, used by all three hosts.
 fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    draw_agent_board(ui, model, palette);
+    ui.separator();
     let (snapshot, failures) = rows(model);
     ui.horizontal(|ui| {
         ui.label(RichText::new(model.t("workload.title")).strong());
@@ -285,6 +287,296 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         });
     if let Some(action) = action {
         apply(model, action);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AgentBoardAction {
+    Select(String, String),
+    Pause(String, String),
+    Resume(String, String),
+    Cancel(String, String),
+    Priority(String, String, i64),
+    Revise(String, String),
+    Answer(String),
+}
+
+/// First practical desktop task board and new-task form over the scheduler ledger.
+fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    let snapshot = model.agent_snapshot();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("agent.board.title")).strong());
+        ui.label(
+            RichText::new(format!(
+                "{}: {}",
+                model.t("workload.field.charged"),
+                snapshot.tasks.len()
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(model.t("agent.board.project"));
+        ui.add(egui::TextEdit::singleline(&mut model.agent_ui.draft_project).desired_width(90.0));
+        ui.label(model.t("agent.board.agent"));
+        ui.add(egui::TextEdit::singleline(&mut model.agent_ui.draft_agent).desired_width(90.0));
+        ui.label(model.t("agent.board.binding"));
+        ui.add(egui::TextEdit::singleline(&mut model.agent_ui.draft_binding).desired_width(100.0));
+        ui.label(model.t("agent.board.conversation"));
+        ui.add(
+            egui::TextEdit::singleline(&mut model.agent_ui.draft_conversation).desired_width(110.0),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        let hint = model.t("agent.board.prompt_hint");
+        ui.add(
+            egui::TextEdit::singleline(&mut model.agent_ui.draft_prompt)
+                .hint_text(hint)
+                .desired_width(360.0),
+        );
+        if ui.button(model.t("agent.board.submit")).clicked()
+            && !model.agent_ui.draft_prompt.trim().is_empty()
+        {
+            let outcome = model.submit_agent_task_draft();
+            if let crate::model::CommandOutcome::Failed(message) = outcome {
+                model.report_error(message);
+            }
+        }
+    });
+    if snapshot.tasks.is_empty() {
+        ui.label(RichText::new(model.t("agent.board.empty")).color(palette.hidden));
+    } else {
+        ui.label(
+            RichText::new(format!(
+                "{} | {} | {} | {} | {} | {} | {} | {} | {}",
+                model.t("agent.board.agent"),
+                model.t("agent.board.project"),
+                model.t("agent.board.task"),
+                model.t("agent.board.status"),
+                model.t("agent.board.waiting_for"),
+                model.t("agent.board.provider"),
+                model.t("agent.board.context"),
+                model.t("agent.board.tokens"),
+                model.t("agent.board.priority")
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+        let mut action: Option<AgentBoardAction> = None;
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .auto_shrink([false, true])
+            .show_rows(ui, 22.0, snapshot.tasks.len(), |ui, range| {
+                for index in range {
+                    let row = &snapshot.tasks[index];
+                    let selected =
+                        model
+                            .agent_ui
+                            .selected_task
+                            .as_ref()
+                            .is_some_and(|(workload, task)| {
+                                workload == &row.workload_id && task == &row.task.task_id
+                            });
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .selectable_label(
+                                selected,
+                                format!(
+                                    "{} | {} | {} | {} | {} | {} | {}/{} | {} | {}",
+                                    row.task.agent_id,
+                                    row.workload_id,
+                                    row.task.task_id,
+                                    model.t(state_key(row.task.state)),
+                                    row.waiting_for.as_deref().unwrap_or("—"),
+                                    row.provider
+                                        .as_deref()
+                                        .zip(row.model.as_deref())
+                                        .map(|(provider, model)| format!("{provider}/{model}"))
+                                        .unwrap_or_else(|| "—".into()),
+                                    row.context_tokens,
+                                    row.context_capacity_tokens
+                                        .map(|tokens| tokens.to_string())
+                                        .unwrap_or_else(|| "?".into()),
+                                    row.task.tokens,
+                                    row.task.priority,
+                                ),
+                            )
+                            .clicked()
+                        {
+                            action = Some(AgentBoardAction::Select(
+                                row.workload_id.clone(),
+                                row.task.task_id.clone(),
+                            ));
+                        }
+                    });
+                }
+            });
+        if let Some((workload_id, task_id)) = model.agent_ui.selected_task.clone()
+            && let Some(row) = snapshot
+                .tasks
+                .iter()
+                .find(|row| row.workload_id == workload_id && row.task.task_id == task_id)
+        {
+            ui.separator();
+            ui.label(
+                RichText::new(format!(
+                    "{} {} · {} {}",
+                    model.t("agent.board.detail"),
+                    row.task.task_id,
+                    model.t("agent.board.checkpoint"),
+                    row.task.context
+                ))
+                .small(),
+            );
+            ui.label(format!(
+                "{}: {}  {}: {}  {}: {}  {}: {}  {}: —  {}: —",
+                model.t("agent.board.status"),
+                model.t(state_key(row.task.state)),
+                model.t("agent.board.attempts"),
+                row.task.attempts,
+                model.t("agent.board.priority"),
+                row.task.priority,
+                model.t("agent.board.tokens"),
+                row.task.tokens,
+                model.t("agent.board.speed"),
+                model.t("agent.board.waiting_time"),
+            ));
+            if let Some(result) = &row.task.result {
+                ui.label(
+                    RichText::new(format!("{}: {result}", model.t("agent.board.result"))).strong(),
+                );
+            }
+            if let Some(error) = &row.task.error {
+                ui.label(RichText::new(error).color(palette.warning));
+            }
+            ui.horizontal_wrapped(|ui| {
+                if row.task.state == rc_core::workload::AgentTaskState::Paused {
+                    if ui.button(model.t("agent.board.resume")).clicked() {
+                        action = Some(AgentBoardAction::Resume(
+                            row.workload_id.clone(),
+                            row.task.task_id.clone(),
+                        ));
+                    }
+                } else if matches!(
+                    row.task.state,
+                    rc_core::workload::AgentTaskState::Ready
+                        | rc_core::workload::AgentTaskState::Waiting
+                ) && ui.button(model.t("agent.board.pause")).clicked()
+                {
+                    action = Some(AgentBoardAction::Pause(
+                        row.workload_id.clone(),
+                        row.task.task_id.clone(),
+                    ));
+                }
+                if !matches!(
+                    row.task.state,
+                    rc_core::workload::AgentTaskState::Completed
+                        | rc_core::workload::AgentTaskState::Cancelled
+                ) && ui.button(model.t("agent.board.cancel")).clicked()
+                {
+                    action = Some(AgentBoardAction::Cancel(
+                        row.workload_id.clone(),
+                        row.task.task_id.clone(),
+                    ));
+                }
+                if ui
+                    .button("−")
+                    .on_hover_text(model.t("agent.board.priority_down"))
+                    .clicked()
+                {
+                    action = Some(AgentBoardAction::Priority(
+                        row.workload_id.clone(),
+                        row.task.task_id.clone(),
+                        row.task.priority - 1,
+                    ));
+                }
+                if ui
+                    .button("+")
+                    .on_hover_text(model.t("agent.board.priority_up"))
+                    .clicked()
+                {
+                    action = Some(AgentBoardAction::Priority(
+                        row.workload_id.clone(),
+                        row.task.task_id.clone(),
+                        row.task.priority + 1,
+                    ));
+                }
+                if let Some(request) = snapshot.inbox.iter().find(|request| {
+                    request.task_id == row.task.task_id
+                        && request.workload_id == row.workload_id
+                        && matches!(
+                            request.status,
+                            rc_core::workload::InboxRequestStatus::Pending
+                                | rc_core::workload::InboxRequestStatus::Deferred
+                        )
+                }) && ui.button(model.t("agent.board.answer_pending")).clicked()
+                {
+                    action = Some(AgentBoardAction::Answer(request.id.clone()));
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                let hint = model.t("agent.board.revise_hint");
+                ui.add(
+                    egui::TextEdit::singleline(&mut model.agent_ui.revision_prompt)
+                        .hint_text(hint)
+                        .desired_width(320.0),
+                );
+                if ui.button(model.t("agent.board.revise")).clicked()
+                    && !model.agent_ui.revision_prompt.trim().is_empty()
+                {
+                    action = Some(AgentBoardAction::Revise(
+                        row.workload_id.clone(),
+                        row.task.task_id.clone(),
+                    ));
+                }
+            });
+        }
+        if let Some(action) = action {
+            match action {
+                AgentBoardAction::Select(workload, task) => {
+                    model.agent_ui.selected_task = Some((workload, task));
+                }
+                AgentBoardAction::Pause(workload, task) => {
+                    let _ = model.pause_agent_task(&workload, &task);
+                }
+                AgentBoardAction::Resume(workload, task) => {
+                    let _ = model.resume_agent_task(&workload, &task);
+                }
+                AgentBoardAction::Cancel(workload, task) => {
+                    let _ = model.cancel_agent_task(&workload, &task);
+                }
+                AgentBoardAction::Priority(workload, task, priority) => {
+                    let _ = model.set_agent_task_priority(&workload, &task, priority);
+                }
+                AgentBoardAction::Revise(workload, task) => {
+                    let prompt = model.agent_ui.revision_prompt.clone();
+                    let _ = model.revise_agent_task(&workload, &task, &prompt);
+                    model.agent_ui.revision_prompt.clear();
+                }
+                AgentBoardAction::Answer(request_id) => {
+                    if let Some(request) = snapshot
+                        .inbox
+                        .into_iter()
+                        .find(|request| request.id == request_id)
+                    {
+                        let _ = model.open_agent_inbox_request(&request.workload_id, &request.id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn state_key(state: rc_core::workload::AgentTaskState) -> &'static str {
+    match state {
+        rc_core::workload::AgentTaskState::Ready => "agent.state.ready",
+        rc_core::workload::AgentTaskState::Waiting => "agent.state.waiting",
+        rc_core::workload::AgentTaskState::Paused => "agent.state.paused",
+        rc_core::workload::AgentTaskState::Completed => "agent.state.completed",
+        rc_core::workload::AgentTaskState::Failed => "agent.state.failed",
+        rc_core::workload::AgentTaskState::Cancelled => "agent.state.cancelled",
+        rc_core::workload::AgentTaskState::OutcomeUnknown => "agent.state.outcome_unknown",
     }
 }
 

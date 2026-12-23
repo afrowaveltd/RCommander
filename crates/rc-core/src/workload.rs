@@ -718,6 +718,7 @@ pub struct WaitRecord {
 pub enum AgentTaskState {
     Ready,
     Waiting,
+    Paused,
     Completed,
     Failed,
     Cancelled,
@@ -729,6 +730,7 @@ impl AgentTaskState {
         match self {
             AgentTaskState::Ready => "ready",
             AgentTaskState::Waiting => "waiting",
+            AgentTaskState::Paused => "paused",
             AgentTaskState::Completed => "completed",
             AgentTaskState::Failed => "failed",
             AgentTaskState::Cancelled => "cancelled",
@@ -742,6 +744,17 @@ impl AgentTaskState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentTaskRecord {
     pub task_id: String,
+    #[serde(default)]
+    pub owner: String,
+    #[serde(default)]
+    pub conversation_id: String,
+    #[serde(default)]
+    pub task_revision: u64,
+    #[serde(default)]
+    pub scope_digest: String,
+    /// Active user assignment/instruction for this task (scrubbed before persistence).
+    #[serde(default)]
+    pub task_prompt: String,
     pub agent_id: String,
     pub project_id: String,
     /// Logical provider binding name resolved by the scheduler, never a credential.
@@ -874,6 +887,8 @@ pub struct InboxRequestRecord {
     pub workload_id: String,
     pub agent_id: String,
     pub project_id: String,
+    #[serde(default)]
+    pub conversation_id: String,
     pub task_id: String,
     pub checkpoint: String,
     pub task_revision: u64,
@@ -2641,6 +2656,7 @@ fn scrub_workload(workload: &mut Workload) -> usize {
         }
     }
     for task in &mut workload.agent_tasks {
+        apply(&mut task.task_prompt);
         apply(&mut task.context);
         if let Some(result) = &mut task.result {
             apply(result);

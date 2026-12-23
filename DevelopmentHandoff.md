@@ -1,3 +1,11 @@
+## 2026-12-23 — P2 live agent workflow, task board and snapshot cache
+
+Closed ask→wait→reply→resume→complete over scheduler/provider/inbox/wait/Model; task
+board with cached snapshots and durable actions; 7/0 model-level recording-backend
+integration tests A–F. Limits and user guide in
+`Docs/P2LiveAgentWorkflow-2026-12-23.md` and
+`Docs/LiveAgentWorkflowTryIt-2026-12-23.md`. Local gates: workspace 4,213/0/48, all-targets 4,190/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-23 — Agent Inbox desktop dialog and long menu scrolling
 
 Added desktop inbox dialog, model bridge, top-bar localized indicator, EN/CS/AR strings

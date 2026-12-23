@@ -154,6 +154,7 @@ pub struct AskRequest {
     pub workload_id: String,
     pub agent_id: String,
     pub project_id: String,
+    pub conversation_id: String,
     pub task_id: String,
     pub checkpoint: String,
     pub task_revision: u64,
@@ -294,6 +295,7 @@ impl AgentInbox {
             request.owner.as_str(),
             request.workload_id.as_str(),
             request.agent_id.as_str(),
+            request.conversation_id.as_str(),
             request.task_id.as_str(),
             &request.task_revision.to_string(),
             request.kind.name(),
@@ -391,6 +393,7 @@ impl AgentInbox {
             let same = existing.owner == request.owner
                 && existing.agent_id == request.agent_id
                 && existing.project_id == request.project_id
+                && existing.conversation_id == request.conversation_id
                 && existing.task_id == request.task_id
                 && existing.task_revision == request.task_revision
                 && existing.kind == request.kind
@@ -414,6 +417,7 @@ impl AgentInbox {
             workload_id: request.workload_id.clone(),
             agent_id: request.agent_id,
             project_id: request.project_id,
+            conversation_id: request.conversation_id,
             task_id: request.task_id,
             checkpoint: request.checkpoint,
             task_revision: request.task_revision,
@@ -476,6 +480,7 @@ impl AgentInbox {
             workload_id: item.workload_id.clone(),
             agent_id: item.agent_id.clone(),
             project_id: item.project_id.clone(),
+            conversation_id: item.conversation_id.clone(),
             task_id: item.task_id.clone(),
             checkpoint: item.checkpoint.clone(),
             task_revision: item.task_revision,
@@ -593,6 +598,36 @@ impl AgentInbox {
             WaitOutcome::Failed("cancelled".into()),
         );
         Ok(InboxResolution::Cancelled)
+    }
+
+    /// Invalidate an open request because its task revision or scope changed.
+    pub fn invalidate_request(
+        &self,
+        owner: &str,
+        workload_id: &str,
+        request_id: &str,
+        reason: &str,
+    ) -> Result<bool, InboxError> {
+        let now = self.now();
+        let guard = self.journal.acquire(workload_id, now)?;
+        let mut workload = self.journal.load(workload_id)?;
+        let Some(request) = workload
+            .inbox_requests
+            .iter_mut()
+            .find(|item| item.id == request_id && item.owner == owner)
+        else {
+            return Err(InboxError::NotFound);
+        };
+        if !Self::is_open(request.status) {
+            return Ok(false);
+        }
+        request.status = InboxRequestStatus::Invalidated;
+        request.invalidated_reason = Some(reason.to_string());
+        request.updated_at = now;
+        self.journal.save(&guard, &mut workload, now)?;
+        drop(guard);
+        self.deliver_inbox_event(workload_id, request_id, WaitOutcome::Failed(reason.into()));
+        Ok(true)
     }
 
     pub fn answer_natural(
@@ -1218,6 +1253,7 @@ mod tests {
             workload_id: "project-a".into(),
             agent_id: "agent-1".into(),
             project_id: "A".into(),
+            conversation_id: "conv-1".into(),
             task_id: "task-1".into(),
             checkpoint: "checkpoint-7".into(),
             task_revision: 3,

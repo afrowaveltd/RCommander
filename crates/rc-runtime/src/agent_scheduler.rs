@@ -6,9 +6,11 @@
 //! releases its inference slot for any other ready project/agent, and restarts verify
 //! durable wait/claim state before restoring the exact saved task context.
 
+use crate::agent_inbox::{AgentInbox, AskRequest};
 use crate::agent_waits::{ClaimBatch, WaitClock, WaitError, WaitService};
 use rc_core::workload::{
-    AgentTaskRecord, AgentTaskState, Journal, WaitKind, WaitOutcome, Workload, WorkloadError,
+    AgentTaskRecord, AgentTaskState, InboxAnswerKind, InboxExpected, InboxOption, InboxRequestKind,
+    InboxRequestStatus, Journal, WaitKind, WaitOutcome, Workload, WorkloadError,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -56,6 +58,26 @@ pub struct ModelBinding {
     pub context_tokens: u64,
 }
 
+/// Durable identity/binding metadata attached to one scheduled task.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskBinding {
+    pub owner: String,
+    pub conversation_id: String,
+    pub task_revision: u64,
+    pub scope_digest: String,
+    pub task_prompt: String,
+}
+
+impl TaskBinding {
+    pub fn default_with_prompt(prompt: &str) -> Self {
+        Self {
+            task_revision: 1,
+            task_prompt: prompt.to_string(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Immutable task view passed to a provider adapter; the scheduler never mixes
 /// another task's context into it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,6 +86,11 @@ pub struct TaskView {
     pub task_id: String,
     pub agent_id: String,
     pub project_id: String,
+    pub owner: String,
+    pub conversation_id: String,
+    pub task_revision: u64,
+    pub scope_digest: String,
+    pub task_prompt: String,
     pub priority: i64,
     pub attempt: u64,
     pub context: String,
@@ -83,6 +110,17 @@ pub enum ProviderAction {
     },
     WaitAll {
         targets: Vec<(String, String)>,
+    },
+    /// Ask the owner through the durable Agent Inbox and release the inference slot.
+    Ask {
+        kind: InboxRequestKind,
+        prompt: String,
+        description: String,
+        expected: InboxExpected,
+        options: Vec<InboxOption>,
+        permission_scope: Vec<String>,
+        dedupe_key: String,
+        expires_at: Option<i64>,
     },
 }
 
@@ -130,12 +168,18 @@ pub enum SchedulerEvent {
         task_id: String,
         wait_id: String,
     },
+    TaskPaused {
+        workload_id: String,
+        task_id: String,
+        reason: String,
+    },
 }
 
 pub struct AgentScheduler {
     journal: Journal,
     clock: WaitClock,
     service: WaitService,
+    inbox: AgentInbox,
     provider: Arc<dyn SchedulerProvider>,
     bindings: Arc<RwLock<BTreeMap<String, ModelBinding>>>,
     authorizer: Arc<dyn Fn(&AgentTaskRecord) -> bool + Send + Sync>,
@@ -153,10 +197,12 @@ impl AgentScheduler {
         worker_id: impl Into<String>,
     ) -> Self {
         let service = WaitService::new(journal.clone(), clock.clone());
+        let inbox = AgentInbox::new(journal.clone(), clock.clone());
         Self {
             journal,
             clock,
             service,
+            inbox,
             provider,
             bindings: Arc::new(RwLock::new(bindings)),
             authorizer: Arc::new(|_| true),
@@ -180,6 +226,10 @@ impl AgentScheduler {
 
     pub fn wait_service(&self) -> &WaitService {
         &self.service
+    }
+
+    pub fn inbox(&self) -> &AgentInbox {
+        &self.inbox
     }
 
     pub fn journal(&self) -> &Journal {
@@ -216,6 +266,33 @@ impl AgentScheduler {
         priority: i64,
         context: impl Into<String>,
     ) -> Result<AgentTaskRecord, SchedulerError> {
+        let context = context.into();
+        self.submit_task_bound(
+            workload_id,
+            task_id,
+            agent_id,
+            project_id,
+            provider_binding,
+            priority,
+            context.clone(),
+            TaskBinding::default_with_prompt(&context),
+        )
+    }
+
+    /// Submit a task bound to owner, conversation, revision and scope digest.
+    // The arguments mirror the persisted task identity/record fields directly.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit_task_bound(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+        agent_id: &str,
+        project_id: &str,
+        provider_binding: &str,
+        priority: i64,
+        context: impl Into<String>,
+        binding: TaskBinding,
+    ) -> Result<AgentTaskRecord, SchedulerError> {
         if [workload_id, task_id, agent_id, project_id, provider_binding]
             .iter()
             .any(|value| value.trim().is_empty() || value.chars().any(char::is_control))
@@ -242,6 +319,11 @@ impl AgentScheduler {
         }
         let record = AgentTaskRecord {
             task_id: task_id.to_string(),
+            owner: binding.owner,
+            conversation_id: binding.conversation_id,
+            task_revision: binding.task_revision.max(1),
+            scope_digest: binding.scope_digest,
+            task_prompt: binding.task_prompt,
             agent_id: agent_id.to_string(),
             project_id: project_id.to_string(),
             provider_binding: provider_binding.to_string(),
@@ -379,6 +461,11 @@ impl AgentScheduler {
                 task_id: task.task_id.clone(),
                 agent_id: task.agent_id.clone(),
                 project_id: task.project_id.clone(),
+                owner: task.owner.clone(),
+                conversation_id: task.conversation_id.clone(),
+                task_revision: task.task_revision.max(1),
+                scope_digest: task.scope_digest.clone(),
+                task_prompt: task.task_prompt.clone(),
                 priority: task.priority,
                 attempt: task.attempts,
                 context: task.context.clone(),
@@ -451,6 +538,67 @@ impl AgentScheduler {
                         error,
                     });
                 }
+                ProviderAction::Ask {
+                    kind,
+                    prompt,
+                    description,
+                    expected,
+                    options,
+                    permission_scope,
+                    dedupe_key,
+                    expires_at,
+                } => {
+                    if task.owner.trim().is_empty() {
+                        return Err(SchedulerError::Invalid(
+                            "an ask action needs a task owner".into(),
+                        ));
+                    }
+                    let checkpoint = format!("attempt-{}", task.attempts.saturating_add(1));
+                    let request = self
+                        .inbox
+                        .ask(AskRequest {
+                            owner: task.owner.clone(),
+                            workload_id: workload_id.clone(),
+                            agent_id: task.agent_id.clone(),
+                            project_id: task.project_id.clone(),
+                            conversation_id: task.conversation_id.clone(),
+                            task_id: task.task_id.clone(),
+                            checkpoint,
+                            task_revision: task.task_revision.max(1),
+                            scope_digest: task.scope_digest.clone(),
+                            kind,
+                            prompt,
+                            description,
+                            expected,
+                            options,
+                            permission_scope,
+                            priority: task.priority,
+                            expires_at,
+                            dedupe_key: format!("{}-{}", task.task_id, dedupe_key),
+                        })
+                        .map_err(|error| SchedulerError::Invalid(error.to_string()))?;
+                    let key = AgentInbox::event_key(&request.request.id);
+                    let wait = self.service.register(
+                        &workload_id,
+                        &task.task_id,
+                        &task.agent_id,
+                        WaitKind::Event { key },
+                        None,
+                    )?;
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.context = reply.context;
+                        task.tokens = task.tokens.saturating_add(reply.tokens);
+                        task.wait_id = Some(wait.id.clone());
+                        task.state = AgentTaskState::Waiting;
+                        task.attempts = task.attempts.saturating_add(1);
+                        task.updated_at = now;
+                    })?;
+                    events.push(SchedulerEvent::TaskWaiting {
+                        workload_id,
+                        task_id: task.task_id,
+                        wait_id: wait.id,
+                    });
+                }
                 ProviderAction::WaitAll { targets } => {
                     self.update_task(&workload_id, &task.task_id, |task, now| {
                         task.context = reply.context;
@@ -509,25 +657,118 @@ impl AgentScheduler {
                 }
                 continue;
             };
-            self.update_task(&workload_id, &task.task_id, |task, now| {
-                task.wait_id = None;
-                task.state = AgentTaskState::Ready;
-                task.error = None;
-                task.updated_at = now;
-            })?;
-            self.service.acknowledge(
-                &workload_id,
-                &wait.id,
-                &self.worker_id,
-                wait.claim_attempt,
-            )?;
-            events.push(SchedulerEvent::TaskResumed {
-                workload_id,
-                task_id: task.task_id,
-                attempt: wait.claim_attempt,
-            });
+            match self.inbox_resume(&workload_id, wait)? {
+                Some(Err(reason)) => {
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.wait_id = None;
+                        task.state = AgentTaskState::Paused;
+                        task.error = Some(reason.clone());
+                        task.updated_at = now;
+                    })?;
+                    self.service.acknowledge(
+                        &workload_id,
+                        &wait.id,
+                        &self.worker_id,
+                        wait.claim_attempt,
+                    )?;
+                    events.push(SchedulerEvent::TaskPaused {
+                        workload_id,
+                        task_id: task.task_id,
+                        reason,
+                    });
+                }
+                inbox => {
+                    let appendix = match inbox {
+                        Some(Ok(appendix)) => Some(appendix),
+                        _ => None,
+                    };
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        if let Some(appendix) = appendix
+                            && !task.context.contains(&appendix)
+                        {
+                            task.context.push_str(&appendix);
+                        }
+                        task.wait_id = None;
+                        task.state = AgentTaskState::Ready;
+                        task.error = None;
+                        task.updated_at = now;
+                    })?;
+                    self.service.acknowledge(
+                        &workload_id,
+                        &wait.id,
+                        &self.worker_id,
+                        wait.claim_attempt,
+                    )?;
+                    events.push(SchedulerEvent::TaskResumed {
+                        workload_id,
+                        task_id: task.task_id,
+                        attempt: wait.claim_attempt,
+                    });
+                }
+            }
         }
         Ok(())
+    }
+
+    /// Resolve the owner's reply associated with an inbox event wait, if any.
+    ///
+    /// Returns `None` for ordinary waits, `Some(Ok(appendix))` for an answered request,
+    /// and `Some(Err(reason))` when the request was withdrawn/expired/invalidated so the
+    /// task pauses instead of continuing without a decision.
+    fn inbox_resume(
+        &self,
+        workload_id: &str,
+        wait: &rc_core::workload::WaitRecord,
+    ) -> Result<Option<Result<String, String>>, SchedulerError> {
+        let WaitKind::Event { key } = &wait.kind else {
+            return Ok(None);
+        };
+        let Some(request_id) = key.strip_prefix("inbox:") else {
+            return Ok(None);
+        };
+        let workload = self.journal.load(workload_id)?;
+        let Some(request) = workload
+            .inbox_requests
+            .iter()
+            .find(|request| request.id == request_id)
+        else {
+            return Ok(Some(Err("inbox_request_missing".into())));
+        };
+        match request.status {
+            InboxRequestStatus::Answered => {
+                let Some(answer) = &request.answer else {
+                    return Ok(Some(Err("inbox_answer_missing".into())));
+                };
+                let body = match answer.kind {
+                    InboxAnswerKind::Text => answer.text.clone(),
+                    InboxAnswerKind::Approve => "approved".to_string(),
+                    InboxAnswerKind::Reject => "rejected".to_string(),
+                    InboxAnswerKind::Choice => {
+                        let mut text = format!("selected={}", answer.selected.join(","));
+                        if !answer.deferred.is_empty() {
+                            text.push_str(&format!(" deferred={}", answer.deferred.join(",")));
+                        }
+                        if let Some(note) = &answer.note {
+                            text.push_str(&format!(" note={note}"));
+                        }
+                        text
+                    }
+                    InboxAnswerKind::Defer => {
+                        format!("deferred {}", answer.note.clone().unwrap_or_default())
+                    }
+                };
+                Ok(Some(Ok(format!("\nUSER_REPLY[{request_id}]: {body}"))))
+            }
+            InboxRequestStatus::Pending | InboxRequestStatus::Deferred => {
+                // A deferred answer did not complete the event; leave the task paused
+                // only if the wait was somehow claimed. This branch should not be reached
+                // through a normal inbox answer.
+                Ok(Some(Err("inbox_still_open".into())))
+            }
+            InboxRequestStatus::Expired => Ok(Some(Err("inbox_expired".into()))),
+            InboxRequestStatus::Invalidated => Ok(Some(Err("inbox_invalidated".into()))),
+            InboxRequestStatus::Cancelled => Ok(Some(Err("inbox_cancelled".into()))),
+        }
     }
 
     fn resolve_wait_all(&self, events: &mut Vec<SchedulerEvent>) -> Result<(), SchedulerError> {
@@ -581,6 +822,180 @@ impl AgentScheduler {
             }
         }
         Ok(())
+    }
+
+    /// Pause a ready/waiting task, cancelling only its local wait observation.
+    pub fn pause_task(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+    ) -> Result<AgentTaskRecord, SchedulerError> {
+        let task = self
+            .task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))?;
+        match task.state {
+            AgentTaskState::Ready | AgentTaskState::Waiting => {}
+            other => {
+                return Err(SchedulerError::Conflict(format!(
+                    "task is {} and cannot be paused",
+                    other.name()
+                )));
+            }
+        }
+        if let Some(wait_id) = &task.wait_id {
+            let _ = self.service.cancel(workload_id, wait_id);
+        }
+        self.update_task(workload_id, task_id, |task, now| {
+            task.wait_id = None;
+            task.wait_targets.clear();
+            task.state = AgentTaskState::Paused;
+            task.updated_at = now;
+        })?;
+        self.task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))
+    }
+
+    /// Resume a paused task from its saved checkpoint; the next round rechecks binding
+    /// and authorization before any provider call.
+    pub fn resume_task(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+    ) -> Result<AgentTaskRecord, SchedulerError> {
+        self.update_task(workload_id, task_id, |task, now| {
+            if task.state != AgentTaskState::Paused {
+                return Err(SchedulerError::Conflict(format!(
+                    "task is {} and cannot be resumed",
+                    task.state.name()
+                )));
+            }
+            task.state = AgentTaskState::Ready;
+            task.error = None;
+            task.updated_at = now;
+            Ok(())
+        })??;
+        self.task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))
+    }
+
+    /// Cancel a task and its local wait observation; external operations are not
+    /// cancelled implicitly and any outcome unknown remains recorded as such.
+    pub fn cancel_task(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+    ) -> Result<AgentTaskRecord, SchedulerError> {
+        let task = self
+            .task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))?;
+        if matches!(
+            task.state,
+            AgentTaskState::Completed | AgentTaskState::Cancelled
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "task is {} and cannot be cancelled",
+                task.state.name()
+            )));
+        }
+        if let Some(wait_id) = &task.wait_id {
+            let _ = self.service.cancel(workload_id, wait_id);
+        }
+        self.update_task(workload_id, task_id, |task, now| {
+            task.wait_id = None;
+            task.wait_targets.clear();
+            task.state = AgentTaskState::Cancelled;
+            task.error = Some("cancelled".into());
+            task.updated_at = now;
+        })?;
+        let _ = self.service.complete_task(
+            workload_id,
+            task_id,
+            WaitOutcome::Failed("cancelled".into()),
+        )?;
+        self.task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))
+    }
+
+    pub fn set_priority(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+        priority: i64,
+    ) -> Result<AgentTaskRecord, SchedulerError> {
+        self.update_task(workload_id, task_id, |task, now| {
+            task.priority = priority;
+            task.updated_at = now;
+        })?;
+        self.task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))
+    }
+
+    /// Change the active assignment during a wait without reviving stale work.
+    ///
+    /// The revision increments, the old inbox request is invalidated and its wait is
+    /// cancelled; the task becomes Ready with the new prompt appended to its saved
+    /// context so relevant previous results are preserved.
+    pub fn revise_task(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+        new_prompt: &str,
+    ) -> Result<AgentTaskRecord, SchedulerError> {
+        if new_prompt.trim().is_empty() {
+            return Err(SchedulerError::Invalid(
+                "task prompt must not be empty".into(),
+            ));
+        }
+        let task = self
+            .task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))?;
+        if matches!(
+            task.state,
+            AgentTaskState::Completed | AgentTaskState::Cancelled | AgentTaskState::Failed
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "task is {} and cannot be revised",
+                task.state.name()
+            )));
+        }
+        let mut inbox_request = None;
+        if let Some(wait_id) = &task.wait_id
+            && let Ok(waits) = self.service.waits(workload_id)
+            && let Some(wait) = waits.into_iter().find(|wait| &wait.id == wait_id)
+            && let WaitKind::Event { key } = wait.kind
+            && let Some(request_id) = key.strip_prefix("inbox:")
+        {
+            inbox_request = Some(request_id.to_string());
+        }
+        if let Some(wait_id) = &task.wait_id {
+            let _ = self.service.cancel(workload_id, wait_id);
+        }
+        let next_revision = task.task_revision.max(1).saturating_add(1);
+        let appendix = format!("\nTASK_REVISED[revision={next_revision}]: {new_prompt}");
+        self.update_task(workload_id, task_id, |task, now| {
+            task.task_revision = next_revision;
+            task.task_prompt = new_prompt.to_string();
+            if !task.context.contains(&appendix) {
+                task.context.push_str(&appendix);
+            }
+            task.wait_id = None;
+            task.wait_targets.clear();
+            task.state = AgentTaskState::Ready;
+            task.error = None;
+            task.updated_at = now;
+        })?;
+        if let Some(request_id) = inbox_request
+            && !task.owner.is_empty()
+        {
+            let _ = self.inbox.invalidate_request(
+                &task.owner,
+                workload_id,
+                &request_id,
+                "task_revision_changed",
+            );
+        }
+        self.task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))
     }
 
     fn next_ready_task(&self) -> Result<Option<(String, AgentTaskRecord)>, SchedulerError> {
@@ -687,6 +1102,23 @@ mod tests {
             action: ProviderAction::Wait {
                 kind: WaitKind::Event { key: key.into() },
                 deadline,
+            },
+        }
+    }
+
+    fn ask_reply(context: &str, prompt: &str, expected: InboxExpected) -> ProviderReply {
+        ProviderReply {
+            context: context.into(),
+            tokens: 4,
+            action: ProviderAction::Ask {
+                kind: InboxRequestKind::Question,
+                prompt: prompt.into(),
+                description: "Please answer.".into(),
+                expected,
+                options: Vec::new(),
+                permission_scope: vec!["workspace:read".into()],
+                dedupe_key: "question-1".into(),
+                expires_at: None,
             },
         }
     }
@@ -1077,5 +1509,231 @@ mod tests {
             "revoked task never reaches provider"
         );
         let _ = (journal, clock);
+    }
+
+    #[test]
+    fn ask_releases_slot_and_exact_natural_reply_resumes_only_its_own_context() {
+        let (_dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "task-a",
+                ask_reply(
+                    "A-CONTEXT|ASKED",
+                    "Which branch should I use?",
+                    InboxExpected::Text,
+                ),
+            ),
+            ("task-b", complete_reply("B-CONTEXT", "B-RESULT", 5)),
+            ("task-a", complete_reply("A-CONTEXT|DONE", "A-RESULT", 6)),
+        ]);
+        scheduler
+            .submit_task_bound(
+                "project-a",
+                "task-a",
+                "agent-a",
+                "A",
+                "local",
+                10,
+                "A-CONTEXT",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-a".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-1".into(),
+                    task_prompt: "Find the right branch".into(),
+                },
+            )
+            .unwrap();
+        scheduler
+            .submit_task(
+                "project-b",
+                "task-b",
+                "agent-b",
+                "B",
+                "local",
+                1,
+                "B-CONTEXT",
+            )
+            .unwrap();
+        scheduler.run_round().unwrap();
+        assert_eq!(
+            provider.calls().len(),
+            2,
+            "A waits; B uses the released slot"
+        );
+        assert_eq!(provider.calls()[1].0, "task-b");
+        assert_eq!(
+            scheduler
+                .task("project-a", "task-a")
+                .unwrap()
+                .unwrap()
+                .state,
+            AgentTaskState::Waiting
+        );
+        let requests = scheduler.inbox().list("alice", "project-a").unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].conversation_id, "conv-a");
+        assert_eq!(requests[0].checkpoint, "attempt-1");
+        assert_eq!(requests[0].prompt, "Which branch should I use?");
+        assert_eq!(
+            scheduler
+                .inbox()
+                .answer_natural(
+                    "alice",
+                    "project-a",
+                    &requests[0].id,
+                    "feature/agent-inbox",
+                    1,
+                    "scope-1",
+                )
+                .unwrap(),
+            crate::agent_inbox::InboxResolution::Answered(rc_core::workload::InboxAnswer {
+                kind: InboxAnswerKind::Text,
+                text: "feature/agent-inbox".into(),
+                selected: Vec::new(),
+                deferred: Vec::new(),
+                note: None,
+            })
+        );
+        scheduler.run_round().unwrap();
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].0, "task-a");
+        assert!(calls[2].1.contains("A-CONTEXT|ASKED"));
+        assert!(
+            calls[2]
+                .1
+                .contains(&format!("USER_REPLY[{}]", requests[0].id))
+        );
+        assert!(calls[2].1.contains("feature/agent-inbox"));
+        assert!(!calls[2].1.contains("B-CONTEXT"));
+        let task = scheduler.task("project-a", "task-a").unwrap().unwrap();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.result.as_deref(), Some("A-RESULT"));
+        assert_eq!(
+            scheduler
+                .inbox()
+                .pending_count("alice", "project-a")
+                .unwrap(),
+            0
+        );
+        // Duplicate answer cannot repeat the provider step.
+        assert!(
+            scheduler
+                .inbox()
+                .answer_natural("alice", "project-a", &requests[0].id, "again", 1, "scope-1")
+                .is_err()
+        );
+        scheduler.run_round().unwrap();
+        assert_eq!(provider.calls().len(), 3);
+    }
+
+    #[test]
+    fn revising_a_waiting_task_invalidates_stale_answer_and_continues_with_new_assignment() {
+        let (_dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "task-a",
+                ask_reply(
+                    "A-OLD|ASKED",
+                    "Publish release?",
+                    InboxExpected::Confirmation,
+                ),
+            ),
+            ("task-a", complete_reply("A-NEW|DONE", "REVISED-RESULT", 4)),
+        ]);
+        scheduler
+            .submit_task_bound(
+                "project-a",
+                "task-a",
+                "agent-a",
+                "A",
+                "local",
+                5,
+                "A-OLD",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-a".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-1".into(),
+                    task_prompt: "Publish release".into(),
+                },
+            )
+            .unwrap();
+        scheduler.run_round().unwrap();
+        let request = scheduler
+            .inbox()
+            .list("alice", "project-a")
+            .unwrap()
+            .remove(0);
+        let revised = scheduler
+            .revise_task("project-a", "task-a", "Draft release notes only")
+            .unwrap();
+        assert_eq!(revised.task_revision, 2);
+        assert_eq!(revised.task_prompt, "Draft release notes only");
+        assert_eq!(revised.state, AgentTaskState::Ready);
+        assert!(revised.context.contains("TASK_REVISED[revision=2]"));
+        let requests = scheduler.inbox().list("alice", "project-a").unwrap();
+        assert_eq!(requests[0].status, InboxRequestStatus::Invalidated);
+        // Answering the stale revision cannot wake or approve the new task.
+        assert!(
+            scheduler
+                .inbox()
+                .answer_natural("alice", "project-a", &request.id, "ano", 1, "scope-1")
+                .is_err()
+        );
+        scheduler.run_round().unwrap();
+        assert_eq!(provider.calls().len(), 2);
+        assert!(provider.calls()[1].1.contains("Draft release notes only"));
+        assert!(!provider.calls()[1].1.contains("Publish release"));
+        let task = scheduler.task("project-a", "task-a").unwrap().unwrap();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.result.as_deref(), Some("REVISED-RESULT"));
+    }
+
+    #[test]
+    fn pause_resume_priority_cancel_are_durable_and_never_call_provider_while_paused() {
+        let (dir, journal, _clock, provider, scheduler) =
+            fixture(vec![("task", complete_reply("DONE", "RESULT", 2))]);
+        scheduler
+            .submit_task("project-a", "task", "agent", "A", "local", 1, "CTX")
+            .unwrap();
+        let paused = scheduler.pause_task("project-a", "task").unwrap();
+        assert_eq!(paused.state, AgentTaskState::Paused);
+        scheduler.run_round().unwrap();
+        assert_eq!(provider.calls().len(), 0, "paused task is not dispatched");
+        let priority = scheduler.set_priority("project-a", "task", 9).unwrap();
+        assert_eq!(priority.priority, 9);
+        let resumed = scheduler.resume_task("project-a", "task").unwrap();
+        assert_eq!(resumed.state, AgentTaskState::Ready);
+        scheduler.run_round().unwrap();
+        assert_eq!(provider.calls().len(), 1);
+        assert_eq!(
+            scheduler.task("project-a", "task").unwrap().unwrap().state,
+            AgentTaskState::Completed
+        );
+        // State persists across a new scheduler over the same journal.
+        let restarted = AgentScheduler::new(
+            Journal::at(dir.path().join("workloads")),
+            Arc::new(|| 1_000),
+            provider.clone(),
+            bindings(),
+            "worker-restarted",
+        );
+        assert_eq!(
+            restarted
+                .task("project-a", "task")
+                .unwrap()
+                .unwrap()
+                .priority,
+            9
+        );
+        // Cancelling a second ready task records durable cancellation without provider call.
+        restarted
+            .submit_task("project-b", "task-2", "agent", "B", "local", 1, "B")
+            .unwrap();
+        let cancelled = restarted.cancel_task("project-b", "task-2").unwrap();
+        assert_eq!(cancelled.state, AgentTaskState::Cancelled);
+        restarted.run_round().unwrap();
+        assert_eq!(provider.calls().len(), 1);
+        let _ = journal;
     }
 }

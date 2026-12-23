@@ -278,7 +278,10 @@ impl Model {
     /// The real one is the application's own backend, so a workload request crosses the same proxy,
     /// TLS and credential boundary every chat request does. A test can inject its own transport; it
     /// is shared behind an `Arc` because the run owns it on another thread.
-    fn run_backend(&self, catalogue: &ModelCatalog) -> std::sync::Arc<dyn rc_runtime::Backend> {
+    pub(crate) fn run_backend(
+        &self,
+        catalogue: &ModelCatalog,
+    ) -> std::sync::Arc<dyn rc_runtime::Backend> {
         if let Some(backend) = &self.ai_backend {
             return backend.clone();
         }

@@ -212,6 +212,20 @@ only interpreter/authorization owner. Long application menus/context menus are b
 with vertical scrolling (`ui::scrollable_menu`). See
 [Docs/AgentInboxDesktop-2026-12-23.md](Docs/AgentInboxDesktop-2026-12-23.md).
 
+### P2 live agent workflow and task board note (2026-12-23)
+
+Closed the durable loop between `AgentScheduler`, `DispatchSchedulerProvider`,
+`AgentInbox`, `WaitService`, `Workload.agent_tasks` and the desktop Model: provider
+`ask` creates bound inbox requests, waits release the slot, natural replies are
+validated against the current task revision/scope and appended once to that task's
+context on resume, task controls (pause/resume/cancel/priority/revise) are durable, and
+a cached virtualized desktop task board renders/controls tasks without per-frame journal
+reads. See [Docs/P2LiveAgentWorkflow-2026-12-23.md](Docs/P2LiveAgentWorkflow-2026-12-23.md)
+and the user guide
+[Docs/LiveAgentWorkflowTryIt-2026-12-23.md](Docs/LiveAgentWorkflowTryIt-2026-12-23.md).
+Interactive GUI click-through, background scheduler worker, full history, wait
+adapters, limited conditional approval/reminders and earlier open priorities remain.
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,
