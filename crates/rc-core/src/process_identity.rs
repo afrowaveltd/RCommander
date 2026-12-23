@@ -165,6 +165,7 @@ fn observe_raw(pid: u32) -> RawObservation {
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, FILETIME, GetLastError,
         STILL_ACTIVE, WAIT_OBJECT_0, WAIT_TIMEOUT,
     };
+    use windows_sys::Win32::Storage::FileSystem::SYNCHRONIZE;
     use windows_sys::Win32::System::Threading::{
         GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
         WaitForSingleObject,
@@ -175,7 +176,7 @@ fn observe_raw(pid: u32) -> RawObservation {
     // SAFETY: each Win32 call receives a valid handle obtained from OpenProcess and
     // is closed on every path before returning.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, 0, pid);
         if handle.is_null() {
             return match GetLastError() {
                 ERROR_INVALID_PARAMETER => RawObservation::Exited {
