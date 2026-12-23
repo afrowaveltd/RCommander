@@ -1,5 +1,37 @@
 # Implementation Status
 
+## 2026-12-23 — CHAT.3b P1.3/P1.4 adaptive exact progressive requests
+
+Remote range candidates now use the approved request limit instead of the conservative
+`(64 KiB - 1024)/6` cap. Every candidate is built as the actual reviewed `ChatRequest`
+and measured locally with `reviewed_request_bytes`; oversized candidates shrink by a
+bounded proportional local search (including window-limited JSON escaping) and are
+re-verified before the single send. Wide remote context test uses >20 KiB real bodies
+under the 64 KiB default; new escaping-heavy range test completes coverage with all
+bodies <=64 KiB and no probe requests. `remote_workspace` 16/0, `document_pages`
+34/0/2 ignored. Details: `Docs/Chat3bAdaptiveProgressive-2026-12-23.md`.
+
+## 2026-12-23 — P2 + transport phase timeouts first slice
+
+`rc-network` adds `TransportPhase`/`PhaseTimeouts`/`HttpError.phase` with separate
+DNS/proxy/connect/TLS/upload/first-response/stream-inactivity deadlines enforced in the
+HTTP client and propagated through egress budgets; new inactivity and first-response
+deadline tests pass, existing rc-llm reviewed tests 5/0, generation_telemetry 11/0 and
+rc-i18n 68/0. Phase codes are surfaced in chat/room usage details with EN/CS/AR
+localizations. `rc-runtime::agent_waits::WaitService` stores durable typed waits,
+task outcomes and delivered events as additive fields of the existing workload ledger;
+7/0 tests cover delay/until/restart, file/process, dependent agent outcome, event
+before registration/duplicate/late delivery, timeout, isolated cancellation and a
+single-slot/two-project acceptance simulation with zero model requests while waiting.
+Details: `Docs/TransportPhaseTimeouts-2026-12-23.md`, `Docs/P2DurableAgentWaits-2026-12-23.md`.
+
+## 2026-12-23 — CHAT.3b PDF review volume and >16 MiB progressive
+
+Remote review extracts PDF extracted text volume through rc_viewer at review time and
+falls back conservatively for textless/incomplete extraction; >16 MiB source
+progressive range test passes (`document_pages` 34/0/2 ignored). Details:
+`Docs/Chat3bPdfReviewAndLargeSources-2026-12-23.md`.
+
 ## 2026-12-23 — CHAT.3b / P1.2+P3 partial: workspace whole prompt with extracted documents
 
 CI evidence for P1.2 commit `290c840`: Quality gates run `51336945796` **success**

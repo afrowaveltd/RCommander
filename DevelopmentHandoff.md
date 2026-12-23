@@ -1,3 +1,15 @@
+## 2026-12-23 — P1.3/P1.4 adaptive progressive + phase timeouts + P2 wait service
+
+Commits: `d378895` adaptive exact reviewed progressive ranges (local serialized body
+measure/shrink, no provider probing), `8d811af` transport phase timeouts/inactivity
+and phase telemetry + EN/CS/AR labels, `56f1703` durable typed `agent_waits::WaitService`
+on the existing workload ledger, `69f970b` PDF review extracted volume + >16 MiB
+progressive test. Verified locally: fmt/check clean, clippy log clean; workspace
+4,171/0/48, all-targets 4,148/0/48; focused suites `remote_workspace` 16/0,
+`document_pages` 34/0/2, `agent_waits` 7/0, `generation_telemetry` 11/0, `rc-network
+http` 12/0, `rc-llm reviewed_` 5/0, `rc-i18n` 68/0. Windows native re-run for these
+commits pending. Details in the four Docs notes dated 2026-12-23.
+
 ## 2026-12-23 — CHAT.3b / P1.2+P3 partial: workspace whole prompt with documents
 
 CI evidence for P1.2 container slice `290c840`: Quality gates `51336945796` success,

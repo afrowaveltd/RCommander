@@ -128,6 +128,45 @@ The next dependency-ready roadmap stage is CHAT.4; no CHAT.3 code scope is
 expanded by these notes.
 
 
+### CHAT.3b / P1.3+P1.4 implementation note — adaptive exact progressive requests (2026-12-23)
+
+Remote progressive requests no longer cap prompts by the conservative worst-case
+`(64 KiB - 1024)/6`: the prompt ceiling starts from the approved `InferenceAccess`
+request limit, and every range/document candidate is serialized with the real reviewed
+provider body and measured locally before sending. Candidates over the limit shrink
+proportionally (including window-limited JSON-escaped text) in a bounded local search
+with a final exact verification; no provider request is used as a probe. Wide remote
+contexts now use >20 KiB bodies under the 64 KiB default, and escaping-heavy ranges
+complete coverage with every actual body <=64 KiB. See
+[Docs/Chat3bAdaptiveProgressive-2026-12-23.md](Docs/Chat3bAdaptiveProgressive-2026-12-23.md).
+TokenzierMeasured/calibrated accuracy levels, the complete 4K–1M/unknown matrix and
+original-selection multi-document grouping remain.
+
+### CHAT.3b / P2 implementation note — phase timeouts and durable waits (2026-12-23)
+
+Transport adds monotonic `TransportPhase`/`PhaseTimeouts` in rc-network HTTP/Egress,
+separate DNS/proxy/connect/TLS/upload/first-response/stream-inactivity ceilings,
+typed timeout phases, socket inactivity reset on real body bytes (not keepalive),
+localized phase labels in both EN/CS/AR locale trees and live phase propagation into
+generation telemetry/chat/room UI. `HttpError.phase` names the failing phase. New
+headless `agent_waits::WaitService` adds durable typed waits (`Delay`, `WaitUntil`,
+`File`, `Process`, `Agent`, `Event`) as additive fields of the existing workload
+ledger with idempotent registration, single durable wake consumption, cancellation
+isolation, dependent task completion/conflict checks and event duplicate/before-
+registration handling; a one-slot/two-project controlled-clock acceptance simulation
+shows zero model requests while waiting. See
+[Docs/TransportPhaseTimeouts-2026-12-23.md](Docs/TransportPhaseTimeouts-2026-12-23.md)
+and [Docs/P2DurableAgentWaits-2026-12-23.md](Docs/P2DurableAgentWaits-2026-12-23.md).
+P2 task state machine, composite waits, additional adapters, scheduler integration and
+board UI remain.
+
+### CHAT.3b / P1.2 implementation note — PDF review volume and >16 MiB progressive (2026-12-23)
+
+Remote review extracts PDF text volume once through rc_viewer at explicit review time
+(bounded and with fallback to conservative bound for textless/incomplete extraction);
+a >16 MiB text source is verified to continue through safe progressive ranges.
+See [Docs/Chat3bPdfReviewAndLargeSources-2026-12-23.md](Docs/Chat3bPdfReviewAndLargeSources-2026-12-23.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,
