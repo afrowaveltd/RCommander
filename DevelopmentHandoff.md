@@ -4,7 +4,7 @@ Durable inbox core with natural owner replies separate from deterministic author
 channels abstraction, stale/expiry/credential safety and durable wake events; 6/0 tests.
 UI/localizations/session+scheduler resume remain. Details:
 `Docs/P2AgentInbox-2026-12-23.md`. Local gates: workspace 4,201/0/48, all-targets
-4,178/0/48, fmt/strict Clippy/release clean; Windows/CI evidence added after verification.
+4,178/0/48, fmt/strict Clippy/release clean. Windows VM on `787c1c5`: agent_inbox 6/0, workload 44/0. Hosted Quality gates `51431562438` and Linux UI regressions `51431562524` success.
 
 ## 2026-12-23 — P2 live scheduler provider adapter
 

@@ -8,7 +8,7 @@ language parsing separate from deterministic authorization validation, condition
 approval clarification, choice selection/deferral, credential refusal, expiry and
 stale-request invalidation, and WaitService `inbox:<id>` wake events. `agent_inbox` 6/0.
 No desktop panel/UI/i18n or scheduler reply-context resume yet; details and limits in
-`Docs/P2AgentInbox-2026-12-23.md`. Local gates: workspace **4,201/0/48**, all-targets **4,178/0/48**, fmt/strict Clippy/release clean (one unrelated `rc-core auth_guard` descriptor race failed once in the first workspace run and passed on focused rerun and the second full workspace run). Windows/CI recorded in the handoff after verification.
+`Docs/P2AgentInbox-2026-12-23.md`. Local gates: workspace **4,201/0/48**, all-targets **4,178/0/48**, fmt/strict Clippy/release clean (one unrelated `rc-core auth_guard` descriptor race failed once in the first workspace run and passed on focused rerun and the second full workspace run). Windows VM on tree `787c1c5`: `agent_inbox` **6/0**, `rc-core workload::tests` **44/0**. Hosted Quality gates `51431562438` success and Linux UI regressions `51431562524` success on `787c1c5`.
 
 ## 2026-12-23 — P2 live scheduler provider adapter
 
