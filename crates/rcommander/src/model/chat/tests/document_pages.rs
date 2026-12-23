@@ -2288,3 +2288,38 @@ fn workspace_whole_prompt_combines_workbook_and_explaining_text_in_one_request()
         "container XML must not reach the model"
     );
 }
+/// P1.2/5: a source above the 16 MiB whole-source safety ceiling remains usable via
+/// the safe progressive range path without loading a second complete copy into one
+/// request.
+#[test]
+fn source_beyond_whole_source_ceiling_continues_through_progressive_ranges() {
+    let (mut model, calls, dir) = small_window_model(4_096);
+    let body = "A".repeat(16 * 1024 * 1024 + 4096);
+    std::fs::write(dir.path().join("huge.txt"), &body).unwrap();
+    mark(&mut model, dir.path(), "huge.txt");
+    assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+    model.chat().input = "Summarize the huge source".into();
+    assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+    settle(&mut model);
+    let coverage = model.chat_analysis_coverage().unwrap_or_else(|| {
+        panic!(
+            "no coverage; last_error={:?} calls={:?}",
+            model.last_error,
+            calls.lock().unwrap().len()
+        )
+    });
+    assert_eq!(coverage.total_bytes, body.len() as u64);
+    assert!(
+        coverage.covered_bytes > 0 && coverage.covered_bytes < coverage.total_bytes,
+        "the first safe range must be smaller than the whole 16 MiB+ source: {coverage:?}"
+    );
+    assert!(!coverage.complete);
+    assert!(model.chat_can_continue_analysis());
+    let requests = calls.lock().unwrap();
+    assert!(!requests.is_empty());
+    assert!(
+        requests[0].len() < body.len(),
+        "the request must not contain the whole source"
+    );
+    assert!(requests[0].contains("AAAA"));
+}

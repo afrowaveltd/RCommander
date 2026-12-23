@@ -753,7 +753,35 @@ impl Model {
             crate::model::toolchat::captured_document_format(target, &self.policy, now).ok()??;
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let document = rc_viewer::Document::open(target.path(), format, &cancel).ok()?;
-        document.text_bytes()
+        if let Some(bytes) = document.text_bytes() {
+            return Some(bytes);
+        }
+        if format != rc_viewer::DocumentFormat::Pdf {
+            return None;
+        }
+        // PDF reports no ready text volume until pages are extracted. Do the
+        // bounded extraction once at explicit review time so the preview and
+        // approved request budget use real extracted text, not compressed/container
+        // bytes. A textless or incomplete extraction returns None (never zero as if
+        // the document were empty), keeping the conservative fallback.
+        let units = document.units();
+        if units == 0 {
+            return None;
+        }
+        let extraction = document.extract(1, units, &cancel).ok()?;
+        if !extraction.coverage.complete() || extraction.blocks.len() as u32 != units {
+            return None;
+        }
+        let bytes = extraction
+            .blocks
+            .iter()
+            .filter(|block| block.content == rc_viewer::Content::Text)
+            .map(|block| block.text.len() as u64)
+            .fold(0u64, u64::saturating_add);
+        if bytes == 0 || bytes > rc_core::original_text::MAX_ANALYSIS_SOURCE_BYTES as u64 {
+            return None;
+        }
+        Some(bytes)
     }
 
     fn remote_history_snapshot(&self) -> (u64, u64, u64) {
