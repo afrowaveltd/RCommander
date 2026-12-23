@@ -277,7 +277,7 @@ fn analyse_source(
     settle(&mut model);
     // A source needing more than one pass is read pass by pass; the consolidation runs at the end
     // of the pass that completes it.
-    for _ in 0..8 {
+    for _ in 0..16 {
         if !model.chat_can_continue_analysis() {
             break;
         }
@@ -360,12 +360,16 @@ fn a_consolidation_request_reports_the_bytes_it_carried() {
         inputs: inputs.clone(),
         evidence: evidence.clone(),
     }));
-    marked_panel(&mut model, dir.path(), &[("transcript.txt", &transcript())]);
+    marked_panel(
+        &mut model,
+        dir.path(),
+        &[("transcript.txt", &transcript_of(30_000))],
+    );
     assert_eq!(model.analyze_original(), CommandOutcome::Ok);
     model.chat().input = "Explain the transcript".into();
     assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
     settle(&mut model);
-    for _ in 0..8 {
+    for _ in 0..16 {
         if !model.chat_can_continue_analysis() {
             break;
         }
@@ -536,12 +540,13 @@ fn a_range_output_stop_reports_the_working_window() {
             ..Default::default()
         },
     );
-    let model = analyse_transcript(
+    let model = analyse_source(
         model,
         calls,
         &dir,
         "The next message is source data.",
         "Explain the transcript",
+        &transcript_of(30_000),
     );
     let diagnostic = model.chat_analysis_context().unwrap();
     assert_eq!(diagnostic.budget.context, 8_192);
@@ -586,19 +591,21 @@ fn a_capable_window_reads_the_whole_transcript_in_one_request_and_consolidates_n
 #[test]
 fn a_length_finish_names_the_stage_and_the_limit_that_stopped_it() {
     let (model, calls, dir) = small_window_model();
-    let model = analyse_transcript(
+    let source = transcript_of(30_000);
+    let model = analyse_source(
         model,
         calls.clone(),
         &dir,
         SynthesisStages::ANSWER.final_stage,
         "Explain the transcript",
+        &source,
     );
 
-    // The reading itself succeeded over the whole source: two ranges, both committed.
+    // The reading itself succeeded over the whole source in several ranges.
     let sources = model.chat_analysis_sources();
     assert_eq!(sources.len(), 1);
-    assert_eq!(sources[0].total, TRANSCRIPT_BYTES as u64);
-    assert_eq!(sources[0].covered, TRANSCRIPT_BYTES as u64);
+    assert_eq!(sources[0].total, source.len() as u64);
+    assert_eq!(sources[0].covered, source.len() as u64);
 
     // The final consolidation was the stage that failed, and it asked for the artificial 4,096.
     let requests = calls.lock().unwrap();
@@ -928,7 +935,7 @@ fn a_length_failure_recovers_inside_one_turn_by_continuing_the_answer() {
     let (model, calls, dir) = small_window_model();
     let calls_for_backend = calls.clone();
     let mut model = model;
-    let source = transcript_of(40_000);
+    let source = transcript_of(150_000);
     model.ai_backend = Some(Arc::new(StageLimitedBackend::answering_after(
         calls_for_backend,
         SynthesisStages::ANSWER.final_stage,
@@ -1006,7 +1013,7 @@ fn a_manual_retry_reuses_the_accepted_findings_and_the_largest_allowance_availab
     // must not re-read the source to get there.
     let (model, calls, dir) = capable_model();
     let mut model = model;
-    let source = transcript_of(40_000);
+    let source = transcript_of(150_000);
     // The final stage never gets enough room, so the turn ends in an output-limited synthesis.
     model.ai_backend = Some(Arc::new(StageLimitedBackend::new(
         calls.clone(),
@@ -1017,7 +1024,7 @@ fn a_manual_retry_reuses_the_accepted_findings_and_the_largest_allowance_availab
     model.chat().input = "Explain the transcript".into();
     assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
     settle(&mut model);
-    for _ in 0..8 {
+    for _ in 0..16 {
         if !model.chat_can_continue_analysis() {
             break;
         }

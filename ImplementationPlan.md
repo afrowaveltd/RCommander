@@ -259,6 +259,22 @@ multimodal whole-source, exact remote serialized-body transport, adaptive range 
 provider/tokenizer accuracy and full matrix. Details:
 `Docs/Chat3bTechnicalCompression-2026-12-23.md`.
 
+### CHAT.3b implementation note — small-source whole-source-first (2026-12-23, partial)
+
+Removed the artificial 128 KiB lower boundary from the original-selection whole-source-first
+path: any authorized text source within the existing finite 16 MiB safety ceiling is measured
+first against the real working window with its mandatory instructions, active turn,
+authorized local history and output reserve. A fitting source is sent once complete without
+range instructions; a source that does not fit keeps the existing progressive fallback,
+pinned handle/policy/revision/EOF checks and audit record. Existing progressive fixtures now
+use sources that genuinely exceed their window; small-source tests verify the complete-source
+wrapper, the output-limited edit retry and the exact serialized transport limit. Tests:
+new small-source original acceptance 1/0, `model::chat` 352/0/12, progressive UI lifecycle
+8/0; workspace 4,151/0/48, all-targets 4,128/0/48, fmt/Clippy/release clean. Remaining:
+document containers, multi-document/multimodal, >16 MiB streaming, exact remote broker
+transport, adaptive range sizing, accuracy/matrix. Details:
+`Docs/Chat3bSmallSourceWholeSource-2026-12-23.md`.
+
 ### CHAT.3a.1 — Active project takeover (2026-12-21, planned)
 
 When work continues under another model, agent or provider, transfer the

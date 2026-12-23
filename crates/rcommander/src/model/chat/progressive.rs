@@ -16,9 +16,7 @@ use crate::model::toolchat::{
     DocumentRangeError, RoundError, RoundReply, ToolRound, captured_document_format, run_tool_loop,
 };
 use rc_core::generation::WorkingContextSource;
-use rc_core::original_text::{
-    MAX_ANALYSIS_RANGE_BYTES, MAX_ANALYSIS_SOURCE_BYTES, TextRead, TextTarget,
-};
+use rc_core::original_text::{MAX_ANALYSIS_SOURCE_BYTES, TextRead, TextTarget};
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
 use rc_runtime::analysis_budget::{AnalysisBudget, AnalysisBudgetRequest};
 use rc_runtime::analysis_sources::{SourceId, SourceSnapshot, SourceUnit};
@@ -1201,13 +1199,12 @@ impl ProgressivePass {
         let total_bytes = target.total_bytes();
         match &mut source.reader {
             SourceReader::Bytes(checkpoint) => {
-                // CHAT.3b: whole-source-first for a source larger than the ordinary range
-                // band that fits the real target window together with its mandatory history
-                // and reserves. Small sources keep the existing progressive schedule for now;
-                // a source that does not fit falls through to adaptive ranges below.
+                // CHAT.3b: whole-source-first for any source size that fits the real target
+                // window together with its mandatory history and reserves. Small sources are no
+                // longer forced through the progressive range schedule; a source that does not
+                // fit falls through to adaptive ranges below.
                 if checkpoint.next_offset() == 0
                     && source.findings.is_empty()
-                    && total_bytes > MAX_ANALYSIS_RANGE_BYTES as u64
                     && total_bytes <= MAX_ANALYSIS_SOURCE_BYTES as u64
                     && let Ok(whole) =
                         round.read_original_source(&target, self.connection.as_deref(), control)

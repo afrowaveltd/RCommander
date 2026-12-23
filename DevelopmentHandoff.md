@@ -1,3 +1,16 @@
+## 2026-12-23 — CHAT.3b partial: small-source whole-source-first
+
+Removed the 128 KiB lower band from original-selection whole-source-first: every authorized
+text source up to the 16 MiB safety ceiling is measured first; fitting small/large sources
+are sent complete once without range instructions, non-fitting ones keep the existing
+progressive fallback and all pin/policy/revision/EOF/audit checks. Range-path test fixtures
+moved to genuinely over-window sources; small-original/workspace-edit/transport-limit
+expectations updated for complete-source envelopes and exact serialized 64 KiB limits.
+Tests: new small-source acceptance 1/0; model::chat **352/0/12**; progressive UI lifecycle
+**8/0**. Gates (Linux, Rust 1.97.1): fmt clean, workspace **4,151 / 0 / 48**, all-targets
+**4,128 / 0 / 48**, strict Clippy and release clean. No paid calls. Windows/CI pending.
+Details: `Docs/Chat3bSmallSourceWholeSource-2026-12-23.md`.
+
 ## 2026-12-23 — CHAT.3b partial: automatic technical compression wiring
 
 Connected `TechnicalCompressionSettings` (enabled true, 90% trigger, 60% target) to shared

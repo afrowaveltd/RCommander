@@ -7624,6 +7624,9 @@ mod tests {
                 request.messages[0]
                     .content
                     .contains("A range boundary is artificial")
+                    || request.messages[0]
+                        .content
+                        .contains("complete authorized source in one message")
             })
             .collect()
     }
@@ -9941,8 +9944,8 @@ mod tests {
             "a replaced source must not be read again: {after}"
         );
         assert!(
-            !after.contains("alpha.log"),
-            "nor may its name reappear in the context"
+            !after.contains("complete authorized source data. Source: alpha.log"),
+            "nor may the removed source be re-read into the context: {after}"
         );
     }
 
@@ -10938,7 +10941,16 @@ mod tests {
         {
             let requests = seen.lock().unwrap();
             assert_eq!(requests.len(), 1);
-            assert_eq!(requests[0].messages.last().unwrap().content, "BETA");
+            assert!(
+                requests[0]
+                    .messages
+                    .last()
+                    .unwrap()
+                    .content
+                    .ends_with("BETA"),
+                "the complete source carries BETA: {}",
+                requests[0].messages.last().unwrap().content
+            );
         }
         assert_eq!(
             model.analysis_original_path(),
@@ -10981,9 +10993,12 @@ mod tests {
         let requests = seen.lock().unwrap();
         assert_eq!(requests.len(), 2);
         assert!(
-            requests
-                .iter()
-                .all(|request| request.messages.last().unwrap().content == "ALPHA")
+            requests.iter().all(|request| request
+                .messages
+                .last()
+                .unwrap()
+                .content
+                .ends_with("ALPHA"))
         );
     }
 
@@ -11242,7 +11257,10 @@ mod tests {
             assert_eq!(requests.len(), 1);
             let request = &requests[0];
             assert!(request.tools.is_empty());
-            assert_eq!(request.messages.last().unwrap().content, contents);
+            assert!(
+                request.messages.last().unwrap().content.ends_with(contents),
+                "the complete source carries the file bytes"
+            );
             assert!(
                 !request
                     .messages
@@ -13951,6 +13969,46 @@ mod tests {
         );
         assert!(!last.content.contains("A range boundary is artificial"));
         assert!(model.chat_is_private());
+        drop(profile_dir);
+    }
+
+    #[test]
+    fn whole_source_original_analysis_sends_a_small_source_once_without_ranges() {
+        use crate::model::{CommandOutcome, Panel, Side};
+        let (mut model, _calls, profile_dir) =
+            routed_model_with(true, 2_500_000, Some(1_048_576), Some(512));
+        let source = tempfile::tempdir().unwrap();
+        let document = "MALÝ-ž🙂-ORIGINÁL začátek\nstřed 1 250 Kč\nmalý-konec-س\n";
+        std::fs::write(source.path().join("small-original.txt"), document).unwrap();
+        model.left = Panel::new(Location::local(source.path()), &model.settings);
+        model.focus = Side::Left;
+        model.left.selection.toggle("small-original.txt");
+        model.settings.agent.profile = "user".into();
+        model.refresh_policy();
+        assert_eq!(model.analyze_original(), CommandOutcome::Ok);
+        let calls: CapturedRequests = Arc::new(Mutex::new(Vec::new()));
+        model.ai_backend = Some(Arc::new(SerializedRecordingBackend {
+            calls: calls.clone(),
+        }));
+        model.chat().input = "Analyzuj malý originál.".into();
+        assert_eq!(model.chat_send_from(Some(Side::Right)), CommandOutcome::Ok);
+        settle(&mut model);
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 1, "one complete request for a small source");
+        let (_, messages) = &calls[0];
+        let all: String = messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(all.contains(document));
+        assert!(
+            !messages[0]
+                .content
+                .contains("A range boundary is artificial"),
+            "a fitting small source is not sent as a range"
+        );
+        drop(calls);
         drop(profile_dir);
     }
 

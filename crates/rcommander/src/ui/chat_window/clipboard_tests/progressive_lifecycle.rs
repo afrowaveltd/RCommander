@@ -22,9 +22,9 @@ struct StageGate {
 }
 
 fn is_reading(request: &ChatRequest) -> bool {
-    request.messages[0]
-        .content
-        .contains("A range boundary is artificial")
+    let system = &request.messages[0].content;
+    system.contains("A range boundary is artificial")
+        || system.contains("complete authorized source in one message")
 }
 
 impl rc_runtime::Backend for LifecycleBackend {

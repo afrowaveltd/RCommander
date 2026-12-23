@@ -308,7 +308,10 @@ fn remote_workspace_edit_recovers_from_a_length_stop_and_requires_both_write_rev
         assert_eq!(coverage.covered_bytes, body.len() as u64);
         let requests = wire.bodies();
         let edits = &requests[analysis_calls..];
-        assert!(edits.len() >= if padding == 0 { 2 } else { 3 });
+        assert!(
+            edits.len() >= 2,
+            "a complete source edit turn needs at least the output-limited request and its retry: {edits:?}"
+        );
         for request in edits {
             assert!(request.contains("workspace-edits"));
             assert!(request.len() <= rc_network::egress::INFERENCE_REQUEST_BYTES);
@@ -498,9 +501,12 @@ fn remote_workspace_edit_uses_the_bindings_context_preference_without_probing() 
                 .map(|message| message["content"].as_str().unwrap().len())
                 .sum::<usize>()
         );
-        assert_eq!(
-            measured.range_bytes,
-            messages.last().unwrap()["content"].as_str().unwrap().len()
+        assert_eq!(measured.range_bytes, "mode=old\r\n".len());
+        assert!(
+            messages.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .ends_with("mode=old\r\n")
         );
         assert_eq!(
             measured.output_tokens,
@@ -517,7 +523,7 @@ fn remote_workspace_edit_names_the_transport_limit_when_the_model_window_fits() 
     let (mut model, root) = remote_edit_model(&wire, 8_192);
     marked_panel(&mut model, root.path(), &[("settings.txt", "mode=old\r\n")]);
     assert_eq!(model.execute("cm_ProcessWithAgent"), CommandOutcome::Ok);
-    model.chat().input = "Keep the retained data. ".repeat(600);
+    model.chat().input = "Keep the retained data. ".repeat(4_500);
     model.chat().remote_model_selected = true;
     assert_eq!(model.execute("cm_EditWorkspace"), CommandOutcome::Ok);
     assert_eq!(model.chat_confirm_remote_review(), CommandOutcome::Ok);
