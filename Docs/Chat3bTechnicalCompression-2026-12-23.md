@@ -60,6 +60,15 @@ compression profiles, whole-source analysis, context indicator or transfer/priva
   `rc-i18n` **68/0**, `rc-core technical_` **3/0**.
 - Full workspace/all-targets/Clippy/release gates and CI evidence are recorded in
   `ImplementationStatus.md` and `DevelopmentHandoff.md`.
+- Native Windows VM (`SLAVEK-WIN11`, Rust 1.100.1 MSVC, vcpkg OpenSSL 3.5.10
+  x64-windows-static-md) targeted tests on `c11122c`: rc-runtime `generation_telemetry`
+  10/0, `chat_context` 9/0; rcommander `technical_compression` 4/0, `live_usage_reports`
+  1/0, `two_room_agents_keep_independent` 1/0, `model::context_indicator` 4/0; rc-i18n
+  68/0.
+- Hosted CI for `c11122c`: Quality gates `51294672200` success (Linux workspace and
+  Windows authentication guard success; opt-in jobs skipped), Linux UI regressions
+  `51294672146` success. Prior P3 commit `93e36bc`: Quality gates `51288028929` and Linux
+  UI regressions `51288028994` both success.
 
 ## Remaining CHAT.3b work
 

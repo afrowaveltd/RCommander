@@ -28,7 +28,12 @@ freed tokens; disabled keeps fitting history; indicator report); room
 `model::context_indicator` **4/0**, `ui::dialogs` **29/0**, `rc-i18n` **68/0**, rc-core
 `technical_` **3/0**. Local gates (Linux, Rust 1.97.1): fmt, workspace **4,150 / 0 / 48**,
 all-targets **4,127 / 0 / 48**, strict Clippy and release build clean. No paid calls; no
-production provider config changed. Native Windows VM and hosted CI pending. Details:
+production provider config changed. Native Windows VM `SLAVEK-WIN11` (Rust 1.100.1 MSVC, vcpkg OpenSSL 3.5.10
+x64-windows-static-md, fresh temporary `RCOMMANDER_CONFIG_DIR`, worktree
+`C:\Users\vmware\RCommander-p32` at `c11122c`) targeted tests: rc-runtime
+`generation_telemetry` 10/0, `chat_context` 9/0, rcommander `technical_compression` 4/0,
+`live_usage_reports` 1/0, `two_room_agents_keep_independent` 1/0, `model::context_indicator`
+4/0, rc-i18n 68/0. Hosted CI for `c11122c`: Quality gates run `51294672200` **success** (Linux workspace and Windows authentication guard success; opt-in Windows artifact/Real SFTP/headless UI snapshot jobs skipped); Linux UI regressions run `51294672146` **success**. Hosted CI for the preceding P3 commit `93e36bc`: Quality gates run `51288028929` **success**, Linux UI regressions run `51288028994` **success**. Details:
 `Docs/Chat3bTechnicalCompression-2026-12-23.md`. Next: remaining CHAT.3b whole-source paths
 (small originals, document containers, multi-document/multimodal), exact remote serialized
 body transport, adaptive ranges, accuracy upgrades and matrix.

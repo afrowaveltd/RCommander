@@ -14,7 +14,12 @@ validation; EN/CS/AR synced. Tests: rc-runtime chat_context **9/0**, rcommander
 technical_compression **3/0**, room technical protection **1/0**, context_indicator **4/0**,
 ui::dialogs **29/0**, rc-i18n **68/0**; focused model::chat **351/0/12**, model::room
 **31/0/1**. Gates (Linux, Rust 1.97.1): fmt clean, workspace **4,150 / 0 / 48**, all-targets
-**4,127 / 0 / 48**, strict Clippy and release clean. No paid calls. Windows VM/CI pending.
+**4,127 / 0 / 48**, strict Clippy and release clean. Native Windows VM `SLAVEK-WIN11` (Rust 1.100.1 MSVC, vcpkg OpenSSL 3.5.10
+x64-windows-static-md, fresh temporary `RCOMMANDER_CONFIG_DIR`, worktree
+`C:\Users\vmware\RCommander-p32` at `c11122c`) targeted tests: rc-runtime
+`generation_telemetry` 10/0, `chat_context` 9/0, rcommander `technical_compression` 4/0,
+`live_usage_reports` 1/0, `two_room_agents_keep_independent` 1/0, `model::context_indicator`
+4/0, rc-i18n 68/0. No paid calls. Hosted CI for `c11122c`: Quality gates run `51294672200` **success** (Linux workspace and Windows authentication guard success; opt-in Windows artifact/Real SFTP/headless UI snapshot jobs skipped); Linux UI regressions run `51294672146` **success**. Hosted CI for the preceding P3 commit `93e36bc`: Quality gates run `51288028929` **success**, Linux UI regressions run `51288028994` **success**. 
 Next: remaining CHAT.3b whole-source/transport/accuracy slices or owner P2/P4 work. Details:
 `Docs/Chat3bTechnicalCompression-2026-12-23.md`.
 
