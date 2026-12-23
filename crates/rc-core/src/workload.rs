@@ -547,6 +547,109 @@ pub struct HandoverRecord {
     pub at: i64,
 }
 
+/// Typed durable wait the agent runtime is observing for one task.
+///
+/// Waiting is deterministic code with zero model requests. The record lives in the
+/// existing workload ledger so it is published with the same single-writer lock,
+/// atomic write, revision and crash-recovery owner as the rest of the task state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    /// Complete after a monotonic duration relative to registration.
+    Delay { due_at: i64 },
+    /// Complete at an absolute clock second (controlled clocks in tests).
+    WaitUntil { at: i64 },
+    /// Complete when a local file reaches the requested presence state.
+    File { path: String, present: bool },
+    /// Complete when a local process is observed gone (Linux /proc; other
+    /// platforms report Unknown instead of pretending it exited).
+    Process { pid: u32 },
+    /// Complete when the target workload task records a terminal outcome.
+    Agent {
+        workload_id: String,
+        task_id: String,
+    },
+    /// Complete when an authorized external event is delivered under `key`.
+    Event { key: String },
+}
+
+impl WaitKind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            WaitKind::Delay { .. } => "delay",
+            WaitKind::WaitUntil { .. } => "wait_until",
+            WaitKind::File { .. } => "file",
+            WaitKind::Process { .. } => "process",
+            WaitKind::Agent { .. } => "agent",
+            WaitKind::Event { .. } => "event",
+        }
+    }
+}
+
+/// Lifecycle of one durable wait.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitStatus {
+    Pending,
+    Ready,
+    Consumed,
+    Cancelled,
+    TimedOut,
+}
+
+impl WaitStatus {
+    pub fn name(self) -> &'static str {
+        match self {
+            WaitStatus::Pending => "pending",
+            WaitStatus::Ready => "ready",
+            WaitStatus::Consumed => "consumed",
+            WaitStatus::Cancelled => "cancelled",
+            WaitStatus::TimedOut => "timed_out",
+        }
+    }
+}
+
+/// Verified outcome carried by a completed wait or dependent task.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitOutcome {
+    Succeeded,
+    Failed(String),
+    Cancelled,
+    TimedOut,
+    Unknown,
+}
+
+/// One typed waiting observation attached to a task and logical agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WaitRecord {
+    /// Stable wait identifier inside the workload.
+    pub id: String,
+    /// Stable task/step identifier whose work is paused.
+    pub task_id: String,
+    /// Logical agent identity, separate from any model process/attempt.
+    pub agent_id: String,
+    /// The expected event/condition.
+    pub kind: WaitKind,
+    pub status: WaitStatus,
+    pub created_at: i64,
+    /// Optional overall timeout for this wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<i64>,
+    /// When the condition was verified, when it became ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready_at: Option<i64>,
+    /// Verified result once ready or terminal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<WaitOutcome>,
+    /// Monotonic wake counter; duplicate events cannot increment it twice.
+    #[serde(default)]
+    pub wake_generation: u64,
+    /// Last verified event/detail code (never credentials or prompt content).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_event: Option<String>,
+}
+
 /// One workload: an ordered set of steps with a shared objective.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workload {
@@ -577,6 +680,18 @@ pub struct Workload {
     pub assignment: Option<AssignmentRecord>,
     #[serde(default)]
     pub steps: Vec<StepRecord>,
+    /// Durable typed waits owned by this workload's agent tasks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waits: Vec<WaitRecord>,
+    /// Terminal outcomes of tasks used for dependent-agent waits. Additive and
+    /// protected by the same workload lock/revision writer.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub task_outcomes: BTreeMap<String, WaitOutcome>,
+    /// Delivered external event results keyed by authorized event key. Keeps a
+    /// duplicate/late event from waking work twice and lets event-before-registration
+    /// be observed deterministically after the wait is registered.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub delivered_events: BTreeMap<String, WaitOutcome>,
     /// What the last publication actually proved about crash durability.
     ///
     /// Persisted so a *new process* does not assume the entry reached stable storage. It is
@@ -599,6 +714,9 @@ impl Workload {
             handovers: Vec::new(),
             assignment: None,
             steps: Vec::new(),
+            waits: Vec::new(),
+            task_outcomes: BTreeMap::new(),
+            delivered_events: BTreeMap::new(),
             last_durability: None,
             updated: now,
         }
@@ -2221,6 +2339,30 @@ fn scrub_workload(workload: &mut Workload) -> usize {
     apply(&mut workload.objective);
     if let Some(provider) = &mut workload.provider {
         apply(provider);
+    }
+    for wait in &mut workload.waits {
+        if let WaitKind::File { path, .. } = &mut wait.kind {
+            apply(path);
+        }
+        if let WaitKind::Event { key } = &mut wait.kind {
+            apply(key);
+        }
+        if let Some(event) = &mut wait.last_event {
+            apply(event);
+        }
+        if let Some(WaitOutcome::Failed(detail)) = &mut wait.outcome {
+            apply(detail);
+        }
+    }
+    for outcome in workload.task_outcomes.values_mut() {
+        if let WaitOutcome::Failed(detail) = outcome {
+            apply(detail);
+        }
+    }
+    for outcome in workload.delivered_events.values_mut() {
+        if let WaitOutcome::Failed(detail) = outcome {
+            apply(detail);
+        }
     }
     for step in &mut workload.steps {
         apply(&mut step.spec.objective);
