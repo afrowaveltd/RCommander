@@ -1950,7 +1950,12 @@ mod tests {
         // Windows lock seen from Linux (dual boot): dead Windows PID locally says nothing.
         let foreign_os = DownloadLock {
             host: current_host(),
-            os: "windows".into(),
+            os: if current_os() == "windows" {
+                "linux"
+            } else {
+                "windows"
+            }
+            .into(),
             pid: u32::MAX - 7,
             started: None,
             token: 11,
