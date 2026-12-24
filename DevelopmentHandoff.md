@@ -4,7 +4,7 @@ Safe stale lock detection via shared process identity, recovery without network 
 publication interruption, rollback preserving old descriptor, detach/reattach handling
 and fault injection; download 9/0. Next: EgressBroker streaming adapter with local HTTP
 fixture, then desktop job/UI wiring. Details:
-`Docs/HuggingFaceDownloadResilience-2026-12-24.md`. Local gates: rc-huggingface 29/0, workspace 4,263/0/48, all-targets 4,240/0/48, fmt/strict Clippy/release clean.
+`Docs/HuggingFaceDownloadResilience-2026-12-24.md`. Local gates: rc-huggingface 29/0, workspace 4,263/0/48, all-targets 4,240/0/48, fmt/strict Clippy/release clean. Windows VM on `99b20bd`: rc-huggingface 29/0. Hosted Quality gates `51629203920` Linux workspace success; Windows first attempt failed unrelated flaky rc-research local-HTTP fixture (10054), rerun succeeded.
 
 ## 2026-12-24 — HF.3 download core, review receipts and durable staging
 

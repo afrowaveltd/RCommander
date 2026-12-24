@@ -7,7 +7,7 @@ descriptor reconciliation, recoverable publish-pending without network, rollback
 unpublished files preserving old models, detached/re-attached volume handling and
 deterministic fault injection. download 9/0 (crate 29/0). EgressBroker streaming adapter
 and desktop downloader UI still open. Details:
-`Docs/HuggingFaceDownloadResilience-2026-12-24.md`. Local gates: rc-huggingface **29/0**, workspace **4,263/0/48**, all-targets **4,240/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+`Docs/HuggingFaceDownloadResilience-2026-12-24.md`. Local gates: rc-huggingface **29/0**, workspace **4,263/0/48**, all-targets **4,240/0/48**, fmt/strict Clippy/release clean. Windows VM on `99b20bd`: `rc-huggingface` **29/0**. Hosted Quality gates `51629203920`: Linux workspace success; Windows job first attempt failed an unrelated flaky `rc-research` local-HTTP fixture (`os error 10054`), and the rerun of the failed job succeeded on `99b20bd` (auth guard + Windows tests passed).
 
 ## 2026-12-24 — HF.3 download core, review receipts and durable staging
 
