@@ -3299,3 +3299,16 @@ authors = ["RCommander contributors"]
 "hf.register.detail.ollama_invalid" = "The Ollama base URL is invalid."
 "hf.register.detail.ollama_none" = "No enabled loopback Ollama connection is configured."
 "hf.register.detail.strata_unsupported" = "Strata serves its own models; this build has no verified GGUF file registration for it."
+
+# HF.5 installation performance probe ----------------------------------------
+"hf.register.benchmark" = "Measure performance"
+"hf.register.benchmark_cancel" = "Cancel measurement"
+"hf.register.benchmark_measured" = "Measured installation probe: {speed} answer tokens/s (median of {samples} short generations)."
+"hf.register.benchmark_wall" = "Measured installation probe: {ms} ms for {samples} short generations; the engine did not report token counts, so no tokens/s is claimed."
+"hf.register.benchmark_cancelled" = "Measurement was cancelled; partial samples are kept."
+"hf.register.benchmark_advanced" = "Total probe wall time: {ms} ms, bounded to 3 short generations with 32 output tokens each."
+"hf.register.benchmark_note" = "This is an installation performance probe on this computer, not a standardized model quality score."
+"hf.register.status.benchmarking" = "Measuring local performance…"
+"hf.register.status.benchmark_cancelling" = "Cancelling measurement after the current sample…"
+"hf.register.status.benchmarked" = "Performance probe recorded on the local binding."
+"hf.register.status.benchmark_cancelled" = "Performance probe cancelled; measured samples were kept."

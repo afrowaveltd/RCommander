@@ -10,7 +10,7 @@ use rc_core::location::Location;
 use rc_huggingface::download::{DownloadState, RecoveryState};
 use rc_huggingface::gguf::{HardwareEvidence, RuntimeEvidence, RuntimeKind};
 use rc_huggingface::library::read_descriptor;
-use rc_huggingface::register::{LocalPromptReply, LocalPromptRequest};
+use rc_huggingface::register::{BenchmarkSample, LocalPromptReply, LocalPromptRequest};
 use rc_network::egress::{OriginScope, Scheme};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -283,6 +283,14 @@ impl HfRegisterBackend for ScenarioBackend {
             runtime: request.runtime,
             model: request.registered_model.clone(),
             text: format!("fixture reply: {}", request.prompt),
+        })
+    }
+    fn benchmark(&self, request: &LocalPromptRequest) -> Result<BenchmarkSample, String> {
+        self.prompts.lock().unwrap().push(request.clone());
+        Ok(BenchmarkSample {
+            prompt_tokens: Some(6),
+            answer_tokens: Some(9),
+            elapsed_ms: 300,
         })
     }
     fn llama_cpp_program(&self) -> Option<PathBuf> {

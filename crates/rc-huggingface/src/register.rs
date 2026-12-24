@@ -43,6 +43,10 @@ pub struct RuntimeBinding {
     pub created_at: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_test: Option<LocalTestResult>,
+    /// Optional bounded installation performance probe, kept separately from any
+    /// standardized quality result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_benchmark: Option<InstallationProbe>,
     /// Kept after unregistration as honest history; `removed_at` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub removed_at: Option<i64>,
@@ -172,6 +176,76 @@ pub struct LocalPromptReply {
 }
 
 /// A live local inference adapter or a recording backend used by tests.
+/// One measured generation on this machine. Token counts are kept only when the
+/// backend actually reported them; nothing is estimated here.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BenchmarkSample {
+    pub prompt_tokens: Option<u64>,
+    pub answer_tokens: Option<u64>,
+    pub elapsed_ms: u64,
+}
+
+/// Result of the optional bounded, cancellable installation performance probe.
+/// It is explicitly labelled as a probe, never as a standardized model quality
+/// score and never as a provider benchmark.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallationProbe {
+    pub runtime: RuntimeKind,
+    pub model: String,
+    pub samples: Vec<BenchmarkSample>,
+    pub total_ms: u64,
+    pub at: i64,
+    pub cancelled: bool,
+    pub max_tokens: u32,
+    /// Median measured answer tokens per second, in tenths; `None` when the
+    /// backend did not report token counts.
+    pub answer_tokens_per_second_tenths: Option<u64>,
+}
+
+impl InstallationProbe {
+    pub fn from_samples(
+        runtime: RuntimeKind,
+        model: String,
+        samples: Vec<BenchmarkSample>,
+        total_ms: u64,
+        at: i64,
+        cancelled: bool,
+        max_tokens: u32,
+    ) -> Self {
+        let mut rates: Vec<u64> = samples
+            .iter()
+            .filter_map(|sample| {
+                let tokens = sample.answer_tokens?;
+                if sample.elapsed_ms == 0 || tokens == 0 {
+                    return None;
+                }
+                Some(tokens.saturating_mul(10_000) / sample.elapsed_ms)
+            })
+            .collect();
+        rates.sort_unstable();
+        let median = if rates.is_empty() {
+            None
+        } else {
+            Some(rates[rates.len() / 2])
+        };
+        Self {
+            runtime,
+            model,
+            samples,
+            total_ms,
+            at,
+            cancelled,
+            max_tokens,
+            answer_tokens_per_second_tenths: median,
+        }
+    }
+
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        self.answer_tokens_per_second_tenths
+            .map(|tenths| tenths as f64 / 10.0)
+    }
+}
+
 pub trait LocalPromptBackend {
     fn prompt(&mut self, request: &LocalPromptRequest) -> Result<LocalPromptReply, String>;
 }
@@ -196,6 +270,7 @@ mod tests {
             copy_required: true,
             created_at: 10,
             last_test: None,
+            last_benchmark: None,
             removed_at: None,
         }
     }
@@ -227,5 +302,48 @@ mod tests {
         let mut absolute = binding("abs");
         absolute.relative_files = vec!["/abs/model.gguf".into()];
         assert!(store.upsert(absolute).is_err());
+    }
+
+    #[test]
+    fn installation_probe_uses_only_reported_tokens_and_marks_cancellation() {
+        let runtime = RuntimeKind::Ollama;
+        let samples = vec![
+            BenchmarkSample {
+                prompt_tokens: Some(8),
+                answer_tokens: Some(10),
+                elapsed_ms: 1000,
+            },
+            BenchmarkSample {
+                prompt_tokens: Some(8),
+                answer_tokens: Some(20),
+                elapsed_ms: 1000,
+            },
+            BenchmarkSample {
+                prompt_tokens: Some(8),
+                answer_tokens: Some(30),
+                elapsed_ms: 1000,
+            },
+        ];
+        let probe =
+            InstallationProbe::from_samples(runtime, "m".into(), samples, 3000, 50, false, 32);
+        assert_eq!(probe.answer_tokens_per_second_tenths, Some(200));
+        assert_eq!(probe.tokens_per_second(), Some(20.0));
+        assert!(!probe.cancelled);
+        let no_counts = InstallationProbe::from_samples(
+            runtime,
+            "m".into(),
+            vec![BenchmarkSample {
+                prompt_tokens: None,
+                answer_tokens: None,
+                elapsed_ms: 700,
+            }],
+            700,
+            51,
+            true,
+            32,
+        );
+        assert_eq!(no_counts.answer_tokens_per_second_tenths, None);
+        assert!(no_counts.cancelled);
+        assert_eq!(no_counts.samples.len(), 1);
     }
 }

@@ -12,8 +12,8 @@ use rc_huggingface::gguf::{
 };
 use rc_huggingface::library::{STAGING_DIR, safe_join};
 use rc_huggingface::register::{
-    BINDING_STORE_VERSION, BindingStore, LocalPromptReply, LocalPromptRequest, LocalTestResult,
-    RuntimeBinding,
+    BINDING_STORE_VERSION, BenchmarkSample, BindingStore, InstallationProbe, LocalPromptReply,
+    LocalPromptRequest, LocalTestResult, RuntimeBinding,
 };
 use rc_llm::http::Target;
 use rc_runtime::local_service::{HttpProbe, LocalEngine, ServiceState, find_program, identify};
@@ -33,6 +33,8 @@ pub trait HfRegisterBackend: Send + Sync {
     ) -> Result<(), String>;
     fn unregister_ollama(&self, model_name: &str) -> Result<(), String>;
     fn prompt(&self, request: &LocalPromptRequest) -> Result<LocalPromptReply, String>;
+    /// One measured generation for the optional installation performance probe.
+    fn benchmark(&self, request: &LocalPromptRequest) -> Result<BenchmarkSample, String>;
     fn llama_cpp_program(&self) -> Option<PathBuf>;
 }
 
@@ -89,6 +91,12 @@ pub enum HfRegisterEvent {
         binding_id: String,
         result: Result<(), String>,
     },
+    Benchmarked {
+        action_id: u64,
+        owner: String,
+        binding_id: String,
+        result: Result<InstallationProbe, String>,
+    },
 }
 
 #[derive(Default)]
@@ -104,12 +112,16 @@ pub struct HfRegisterUi {
     pub busy: bool,
     pub prompt_input: String,
     pub prompt_reply: Option<String>,
+    pub benchmark: Option<InstallationProbe>,
+    pub benchmarking: bool,
     pub message: Option<String>,
     pub error: Option<String>,
     pub show_panel: bool,
     bound_owner: String,
     probe_id: u64,
     action_id: u64,
+    benchmark_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    benchmark_binding: Option<String>,
     receiver: Option<Receiver<HfRegisterEvent>>,
 }
 
@@ -370,6 +382,35 @@ impl HfRegisterBackend for LocalRegisterBackend {
                 // build; report that plainly instead of pretending to run it.
                 Err("hf.register.err.llama_prompt_unverified".into())
             }
+            RuntimeKind::Strata => Err("hf.register.err.strata_unsupported".into()),
+        }
+    }
+
+    fn benchmark(&self, request: &LocalPromptRequest) -> Result<BenchmarkSample, String> {
+        match request.runtime {
+            RuntimeKind::Ollama => {
+                use rc_llm::Provider;
+                let provider = self.ollama_provider()?;
+                let mut chat = rc_llm::ChatRequest::new(
+                    request.registered_model.clone(),
+                    vec![rc_llm::Message::user(request.prompt.clone())],
+                );
+                chat.max_output_tokens = Some(request.max_tokens as u64);
+                let started = Instant::now();
+                let reply = provider.chat(&chat).map_err(|error| {
+                    format!(
+                        "hf.register.err.prompt_failed: {}",
+                        bounded_detail(&error.to_string())
+                    )
+                })?;
+                let elapsed_ms = started.elapsed().as_millis().max(1) as u64;
+                Ok(BenchmarkSample {
+                    prompt_tokens: reply.prompt_tokens,
+                    answer_tokens: reply.answer_tokens,
+                    elapsed_ms,
+                })
+            }
+            RuntimeKind::LlamaCpp => Err("hf.register.err.llama_prompt_unverified".into()),
             RuntimeKind::Strata => Err("hf.register.err.strata_unsupported".into()),
         }
     }
@@ -737,6 +778,7 @@ impl Model {
                         copy_required: preview.copy_required,
                         created_at: now_seconds(),
                         last_test: None,
+                        last_benchmark: None,
                         removed_at: None,
                     };
                     binding.validate()?;
@@ -851,6 +893,100 @@ impl Model {
         self.hf_register.error = None;
         self.hf_register.receiver = Some(receiver);
         Ok(())
+    }
+
+    /// Run the optional bounded installation performance probe (3 short
+    /// generations) on a worker. Cancellation is honoured before each sample.
+    pub fn hf_register_benchmark(&mut self, binding_id: &str) -> Result<(), String> {
+        self.hf_register_identity_changed();
+        if self.hf_register.busy || self.hf_register.benchmarking {
+            return Err("hf.error.busy".into());
+        }
+        let binding = self
+            .hf_register
+            .bindings
+            .iter()
+            .find(|binding| binding.id == binding_id)
+            .cloned()
+            .ok_or_else(|| "hf.register.block.no_binding".to_string())?;
+        if binding.runtime != RuntimeKind::Ollama {
+            return Err("hf.register.err.llama_prompt_unverified".into());
+        }
+        let backend = self.hf_register_backend();
+        let owner = self.hf_register_owner();
+        let binding_id = binding_id.to_string();
+        let binding_event = binding_id.clone();
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cancel_worker = Arc::clone(&cancel);
+        self.hf_register.action_id = self.hf_register.action_id.wrapping_add(1);
+        let action_id = self.hf_register.action_id;
+        let (sender, receiver) = mpsc::channel();
+        let runtime = binding.runtime;
+        let model_name = binding.registered_model.clone();
+        let spawned = std::thread::Builder::new()
+            .name("rc-hf-benchmark".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let mut samples = Vec::new();
+                let mut error = None;
+                for _ in 0..3 {
+                    if cancel_worker.load(std::sync::atomic::Ordering::Acquire) {
+                        break;
+                    }
+                    let request = LocalPromptRequest {
+                        runtime,
+                        registered_model: model_name.clone(),
+                        prompt: "Reply with one short sentence about local models.".into(),
+                        max_tokens: 32,
+                    };
+                    match backend.benchmark(&request) {
+                        Ok(sample) => samples.push(sample),
+                        Err(failure) => {
+                            error = Some(failure);
+                            break;
+                        }
+                    }
+                }
+                let result = match error {
+                    Some(error) if samples.is_empty() => Err(error),
+                    _ => Ok(InstallationProbe::from_samples(
+                        runtime,
+                        model_name,
+                        samples,
+                        started.elapsed().as_millis() as u64,
+                        now_seconds(),
+                        cancel_worker.load(std::sync::atomic::Ordering::Acquire),
+                        32,
+                    )),
+                };
+                let _ = sender.send(HfRegisterEvent::Benchmarked {
+                    action_id,
+                    owner,
+                    binding_id: binding_event,
+                    result,
+                });
+            });
+        if spawned.is_err() {
+            return Err("hf.error.busy".into());
+        }
+        self.hf_register.busy = true;
+        self.hf_register.benchmarking = true;
+        self.hf_register.benchmark_cancel = Some(cancel);
+        self.hf_register.benchmark_binding = Some(binding_id);
+        self.hf_register.error = None;
+        self.hf_register.message = Some("hf.register.status.benchmarking".into());
+        self.hf_register.receiver = Some(receiver);
+        Ok(())
+    }
+
+    pub fn hf_register_cancel_benchmark(&mut self) -> bool {
+        if let Some(cancel) = &self.hf_register.benchmark_cancel {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+            self.hf_register.message = Some("hf.register.status.benchmark_cancelling".into());
+            true
+        } else {
+            false
+        }
     }
 
     pub fn poll_hf_register(&mut self) -> bool {
@@ -975,7 +1111,55 @@ impl Model {
                     Err(error) => self.hf_register.error = Some(error),
                 }
             }
+            HfRegisterEvent::Benchmarked {
+                action_id,
+                owner,
+                binding_id,
+                result,
+            } => {
+                self.hf_register.receiver = None;
+                self.hf_register.busy = false;
+                self.hf_register.benchmarking = false;
+                self.hf_register.benchmark_cancel = None;
+                self.hf_register.benchmark_binding = None;
+                if action_id != self.hf_register.action_id || owner != self.hf_register_owner() {
+                    return;
+                }
+                match result {
+                    Ok(probe) => {
+                        self.hf_register.benchmark = Some(probe.clone());
+                        self.record_binding_benchmark(&binding_id, probe);
+                        self.hf_register.message = Some(
+                            if self
+                                .hf_register
+                                .benchmark
+                                .as_ref()
+                                .is_some_and(|probe| probe.cancelled)
+                            {
+                                "hf.register.status.benchmark_cancelled"
+                            } else {
+                                "hf.register.status.benchmarked"
+                            }
+                            .into(),
+                        );
+                    }
+                    Err(error) => self.hf_register.error = Some(error),
+                }
+            }
         }
+    }
+
+    fn record_binding_benchmark(&mut self, binding_id: &str, probe: InstallationProbe) {
+        let path = self.hf_register_bindings_path();
+        let Ok(mut store) = BindingStore::load(&path) else {
+            return;
+        };
+        let Some(binding) = store.bindings.iter_mut().find(|item| item.id == binding_id) else {
+            return;
+        };
+        binding.last_benchmark = Some(probe);
+        let _ = store.save(&path);
+        let _ = self.hf_register_load_bindings();
     }
 
     fn store_binding(&self, binding: &RuntimeBinding) -> Result<(), String> {
@@ -1124,6 +1308,7 @@ mod tests {
     use rc_huggingface::library::read_descriptor;
     use sha2::{Digest, Sha256};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[derive(Default)]
     struct RecordingState {
@@ -1178,6 +1363,19 @@ mod tests {
             })
         }
 
+        fn benchmark(&self, request: &LocalPromptRequest) -> Result<BenchmarkSample, String> {
+            self.state
+                .lock()
+                .unwrap()
+                .prompt_calls
+                .push(request.clone());
+            Ok(BenchmarkSample {
+                prompt_tokens: Some(8),
+                answer_tokens: Some(12),
+                elapsed_ms: 500,
+            })
+        }
+
         fn llama_cpp_program(&self) -> Option<PathBuf> {
             Some(PathBuf::from("/usr/bin/llama-server"))
         }
@@ -1223,7 +1421,7 @@ mod tests {
         }
     }
 
-    fn setup(backend: Arc<RecordingBackend>) -> (tempfile::TempDir, Model, String, PathBuf) {
+    fn setup(backend: Arc<dyn HfRegisterBackend>) -> (tempfile::TempDir, Model, String, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("cfg");
         let mut model = Model::for_test(
@@ -1325,7 +1523,8 @@ mod tests {
     #[test]
     fn verified_gguf_registers_in_ollama_catalogue_tests_prompt_and_unregisters_safely() {
         let backend = RecordingBackend::new();
-        let (_dir, mut model, file, root) = setup(Arc::clone(&backend));
+        let (_dir, mut model, file, root) =
+            setup(Arc::clone(&backend) as Arc<dyn HfRegisterBackend>);
         model.hf_register_probe().unwrap();
         assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
             !model.hf_register.probing && !model.hf_register.evidence.is_empty()
@@ -1421,6 +1620,25 @@ mod tests {
                 .contains("recorded reply")
         );
 
+        model.hf_register_benchmark(&binding.id).unwrap();
+        assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
+            !model.hf_register.busy && !model.hf_register.benchmarking
+        }));
+        let probe = model.hf_register.benchmark.clone().expect("probe result");
+        assert_eq!(probe.samples.len(), 3);
+        assert_eq!(probe.tokens_per_second(), Some(24.0));
+        assert!(!probe.cancelled);
+        let reloaded = BindingStore::load(&model.hf_register_bindings_path()).unwrap();
+        assert_eq!(
+            reloaded
+                .active(&binding.id)
+                .unwrap()
+                .last_benchmark
+                .as_ref()
+                .map(|probe| probe.tokens_per_second()),
+            Some(Some(24.0))
+        );
+
         model.hf_register_unregister(&binding.id).unwrap();
         assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
             !model.hf_register.busy && model.hf_register.bindings.is_empty()
@@ -1445,7 +1663,8 @@ mod tests {
     #[test]
     fn llama_cpp_recommendation_references_file_and_rejects_fake_gguf() {
         let backend = RecordingBackend::new();
-        let (_dir, mut model, _file, root) = setup(Arc::clone(&backend));
+        let (_dir, mut model, _file, root) =
+            setup(Arc::clone(&backend) as Arc<dyn HfRegisterBackend>);
         model.hf_register_probe().unwrap();
         assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
             !model.hf_register.probing
@@ -1484,6 +1703,91 @@ mod tests {
         assert_eq!(
             model.hf_register_preview().err().as_deref(),
             Some("hf.register.err.not_gguf")
+        );
+    }
+
+    struct SlowBackend {
+        calls: AtomicUsize,
+    }
+
+    impl HfRegisterBackend for SlowBackend {
+        fn register_ollama(
+            &self,
+            _model_name: &str,
+            _first_shard: &Path,
+            _work_dir: &Path,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+        fn unregister_ollama(&self, _model_name: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn prompt(&self, request: &LocalPromptRequest) -> Result<LocalPromptReply, String> {
+            Ok(LocalPromptReply {
+                runtime: request.runtime,
+                model: request.registered_model.clone(),
+                text: "slow reply".into(),
+            })
+        }
+        fn benchmark(&self, _request: &LocalPromptRequest) -> Result<BenchmarkSample, String> {
+            self.calls.fetch_add(1, Ordering::AcqRel);
+            std::thread::sleep(Duration::from_millis(80));
+            Ok(BenchmarkSample {
+                prompt_tokens: Some(8),
+                answer_tokens: Some(16),
+                elapsed_ms: 80,
+            })
+        }
+        fn llama_cpp_program(&self) -> Option<PathBuf> {
+            Some(PathBuf::from("/usr/bin/llama-server"))
+        }
+    }
+
+    #[test]
+    fn running_benchmark_can_be_cancelled_after_the_current_sample() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let backend = Arc::new(SlowBackend {
+            calls: AtomicUsize::new(0),
+        });
+        let (_dir, mut model, _file, _root) =
+            setup(Arc::clone(&backend) as Arc<dyn HfRegisterBackend>);
+        model.hf_register_probe().unwrap();
+        assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
+            !model.hf_register.probing && !model.hf_register.evidence.is_empty()
+        }));
+        model.hf_register_select_runtime(RuntimeKind::Ollama);
+        model.hf_register.model_name = "hf-fixture-q8".into();
+        assert!(model.hf_register_preview().unwrap().can_register);
+        model.hf_register_apply().unwrap();
+        assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
+            !model.hf_register.busy && !model.hf_register.bindings.is_empty()
+        }));
+        let binding_id = model.hf_register.bindings[0].id.clone();
+        model.hf_register_benchmark(&binding_id).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(model.hf_register_cancel_benchmark());
+        assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
+            !model.hf_register.busy && !model.hf_register.benchmarking
+        }));
+        let probe = model.hf_register.benchmark.clone().unwrap();
+        assert!(probe.cancelled);
+        assert!(probe.samples.len() <= 1);
+        assert_eq!(backend.calls.load(Ordering::Acquire), probe.samples.len());
+        let stored = BindingStore::load(&model.hf_register_bindings_path()).unwrap();
+        assert!(
+            stored
+                .active(&binding_id)
+                .unwrap()
+                .last_benchmark
+                .as_ref()
+                .is_some_and(|probe| probe.cancelled)
+        );
+        assert!(
+            model
+                .hf_register
+                .message
+                .as_deref()
+                .is_some_and(|key| key.contains("benchmark_cancelled"))
         );
     }
 }

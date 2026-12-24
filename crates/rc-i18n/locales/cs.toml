@@ -3294,3 +3294,16 @@ authors = ["RCommander contributors"]
 "hf.register.detail.ollama_invalid" = "Základní URL Ollamy je neplatná."
 "hf.register.detail.ollama_none" = "Není nastavené žádné povolené lokální připojení k Ollamě."
 "hf.register.detail.strata_unsupported" = "Strata spravuje vlastní modely; toto sestavení nemá ověřenou registraci GGUF souborů."
+
+# HF.5 installation performance probe ----------------------------------------
+"hf.register.benchmark" = "Změřit výkon"
+"hf.register.benchmark_cancel" = "Zrušit měření"
+"hf.register.benchmark_measured" = "Naměřená instalační sonda: {speed} tokenů odpovědi/s (medián z {samples} krátkých generování)."
+"hf.register.benchmark_wall" = "Naměřená instalační sonda: {ms} ms na {samples} krátkých generování; engine nehlásil počty tokenů, proto netvrdíme tokeny/s."
+"hf.register.benchmark_cancelled" = "Měření bylo zrušeno; částečné vzorky zůstaly uložené."
+"hf.register.benchmark_advanced" = "Celkový čas sondy: {ms} ms, omezeno na 3 krátká generování po 32 výstupních tokenech."
+"hf.register.benchmark_note" = "Jde o instalační sondu výkonu na tomto počítači, ne o standardizované hodnocení kvality modelu."
+"hf.register.status.benchmarking" = "Měření lokálního výkonu…"
+"hf.register.status.benchmark_cancelling" = "Ruším měření po dokončení aktuálního vzorku…"
+"hf.register.status.benchmarked" = "Sonda výkonu uložena k lokální vazbě."
+"hf.register.status.benchmark_cancelled" = "Sonda výkonu zrušena; naměřené vzorky zůstaly uložené."

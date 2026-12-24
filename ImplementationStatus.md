@@ -1,5 +1,17 @@
 # Implementation Status
 
+## 2026-12-24 — HF.5 bounded installation performance probe (measured vs estimated)
+
+Added optional, bounded and cancellable local performance probe on a registered
+binding: up to 3 short generations with 32 output tokens, cancellation before each
+sample, stored `InstallationProbe` with median answer tokens/s only from
+provider-reported token counts (else wall time only), production Ollama timing via
+existing provider, typed unsupported for llama.cpp/Strata, EN/CS/AR UI showing
+measured result separately from the estimated memory need. `model::hf_register`
+3/0, `model::hf_*` 30/0, rc-huggingface 36/0, i18n_keys 5/0, clippy clean.
+Details: `Docs/HuggingFaceHardwareProbe-2026-12-24.md`. Live Ollama store and Phase
+45 standardized workload wiring remain next.
+
 ## 2026-12-24 — Priority 6 end-to-end Hugging Face journey and failure paths
 
 Full automated journey over a loopback recording Hub from search through detail,

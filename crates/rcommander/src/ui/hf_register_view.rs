@@ -14,6 +14,8 @@ enum RegisterAction {
     Preview,
     Apply,
     TestPrompt(String),
+    Benchmark(String),
+    CancelBenchmark,
     Unregister(String),
     RefreshBindings,
 }
@@ -72,7 +74,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, mode: HfSto
                 .color(palette.hidden),
         );
     }
-    show_bindings(ui, model, palette, &mut actions);
+    show_bindings(ui, model, palette, mode, &mut actions);
     if mode == HfStorageMode::Simple {
         ui.label(
             RichText::new(model.t("hf.register.simple_note"))
@@ -272,6 +274,7 @@ fn show_bindings(
     ui: &mut egui::Ui,
     model: &mut Model,
     palette: &Palette,
+    mode: HfStorageMode,
     actions: &mut Vec<RegisterAction>,
 ) {
     ui.horizontal_wrapped(|ui| {
@@ -320,6 +323,50 @@ fn show_bindings(
                         .color(palette.hidden),
                 );
             }
+            if let Some(probe) = &binding.last_benchmark {
+                let speed = probe.tokens_per_second().map(|value| format!("{value:.1}"));
+                let measured = match speed {
+                    Some(speed) => model.tf(
+                        "hf.register.benchmark_measured",
+                        &[
+                            ("speed", &speed),
+                            ("samples", &probe.samples.len().to_string()),
+                        ],
+                    ),
+                    None => model.tf(
+                        "hf.register.benchmark_wall",
+                        &[
+                            ("ms", &probe.total_ms.to_string()),
+                            ("samples", &probe.samples.len().to_string()),
+                        ],
+                    ),
+                };
+                let cancelled = if probe.cancelled {
+                    format!(" {}", model.t("hf.register.benchmark_cancelled"))
+                } else {
+                    String::new()
+                };
+                ui.label(
+                    RichText::new(format!("{measured}{cancelled}"))
+                        .small()
+                        .color(palette.accent),
+                );
+                if mode == HfStorageMode::Advanced {
+                    ui.label(
+                        RichText::new(model.tf(
+                            "hf.register.benchmark_advanced",
+                            &[("ms", &probe.total_ms.to_string())],
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+                ui.label(
+                    RichText::new(model.t("hf.register.benchmark_note"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
             if let Some(test) = &binding.last_test {
                 let text = if test.ok {
                     model.tf("hf.register.test_ok", &[("reply", &test.detail)])
@@ -335,6 +382,14 @@ fn show_bindings(
             ui.horizontal_wrapped(|ui| {
                 if ui.button(model.t("hf.register.test_prompt")).clicked() {
                     actions.push(RegisterAction::TestPrompt(binding.id.clone()));
+                }
+                if model.hf_register.benchmarking {
+                    if ui.button(model.t("hf.register.benchmark_cancel")).clicked() {
+                        actions.push(RegisterAction::CancelBenchmark);
+                    }
+                    ui.spinner();
+                } else if ui.button(model.t("hf.register.benchmark")).clicked() {
+                    actions.push(RegisterAction::Benchmark(binding.id.clone()));
                 }
                 if ui.button(model.t("hf.register.unregister")).clicked() {
                     actions.push(RegisterAction::Unregister(binding.id.clone()));
@@ -372,6 +427,14 @@ fn apply(model: &mut Model, actions: Vec<RegisterAction>) {
                 if let Err(key) = model.hf_register_test_prompt(&id) {
                     model.hf_register.error = Some(key);
                 }
+            }
+            RegisterAction::Benchmark(id) => {
+                if let Err(key) = model.hf_register_benchmark(&id) {
+                    model.hf_register.error = Some(key);
+                }
+            }
+            RegisterAction::CancelBenchmark => {
+                model.hf_register_cancel_benchmark();
             }
             RegisterAction::Unregister(id) => {
                 if let Err(key) = model.hf_register_unregister(&id) {

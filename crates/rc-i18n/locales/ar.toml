@@ -3241,3 +3241,16 @@ authors = ["RCommander contributors"]
 "hf.register.detail.ollama_invalid" = "عنوان Ollama الأساسي غير صالح."
 "hf.register.detail.ollama_none" = "لا يوجد اتصال Ollama محلي ممكّن ومضبوط."
 "hf.register.detail.strata_unsupported" = "Strata تدير نماذجها الخاصة؛ لا يوجد في هذه النسخة تسجيل GGUF متحقق منه."
+
+# HF.5 installation performance probe ----------------------------------------
+"hf.register.benchmark" = "قياس الأداء"
+"hf.register.benchmark_cancel" = "إلغاء القياس"
+"hf.register.benchmark_measured" = "فحص تثبيت مقيس: {speed} رمز إجابة/ث (وسيط {samples} توليدات قصيرة)."
+"hf.register.benchmark_wall" = "فحص تثبيت مقيس: {ms} مللي ثانية لـ {samples} توليدات قصيرة؛ لم يبلّغ المحرك عن أعداد الرموز، لذا لا ندّعي رموزًا/ث."
+"hf.register.benchmark_cancelled" = "أُلغي القياس؛ حُفظت العينات الجزئية."
+"hf.register.benchmark_advanced" = "إجمالي زمن الفحص: {ms} مللي ثانية، محدود بثلاثة توليدات قصيرة و32 رمز إخراج لكل منها."
+"hf.register.benchmark_note" = "هذا فحص أداء أثناء التثبيت على هذا الحاسوب، وليس تقييمًا معياريًا لجودة النموذج."
+"hf.register.status.benchmarking" = "جارٍ قياس الأداء المحلي…"
+"hf.register.status.benchmark_cancelling" = "إلغاء القياس بعد العينة الحالية…"
+"hf.register.status.benchmarked" = "سُجّل فحص الأداء في الرباطة المحلية."
+"hf.register.status.benchmark_cancelled" = "أُلغي فحص الأداء؛ احتُفظ بالعينات المقيسة."

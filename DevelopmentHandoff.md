@@ -1,3 +1,12 @@
+## 2026-12-24 — HF.5 bounded installation performance probe
+
+`InstallationProbe` median from reported tokens only, 3-sample cancellable worker,
+persisted per binding, Ollama production backend, llama.cpp/Strata typed
+unsupported, EN/CS/AR measured-vs-estimated UI. `model::hf_register` 3/0,
+`model::hf_*` 30/0, rc-huggingface 36/0. Next: llama.cpp live adapter, Phase 45
+standardized workload, Windows VM/CI.
+Details: `Docs/HuggingFaceHardwareProbe-2026-12-24.md`.
+
 ## 2026-12-24 — Priority 6 end-to-end scenario and failure paths
 
 Loopback Hub fixture journey: search → detail → variant → storage → licence →
