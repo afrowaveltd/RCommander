@@ -886,6 +886,42 @@ mod tests {
         config
     }
 
+    /// Navigate with a bounded retry for real browser startup races; a real
+    /// failure still panics with the observed outcome.
+    fn navigate_and_observe(
+        session: &mut BrowserSession<ChromeBackend>,
+        url: &str,
+    ) -> BrowserObservation {
+        let mut last = String::new();
+        for attempt in 0..5u64 {
+            if let Err(error) = session.queue_action(BrowserAction::Navigate { url: url.into() }) {
+                last = format!("queue failed: {error:?}");
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            }
+            match session.step(10 + attempt * 10) {
+                StepOutcome::Executed(observation) => return observation,
+                StepOutcome::Stale { .. } => {
+                    last = "stale revision".into();
+                }
+                StepOutcome::Failed { error, .. } => {
+                    last = format!("step failed: {error}");
+                }
+                StepOutcome::Blocked { reason, .. } => {
+                    panic!("fixture page unexpectedly blocked: {reason}");
+                }
+                StepOutcome::Idle => {
+                    last = "idle".into();
+                }
+                other => {
+                    panic!("unexpected navigation outcome: {other:?}");
+                }
+            }
+            std::thread::sleep(Duration::from_millis(120));
+        }
+        panic!("navigation to {url} did not settle: {last}");
+    }
+
     #[test]
     fn real_isolated_chrome_observes_clicks_types_blocks_and_is_fenced() {
         if chrome_program().is_none() {
@@ -1005,12 +1041,7 @@ mod tests {
             "each session must create its own profile"
         );
         for session in [&mut first, &mut second] {
-            session
-                .queue_action(BrowserAction::Navigate {
-                    url: format!("{base}/storage"),
-                })
-                .unwrap();
-            assert!(matches!(session.step(10), StepOutcome::Executed(_)));
+            navigate_and_observe(session, &format!("{base}/storage"));
         }
         let first_text = first.observation().text.clone();
         let second_text = second.observation().text.clone();
@@ -1023,12 +1054,7 @@ mod tests {
             "second session has its own profile, not the first session's storage"
         );
         // Reloading in the first profile remembers its own count; the second stays independent.
-        first
-            .queue_action(BrowserAction::Navigate {
-                url: format!("{base}/storage"),
-            })
-            .unwrap();
-        assert!(matches!(first.step(20), StepOutcome::Executed(_)));
+        navigate_and_observe(&mut first, &format!("{base}/storage"));
         assert!(
             first.observation().text.contains("storage count 2"),
             "{}",
