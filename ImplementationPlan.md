@@ -402,6 +402,15 @@ concurrent model publishes cannot lose updates. See
 [Docs/HuggingFacePortableLocks-2026-12-24.md](Docs/HuggingFacePortableLocks-2026-12-24.md).
 EgressBroker streaming adapter, desktop downloader UI and HF.4 remain next.
 
+### rc-research fixture body drain (2026-12-24)
+
+Windows `os error 10054` in the rc-research local HTTP fixture was caused by answering
+before reading the request body; the fixture now drains Content-Length before replying
+(tests 19/0, commit `7b574de`). See
+[Docs/HuggingFaceResearchFixture-2026-12-24.md](Docs/HuggingFaceResearchFixture-2026-12-24.md).
+Remaining HF series: EgressBroker streaming adapter, desktop Download Manager, UI
+recovery, HF.4 and end-to-end desktop scenario.
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,
