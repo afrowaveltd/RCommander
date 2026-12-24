@@ -43,6 +43,7 @@ pub struct CpuInfo {
     pub features: Vec<String>,
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn cpu_features_from_flags(flags: &str) -> Vec<String> {
     let mut features = Vec::new();
     for name in ["avx", "avx2", "avx512f", "fma", "sse4_2", "neon"] {
