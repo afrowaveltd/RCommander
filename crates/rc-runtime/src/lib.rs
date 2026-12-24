@@ -34,6 +34,8 @@ pub mod analysis_sources;
 pub mod answer_continuation;
 pub mod billing_view;
 pub mod bootstrap;
+pub mod bootstrap_agent;
+pub mod bootstrap_run;
 pub mod broker;
 pub mod capacity;
 pub mod chat_context;

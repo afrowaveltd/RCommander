@@ -16,6 +16,21 @@ authority, and the helper, owner approval and platform controls remain the only
 source of permission. This principle applies to every BA, MH and FH step and to
 any guest agent operating inside a Family House allocation.
 
+
+## Token Family — RC as backend for external visualization (planned)
+
+RC may serve an independent visualization application through authorized
+interfaces: scoped MCP operations for visualization clients, a resumable live
+event subscription, a stable representation of agents, activities, conversations
+and shared projects, virtual conference rooms and shared boards, human
+participation by text or voice, strict separation of private and public
+activities (private events are not emitted to unauthorized subscribers),
+multi-household exchange through FamilyNet trust boundaries, and approval-gated
+proposals by which agents suggest their own environment layout. Agents'
+leisure activity may have no economic output or predefined result. The 3D
+application remains an independent project; RC only provides these interfaces.
+Details: `Docs/TokenFamilyVisualization-2026-12-24.md`.
+
 ## BA — One job for the first agent
 
 The technician prepares and verifies an AI environment for this machine.

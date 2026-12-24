@@ -1,3 +1,13 @@
+## 2026-12-24 — Portability, llama lifecycle, BA.4–BA.10 engine, RC Cube/Family docs
+
+Windows rc-runtime 512/0 after portable fixtures/path display; llama.cpp
+Drop/stop, bind retry, crash detection, inference-only GPU verification; headless
+BootstrapRunBackend executor (journal, resize-safe storage check before download,
+helper request/resume, cancel/resume, CPU fallback, rollback) + narrow
+BootstrapAgentProfile. RC Cube/adaptive graphics and Token Family visualization
+documented in plan. Detail: `Docs/BootstrapExecutionAndRcCube-2026-12-24.md`.
+Next: wire real desktop executor backend + helper install, AB.2 live backend.
+
 ## 2026-12-24 — Native Windows VM verification
 
 Windows 11 VM, Rust 1.100.1 MSVC: release build ok; model::hf_ 33/0, i18n_keys

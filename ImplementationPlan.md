@@ -50,6 +50,32 @@ Start offline with an inspectable session and owner takeover. Require AB.2
 containment before live navigation. Reuse P2, Inbox and research evidence.
 Keep HF.1–HF.4 delivery independent and first in the current queue.
 
+
+**2026-12-24 — RC Cube and adaptive graphics (planned).** Optional six-face
+working environments, each face an independent workspace with its own panels,
+tabs, history, selections and state; hidden faces keep running; rotation,
+direct face selection, six-face overview, cross-face drag and drop, source
+jumping notifications, previous-position return, detaching a face to a window or
+monitor, and named per-project cube configurations. Classic two-panel stays
+default. Shortcut proposal avoids existing defaults (`Ctrl+Alt+*`, `F11`,
+`Shift+F11` currently free) and warns on collisions. Window modes standard,
+maximized, fullscreen and focus with bounds restore; graphics capability
+detection; profiles Basic/Light/Balanced/Aero/Custom; dynamic effect limiting
+under load, low VRAM or local inference; idle stops rendering; hidden faces do
+not render continuously; spatial effects mainly during transitions. Architecture
+only: [RC Cube and adaptive graphics](Docs/RCCubeAndAdaptiveGraphics-2026-12-24.md).
+
+**2026-12-24 — Token Family external visualization (planned).** RC as backend
+for an independent visualization application: authorized MCP operations for
+visualization clients, resumable live event stream, representation of agents,
+activities, communication and shared projects, virtual conference rooms and
+shared boards, text/voice human participation, private/public activity
+separation enforced at emission, FamilyNet multi-household exchange, and
+approval-gated agent proposals for their own environment. Agent leisure may
+have no economic output or predefined result. RC provides interfaces only; the
+3D app is a separate project. Details:
+[Token Family visualization](Docs/TokenFamilyVisualization-2026-12-24.md).
+
 **2026-12-24 — First local AI technician, maintenance and Family House
 (planned).** [Delivery contract, boundaries and acceptance tests](Docs/BootstrapAndFamilyHouse-2026-12-24.md).
 Shared principle: an agent may ask for a missing tool, permission, resource or

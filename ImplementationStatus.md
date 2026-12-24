@@ -1,5 +1,24 @@
 # Implementation Status
 
+## 2026-12-24 — Windows portability resolved, llama.cpp lifecycle, bootstrap run engine, RC Cube/Family docs
+
+- All 10 Windows `rc-runtime` lib failures resolved: local_service fixtures now
+  install platform-suffixed `.exe` names, workspace proposals show paths
+  without the Windows verbatim prefix, deny-set test passes a canonical path per
+  contract; Windows VM rerun `rc-runtime --lib` **512/0**.
+- llama.cpp: child optional + idempotent `stop` + `Drop`, bind-collision retry,
+  process state/crash detection, inference-verified backend only after a
+  completion; desktop distinguishes log device evidence from verified inference
+  (EN/CS/AR). Tests llama_cpp 7/0 (incl. concurrent instances, drop release,
+  crash detection).
+- BA.4–BA.10 headless executor + durable journal + CPU fallback + rollback and
+  narrow Bootstrap Agent handoff profile: bootstrap_run 6/0, bootstrap_agent
+  2/0. Details: `Docs/BootstrapExecutionAndRcCube-2026-12-24.md`.
+- RC Cube/adaptive graphics and Token Family visualization added as architecture
+  docs and plan entries; classic two-panel remains default.
+- Remaining gap: desktop backend wiring of the executor, real helper package
+  install, live AB.2 Chrome backend, real model inference smoke.
+
 ## 2026-12-24 — Native Windows VM verification (HF.3–HF.5, llama.cpp, Bootstrap, AB.1)
 
 Ran on Windows 11 VM (Rust 1.100.1 MSVC, vcpkg OpenSSL): release build of
