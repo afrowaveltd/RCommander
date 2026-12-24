@@ -39,7 +39,7 @@ impl DownloadState {
     }
 }
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum DownloadError {
     #[error("storage is unavailable")]
     StorageUnavailable,
@@ -267,21 +267,16 @@ pub struct DownloadHead {
     pub validator: Option<String>,
 }
 
-pub trait DownloadBody {
-    fn head(&self) -> &DownloadHead;
-    /// Stream chunks; implementations must not buffer the whole artifact.
-    fn pump(
-        self: Box<Self>,
-        sink: &mut dyn FnMut(&[u8]) -> Result<(), DownloadError>,
-    ) -> Result<(), DownloadError>;
-}
-
 pub trait DownloadTransport {
-    fn open(
+    /// Perform one authorized streaming GET. `on_head` receives response metadata
+    /// before any body chunk; `sink` receives chunks directly (bounded memory).
+    fn fetch(
         &mut self,
         request: &DownloadRequest,
         control: &StreamControl,
-    ) -> Result<Box<dyn DownloadBody>, DownloadError>;
+        on_head: &mut dyn FnMut(&DownloadHead) -> Result<(), DownloadError>,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), DownloadError>,
+    ) -> Result<(), DownloadError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -615,100 +610,163 @@ pub fn download_file(
         max_bytes: file.size.saturating_add(1024 * 1024),
         operation: "hf.download",
     };
-    let body = transport.open(&request, control)?;
-    let outcome = resume_decision(existing, file.size, body.head())?;
-    let start = match outcome {
-        ResumeOutcome::RestartFromZero => {
-            let _ = std::fs::remove_file(&part);
-            0
-        }
-        ResumeOutcome::AppendFrom(offset) => offset,
-        ResumeOutcome::AlreadyComplete => file.size,
-    };
-    if outcome == ResumeOutcome::AlreadyComplete && existing == file.size {
-        // Existing complete partial still needs digest verification.
-        return verify_and_publish_partial(&part, &destination, file, progress);
+    struct FetchState {
+        start: u64,
+        written: u64,
+        output: Option<std::fs::File>,
+        hasher: Sha256,
     }
-    let mut output = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(start == 0)
-        .append(start > 0)
-        .open(&part)
-        .map_err(|_| DownloadError::StorageUnavailable)?;
-    if start > 0 {
-        output
-            .seek(SeekFrom::Start(start))
-            .map_err(|_| DownloadError::Io)?;
-    }
-    std::fs::write(
-        &meta_path,
-        serde_json::to_vec(&binding).map_err(|_| DownloadError::Io)?,
-    )
-    .map_err(|_| DownloadError::Io)?;
-
-    let started = Instant::now();
-    let mut hasher = Sha256::new();
-    if start > 0 {
-        let mut prefix = std::fs::File::open(&part).map_err(|_| DownloadError::Io)?;
-        let mut buffer = [0u8; 64 * 1024];
-        let mut remaining = start;
-        while remaining > 0 {
-            let want = remaining.min(buffer.len() as u64) as usize;
-            let got = prefix
-                .read(&mut buffer[..want])
-                .map_err(|_| DownloadError::Io)?;
-            if got == 0 {
-                return Err(DownloadError::Io);
-            }
-            hasher.update(&buffer[..got]);
-            remaining -= got as u64;
-        }
-    }
-    let mut written = start;
+    let state = std::cell::RefCell::new(FetchState {
+        start: 0,
+        written: 0,
+        output: None,
+        hasher: Sha256::new(),
+    });
+    let mut already_complete = false;
+    let mut head_error: Option<DownloadError> = None;
+    let mut sink_error: Option<DownloadError> = None;
     let file_index = receipt
         .files
         .iter()
         .position(|f| f.path == file.path)
         .unwrap_or(0);
     let start_total: u64 = receipt.files.iter().take(file_index).map(|f| f.size).sum();
-    let mut pump_error: Option<DownloadError> = None;
-    let pump = body.pump(&mut |chunk| {
-        if control.is_cancelled() {
-            return Err(DownloadError::Cancelled);
-        }
-        if written.saturating_add(chunk.len() as u64) > file.size {
-            pump_error = Some(DownloadError::LengthMismatch);
-            return Err(DownloadError::LengthMismatch);
-        }
-        output.write_all(chunk).map_err(|_| DownloadError::Io)?;
-        hasher.update(chunk);
-        written += chunk.len() as u64;
-        let elapsed = started.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            Some((written.saturating_sub(start)) as f64 / elapsed)
-        } else {
-            None
-        };
-        let eta = speed
-            .filter(|s| *s > 0.0)
-            .map(|s| ((file.size.saturating_sub(written)) as f64 / s).ceil() as u64);
-        progress(DownloadProgress {
-            state: DownloadState::Downloading,
-            file_index,
-            file_count: receipt.files.len(),
-            file_path: file.path.clone(),
-            file_done: written,
-            file_total: file.size,
-            total_done: start_total.saturating_add(written),
-            total_bytes: receipt.required_bytes,
-            bytes_per_second: speed,
-            eta_seconds: eta,
-        });
-        Ok(())
-    });
+    let started = Instant::now();
+    let fetch_result = transport.fetch(
+        &request,
+        control,
+        &mut |head| {
+            let outcome = match resume_decision(existing, file.size, head) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    head_error = Some(error.clone());
+                    return Err(error);
+                }
+            };
+            let mut st = state.borrow_mut();
+            st.start = match outcome {
+                ResumeOutcome::RestartFromZero => {
+                    let _ = std::fs::remove_file(&part);
+                    0
+                }
+                ResumeOutcome::AppendFrom(offset) => offset,
+                ResumeOutcome::AlreadyComplete => {
+                    already_complete = true;
+                    file.size
+                }
+            };
+            if already_complete {
+                return Ok(());
+            }
+            let mut file_out = match std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(st.start == 0)
+                .append(st.start > 0)
+                .open(&part)
+            {
+                Ok(file) => file,
+                Err(_) => {
+                    let error = DownloadError::StorageUnavailable;
+                    head_error = Some(error.clone());
+                    return Err(error);
+                }
+            };
+            if st.start > 0 {
+                if file_out.seek(SeekFrom::Start(st.start)).is_err() {
+                    head_error = Some(DownloadError::Io);
+                    return Err(DownloadError::Io);
+                }
+                let mut prefix = match std::fs::File::open(&part) {
+                    Ok(prefix) => prefix,
+                    Err(_) => {
+                        head_error = Some(DownloadError::Io);
+                        return Err(DownloadError::Io);
+                    }
+                };
+                let mut buffer = [0u8; 64 * 1024];
+                let mut remaining = st.start;
+                while remaining > 0 {
+                    let want = remaining.min(buffer.len() as u64) as usize;
+                    let got = match prefix.read(&mut buffer[..want]) {
+                        Ok(got) if got > 0 => got,
+                        _ => {
+                            head_error = Some(DownloadError::Io);
+                            return Err(DownloadError::Io);
+                        }
+                    };
+                    st.hasher.update(&buffer[..got]);
+                    remaining -= got as u64;
+                }
+            }
+            if std::fs::write(&meta_path, serde_json::to_vec(&binding).unwrap_or_default()).is_err()
+            {
+                head_error = Some(DownloadError::Io);
+                return Err(DownloadError::Io);
+            }
+            st.written = st.start;
+            st.output = Some(file_out);
+            Ok(())
+        },
+        &mut |chunk| {
+            if control.is_cancelled() {
+                return Err(DownloadError::Cancelled);
+            }
+            let mut st = state.borrow_mut();
+            if st.written.saturating_add(chunk.len() as u64) > file.size {
+                sink_error = Some(DownloadError::LengthMismatch);
+                return Err(DownloadError::LengthMismatch);
+            }
+            let Some(file_out) = st.output.as_mut() else {
+                return Err(DownloadError::InvalidRange);
+            };
+            if file_out.write_all(chunk).is_err() {
+                sink_error = Some(DownloadError::Io);
+                return Err(DownloadError::Io);
+            }
+            st.hasher.update(chunk);
+            st.written += chunk.len() as u64;
+            let elapsed = started.elapsed().as_secs_f64();
+            let speed = if elapsed > 0.0 {
+                Some((st.written.saturating_sub(st.start)) as f64 / elapsed)
+            } else {
+                None
+            };
+            let eta = speed
+                .filter(|s| *s > 0.0)
+                .map(|s| ((file.size.saturating_sub(st.written)) as f64 / s).ceil() as u64);
+            progress(DownloadProgress {
+                state: DownloadState::Downloading,
+                file_index,
+                file_count: receipt.files.len(),
+                file_path: file.path.clone(),
+                file_done: st.written,
+                file_total: file.size,
+                total_done: start_total.saturating_add(st.written),
+                total_bytes: receipt.required_bytes,
+                bytes_per_second: speed,
+                eta_seconds: eta,
+            });
+            Ok(())
+        },
+    );
+    let pump = fetch_result;
+    let FetchState {
+        start,
+        written,
+        mut output,
+        hasher,
+    } = state.into_inner();
+    if already_complete
+        && existing == file.size
+        && (pump.is_ok() || pump == Err(DownloadError::Cancelled))
+    {
+        return verify_and_publish_partial(&part, &destination, file, progress);
+    }
     if let Err(error) = pump {
-        let _ = output.flush();
+        if let Some(file_out) = output.as_mut() {
+            let _ = file_out.flush();
+        }
         let state = if error == DownloadError::Cancelled {
             DownloadState::Paused
         } else {
@@ -724,8 +782,9 @@ pub fn download_file(
                 binding: Some(binding),
             },
         );
-        return Err(pump_error.unwrap_or(error));
+        return Err(head_error.or(sink_error).unwrap_or(error));
     }
+    let mut output = output.ok_or(DownloadError::Io)?;
     output.flush().map_err(|_| DownloadError::Io)?;
     output.sync_all().map_err(|_| DownloadError::Io)?;
     if written != file.size {
@@ -1281,27 +1340,6 @@ fn now_seconds() -> i64 {
 mod tests {
     use super::*;
 
-    struct ChunkBody {
-        head: DownloadHead,
-        chunks: Vec<Vec<u8>>,
-    }
-
-    impl DownloadBody for ChunkBody {
-        fn head(&self) -> &DownloadHead {
-            &self.head
-        }
-
-        fn pump(
-            self: Box<Self>,
-            sink: &mut dyn FnMut(&[u8]) -> Result<(), DownloadError>,
-        ) -> Result<(), DownloadError> {
-            for chunk in self.chunks {
-                sink(&chunk)?;
-            }
-            Ok(())
-        }
-    }
-
     type ScriptedReply = Result<(DownloadHead, Vec<Vec<u8>>), DownloadError>;
 
     struct ScriptedDownload {
@@ -1310,14 +1348,20 @@ mod tests {
     }
 
     impl DownloadTransport for ScriptedDownload {
-        fn open(
+        fn fetch(
             &mut self,
             request: &DownloadRequest,
             _control: &StreamControl,
-        ) -> Result<Box<dyn DownloadBody>, DownloadError> {
+            on_head: &mut dyn FnMut(&DownloadHead) -> Result<(), DownloadError>,
+            sink: &mut dyn FnMut(&[u8]) -> Result<(), DownloadError>,
+        ) -> Result<(), DownloadError> {
             self.requests.push(request.clone());
             let (head, chunks) = self.responses.pop_front().ok_or(DownloadError::Network)??;
-            Ok(Box::new(ChunkBody { head, chunks }))
+            on_head(&head)?;
+            for chunk in chunks {
+                sink(&chunk)?;
+            }
+            Ok(())
         }
     }
 
