@@ -4,7 +4,7 @@ Headless portable library descriptor + local named storage config, reattach/rein
 fail-closed volume/space/read-only/identity checks, no system-disk fallback, staging on
 approved root, verified existing content, read-only native-store scan; rc-huggingface
 20/0. Remaining: desktop chooser UI, OS volume fingerprints, downloader execution,
-HF desktop UI, HF.4 import. Details: `Docs/HuggingFaceStorage-2026-12-24.md`. Local gates: rc-huggingface 20/0, workspace 4,243/0/48, all-targets 4,220/0/48, fmt/strict Clippy/release clean.
+HF desktop UI, HF.4 import. Details: `Docs/HuggingFaceStorage-2026-12-24.md`. Local gates: rc-huggingface 20/0, workspace 4,243/0/48, all-targets 4,220/0/48, fmt/strict Clippy/release clean. Windows VM on `75ec8dc`: rc-huggingface 20/0 (canonical `\\?\` test path fixed after `c3ecd03` failed there). Hosted Quality gates `51569650007` success; no UI workflow triggered for this library-only commit.
 
 ## 2026-12-24 — Next desktop delivery after HF foundation
 

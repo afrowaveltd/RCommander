@@ -9,7 +9,7 @@ duplicate/volume-change/read-only/space/identity fail-closed resolution with no
 system-disk fallback, staging under approved root, verified existing content and
 read-only native-store scan. rc-huggingface 20/0. Desktop chooser UI, downloader
 execution, HF desktop UI and HF.4 engine import remain open. Details:
-`Docs/HuggingFaceStorage-2026-12-24.md`. Local gates: rc-huggingface **20/0**, workspace **4,243/0/48**, all-targets **4,220/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+`Docs/HuggingFaceStorage-2026-12-24.md`. Local gates: rc-huggingface **20/0**, workspace **4,243/0/48**, all-targets **4,220/0/48**, fmt/strict Clippy/release clean. Windows VM on `75ec8dc`: `rc-huggingface` **20/0** (first `c3ecd03` run exposed a Windows `\\?\` canonical path assertion, fixed in `75ec8dc`). Hosted Quality gates `51569650007` success on `75ec8dc`; no UI workflow was triggered for this library-only commit.
 
 ## 2026-12-24 — Hugging Face foundation (HF.1–HF.4 groundwork)
 
