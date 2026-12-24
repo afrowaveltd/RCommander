@@ -42,6 +42,7 @@ pub struct LiveTaskTelemetry {
     pub phase_code: &'static str,
     pub stats: GenerationStats,
     pub partial_chars: usize,
+    pub partial_preview: String,
 }
 
 /// One background scheduler round. The UI polls it without blocking.
@@ -258,6 +259,9 @@ impl Model {
 
     /// Start one background scheduler round; returns immediately even on a slow provider.
     pub fn run_agent_tasks(&mut self) -> CommandOutcome {
+        if self.agent_shutting_down {
+            return CommandOutcome::Ok;
+        }
         if self.agent_job.is_some() {
             return CommandOutcome::Ok;
         }
@@ -287,6 +291,7 @@ impl Model {
                                     phase_code: progress.phase_code,
                                     stats: progress.stats,
                                     partial_chars: progress.partial_chars,
+                                    partial_preview: progress.partial_preview,
                                 });
                             }
                         },
@@ -322,7 +327,7 @@ impl Model {
                 self.invalidate_agent_snapshot();
                 if let Err(error) = result {
                     self.report_error(error);
-                } else if !user_stopped {
+                } else if !user_stopped && !self.agent_shutting_down {
                     // A task submitted while the worker was busy is durable and Ready;
                     // automatically start the next round so it is never stranded. An
                     // explicit Stop worker keeps it Ready until the next owner action.
@@ -350,6 +355,42 @@ impl Model {
 
     pub fn agent_worker_running(&self) -> bool {
         self.agent_job.is_some()
+    }
+
+    /// Orderly application shutdown: stop scheduling, cancel the in-flight generation
+    /// (checkpointing partial output as interrupted) and wait up to `timeout` for the
+    /// worker to settle durable state. Returns true when no worker remains.
+    pub fn shutdown_agent_worker(&mut self, timeout: Duration) -> bool {
+        self.agent_shutting_down = true;
+        let Some(job) = self.agent_job.take() else {
+            return true;
+        };
+        job.stop.store(true, Ordering::Release);
+        job.control.cancel();
+        let deadline = Instant::now() + timeout;
+        loop {
+            match job.receiver.try_recv() {
+                Ok(result) => {
+                    if let Err(error) = result {
+                        self.report_error(error);
+                    }
+                    self.invalidate_agent_snapshot();
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.invalidate_agent_snapshot();
+                    return true;
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if Instant::now() >= deadline {
+                        self.agent_job = Some(job);
+                        self.invalidate_agent_snapshot();
+                        return false;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
+        }
     }
 
     /// Ask the worker to stop at the next safe boundary (after a call in progress).
@@ -1242,6 +1283,112 @@ mod tests {
         );
     }
 
+    struct ShutdownThenCompleteBackend {
+        calls: Mutex<usize>,
+    }
+
+    impl rc_runtime::Backend for ShutdownThenCompleteBackend {
+        fn chat(
+            &self,
+            _resolved: &ResolvedModel,
+            _request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            Err(LlmError::new("streaming-only test backend"))
+        }
+
+        fn chat_stream(
+            &self,
+            _resolved: &ResolvedModel,
+            _request: &ChatRequest,
+            control: &StreamControl,
+            on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
+        ) -> Result<ChatReply, LlmError> {
+            let call = {
+                let mut calls = self.calls.lock().unwrap();
+                *calls += 1;
+                *calls
+            };
+            if call == 1 {
+                on_event(rc_llm::StreamEvent::Text("saved partial progress"));
+                for _ in 0..200 {
+                    if control.is_cancelled() {
+                        return Err(LlmError::new("request cancelled"));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                return Err(LlmError::new("request cancelled"));
+            }
+            let content =
+                r#"{"action":"complete","context":"RESUMED-CONTEXT","result":"AFTER-RESTART"}"#;
+            on_event(rc_llm::StreamEvent::Text(content));
+            Ok(ChatReply {
+                content: content.into(),
+                model: "tiny:1b".into(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(8),
+                answer_tokens: Some(9),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    #[test]
+    fn orderly_shutdown_drains_generation_and_restart_resumes_without_duplicate_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(ShutdownThenCompleteBackend {
+            calls: Mutex::new(0),
+        });
+        let mut first = model(dir.path(), Arc::new(ScriptedBackend::new(vec![])));
+        first.ai_backend = Some(backend.clone());
+        first.submit_agent_task(
+            "project-a",
+            "task-a",
+            "A",
+            "agent-a",
+            "tiny",
+            "conv-a",
+            "Work then quit",
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            first.poll_agent_jobs();
+            if first
+                .agent_live_telemetry("project-a", "task-a")
+                .is_some_and(|live| live.partial_chars > 0)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(first.shutdown_agent_worker(Duration::from_secs(3)));
+        let task = first.agent_snapshot().tasks[0].task.clone();
+        assert_eq!(task.state, AgentTaskState::Paused);
+        assert_eq!(task.error.as_deref(), Some("interrupted"));
+        assert!(task.context.contains("saved partial progress"));
+        assert_eq!(*backend.calls.lock().unwrap(), 1);
+        assert!(!first.agent_worker_running());
+
+        // Simulate application restart over the same profile/journal.
+        let mut restarted = model(dir.path(), Arc::new(ScriptedBackend::new(vec![])));
+        restarted.ai_backend = Some(backend.clone());
+        let task = restarted.agent_snapshot().tasks[0].task.clone();
+        assert_eq!(task.state, AgentTaskState::Paused);
+        assert!(task.context.contains("saved partial progress"));
+        assert_eq!(
+            *backend.calls.lock().unwrap(),
+            1,
+            "restart must not automatically repeat the interrupted provider call"
+        );
+        let outcome = restarted.resume_agent_task("project-a", "task-a");
+        assert_eq!(outcome, CommandOutcome::Ok);
+        wait_agent(&mut restarted);
+        let task = restarted.agent_snapshot().tasks[0].task.clone();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.result.as_deref(), Some("AFTER-RESTART"));
+        assert_eq!(*backend.calls.lock().unwrap(), 2);
+    }
+
     struct StreamingBackend {
         pre_delay: Duration,
         chunks: Vec<String>,
@@ -1341,6 +1488,7 @@ mod tests {
                 && live.stats.rate.is_some()
             {
                 saw_live = true;
+                assert!(!live.partial_preview.is_empty());
                 assert!(
                     live.phase_code.contains("generating") || live.phase_code.contains("stream"),
                     "phase={}",

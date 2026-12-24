@@ -516,6 +516,15 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                 detail.push_str(&format!("  {}: {phase}", model.t("agent.board.phase")));
             }
             ui.label(detail);
+            if let Some(live) = model.agent_live_telemetry(&row.workload_id, &row.task.task_id)
+                && !live.partial_preview.is_empty()
+            {
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.board.partial_output"),
+                    live.partial_preview
+                ));
+            }
             if let Some(result) = &row.task.result {
                 ui.label(
                     RichText::new(format!("{}: {result}", model.t("agent.board.result"))).strong(),

@@ -145,6 +145,7 @@ pub struct SchedulerProgress {
     pub phase_code: &'static str,
     pub stats: GenerationStats,
     pub partial_chars: usize,
+    pub partial_preview: String,
 }
 
 /// Recording/mock/local provider adapter used by the headless scheduler.

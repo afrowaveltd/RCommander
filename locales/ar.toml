@@ -2947,3 +2947,4 @@ authors = ["RCommander contributors"]
 "agent.board.interrupt_generation" = "مقاطعة التوليد"
 "agent.board.phase" = "المرحلة"
 "agent.board.partial" = "حرف"
+"agent.board.partial_output" = "المخرجات الجزئية"

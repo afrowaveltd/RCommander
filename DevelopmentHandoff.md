@@ -1,3 +1,9 @@
+## 2026-12-24 — P2 orderly shutdown and live partial output
+
+Quit/on_exit bounded drain + cancel of agent worker, interrupted checkpoint without
+automatic replay on restart, explicit resume; live partial preview in Task Board.
+Details: `Docs/P2ShutdownAndPartialOutput-2026-12-24.md`. Local gates: workspace 4,223/0/48, all-targets 4,200/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-23 — P2 scheduler streaming, live telemetry and concurrency guards
 
 Streaming provider + StreamControl + GenerationTracker, live board telemetry,

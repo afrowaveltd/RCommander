@@ -3005,3 +3005,4 @@ authors = ["RCommander contributors"]
 "agent.board.interrupt_generation" = "Interrupt generation"
 "agent.board.phase" = "Phase"
 "agent.board.partial" = "chars"
+"agent.board.partial_output" = "Partial output"

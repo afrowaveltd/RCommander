@@ -252,6 +252,14 @@ and a stale provider result cannot overwrite a newer revision. See
 Coordinated app shutdown drain, inbox list/history/reminders/conditional approvals, wait
 adapters and HF.1–HF.4 remain open.
 
+### P2 orderly shutdown note (2026-12-24)
+
+App quit drains the agent worker with bounded cancel/wait (`shutdown_agent_worker`) so
+in-flight generation checkpoints partial output as interrupted and restart does not
+auto-repeat it; explicit Resume continues. Task Board shows live partial preview.
+See [Docs/P2ShutdownAndPartialOutput-2026-12-24.md](Docs/P2ShutdownAndPartialOutput-2026-12-24.md).
+Lease fencing, chat transcript partial streaming, inbox/adapters and HF.1–HF.4 remain.
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

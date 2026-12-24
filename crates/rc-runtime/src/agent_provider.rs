@@ -224,11 +224,11 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
                     partial.push_str(text);
                     partial_chars = partial_chars.saturating_add(text.chars().count());
                     tracker.content(std::time::Instant::now(), text.chars().count(), true);
-                    report_progress(&tracker, partial_chars, on_progress);
+                    report_progress(&tracker, partial_chars, &partial, on_progress);
                 }
                 StreamEvent::Reasoning(text) => {
                     tracker.content(std::time::Instant::now(), text.chars().count(), false);
-                    report_progress(&tracker, partial_chars, on_progress);
+                    report_progress(&tracker, partial_chars, &partial, on_progress);
                 }
                 StreamEvent::LoadDuration(_) => {}
                 StreamEvent::Metrics(measured) => metrics.merge(measured),
@@ -253,7 +253,7 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
                     metrics.cached_input_tokens,
                 );
                 tracker.complete(finished);
-                report_progress(&tracker, partial_chars, on_progress);
+                report_progress(&tracker, partial_chars, &partial, on_progress);
                 let tokens = receipt
                     .charged
                     .or_else(|| {
@@ -269,7 +269,7 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
                 if control.is_cancelled() || error.to_ascii_lowercase().contains("cancelled") =>
             {
                 tracker.interrupt(finished);
-                report_progress(&tracker, partial_chars, on_progress);
+                report_progress(&tracker, partial_chars, &partial, on_progress);
                 let tokens = (partial.chars().count() as u64).div_ceil(4).max(1);
                 Ok(ProviderReply {
                     context: task.context.clone(),
@@ -279,7 +279,7 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
             }
             other => {
                 tracker.interrupt(finished);
-                report_progress(&tracker, partial_chars, on_progress);
+                report_progress(&tracker, partial_chars, &partial, on_progress);
                 Err(format_dispatch_refusal(&other))
             }
         }
@@ -289,6 +289,7 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
 fn report_progress(
     tracker: &GenerationTracker,
     partial_chars: usize,
+    partial: &str,
     on_progress: &mut dyn FnMut(SchedulerProgress),
 ) {
     let stats = tracker.snapshot(std::time::Instant::now());
@@ -299,6 +300,7 @@ fn report_progress(
         phase_code,
         stats,
         partial_chars,
+        partial_preview: partial.chars().take(400).collect(),
     });
 }
 

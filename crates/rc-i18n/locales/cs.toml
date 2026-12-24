@@ -3000,3 +3000,4 @@ authors = ["RCommander contributors"]
 "agent.board.interrupt_generation" = "Přerušit generování"
 "agent.board.phase" = "Fáze"
 "agent.board.partial" = "znaků"
+"agent.board.partial_output" = "Částečný výstup"

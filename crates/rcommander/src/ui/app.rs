@@ -1668,6 +1668,8 @@ fn modifiers_are_plain(ctx: &Context) -> bool {
 impl eframe::App for RCommanderApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.model
+            .shutdown_agent_worker(std::time::Duration::from_millis(1500));
+        self.model
             .persist_chat_recovery(std::time::Instant::now(), true);
         self.persist_settings(true);
     }
@@ -1763,6 +1765,10 @@ impl eframe::App for RCommanderApp {
             // An orderly shutdown asks every run to stop at its next safe point and record why, so
             // a restart finds work that says what happened instead of work that looks abandoned.
             self.model.shutdown_workload_runs();
+            // The agent worker runs provider generations on its own thread; cancel and drain
+            // it so partial output/checkpoint is durable before the process exits.
+            self.model
+                .shutdown_agent_worker(std::time::Duration::from_millis(2000));
             // A local engine this application started is stopped here, because it is ours to stop:
             // leaving it running would hold its port and its model with no visible owner. An engine
             // the owner started is not reachable from this call at all (LIS.3).
