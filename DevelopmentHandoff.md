@@ -3,7 +3,7 @@
 Background `AgentJob` thread + poll in UI loop, safe-boundary stop, real active/waiting
 ms and measured speed persisted/displayed; 9/0 agentflow + 1/0 telemetry test. Limits:
 no streaming per-token speed/mid-call cancel, no interactive GUI pass, Priority 2 and
-HF not started. Details: `Docs/P2BackgroundAgentWorker-2026-12-23.md`. Local gates: workspace 4,216/0/48, all-targets 4,193/0/48, fmt/strict Clippy/release clean.
+HF not started. Details: `Docs/P2BackgroundAgentWorker-2026-12-23.md`. Local gates: workspace 4,216/0/48, all-targets 4,193/0/48, fmt/strict Clippy/release clean. Windows VM on `0faa572`: model::agentflow 9/0, agent_scheduler 10/0, rc-i18n 68/0. Hosted Linux UI regressions `51466172847` and Quality gates `51466172851` success.
 
 ## 2026-12-24 — Next desktop milestone and Hugging Face roadmap
 

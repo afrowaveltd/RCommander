@@ -9,7 +9,7 @@ the next task Ready. Real active_ms/waiting_ms/speed_basis_points persisted and 
 in the task board (Speed/Runtime/Waiting time), EN/CS/AR worker strings added.
 `model::agentflow` 9/0, telemetry scheduler test 1/0, i18n 68/0. Streaming chunk speed
 and mid-call cancel are not wired; Priority 2 inbox/adapters and HF.1–HF.4 not started.
-Details: `Docs/P2BackgroundAgentWorker-2026-12-23.md`. Local gates: workspace **4,216/0/48**, all-targets **4,193/0/48**, fmt/strict Clippy/release clean; CI/Windows recorded in handoff after verification.
+Details: `Docs/P2BackgroundAgentWorker-2026-12-23.md`. Local gates: workspace **4,216/0/48**, all-targets **4,193/0/48**, fmt/strict Clippy/release clean. Windows VM on `0faa572`: `model::agentflow` **9/0**, `agent_scheduler` **10/0**, `rc-i18n` **68/0**. Hosted Linux UI regressions `51466172847` success and Quality gates `51466172851` success on `0faa572`.
 
 ## 2026-12-24 — HF.1–HF.12 planned, no runtime changes
 
