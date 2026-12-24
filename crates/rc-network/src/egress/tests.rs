@@ -879,10 +879,18 @@ fn a_redirect_is_refused_with_sanitized_evidence_and_never_followed() {
     let error = authorized
         .get(ProxySettings::Direct, &StreamControl::default())
         .expect_err("redirect refused");
-    let EgressError::Redirect { location } = error else {
+    let EgressError::Redirect { location, target } = error else {
         panic!("expected a redirect refusal, got {error:?}");
     };
-    // The link-local metadata address is reported for the user to consider, but
+    // The exact target is available only for explicit re-authorization; its
+    // Debug form must stay sanitized because the query carries credentials.
+    let target = target.expect("exact redirect target");
+    assert_eq!(
+        target.as_str(),
+        "http://169.254.169.254/latest/meta-data/?token=secret"
+    );
+    assert!(!format!("{target:?}").contains("secret"));
+    // The link-link metadata address is reported for the user to consider, but
     // never followed, and the query string is dropped from the evidence.
     assert!(
         location.starts_with("http://169.254.169.254/"),

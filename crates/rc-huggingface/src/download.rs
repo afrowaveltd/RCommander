@@ -53,12 +53,22 @@ pub enum DownloadError {
     RateLimited,
     #[error("network unavailable")]
     Network,
+    #[error("request timed out")]
+    Timeout,
     #[error("server error")]
     Server,
+    #[error("file not found")]
+    NotFound,
     #[error("range response was invalid")]
     InvalidRange,
     #[error("content length mismatch")]
     LengthMismatch,
+    #[error("remote file changed during resume")]
+    ValidatorChanged,
+    #[error("redirect target was not approved")]
+    RedirectRefused,
+    #[error("approved download budget exhausted")]
+    BudgetExhausted,
     #[error("digest mismatch")]
     DigestMismatch,
     #[error("cancelled")]
@@ -364,7 +374,9 @@ pub fn resume_decision(
         416 => Ok(if existing_len == expected_len {
             ResumeOutcome::AlreadyComplete
         } else {
-            ResumeOutcome::RestartFromZero
+            // The range starting at `existing_len` was refused; the caller
+            // restarts from zero instead of appending to unknown content.
+            return Err(DownloadError::InvalidRange);
         }),
         401 => Err(DownloadError::Unauthorized),
         403 => Err(DownloadError::Forbidden),
@@ -602,6 +614,13 @@ pub fn download_file(
     };
     if !resume_ok {
         let _ = std::fs::remove_file(&part);
+    }
+    // A complete partial (crash before verification/publish) is verified and
+    // published without sending an invalid `bytes=N-(N-1)` range request.
+    if resume_ok && existing == file.size {
+        let outcome = verify_and_publish_partial(&part, &destination, file, progress);
+        let _ = std::fs::remove_file(&meta_path);
+        return outcome;
     }
     let request = DownloadRequest {
         url: url.to_string(),
@@ -966,16 +985,18 @@ pub fn download_receipt_with_fault(
             Ok(bytes) => transferred += bytes,
             Err(error) => {
                 let state = match error {
-                    DownloadError::Unauthorized | DownloadError::Forbidden => {
-                        DownloadState::WaitingForAuthorization
-                    }
+                    DownloadError::Unauthorized
+                    | DownloadError::Forbidden
+                    | DownloadError::BudgetExhausted => DownloadState::WaitingForAuthorization,
                     DownloadError::InsufficientSpace
                     | DownloadError::StorageUnavailable
                     | DownloadError::Collision => DownloadState::WaitingForStorage,
                     DownloadError::Cancelled => DownloadState::Cancelled,
-                    DownloadError::Network | DownloadError::RateLimited => {
-                        DownloadState::WaitingForNetwork
-                    }
+                    DownloadError::Network
+                    | DownloadError::Timeout
+                    | DownloadError::RateLimited
+                    | DownloadError::Server
+                    | DownloadError::ValidatorChanged => DownloadState::WaitingForNetwork,
                     _ => DownloadState::Failed,
                 };
                 return finish_error(library_root, receipt, state, format!("{error}"));

@@ -1,3 +1,11 @@
+## 2026-12-24 — HF.3 production streaming download transport
+
+`BrokerDownloadTransport` streams through EgressBroker with a separate manifest-bounded
+grant, Range/If-Range resume, validator-change restart, explicit redirect hops, exact-host
+bearer protection, signed-URL refresh, Retry-After and mid-transfer revocation; local HTTP
+tests include >16 MiB and interrupted resume (11/0). Next: desktop download manager UI,
+restart recovery UI, HF.4. Details: `Docs/HuggingFaceStreamingTransport-2026-12-24.md`.
+
 ## 2026-12-24 — HF.3 portable cross-OS locks and serialized descriptor publish
 
 Foreign-OS/remote locks fail closed while same-host rebooted locks reclaim; descriptor

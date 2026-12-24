@@ -394,6 +394,30 @@ impl TlsFailure {
     }
 }
 
+/// The exact `Location` a server answered with, kept so an adapter can ask the
+/// broker to authorize the next hop explicitly.
+///
+/// The query string of a signed CDN redirect is a credential. `Debug` therefore
+/// prints only the sanitized evidence form, and the value is never placed in an
+/// audit note, receipt or user-facing error.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RedirectTarget(String);
+
+impl RedirectTarget {
+    /// The exact scheme/host/port/path and query for the next explicit authorization.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RedirectTarget {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RedirectTarget")
+            .field(&sanitize_location(&self.0).unwrap_or_default())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HttpError {
     pub kind: HttpErrorKind,
@@ -409,6 +433,9 @@ pub struct HttpError {
     /// can authorize that destination explicitly, and the value is reduced to
     /// scheme/host/port/path: it can never carry credentials or a query string.
     pub redirect: Option<String>,
+    /// Exact redirect location for an explicit follow-up authorization. Its
+    /// `Debug` hides the query; callers must not log or persist `as_str()`.
+    pub redirect_target: Option<RedirectTarget>,
     /// The monotonic transport phase in which this failure happened, when known.
     pub phase: Option<TransportPhase>,
 }
@@ -425,6 +452,7 @@ impl HttpError {
             message: message.into(),
             notice: None,
             redirect: None,
+            redirect_target: None,
             tls: None,
             phase: None,
         }
@@ -455,6 +483,20 @@ impl HttpError {
             "HTTP redirect requires new destination authorization",
         );
         error.redirect = location.and_then(sanitize_location);
+        // Keep the exact target (without any fragment) for the caller's explicit
+        // re-authorization. Length and control characters are bounded here so a
+        // hostile header cannot become an unbounded allocation or a new header.
+        error.redirect_target = location
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty()
+                    && value.len() <= 4096
+                    && !value.chars().any(|c| c.is_control())
+                    && (value.starts_with("http://")
+                        || value.starts_with("https://")
+                        || value.starts_with('/'))
+            })
+            .map(|value| RedirectTarget(value.split('#').next().unwrap_or(value).to_string()));
         error
     }
 

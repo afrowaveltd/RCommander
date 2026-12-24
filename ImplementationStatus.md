@@ -1,5 +1,18 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 production streaming download transport over EgressBroker
+
+Added `BrokerDownloadTransport` + dedicated per-receipt download grant (bytes = approved
+manifest `network.max_bytes`, bounded requests, Hub/CDN/Xet origins), Range/If-Range
+resume, validator-change restart from zero, explicit per-hop redirect authorization with
+redacted exact target channel in `rc-network`, exact-host bearer protection, expired
+signed-URL refresh, 429 Retry-After, bounded retries/timeouts, mid-transfer revocation and
+typed downloader errors. Real local HTTP server tests include 17 MiB bounded-chunk
+transfer, interrupted resume, redirects/expiry/unapproved origin, rate limit, timeout and
+revocation. `model::hf_transport` 11/0, rc-huggingface 31/0, rc-network 111/0 + 1/0 + 1/0.
+Details: `Docs/HuggingFaceStreamingTransport-2026-12-24.md`. Desktop download manager UI,
+Windows VM and hosted CI for this revision remain next.
+
 ## 2026-12-24 — HF.3 portable cross-OS locks and serialized descriptor publish
 
 Download locks carry host/OS; foreign-OS (dual boot), remote-machine and legacy locks

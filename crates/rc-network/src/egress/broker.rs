@@ -477,8 +477,13 @@ pub enum EgressError {
     /// The authorized scope could not be turned into a transport target.
     Unavailable(String),
     /// A redirect was answered instead of a document, and following it would need
-    /// a fresh authorization.
-    Redirect { location: String },
+    /// a fresh authorization. `location` is the sanitized evidence form;
+    /// `target` carries the exact location (query included but redacted in
+    /// `Debug`) for the explicit follow-up authorization, never for logs.
+    Redirect {
+        location: String,
+        target: Option<crate::http::RedirectTarget>,
+    },
 }
 
 impl EgressError {
@@ -503,6 +508,17 @@ impl EgressError {
             EgressError::Redirect { .. } => "http.redirect",
         }
     }
+
+    /// Exact redirect target for an explicit follow-up authorization.
+    ///
+    /// Never log or persist this value: signed CDN redirects carry credentials
+    /// in the query string. `Debug` and `Display` of this error stay sanitized.
+    pub fn redirect_target(&self) -> Option<&str> {
+        match self {
+            EgressError::Redirect { target, .. } => target.as_ref().map(|value| value.as_str()),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Display for EgressError {
@@ -511,7 +527,7 @@ impl std::fmt::Display for EgressError {
             EgressError::Denied(denial) => denial.fmt(f),
             EgressError::Transport(error) => f.write_str(&error.to_string()),
             EgressError::Unavailable(message) => f.write_str(message),
-            EgressError::Redirect { location } => {
+            EgressError::Redirect { location, .. } => {
                 write!(f, "the server redirected to {location}")
             }
         }
@@ -1096,7 +1112,10 @@ fn cancelled_exchange() -> EgressError {
 
 fn exchange_error(mut error: HttpError) -> EgressError {
     if let Some(location) = error.redirect.take() {
-        EgressError::Redirect { location }
+        EgressError::Redirect {
+            location,
+            target: error.redirect_target.take(),
+        }
     } else {
         EgressError::Transport(error)
     }
@@ -1104,7 +1123,7 @@ fn exchange_error(mut error: HttpError) -> EgressError {
 
 fn redirect_target(error: &EgressError) -> &str {
     match error {
-        EgressError::Redirect { location } => location,
+        EgressError::Redirect { location, .. } => location,
         _ => "",
     }
 }
