@@ -2,12 +2,29 @@
 //! deterministic recommendation, reviewed proposal and honest verification.
 
 use crate::model::Model;
+use crate::model::bootstrap_backend::{DesktopBootstrapBackend, host_machine_id};
+use rc_llm::StreamControl;
 use rc_runtime::bootstrap::Workload;
 use rc_runtime::bootstrap::{
     BootstrapRuntime, BootstrapWizard, InstalledModel, RecommendationOutcome, SetupMode,
     SetupProposal, SystemInventory, VerificationResult, WizardStep, collect_inventory, recommend,
     starter_catalogue,
 };
+use rc_runtime::bootstrap_run::{
+    BootstrapRun, RunOptions, RunOutcome, advance, load_run, rollback, save_run,
+};
+use std::sync::{Arc, Mutex, mpsc};
+
+pub enum BootstrapRunMsg {
+    Progress { done: u64, total: u64 },
+    Finished(Box<BootstrapRunFinished>),
+}
+
+pub struct BootstrapRunFinished {
+    pub run: BootstrapRun,
+    pub outcome: RunOutcome,
+    pub error: Option<String>,
+}
 
 pub struct HfBootstrapUi {
     pub wizard: BootstrapWizard,
@@ -16,6 +33,14 @@ pub struct HfBootstrapUi {
     pub approved_proposal: Option<SetupProposal>,
     pub message: Option<String>,
     pub error: Option<String>,
+    pub run: Option<BootstrapRun>,
+    pub run_running: bool,
+    pub run_progress: Option<(u64, u64)>,
+    pub run_outcome: Option<RunOutcome>,
+    pub run_receiver: Option<mpsc::Receiver<BootstrapRunMsg>>,
+    pub run_control: Option<StreamControl>,
+    run_backend: Option<Arc<Mutex<DesktopBootstrapBackend>>>,
+    journal_loaded: bool,
 }
 
 impl Default for HfBootstrapUi {
@@ -27,11 +52,276 @@ impl Default for HfBootstrapUi {
             approved_proposal: None,
             message: None,
             error: None,
+            run: None,
+            run_running: false,
+            run_progress: None,
+            run_outcome: None,
+            run_receiver: None,
+            run_control: None,
+            run_backend: None,
+            journal_loaded: false,
         }
     }
 }
 
 impl Model {
+    pub fn hf_bootstrap_journal_path(&self) -> std::path::PathBuf {
+        self.config_dir().join("bootstrap-run.json")
+    }
+
+    /// Start or resume the approved setup run on a background worker.
+    pub fn hf_bootstrap_run_start(&mut self) -> Result<(), String> {
+        if self.hf_bootstrap.run_running {
+            return Err("hf.error.busy".into());
+        }
+        let mut run = if let Some(run) = self.hf_bootstrap.run.clone() {
+            if run.step == rc_runtime::bootstrap_run::RunStep::Done
+                || run.step == rc_runtime::bootstrap_run::RunStep::RolledBack
+            {
+                return Err("bootstrap.err.run_finished".into());
+            }
+            run
+        } else {
+            let proposal = self
+                .hf_bootstrap
+                .approved_proposal
+                .clone()
+                .ok_or_else(|| "bootstrap.err.no_proposal".to_string())?;
+            let options = RunOptions {
+                mode: self.hf_bootstrap.wizard.mode,
+                advanced: Default::default(),
+            };
+            BootstrapRun::new(
+                format!("bootstrap-{}", rc_runtime::bootstrap_agent::now_millis()),
+                self.hf_owner(),
+                host_machine_id(),
+                proposal,
+                options,
+                rc_runtime::bootstrap_agent::now_millis(),
+            )
+        };
+        let control = StreamControl::default();
+        let threads = self
+            .hf_bootstrap
+            .wizard
+            .inventory
+            .as_ref()
+            .and_then(|inventory| inventory.cpu.logical_cores);
+        let backend = match self.hf_bootstrap.run_backend.take() {
+            Some(existing) => match Arc::try_unwrap(existing) {
+                Ok(mutex) => mutex
+                    .into_inner()
+                    .unwrap_or_else(|error| error.into_inner()),
+                Err(shared) => {
+                    self.hf_bootstrap.run_backend = Some(shared.clone());
+                    // A previous job still owns it; wait for it to finish first.
+                    return Err("hf.error.busy".into());
+                }
+            },
+            None => {
+                let mut backend = DesktopBootstrapBackend::from_model(self, control.clone());
+                backend.hydrate_from_run(&run);
+                backend
+            }
+        };
+        let backend = Arc::new(Mutex::new(backend));
+        self.hf_bootstrap.run_backend = Some(backend.clone());
+        self.hf_bootstrap.run_control = Some(control.clone());
+        self.hf_bootstrap.run_running = true;
+        self.hf_bootstrap.run_outcome = None;
+        self.hf_bootstrap.error = None;
+        self.hf_bootstrap.run_progress = Some((0, run.proposal.download_bytes));
+        self.hf_bootstrap.message = Some("bootstrap.run.status.running".into());
+        self.hf_bootstrap.run = Some(run.clone());
+        let (sender, receiver) = mpsc::channel();
+        self.hf_bootstrap.run_receiver = Some(receiver);
+        let journal = self.hf_bootstrap_journal_path();
+        let progress_sender = sender.clone();
+        let worker = std::thread::Builder::new()
+            .name("rc-bootstrap-run".into())
+            .spawn(move || {
+                let outcome = {
+                    let mut guard = backend.lock().unwrap_or_else(|error| error.into_inner());
+                    advance(
+                        &mut run,
+                        &mut *guard,
+                        &control,
+                        &mut |done, total| {
+                            let _ = progress_sender.send(BootstrapRunMsg::Progress { done, total });
+                        },
+                        threads,
+                        rc_runtime::bootstrap_agent::now_millis(),
+                    )
+                };
+                let _ = save_run(&journal, &run);
+                let _ = sender.send(BootstrapRunMsg::Finished(Box::new(BootstrapRunFinished {
+                    run,
+                    outcome,
+                    error: None,
+                })));
+            });
+        if worker.is_err() {
+            self.hf_bootstrap.run_running = false;
+            self.hf_bootstrap.error = Some("hf.error.busy".into());
+            return Err("hf.error.busy".into());
+        }
+        Ok(())
+    }
+
+    pub fn hf_bootstrap_run_cancel(&mut self) {
+        if let Some(control) = &self.hf_bootstrap.run_control {
+            control.cancel();
+        }
+    }
+
+    /// Apply the offered CPU alternative and resume the same run.
+    pub fn hf_bootstrap_run_cpu_fallback(&mut self) -> Result<(), String> {
+        let now = rc_runtime::bootstrap_agent::now_millis();
+        let run = self
+            .hf_bootstrap
+            .run
+            .as_mut()
+            .ok_or_else(|| "bootstrap.err.no_run".to_string())?;
+        run.apply_cpu_fallback(now)?;
+        self.hf_bootstrap_run_start()
+    }
+
+    /// Choose another storage volume after the exact reviewed size did not fit.
+    pub fn hf_bootstrap_run_choose_storage(&mut self, mount: &str) -> Result<(), String> {
+        let run = self
+            .hf_bootstrap
+            .run
+            .as_mut()
+            .ok_or_else(|| "bootstrap.err.no_run".to_string())?;
+        run.set_storage_mount(mount);
+        self.hf_bootstrap_run_start()
+    }
+
+    /// Safe rollback of everything the approved run created.
+    pub fn hf_bootstrap_run_rollback(&mut self) -> Result<(), String> {
+        if self.hf_bootstrap.run_running {
+            return Err("hf.error.busy".into());
+        }
+        let now = rc_runtime::bootstrap_agent::now_millis();
+        let mut run = self
+            .hf_bootstrap
+            .run
+            .clone()
+            .ok_or_else(|| "bootstrap.err.no_run".to_string())?;
+        let outcome = match self.hf_bootstrap.run_backend.clone() {
+            Some(backend) => {
+                let mut guard = backend.lock().unwrap_or_else(|error| error.into_inner());
+                rollback(&mut run, &mut *guard, now)
+            }
+            None => {
+                let mut backend =
+                    DesktopBootstrapBackend::from_model(self, StreamControl::default());
+                backend.hydrate_from_run(&run);
+                rollback(&mut run, &mut backend, now)
+            }
+        };
+        let _ = save_run(&self.hf_bootstrap_journal_path(), &run);
+        self.hf_bootstrap.run = Some(run);
+        self.hf_bootstrap.run_outcome = Some(outcome);
+        self.hf_bootstrap.message = Some("bootstrap.run.status.rolled_back".into());
+        Ok(())
+    }
+
+    /// Drain worker messages; called from the GUI poll loop.
+    pub fn poll_hf_bootstrap_run(&mut self) {
+        let mut finished = None;
+        let mut messages = Vec::new();
+        if let Some(receiver) = &self.hf_bootstrap.run_receiver {
+            while let Ok(message) = receiver.try_recv() {
+                messages.push(message);
+            }
+        }
+        for message in messages {
+            match message {
+                BootstrapRunMsg::Progress { done, total } => {
+                    self.hf_bootstrap.run_progress = Some((done, total));
+                }
+                BootstrapRunMsg::Finished(finished_run) => finished = Some(*finished_run),
+            }
+        }
+        let Some(finished) = finished else {
+            return;
+        };
+        self.hf_bootstrap.run_receiver = None;
+        self.hf_bootstrap.run_running = false;
+        self.hf_bootstrap.run_control = None;
+        self.hf_bootstrap.run = Some(finished.run.clone());
+        self.hf_bootstrap.run_outcome = Some(finished.outcome.clone());
+        match finished.outcome {
+            RunOutcome::Completed { handoff } => {
+                self.hf_bootstrap.message = Some("bootstrap.run.status.completed".into());
+                if let Some(verification) = finished.run.verification.clone() {
+                    self.hf_bootstrap
+                        .wizard
+                        .record_verification(verification.clone());
+                    if let (Some(loaded), Some(registered)) =
+                        (finished.run.loaded.clone(), finished.run.registered.clone())
+                    {
+                        let gpu = verification.backend != "CPU";
+                        let port = loaded
+                            .base_url
+                            .as_deref()
+                            .and_then(|url| url.rsplit(':').next())
+                            .and_then(|port| port.parse::<u16>().ok())
+                            .unwrap_or(0);
+                        let loaded_ui = crate::model::hf_llama::HfLlamaLoaded {
+                            binding_id: handoff.binding_id.clone(),
+                            model: handoff.alias.clone(),
+                            alias: handoff.alias.clone(),
+                            port,
+                            base_url: loaded
+                                .base_url
+                                .clone()
+                                .unwrap_or_else(|| "http://127.0.0.1".into()),
+                            context_tokens: finished
+                                .run
+                                .proposal
+                                .candidate
+                                .context_tokens
+                                .min(4096),
+                            version: "bootstrap".into(),
+                            gpu_requested: gpu.then(|| verification.backend.clone()),
+                            gpu_used: gpu.then(|| verification.backend.clone()),
+                            gpu_inference_verified: gpu.then(|| verification.backend.clone()),
+                            log_path: self.config_dir().join("bootstrap-llama.log"),
+                        };
+                        let _ = registered;
+                        self.hf_llama_catalogue_attach(&loaded_ui);
+                    }
+                }
+                // Open the conversation surface for the first Bootstrap Agent.
+                self.show_chat_panel = true;
+            }
+            RunOutcome::NeedsRuntimeHelper { detail, .. } => {
+                self.hf_bootstrap.error = Some(detail);
+            }
+            RunOutcome::AccelerationFallback { .. } => {
+                self.hf_bootstrap.message =
+                    Some("bootstrap.run.status.acceleration_fallback".into());
+            }
+            RunOutcome::NeedsStorageChoice { .. } => {
+                self.hf_bootstrap.message = Some("bootstrap.run.status.storage_choice".into());
+            }
+            RunOutcome::NeedsAttention { detail } => {
+                self.hf_bootstrap.error = Some(detail);
+            }
+            RunOutcome::Cancelled => {
+                self.hf_bootstrap.message = Some("bootstrap.run.status.cancelled".into());
+            }
+            RunOutcome::RolledBack { .. } => {
+                self.hf_bootstrap.message = Some("bootstrap.run.status.rolled_back".into());
+            }
+        }
+        if let Some(error) = finished.error {
+            self.hf_bootstrap.error = Some(error);
+        }
+    }
+
     pub(crate) fn hf_bootstrap_reset_identity(&mut self) {
         self.hf_bootstrap = HfBootstrapUi::default();
     }
@@ -58,6 +348,12 @@ impl Model {
                     });
                 }
             }
+        }
+        self.hf_bootstrap.journal_loaded = true;
+        if let Ok(Some(run)) = load_run(&self.hf_bootstrap_journal_path())
+            && run.owner == self.hf_owner()
+        {
+            self.hf_bootstrap.run = Some(run);
         }
         self.hf_bootstrap.wizard.set_inventory(inventory);
         self.hf_bootstrap.approved = false;

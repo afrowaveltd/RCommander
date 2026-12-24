@@ -1,3 +1,8 @@
+## 2026-12-24 — Desktop bootstrap backend + opt-in model test + visual helpers
+
+Desktop BootstrapRunBackend wired to runtime probe, Hub/EgressBroker, libraries, receipt download, bindings, llama load/prompt and rollback; bootstrap panel run/cancel/resume/CPU fallback/storage choice/rollback + journal + chat open. Ignored opt-in real GGUF test prepared. `rc-runtime::visual` MolmoWeb foundations 3/0. Chrome capture/proxy/TaskBoard and RC Cube implementation remain next.
+Details: `Docs/BootstrapDesktopRun-2026-12-24.md`.
+
 ## 2026-12-24 — Strict workspace verification
 
 Linux workspace all-targets clippy/tests/release exit 0 at b6996fb; Windows

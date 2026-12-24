@@ -74,3 +74,5 @@ pub use broker::{
 };
 pub use dispatch::{Backend, DispatchOutcome, DispatchRequest, Dispatcher, LlmBackend, Receipt};
 pub use research::{RESEARCH_SERVER, ResearchTransport};
+
+pub mod visual;

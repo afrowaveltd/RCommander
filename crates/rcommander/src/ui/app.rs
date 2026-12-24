@@ -1734,6 +1734,10 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_agent_jobs() || self.model.agent_worker_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        self.model.poll_hf_bootstrap_run();
+        if self.model.hf_bootstrap.run_running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         if self.model.poll_hf_browser()
             || self.model.poll_hf_download()
             || self.model.poll_hf_register()

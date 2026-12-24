@@ -1,5 +1,13 @@
 # Implementation Status
 
+## 2026-12-24 — Desktop bootstrap backend, opt-in real model test, visual observations
+
+- Desktop `BootstrapRunBackend` implemented with real runtime discovery/probe, Hub metadata via EgressBroker, library selection/creation, receipt download through existing HF verification/publication, GGUF check, binding store, llama launch/prompt/unload and scoped rollback. Desktop panel starts/resumes/cancels/rolls back with progress and journal recovery; opens chat panel on completion. Runtime package installation through the helper, multi-file variants and Agent chat routing remain gaps.
+- Opt-in ignored integration test `real_model_opt_in` added (explicit `RC_ALLOW_MODEL_DOWNLOAD=1`, license/commit/digest checks, isolated profile, CPU streaming/cancel/reload, optional real GPU). Not executed (no owner approval for a specific download yet).
+- `rc-runtime::visual` MolmoWeb foundations: screenshot metadata, coordinate mapping, freshness, capability-based observation mode, multimodal cost via ContextBudgetService, recording provider; tests 3/0. Chrome capture not wired yet.
+- P3 production proxy/headed/TaskBoard and P5 RC Cube implementation remain open.
+Details: `Docs/BootstrapDesktopRun-2026-12-24.md`.
+
 ## 2026-12-24 — Strict workspace verification (Linux and Windows)
 
 - Linux: `cargo clippy --locked --workspace --all-targets -- -D warnings`,

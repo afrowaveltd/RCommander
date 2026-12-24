@@ -242,6 +242,11 @@ impl Model {
         std::fs::write(&path, bytes).map_err(|_| "hf.llama.err.prefs".to_string())
     }
 
+    /// Program path used by the first-run bootstrap backend.
+    pub(crate) fn hf_llama_program_for_bootstrap(&mut self) -> Option<PathBuf> {
+        self.hf_llama_program()
+    }
+
     fn hf_llama_program(&mut self) -> Option<PathBuf> {
         #[cfg(test)]
         if let Some(program) = &self.hf_llama_program_override {
@@ -841,7 +846,7 @@ impl Model {
         self.hf_llama.error = None;
     }
 
-    fn hf_llama_catalogue_attach(&mut self, loaded: &HfLlamaLoaded) {
+    pub(crate) fn hf_llama_catalogue_attach(&mut self, loaded: &HfLlamaLoaded) {
         let connection_id = "llama-cpp-local".to_string();
         let base_url = loaded.base_url.clone();
         if let Some(connection) = self

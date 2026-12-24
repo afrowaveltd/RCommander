@@ -19,6 +19,7 @@ pub mod desktop_sound {
 }
 pub mod agentflow;
 pub mod agentinbox;
+pub mod bootstrap_backend;
 pub mod capabilities;
 pub mod chat;
 pub mod chat_recovery;

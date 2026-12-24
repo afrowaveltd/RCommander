@@ -7,6 +7,7 @@ use egui::RichText;
 use rc_runtime::bootstrap::{
     PlannedChange, RecommendationOutcome, SetupMode, VerificationResult, WizardStep, Workload,
 };
+use rc_runtime::bootstrap_run::{RunOutcome, RunStep};
 
 enum BootstrapAction {
     Inventory,
@@ -18,6 +19,12 @@ enum BootstrapAction {
     OpenBrowser,
     Verify,
     Skip,
+    StartRun,
+    CancelRun,
+    ResumeRun,
+    CpuFallback,
+    ChooseStorage(String),
+    RollbackRun,
 }
 
 pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
@@ -134,8 +141,189 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         if let Some(verification) = model.hf_bootstrap.wizard.verification.clone() {
             show_verification(ui, model, palette, &verification);
         }
+        show_run(ui, model, palette, &mut actions);
     });
     apply(model, actions);
+}
+
+fn show_run(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    actions: &mut Vec<BootstrapAction>,
+) {
+    let bootstrap = &model.hf_bootstrap;
+    let can_start = bootstrap.approved
+        && bootstrap.approved_proposal.is_some()
+        && !bootstrap.run_running
+        && bootstrap.run.is_none();
+    if can_start {
+        ui.separator();
+        if ui.button(model.t("bootstrap.run.start")).clicked() {
+            actions.push(BootstrapAction::StartRun);
+        }
+        return;
+    }
+    let Some(run) = &bootstrap.run else {
+        return;
+    };
+    ui.separator();
+    ui.label(RichText::new(model.t("bootstrap.run.title")).strong());
+    let step_key = match run.step {
+        RunStep::Runtime => "bootstrap.run.step.runtime",
+        RunStep::Model => "bootstrap.run.step.model",
+        RunStep::Storage => "bootstrap.run.step.storage",
+        RunStep::Download => "bootstrap.run.step.download",
+        RunStep::Register => "bootstrap.run.step.register",
+        RunStep::Load => "bootstrap.run.step.load",
+        RunStep::Verify => "bootstrap.run.step.verify",
+        RunStep::Done => "bootstrap.run.step.done",
+        RunStep::RolledBack => "bootstrap.run.step.rolled_back",
+        RunStep::NeedsAttention => "bootstrap.run.step.attention",
+    };
+    ui.label(model.tf(
+        "bootstrap.run.step_line",
+        &[
+            ("step", &model.t(step_key)),
+            (
+                "mode",
+                &model.t(if run.options.mode == SetupMode::Simple {
+                    "hf.storage.simple"
+                } else {
+                    "hf.storage.advanced"
+                }),
+            ),
+        ],
+    ));
+    if let Some((done, total)) = bootstrap.run_progress {
+        let fraction = if total > 0 {
+            done as f32 / total as f32
+        } else {
+            0.0
+        };
+        ui.add(egui::ProgressBar::new(fraction.clamp(0.0, 1.0)).show_percentage());
+        ui.label(
+            RichText::new(model.tf(
+                "bootstrap.run.progress",
+                &[("done", &bytes(done)), ("total", &bytes(total))],
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    }
+    if bootstrap.run_running {
+        if ui.button(model.t("bootstrap.run.cancel")).clicked() {
+            actions.push(BootstrapAction::CancelRun);
+        }
+        return;
+    }
+    if let Some(verification) = run.verification.clone() {
+        show_verification(ui, model, palette, &verification);
+    }
+    match &bootstrap.run_outcome {
+        Some(RunOutcome::AccelerationFallback { notice }) => {
+            ui.label(
+                RichText::new(model.tf(
+                    "bootstrap.run.acceleration_detail",
+                    &[
+                        ("requested", &notice.requested),
+                        ("detected", &notice.detected),
+                    ],
+                ))
+                .color(ui.visuals().warn_fg_color),
+            );
+            if ui.button(model.t("bootstrap.run.use_cpu")).clicked() {
+                actions.push(BootstrapAction::CpuFallback);
+            }
+        }
+        Some(RunOutcome::NeedsStorageChoice {
+            mount,
+            needed_bytes,
+            ..
+        }) => {
+            ui.label(
+                RichText::new(model.tf(
+                    "bootstrap.run.storage_detail",
+                    &[("mount", mount), ("needed", &bytes(*needed_bytes))],
+                ))
+                .color(ui.visuals().warn_fg_color),
+            );
+            if let Some(inventory) = &model.hf_bootstrap.wizard.inventory {
+                for disk in &inventory.disks {
+                    if disk.removable || &disk.mount == mount {
+                        continue;
+                    }
+                    let free = disk
+                        .available
+                        .map(bytes)
+                        .unwrap_or_else(|| model.t("bootstrap.unknown"));
+                    if ui
+                        .button(model.tf(
+                            "bootstrap.run.choose_storage",
+                            &[("mount", &disk.mount), ("free", &free)],
+                        ))
+                        .clicked()
+                    {
+                        actions.push(BootstrapAction::ChooseStorage(disk.mount.clone()));
+                    }
+                }
+            }
+        }
+        Some(RunOutcome::NeedsAttention { detail }) => {
+            ui.label(
+                RichText::new(model.tf("bootstrap.run.failed", &[("detail", &model.t(detail))]))
+                    .color(ui.visuals().error_fg_color),
+            );
+        }
+        Some(RunOutcome::NeedsRuntimeHelper { detail, .. }) => {
+            ui.label(
+                RichText::new(model.tf(
+                    "bootstrap.run.helper_needed",
+                    &[("detail", &model.t(detail))],
+                ))
+                .color(ui.visuals().warn_fg_color),
+            );
+            ui.label(
+                RichText::new(model.t("bootstrap.run.helper_note"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+        Some(RunOutcome::Completed { handoff }) => {
+            ui.label(
+                RichText::new(model.tf("bootstrap.run.completed", &[("alias", &handoff.alias)]))
+                    .color(palette.accent),
+            );
+        }
+        Some(RunOutcome::Cancelled) => {
+            ui.label(
+                RichText::new(model.t("bootstrap.run.cancelled")).color(ui.visuals().warn_fg_color),
+            );
+        }
+        Some(RunOutcome::RolledBack { .. }) => {
+            ui.label(RichText::new(model.t("bootstrap.run.rolled_back")).color(palette.accent));
+        }
+        None => {}
+    }
+    let finished = matches!(
+        bootstrap.run_outcome,
+        Some(RunOutcome::Completed { .. }) | Some(RunOutcome::RolledBack { .. })
+    );
+    if !finished {
+        ui.horizontal_wrapped(|ui| {
+            if !matches!(
+                bootstrap.run_outcome,
+                Some(RunOutcome::AccelerationFallback { .. })
+                    | Some(RunOutcome::NeedsStorageChoice { .. })
+            ) && ui.button(model.t("bootstrap.run.resume")).clicked()
+            {
+                actions.push(BootstrapAction::ResumeRun);
+            }
+            if ui.button(model.t("bootstrap.run.rollback")).clicked() {
+                actions.push(BootstrapAction::RollbackRun);
+            }
+        });
+    }
 }
 
 fn show_inventory(
@@ -572,6 +760,32 @@ fn apply(model: &mut Model, actions: Vec<BootstrapAction>) {
                 }
             }
             BootstrapAction::Skip => model.hf_bootstrap_skip(),
+            BootstrapAction::StartRun => {
+                if let Err(key) = model.hf_bootstrap_run_start() {
+                    model.hf_bootstrap.error = Some(key);
+                }
+            }
+            BootstrapAction::CancelRun => model.hf_bootstrap_run_cancel(),
+            BootstrapAction::ResumeRun => {
+                if let Err(key) = model.hf_bootstrap_run_start() {
+                    model.hf_bootstrap.error = Some(key);
+                }
+            }
+            BootstrapAction::CpuFallback => {
+                if let Err(key) = model.hf_bootstrap_run_cpu_fallback() {
+                    model.hf_bootstrap.error = Some(key);
+                }
+            }
+            BootstrapAction::ChooseStorage(mount) => {
+                if let Err(key) = model.hf_bootstrap_run_choose_storage(&mount) {
+                    model.hf_bootstrap.error = Some(key);
+                }
+            }
+            BootstrapAction::RollbackRun => {
+                if let Err(key) = model.hf_bootstrap_run_rollback() {
+                    model.hf_bootstrap.error = Some(key);
+                }
+            }
         }
     }
 }

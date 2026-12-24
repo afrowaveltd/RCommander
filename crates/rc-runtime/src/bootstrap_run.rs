@@ -161,6 +161,8 @@ pub struct RegisteredModel {
 pub struct LoadedModel {
     pub handle: String,
     pub backend: String,
+    /// Loopback endpoint of the loaded local runtime, when known.
+    pub base_url: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -184,7 +186,7 @@ pub struct RollbackReport {
 
 /// Side-effect boundary. Implementations must be identity-fenced and must not
 /// delete pre-existing user files during rollback.
-pub trait BootstrapRunBackend {
+pub trait BootstrapRunBackend: Send {
     fn check_runtime(&mut self, runtime: BootstrapRuntime) -> RuntimeCheck;
     /// Called only after the owner approved the plan; a real backend forwards
     /// the typed request to the bounded maintenance helper.
@@ -937,6 +939,7 @@ mod tests {
             Ok(LoadedModel {
                 handle: format!("handle-{}", registered.binding_id),
                 backend: backend.into(),
+                base_url: Some("http://127.0.0.1:18080".into()),
             })
         }
 
