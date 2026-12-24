@@ -44,6 +44,42 @@ responsiveness, prioritize HF.1–HF.4 in the existing Model Library. Reuse
 B/D authorization and durable work, E discovery and J media. See the
 [delivery contract and tests](Docs/HuggingFaceIntegration-2026-12-24.md) and phase 39.
 
+**2026-12-24 — Agent Browser (AB.1–AB.4), planned.** Extend STAB.5 /
+SELF.4 with [background browsing and MolmoWeb2](Docs/AgentBrowser-2026-12-24.md).
+Start offline with an inspectable session and owner takeover. Require AB.2
+containment before live navigation. Reuse P2, Inbox and research evidence.
+Keep HF.1–HF.4 delivery independent and first in the current queue.
+
+**HF.3 storage and onboarding (owner direction, planned).** Before the first
+model download, explain potential sizes from MB to hundreds of GB. Offer
+the profile default, Choose folder and Use existing library. Allow skipping
+setup without any download. Show free space, staging and runtime copy costs
+on the actual volumes. Support multiple named roots, one default and per-job
+override. Never silently fall back to the system disk on mount loss. Keep
+partial files and large caches on approved storage. Recheck volume identity,
+available space, path containment and authorization before writing/publishing.
+
+Support one physical library across Debian and Windows. Map a portable UUID
+to a local root per installation. With owner consent store a versioned
+rc-model-library.json using relative paths, provenance, immutable revisions,
+sizes, checksums and license evidence. Keep grants, secrets, absolute paths,
+hardware/runtime bindings and benchmark results local. UUID is a locator,
+never proof of trust. Handle duplicate UUIDs, case collisions, symlinks,
+junctions, missing volumes and read-only media. Detect changes incrementally,
+verify before trusted reuse and serialize competing writes. Scan existing
+Ollama/Strata stores read-only through supported interfaces. Never rearrange
+native stores. Separate file discovery, runtime compatibility and registration.
+Prefer verified reuse. Review unavoidable copies or moves and verify integrity
+before offering source deletion.
+
+Simple and advanced views share all capabilities. Explain task, format,
+quantization, RAM/VRAM, context costs, license and uncertainties in plain
+language. Distinguish estimated compatibility from measured results keyed by
+OS, engine, hardware, context and artifact. Test reinstall and alternate
+mounts with no second download, changed files, revoked access, disk full,
+unplug/replug and resume. Verify zero writes to native stores and no hidden
+system-volume fallback.
+
 **Owner decision, 2026-11-29:** [Controlled self-development and cross-phase extensions](Docs/OwnerDecisions-2026-11-29.md) defines the 1.0 end-to-end gate, additive work items R1–R9 and revised integration priorities. [Independent source review](Docs/NetworkResearchReview-2026-11-29.md) defines the blocking hardening queue before public research/download exposure. Preserve existing phase IDs and historical status; the addendum supersedes conflicting earlier release scope or ordering.
 
 ### Chat continuity and remote access
