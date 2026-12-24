@@ -1,3 +1,29 @@
+## 2026-12-24 — Next desktop milestone after HF storage UI
+
+Base e06b6cd includes the 153b27b storage window. Reuse it and the
+rc-huggingface contracts. New [BA/MH/FH plan](Docs/BootstrapAndFamilyHouse-2026-12-24.md)
+is queued separately. Keep [HF delivery](Docs/HuggingFaceIntegration-2026-12-24.md)
+first. Do not start privileged changes, VM creation or OS installation here.
+
+- First failing integration test: from the real Model Library search a
+  fixture Hub via the production broker adapter, select a GGUF variant,
+  inspect a sanitized card, pin revision, review licence and destination,
+  pause during transfer, restart RC, resume, verify and publish once.
+  Reattach the same library and see the artifact without another transfer.
+- Ship desktop search, filters, pagination, details and owner-scoped account
+  controls. Keep anonymous browsing usable. Test revoked access, stale page
+  results, private cache isolation and no secrets in redirects or logs.
+- Continue through durable background transfer and catalogue discovery.
+  Bind resume to approved root, volume, artifact and validator. Cover
+  200/206, changed validators, invalid ranges, interrupted publication,
+  cancellation, duplicate jobs, hash mismatch, unplug and disk full.
+  No silent fallback or partial model visible as usable. Distinguish
+  downloaded, registered, and successfully tested.
+- Follow with HF.4 reviewed local registration if ready. Keep AB.1 offline
+  and P2 remaining work tracked. Test on isolated profiles, small fixtures,
+  no paid inference, real user accounts, large pulls or production changes.
+  Report interactive evidence separately from render and recording tests.
+
 ## 2026-12-24 — HF.3 desktop storage and onboarding window
 
 Model Library opens the storage wizard/manager window (named roots, default, capacity,
