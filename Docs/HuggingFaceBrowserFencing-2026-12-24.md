@@ -21,7 +21,7 @@
 `rc-core::auth_guard` used a fixed six-attempt (~12 ms) retry window for transient
 `Busy` from a forked child holding an inherited lock descriptor. Under parallel load a
 child's fork→exec window exceeded 12 ms and the attempt was falsely refused. Replaced
-with a bounded 150 ms busy budget (cleanup keeps a 6 ms budget); real concurrent
+with a bounded 750 ms busy budget (cleanup keeps a 6 ms budget); real concurrent
 authentication still holds the lock for its network round trip and is refused after the
 budget. Added deterministic regression `a_slow_fork_exec_window_still_does_not_refuse_a_new_attempt`
 (25 ms inherited hold); repeated parallel module runs pass.

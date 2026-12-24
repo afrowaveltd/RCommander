@@ -368,7 +368,7 @@ HF.4 registration and AB.1 remain open. See
 Browser search/detail replies are fenced by job id, owner and auth epoch; logout, token
 rotation and owner switch cancel/drop in-flight work and clear private metadata, card,
 files, selection, licence and destination. Starting a new detail request invalidates
-stale revision state. `auth_guard` transient busy retries now use a bounded 150 ms fork
+stale revision state. `auth_guard` transient busy retries now use a bounded 750 ms fork
 budget instead of a ~12 ms window. Streaming downloader, durable lifecycle and HF.4
 remain next. See
 [Docs/HuggingFaceBrowserFencing-2026-12-24.md](Docs/HuggingFaceBrowserFencing-2026-12-24.md).

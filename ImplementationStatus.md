@@ -7,7 +7,7 @@ streaming staging with constant RAM, 64-bit Content-Range/resume rules, typed HT
 waiting states, SHA-256 streaming verification, no overwrite/collision, per-target lock,
 atomic publish and descriptor update. Tests 5/0 (crate 25/0). Desktop EgressBroker
 download adapter and UI download manager remain open. Details:
-`Docs/HuggingFaceDownloadCore-2026-12-24.md`. Local gates: rc-huggingface **25/0**, workspace **4,259/0/48**, all-targets **4,236/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+`Docs/HuggingFaceDownloadCore-2026-12-24.md`. Local gates: rc-huggingface **25/0**, workspace **4,259/0/48**, all-targets **4,236/0/48**, fmt/strict Clippy/release clean. Windows VM on `19a4b09`: `rc-huggingface` **25/0**. Hosted Wallet regressions `51608846177` on `19a4b09`, Linux UI regressions `51613865076` on `40aaa03` and Quality gates `51620323869` on `f91f6b7` success (first `51608846153` failed: newer CI Clippy flagged `then(||)` and `items_after_test_module` in rc-remote; fixed in `40aaa03`/`f91f6b7`, and Windows auth guard flake widened to 750 ms fork budget).
 
 ## 2026-12-24 — HF browser identity fencing and auth guard retry budget
 
@@ -15,8 +15,8 @@ Search/detail replies are identity-fenced (job/owner/auth epoch); logout, token 
 and owner switch cancel in-flight transport and clear private metadata/card/files/
 selection/licence/target; new detail request invalidates prior revision state and clears
 old selections; busy clears on completion. `auth_guard` transient fork-lock retries use
-a bounded 150 ms budget (regression with 25 ms hold). hf_browser 5/0, auth_guard 9/0.
-Downloader/HF.4 remain open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace **4,254/0/48**, all-targets **4,231/0/48**, fmt/strict Clippy/release clean. Windows VM on `8c4c315`: `model::hf_browser` **5/0**, `rc-core auth_guard` **9/0** (8 threads), `rc-i18n` **68/0**. Hosted Linux UI regressions `51592868425` and Quality gates `51592868516` success on `8c4c315`.
+a bounded 750 ms budget (regression with 25 ms hold). hf_browser 5/0, auth_guard 9/0.
+Downloader/HF.4 remain open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace **4,254/0/48**, all-targets **4,231/0/48**, fmt/strict Clippy/release clean. Windows VM on `8c4c315`/`40aaa03`: `model::hf_browser` **5/0**, `rc-core auth_guard` **9/0** (8 threads), `rc-i18n` **68/0**. Hosted Linux UI regressions `51592868425` and Quality gates `51592868516` success on `8c4c315`.
 
 ## 2026-12-24 — HF.2 broker transport and desktop Hub browser
 

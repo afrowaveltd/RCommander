@@ -3,13 +3,13 @@
 Headless streaming downloader + review receipt + 64-bit resume + digest/atomic publish +
 locks; 5/0 tests (crate 25/0). Next: production EgressBroker streaming adapter, desktop
 background job/UI wiring, then HF.4. Details:
-`Docs/HuggingFaceDownloadCore-2026-12-24.md`. Local gates: rc-huggingface 25/0, workspace 4,259/0/48, all-targets 4,236/0/48, fmt/strict Clippy/release clean.
+`Docs/HuggingFaceDownloadCore-2026-12-24.md`. Local gates: rc-huggingface 25/0, workspace 4,259/0/48, all-targets 4,236/0/48, fmt/strict Clippy/release clean. Windows VM on `19a4b09`: rc-huggingface 25/0. Hosted Wallet `51608846177`, Linux UI `51613865076`, Quality gates `51620323869` success after CI Clippy/auth-guard fixes (`40aaa03`, `f91f6b7`).
 
 ## 2026-12-24 — HF browser identity fencing and auth guard retry budget
 
 Fenced late replies across logout/token rotation/owner switch; cleared private/selection/
 licence/target on identity or model change; fixed browser busy flag never clearing; fixed
-flaky auth_guard by bounded 150 ms fork-retry budget with slow-fork regression. Downloader
+flaky auth_guard by bounded 750 ms fork-retry budget with slow-fork regression. Downloader
 and HF.4 still open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace 4,254/0/48, all-targets 4,231/0/48, fmt/strict Clippy/release clean. Windows VM on `8c4c315`: model::hf_browser 5/0, auth_guard 9/0, rc-i18n 68/0. Hosted Linux UI regressions `51592868425` and Quality gates `51592868516` success.
 
 ## 2026-12-24 — HF.2 broker transport and desktop Hub browser
