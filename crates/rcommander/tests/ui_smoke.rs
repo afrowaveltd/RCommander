@@ -3959,7 +3959,9 @@ fn ai_diagnostics_review_safe_repairs_and_verify_without_a_provider() {
         app.model.execute("cm_AiDiagnostics"),
         rcommander::model::CommandOutcome::Ok
     );
-    let mut harness = harness(app);
+    // The provider probe runs on a background thread; give the spinner enough
+    // frames to settle on slow CI machines while keeping all assertions.
+    let mut harness = harness_with_max_steps(app, 64);
     harness.run();
     harness.root().get_by_label("ai.diag.probe_models").click();
     harness.run();
