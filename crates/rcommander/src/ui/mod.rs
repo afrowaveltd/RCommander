@@ -5,6 +5,7 @@ mod ai_wizards;
 pub mod app;
 pub mod assignment_review;
 pub mod billing_view;
+pub mod bootstrap_view;
 pub mod chat_window;
 mod data_preview;
 pub mod dialogs;

@@ -1,5 +1,18 @@
 # Implementation Status
 
+## 2026-12-24 — Bootstrap Agent foundations (BA.1–BA.3) and bounded maintenance contract
+
+Added read-only machine inventory (CPU/features/cores, installed/available RAM,
+GPU/driver/VRAM, disks, runtimes, unknown labels), deterministic small-model
+recommendation with memory/storage/copy explanation, wizard state machine with
+typed proposal/approval/skip/verification, desktop "First AI setup" panel with
+EN/CS/AR strings, and a typed maintenance-helper contract (allowlist, target and
+digest validation, owner/machine/expiry binding, single-use fingerprint,
+replay rejection) that executes nothing. Tests: rc-runtime bootstrap 4/0,
+maintenance 2/0, model::hf_bootstrap 1/0, i18n 5/0, clippy clean. Details:
+`Docs/BootstrapAgentWizard-2026-12-24.md`. Automatic plan execution, BA.4–BA.10,
+Windows run and the model-driven takeover remain next.
+
 ## 2026-12-24 — llama.cpp runtime integration (HF.4 stabilization)
 
 Added `rc-runtime::llama_cpp`: verified redistributable runtime packages with

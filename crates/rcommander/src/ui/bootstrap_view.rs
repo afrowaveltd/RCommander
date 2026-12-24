@@ -1,0 +1,604 @@
+//! Bootstrap Agent wizard view: read-only inventory, plain-language
+//! recommendation, reviewed proposal, approval and honest verification.
+
+use crate::model::Model;
+use crate::theme::Palette;
+use egui::RichText;
+use rc_runtime::bootstrap::{
+    PlannedChange, RecommendationOutcome, SetupMode, VerificationResult, WizardStep, Workload,
+};
+
+enum BootstrapAction {
+    Inventory,
+    Mode(SetupMode),
+    Workload(Workload),
+    SelectCandidate(String),
+    BuildProposal,
+    Approve,
+    OpenBrowser,
+    Verify,
+    Skip,
+}
+
+pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    let mut actions = Vec::new();
+    ui.group(|ui| {
+        ui.label(RichText::new(model.t("bootstrap.title")).strong());
+        ui.label(
+            RichText::new(model.t("bootstrap.explain"))
+                .small()
+                .color(palette.hidden),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(model.t("bootstrap.inventory")).clicked() {
+                actions.push(BootstrapAction::Inventory);
+            }
+            let mode = model.hf_bootstrap.wizard.mode;
+            if ui
+                .selectable_label(mode == SetupMode::Simple, model.t("hf.storage.simple"))
+                .clicked()
+            {
+                actions.push(BootstrapAction::Mode(SetupMode::Simple));
+            }
+            if ui
+                .selectable_label(mode == SetupMode::Advanced, model.t("hf.storage.advanced"))
+                .clicked()
+            {
+                actions.push(BootstrapAction::Mode(SetupMode::Advanced));
+            }
+            if ui.button(model.t("bootstrap.skip")).clicked() {
+                actions.push(BootstrapAction::Skip);
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(model.t("bootstrap.workload"));
+            for workload in [
+                Workload::General,
+                Workload::Programming,
+                Workload::Documents,
+                Workload::Vision,
+            ] {
+                if ui
+                    .selectable_label(
+                        model.hf_bootstrap.wizard.workload == workload,
+                        model.t(workload.label_key()),
+                    )
+                    .clicked()
+                {
+                    actions.push(BootstrapAction::Workload(workload));
+                }
+            }
+        });
+        if let Some(message) = &model.hf_bootstrap.message {
+            ui.label(
+                RichText::new(model.t(message))
+                    .small()
+                    .color(palette.accent),
+            );
+        }
+        if let Some(error) = &model.hf_bootstrap.error {
+            ui.label(RichText::new(model.t(error)).color(ui.visuals().error_fg_color));
+        }
+        if let Some(inventory) = model.hf_bootstrap.wizard.inventory.clone() {
+            show_inventory(ui, model, palette, &inventory);
+        }
+        if let Some(outcome) = model.hf_bootstrap.wizard.outcome.clone() {
+            match outcome {
+                RecommendationOutcome::Ready(recommendation) => {
+                    show_recommendation(ui, model, palette, &recommendation, &mut actions);
+                }
+                RecommendationOutcome::NeedsMoreMemory {
+                    candidate,
+                    needed_bytes,
+                    available_bytes,
+                } => {
+                    ui.label(
+                        RichText::new(model.t("bootstrap.err.low_memory"))
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                    ui.label(
+                        RichText::new(model.tf(
+                            "bootstrap.memory_detail",
+                            &[
+                                ("model", &candidate.display_name),
+                                ("needed", &bytes(needed_bytes.unwrap_or(0))),
+                                ("available", &bytes(available_bytes.unwrap_or(0))),
+                            ],
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+                RecommendationOutcome::NeedsStorage { .. } => {
+                    ui.label(
+                        RichText::new(model.t("bootstrap.err.storage"))
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
+                RecommendationOutcome::UnsupportedPlatform { arch } => {
+                    ui.label(
+                        RichText::new(model.tf("bootstrap.err.platform", &[("arch", &arch)]))
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
+            }
+        }
+        if let Some(proposal) = model
+            .hf_bootstrap
+            .approved_proposal
+            .clone()
+            .or_else(|| model.hf_bootstrap.wizard.proposal.clone())
+        {
+            show_proposal(ui, model, palette, &proposal, &mut actions);
+        }
+        if let Some(verification) = model.hf_bootstrap.wizard.verification.clone() {
+            show_verification(ui, model, palette, &verification);
+        }
+    });
+    apply(model, actions);
+}
+
+fn show_inventory(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    inventory: &rc_runtime::bootstrap::SystemInventory,
+) {
+    ui.separator();
+    ui.label(RichText::new(model.t("bootstrap.inventory_title")).strong());
+    ui.label(
+        RichText::new(rc_runtime::bootstrap::inventory_summary(inventory))
+            .small()
+            .color(palette.hidden),
+    );
+    let cpu_model = inventory
+        .cpu
+        .model
+        .clone()
+        .unwrap_or_else(|| model.t("bootstrap.unknown"));
+    ui.label(
+        model.tf(
+            "bootstrap.cpu_line",
+            &[
+                ("model", &cpu_model),
+                (
+                    "physical",
+                    &inventory
+                        .cpu
+                        .physical_cores
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                ),
+                (
+                    "logical",
+                    &inventory
+                        .cpu
+                        .logical_cores
+                        .map(|value| value.to_string())
+                        .unwrap_or_else(|| "?".into()),
+                ),
+                (
+                    "features",
+                    &if inventory.cpu.features.is_empty() {
+                        model.t("bootstrap.unknown")
+                    } else {
+                        inventory.cpu.features.join(", ")
+                    },
+                ),
+            ],
+        ),
+    );
+    let ram_total = inventory
+        .ram_total
+        .map(bytes)
+        .unwrap_or_else(|| model.t("bootstrap.unknown"));
+    let ram_available = inventory
+        .ram_available
+        .map(bytes)
+        .unwrap_or_else(|| model.t("bootstrap.unknown"));
+    ui.label(model.tf(
+        "bootstrap.ram_line",
+        &[("total", &ram_total), ("available", &ram_available)],
+    ));
+    if inventory.gpus.is_empty() {
+        ui.label(
+            RichText::new(model.t("bootstrap.gpu_none"))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    for gpu in &inventory.gpus {
+        ui.label(
+            model.tf(
+                "bootstrap.gpu_line",
+                &[
+                    (
+                        "name",
+                        gpu.name.as_deref().unwrap_or(&model.t("bootstrap.unknown")),
+                    ),
+                    (
+                        "driver",
+                        gpu.driver
+                            .as_deref()
+                            .unwrap_or(&model.t("bootstrap.unknown")),
+                    ),
+                    (
+                        "vram",
+                        &gpu.vram_total
+                            .map(bytes)
+                            .unwrap_or_else(|| model.t("bootstrap.unknown")),
+                    ),
+                    (
+                        "vram_free",
+                        &gpu.vram_available
+                            .map(bytes)
+                            .unwrap_or_else(|| model.t("bootstrap.unknown")),
+                    ),
+                ],
+            ),
+        );
+    }
+    for disk in &inventory.disks {
+        ui.label(
+            model.tf(
+                "bootstrap.disk_line",
+                &[
+                    ("label", &disk.label),
+                    ("mount", &disk.mount),
+                    (
+                        "available",
+                        &disk
+                            .available
+                            .map(bytes)
+                            .unwrap_or_else(|| model.t("bootstrap.unknown")),
+                    ),
+                    (
+                        "total",
+                        &disk
+                            .total
+                            .map(bytes)
+                            .unwrap_or_else(|| model.t("bootstrap.unknown")),
+                    ),
+                ],
+            ),
+        );
+    }
+    for runtime in &inventory.runtimes {
+        ui.label(
+            model.tf(
+                "bootstrap.runtime_line",
+                &[
+                    ("runtime", runtime.runtime.label()),
+                    (
+                        "state",
+                        &model.t(if runtime.present {
+                            "bootstrap.runtime_present"
+                        } else {
+                            "bootstrap.runtime_missing"
+                        }),
+                    ),
+                    (
+                        "path",
+                        runtime
+                            .path
+                            .as_deref()
+                            .unwrap_or(&model.t("bootstrap.unknown")),
+                    ),
+                ],
+            ),
+        );
+    }
+    if !inventory.existing_models.is_empty() {
+        let names: Vec<String> = inventory
+            .existing_models
+            .iter()
+            .map(|model| model.name.clone())
+            .collect();
+        ui.label(
+            RichText::new(model.tf(
+                "bootstrap.existing_models",
+                &[
+                    ("count", &names.len().to_string()),
+                    ("names", &names.join(", ")),
+                ],
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    }
+    if !inventory.unknowns.is_empty() {
+        ui.label(
+            RichText::new(model.tf(
+                "bootstrap.unknowns",
+                &[("list", &inventory.unknowns.join(", "))],
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    }
+}
+
+fn show_recommendation(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    recommendation: &rc_runtime::bootstrap::Recommendation,
+    actions: &mut Vec<BootstrapAction>,
+) {
+    ui.separator();
+    ui.label(RichText::new(model.t("bootstrap.recommendation_title")).strong());
+    let candidate = &recommendation.candidate;
+    ui.label(
+        RichText::new(model.tf(
+            "bootstrap.candidate_line",
+            &[
+                ("name", &candidate.display_name),
+                ("params", &format!("{}M", candidate.parameters_millions)),
+                ("quant", &candidate.quantization),
+                ("size", &bytes(candidate.size_bytes)),
+                ("license", &candidate.license),
+            ],
+        ))
+        .strong(),
+    );
+    ui.label(
+        RichText::new(model.t(&candidate.description_key))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.label(
+        RichText::new(format!("{} · {}", candidate.repo_id, candidate.source_url))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.label(model.tf(
+        "bootstrap.runtime_choice",
+        &[
+            ("runtime", recommendation.runtime.label()),
+            (
+                "install",
+                &model.t(if recommendation.needs_runtime_install {
+                    "bootstrap.install_needed"
+                } else {
+                    "bootstrap.install_not_needed"
+                }),
+            ),
+        ],
+    ));
+    ui.label(
+        model.tf(
+            "bootstrap.config_choice",
+            &[
+                ("backend", &recommendation.backend),
+                ("threads", &recommendation.threads.to_string()),
+                ("context", &recommendation.context_tokens.to_string()),
+                (
+                    "need",
+                    &recommendation
+                        .estimated_need_bytes
+                        .map(bytes)
+                        .unwrap_or_else(|| model.t("bootstrap.unknown")),
+                ),
+            ],
+        ),
+    );
+    if let Some(storage) = &recommendation.storage {
+        ui.label(
+            model.tf(
+                "bootstrap.storage_choice",
+                &[
+                    ("mount", &storage.mount),
+                    (
+                        "available",
+                        &storage
+                            .available_bytes
+                            .map(bytes)
+                            .unwrap_or_else(|| model.t("bootstrap.unknown")),
+                    ),
+                ],
+            ),
+        );
+    }
+    if recommendation.copy_required {
+        ui.label(
+            RichText::new(model.tf(
+                "bootstrap.copy_note",
+                &[("extra", &bytes(recommendation.extra_copy_bytes))],
+            ))
+            .small()
+            .color(ui.visuals().warn_fg_color),
+        );
+    } else {
+        ui.label(
+            RichText::new(model.t("bootstrap.no_copy_note"))
+                .small()
+                .color(palette.accent),
+        );
+    }
+    for reason in &recommendation.reasons {
+        ui.label(RichText::new(model.t(reason)).small().color(palette.hidden));
+    }
+    for warning in &recommendation.warnings {
+        ui.label(
+            RichText::new(model.t(warning))
+                .small()
+                .color(ui.visuals().warn_fg_color),
+        );
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("bootstrap.alternatives")).small());
+        for alternative in model.hf_bootstrap_candidates() {
+            if ui
+                .selectable_label(
+                    alternative.id == candidate.id,
+                    format!(
+                        "{} ({})",
+                        alternative.display_name,
+                        bytes(alternative.size_bytes)
+                    ),
+                )
+                .clicked()
+            {
+                actions.push(BootstrapAction::SelectCandidate(alternative.id));
+            }
+        }
+    });
+    if ui.button(model.t("bootstrap.review")).clicked() {
+        actions.push(BootstrapAction::BuildProposal);
+    }
+}
+
+fn show_proposal(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    proposal: &rc_runtime::bootstrap::SetupProposal,
+    actions: &mut Vec<BootstrapAction>,
+) {
+    ui.separator();
+    ui.label(RichText::new(model.t("bootstrap.proposal_title")).strong());
+    ui.label(model.tf(
+        "bootstrap.proposal_summary",
+        &[
+            ("name", &proposal.candidate.display_name),
+            ("size", &bytes(proposal.download_bytes)),
+            ("runtime", proposal.runtime.label()),
+            ("threads", &proposal.threads.to_string()),
+            ("context", &proposal.context_tokens.to_string()),
+        ],
+    ));
+    for change in &proposal.changes {
+        let key = match change {
+            PlannedChange::InstallRuntimePackage { .. } => "bootstrap.change.install_runtime",
+            PlannedChange::DownloadModel { .. } => "bootstrap.change.download_model",
+            PlannedChange::RegisterModel { .. } => "bootstrap.change.register_model",
+            PlannedChange::AddCatalogueProfile { .. } => "bootstrap.change.catalogue",
+        };
+        ui.label(RichText::new(format!("• {}", model.t(key))).small());
+    }
+    ui.label(
+        RichText::new(model.t("bootstrap.proposal_note"))
+            .small()
+            .color(palette.hidden),
+    );
+    if model.hf_bootstrap.approved {
+        ui.label(
+            RichText::new(model.t("bootstrap.approved_note"))
+                .small()
+                .color(palette.accent),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(model.t("bootstrap.open_browser")).clicked() {
+                actions.push(BootstrapAction::OpenBrowser);
+            }
+            if ui.button(model.t("bootstrap.verify")).clicked() {
+                actions.push(BootstrapAction::Verify);
+            }
+        });
+    } else if ui.button(model.t("bootstrap.approve")).clicked() {
+        actions.push(BootstrapAction::Approve);
+    }
+}
+
+fn show_verification(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    verification: &VerificationResult,
+) {
+    ui.separator();
+    ui.label(RichText::new(model.t("bootstrap.verification_title")).strong());
+    ui.label(
+        RichText::new(model.t(&verification.detail_key)).color(if verification.ok {
+            palette.accent
+        } else {
+            ui.visuals().warn_fg_color
+        }),
+    );
+    if verification.ok && verification.model.is_some() {
+        ui.label(
+            model.tf(
+                "bootstrap.verification_detail",
+                &[
+                    ("runtime", verification.runtime.label()),
+                    ("model", verification.model.as_deref().unwrap_or("?")),
+                    ("backend", &verification.backend),
+                    (
+                        "tps",
+                        &verification
+                            .tokens_per_second_tenths
+                            .map(|tenths| format!("{:.1}", tenths as f64 / 10.0))
+                            .unwrap_or_else(|| "?".into()),
+                    ),
+                    (
+                        "first",
+                        &verification
+                            .first_token_ms
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| "?".into()),
+                    ),
+                ],
+            ),
+        );
+    }
+}
+
+fn apply(model: &mut Model, actions: Vec<BootstrapAction>) {
+    for action in actions {
+        match action {
+            BootstrapAction::Inventory => {
+                model.hf_bootstrap_inventory();
+                model.hf_bootstrap.message = Some("bootstrap.status.inventoried".into());
+            }
+            BootstrapAction::Mode(mode) => model.hf_bootstrap_set_mode(mode),
+            BootstrapAction::Workload(workload) => model.hf_bootstrap_set_workload(workload),
+            BootstrapAction::SelectCandidate(id) => {
+                let _ = model.hf_bootstrap_select_candidate(&id);
+            }
+            BootstrapAction::BuildProposal => {
+                let _ = model.hf_bootstrap_build_proposal();
+            }
+            BootstrapAction::Approve => {
+                let _ = model.hf_bootstrap_approve();
+            }
+            BootstrapAction::OpenBrowser => {
+                if let Err(key) = model.hf_bootstrap_open_in_browser() {
+                    model.hf_bootstrap.error = Some(key);
+                }
+            }
+            BootstrapAction::Verify => {
+                if let Err(key) = model.hf_bootstrap_verify() {
+                    model.hf_bootstrap.error = Some(key);
+                }
+            }
+            BootstrapAction::Skip => model.hf_bootstrap_skip(),
+        }
+    }
+}
+
+fn bytes(value: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut size = value as f64;
+    let mut unit = 0;
+    while size >= 1024.0 && unit + 1 < UNITS.len() {
+        size /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{value} B")
+    } else {
+        format!("{size:.1} {}", UNITS[unit])
+    }
+}
+
+/// Test hook for the wizard step key.
+pub fn step_label(step: &WizardStep) -> &'static str {
+    match step {
+        WizardStep::Welcome => "bootstrap.step.welcome",
+        WizardStep::Inventory => "bootstrap.step.inventory",
+        WizardStep::Recommendation => "bootstrap.step.recommendation",
+        WizardStep::Proposal => "bootstrap.step.proposal",
+        WizardStep::Verified => "bootstrap.step.verified",
+        WizardStep::NeedsAttention => "bootstrap.step.attention",
+    }
+}

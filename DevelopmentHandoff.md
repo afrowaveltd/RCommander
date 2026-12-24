@@ -1,3 +1,11 @@
+## 2026-12-24 — Bootstrap Agent foundations and maintenance contract
+
+Read-only inventory + deterministic small-model recommendation + wizard
+proposal/approval/skip/verification + desktop panel; typed maintenance helper
+contract without execution. rc-runtime bootstrap 4/0, maintenance 2/0,
+hf_bootstrap 1/0, i18n 5/0. Next: plan execution, BA.4–BA.10, Windows run.
+Details: `Docs/BootstrapAgentWizard-2026-12-24.md`.
+
 ## 2026-12-24 — llama.cpp runtime integration
 
 Verified runtime packages + notices, capability probe (CPU fallback, Vulkan/

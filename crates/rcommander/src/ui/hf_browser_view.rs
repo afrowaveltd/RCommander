@@ -71,7 +71,13 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                 if ui.button(model.t("hf.browser.storage_refresh")).clicked() {
                     actions.push(Action::RefreshStorage);
                 }
+                if ui.button(model.t("bootstrap.open")).clicked() {
+                    model.hf_bootstrap.visible = !model.hf_bootstrap.visible;
+                }
             });
+            if model.hf_bootstrap.visible {
+                crate::ui::bootstrap_view::show(ui, model, palette);
+            }
             if let Some(status) = &status {
                 ui.label(RichText::new(model.t(status)).small().color(palette.hidden));
             }
