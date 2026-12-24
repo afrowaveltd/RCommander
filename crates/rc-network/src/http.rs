@@ -779,7 +779,7 @@ impl Write for BudgetSocket {
 enum Wire {
     Plain(BudgetSocket),
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-    Tls(native_tls::TlsStream<BudgetSocket>),
+    Tls(Box<native_tls::TlsStream<BudgetSocket>>),
 }
 
 impl Wire {
@@ -849,7 +849,7 @@ fn open_wire(target: &Target, stream: BudgetSocket, roots: &[Vec<u8>]) -> Result
         })?;
         connector
             .connect(&target.host, stream)
-            .map(Wire::Tls)
+            .map(|stream| Wire::Tls(Box::new(stream)))
             .map_err(|error| {
                 // The platform message is classified, never echoed: diagnostics get
                 // a typed reason, and the raw text stays out of the report.
