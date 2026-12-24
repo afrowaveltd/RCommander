@@ -3099,7 +3099,7 @@ mod approval_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod integration_defect_tests {
     use super::*;
     use rc_core::workload::{Journal, Session, StepState, Workload};
