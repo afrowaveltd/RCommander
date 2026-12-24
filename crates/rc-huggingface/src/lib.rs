@@ -7,6 +7,7 @@
 //! the existing owner-scoped `rc_core::secrets::SecretStore`.
 
 pub mod auth;
+pub mod download;
 pub mod gguf;
 pub mod hub;
 pub mod library;

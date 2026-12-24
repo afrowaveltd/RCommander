@@ -373,6 +373,16 @@ budget instead of a ~12 ms window. Streaming downloader, durable lifecycle and H
 remain next. See
 [Docs/HuggingFaceBrowserFencing-2026-12-24.md](Docs/HuggingFaceBrowserFencing-2026-12-24.md).
 
+### HF.3 download core and review receipt slice (2026-12-24)
+
+Headless `rc-huggingface::download` adds durable review receipts (approved intent vs
+reconciled real state), chunked streaming with constant RAM, 64-bit range/resume
+bindings, digest verification, collision protection, per-target concurrency lock,
+atomic publication and portable descriptor update, with 5/0 tests including synthetic
+>4 GiB offsets. Production EgressBroker download adapter and desktop job/UI integration
+remain open. See
+[Docs/HuggingFaceDownloadCore-2026-12-24.md](Docs/HuggingFaceDownloadCore-2026-12-24.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

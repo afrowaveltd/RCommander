@@ -1,3 +1,10 @@
+## 2026-12-24 — HF.3 download core, review receipts and durable staging
+
+Headless streaming downloader + review receipt + 64-bit resume + digest/atomic publish +
+locks; 5/0 tests (crate 25/0). Next: production EgressBroker streaming adapter, desktop
+background job/UI wiring, then HF.4. Details:
+`Docs/HuggingFaceDownloadCore-2026-12-24.md`. Local gates: rc-huggingface 25/0, workspace 4,259/0/48, all-targets 4,236/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — HF browser identity fencing and auth guard retry budget
 
 Fenced late replies across logout/token rotation/owner switch; cleared private/selection/

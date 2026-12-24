@@ -3537,8 +3537,10 @@ name = "rc-huggingface"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "chrono",
  "rand",
  "rc-core",
+ "rc-llm",
  "serde",
  "serde_json",
  "sha2 0.10.9",

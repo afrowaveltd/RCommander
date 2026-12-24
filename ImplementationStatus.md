@@ -1,5 +1,14 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 download core, review receipts and durable staging
+
+Added `rc-huggingface::download`: durable review receipt + reconciliation, chunked
+streaming staging with constant RAM, 64-bit Content-Range/resume rules, typed HTTP
+waiting states, SHA-256 streaming verification, no overwrite/collision, per-target lock,
+atomic publish and descriptor update. Tests 5/0 (crate 25/0). Desktop EgressBroker
+download adapter and UI download manager remain open. Details:
+`Docs/HuggingFaceDownloadCore-2026-12-24.md`. Local gates: rc-huggingface **25/0**, workspace **4,259/0/48**, all-targets **4,236/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — HF browser identity fencing and auth guard retry budget
 
 Search/detail replies are identity-fenced (job/owner/auth epoch); logout, token rotation
