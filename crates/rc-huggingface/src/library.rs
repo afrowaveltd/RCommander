@@ -671,7 +671,10 @@ mod tests {
         let resolved = config
             .resolve_target(None, Some("fingerprint-1"), Some(100), 10)
             .unwrap();
-        assert_eq!(resolved.staging_root, dir.path().join(STAGING_DIR));
+        assert_eq!(
+            resolved.staging_root,
+            std::fs::canonicalize(dir.path()).unwrap().join(STAGING_DIR)
+        );
         // Wrong descriptor identity is detected on write/publish resolve.
         let mut other = temp_lib("other").1;
         other.library_id = LibraryId::generate();
