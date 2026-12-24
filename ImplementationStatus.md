@@ -1,5 +1,17 @@
 # Implementation Status
 
+## 2026-12-24 — AB.2 real isolated Chrome backend
+
+Added `rc-runtime::browser_chrome`: real headless Chrome over loopback DevTools
+with fresh per-session profile, external DNS blocked, extensions/sync/background
+networking disabled, DOM observation/click/type/scroll/back, HTTP status blocked
+detection, untrusted-instruction extraction, shared session fencing/takeover,
+clean child+profile disposal. Linux Chrome 159 tests 2/0 (navigation, real DOM
+tab, input, evidence, blocked page, external refusal, takeover, profile/localStorage
+isolation between two sessions); clippy clean. No headed mode, desktop Task
+Board UI, screenshot/MolmoWeb channel or public egress path yet.
+Details: `Docs/AgentBrowserChromeBackend-2026-12-24.md`.
+
 ## 2026-12-24 — Windows portability resolved, llama.cpp lifecycle, bootstrap run engine, RC Cube/Family docs
 
 - All 10 Windows `rc-runtime` lib failures resolved: local_service fixtures now

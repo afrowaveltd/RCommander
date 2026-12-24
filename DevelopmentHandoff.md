@@ -1,3 +1,11 @@
+## 2026-12-24 — AB.2 real isolated Chrome backend
+
+Chrome headless over loopback CDP, isolated temp profile, blocked external DNS,
+DOM observe/click/type/scroll, blocked HTTP status, untrusted lines, shared
+session fencing/takeover, clean close. Linux real Chrome tests 2/0; skips if
+Chrome missing. No headed mode, screenshot/MolmoWeb or public egress yet.
+Details: `Docs/AgentBrowserChromeBackend-2026-12-24.md`.
+
 ## 2026-12-24 — Portability, llama lifecycle, BA.4–BA.10 engine, RC Cube/Family docs
 
 Windows rc-runtime 512/0 after portable fixtures/path display; llama.cpp
