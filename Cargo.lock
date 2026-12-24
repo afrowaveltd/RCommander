@@ -3647,6 +3647,7 @@ dependencies = [
  "rc-core",
  "rc-git",
  "rc-help",
+ "rc-huggingface",
  "rc-i18n",
  "rc-llm",
  "rc-network",

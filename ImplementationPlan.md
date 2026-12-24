@@ -334,6 +334,16 @@ checks and read-only runtime-store scan. Desktop chooser UI, OS volume fingerpri
 discovery, actual downloader execution, HF desktop UI and HF.4 engine import remain
 open. See [Docs/HuggingFaceStorage-2026-12-24.md](Docs/HuggingFaceStorage-2026-12-24.md).
 
+### HF.3 desktop storage window slice (2026-12-24)
+
+Model Library now opens a Hugging Face & storage desktop window: first-run onboarding
+(default / existing / new folder / reconnect / skip), multiple named roots and default
+switch, free/total capacity, read-only existing GGUF/Ollama detection, non-destructive
+forget, simple/advanced views and EN/CS/AR localization. No per-frame disk scans. HF
+network search/account UI, EgressBroker transport, background download manager and HF.4
+import remain open. See
+[Docs/HuggingFaceStorageUi-2026-12-24.md](Docs/HuggingFaceStorageUi-2026-12-24.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

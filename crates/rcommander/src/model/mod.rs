@@ -31,6 +31,7 @@ pub mod egress;
 pub mod fonts;
 pub mod git;
 pub mod github_connections;
+pub mod hf_storage;
 pub mod install;
 pub mod local_service;
 pub mod mcpservers;
@@ -587,6 +588,10 @@ pub struct Model {
     pub show_billing_window: bool,
     /// The Model Library window is open (Phase 39.3–39.5).
     pub show_library_window: bool,
+    /// Hugging Face model storage / onboarding window.
+    pub show_hf_storage: bool,
+    pub hf_storage: hf_storage::HfStorageUi,
+    pub hf_storage_mode: Option<hf_storage::HfStorageMode>,
     /// The reviewed installation window is open (Phase 39.4).
     pub show_install_window: bool,
     /// The installation under review, while its window is open.
@@ -993,6 +998,9 @@ impl Model {
             show_providers_window: false,
             show_billing_window: false,
             show_library_window: false,
+            show_hf_storage: false,
+            hf_storage: hf_storage::HfStorageUi::default(),
+            hf_storage_mode: None,
             show_install_window: false,
             install_draft: None,
             install_job: None,

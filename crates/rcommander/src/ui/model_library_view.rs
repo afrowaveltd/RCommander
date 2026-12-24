@@ -143,6 +143,13 @@ fn header(
         if ui.button(model.t("library.action.providers")).clicked() {
             *pending = Some(Pending::Providers);
         }
+        if ui
+            .button(model.t("hf.storage.open"))
+            .on_hover_text(model.t("hf.storage.open.hint"))
+            .clicked()
+        {
+            model.open_hf_storage();
+        }
         // Installation is offered only where a provider actually implements it, which is the same
         // `operations` rule the rows follow.
         if !model.installable_connections().is_empty()

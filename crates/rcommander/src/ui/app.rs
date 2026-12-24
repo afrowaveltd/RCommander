@@ -1896,6 +1896,11 @@ impl eframe::App for RCommanderApp {
                 self.model.show_library_window = false;
             }
         }
+        if self.model.show_hf_storage
+            && crate::ui::hf_storage_view::show(ctx, &mut self.model, &palette)
+        {
+            self.model.show_hf_storage = false;
+        }
         if self.model.assignment_review_open() {
             // The reviewed automatic assignment (39.10). It is a window rather than a modal dialog
             // because the owner may want to look at the catalogue behind it before confirming; nothing

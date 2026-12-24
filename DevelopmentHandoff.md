@@ -1,3 +1,10 @@
+## 2026-12-24 — HF.3 desktop storage and onboarding window
+
+Model Library opens the storage wizard/manager window (named roots, default, capacity,
+read-only existing model detection, reattach, simple/advanced, EN/CS/AR). `model::hf_storage`
+3/0. Next: real Hub search/account UI via EgressBroker and background downloader.
+Details: `Docs/HuggingFaceStorageUi-2026-12-24.md`. Local gates: workspace 4,246/0/48, all-targets 4,223/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — HF.3 portable model library storage contracts
 
 Headless portable library descriptor + local named storage config, reattach/reinstall,

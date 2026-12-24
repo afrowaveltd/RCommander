@@ -1,5 +1,13 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 desktop storage and onboarding window
+
+Added Model Library button and desktop `hf_storage_view` window: first-run storage
+onboarding, named roots/default, capacity, read-only GGUF/Ollama detection, reattach,
+simple/advanced views, localized EN/CS/AR; cached readings refreshed only on open/action.
+`model::hf_storage` 3/0; i18n 68/0. HF network UI/transport, downloader and HF.4 import
+remain open. Details: `Docs/HuggingFaceStorageUi-2026-12-24.md`. Local gates: workspace **4,246/0/48**, all-targets **4,223/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — HF.3 portable model library storage contracts
 
 Added `rc-huggingface::library`: portable `rc-model-library.json` UUID identity with
