@@ -149,7 +149,7 @@ const BUSY_STEP: std::time::Duration = std::time::Duration::from_millis(2);
 /// fixed six-attempt (~12 ms) window refused legitimate attempts under parallel load. Retry
 /// until this bounded budget is spent instead. A real concurrent authentication holds the
 /// lock for its whole network round trip, so it is still refused after the budget.
-const BUSY_BUDGET: std::time::Duration = std::time::Duration::from_millis(150);
+const BUSY_BUDGET: std::time::Duration = std::time::Duration::from_millis(750);
 
 /// Pruning another account's record must not be skipped because a fork happened to be in flight,
 /// but it also must not wait as long as an attempt: a record that stays busy is simply left for the

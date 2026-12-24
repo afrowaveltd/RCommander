@@ -505,7 +505,7 @@ impl GenerationTracker {
             } else {
                 completed_tokens
             };
-            (tokens > 0.0).then(|| tokens / active_now.as_secs_f64())
+            (tokens > 0.0).then_some(tokens / active_now.as_secs_f64())
         };
         let provider_rate = if self.provider_rate_complete
             && !self.round_open
