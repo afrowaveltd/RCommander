@@ -4,7 +4,7 @@ New headless `rc-huggingface` crate: HF.1 auth/wallet/OAuth/device contracts, HF
 catalogue/card contracts, HF.3 selection/path/license/resume rules, HF.4 GGUF
 planning; 15/0 tests. Remaining: desktop integration, real transport, downloader
 execution, engine import and native smoke. Details:
-`Docs/HuggingFaceFoundation-2026-12-24.md`. Local gates: rc-huggingface 15/0, workspace 4,238/0/48, all-targets 4,215/0/48, fmt/strict Clippy/release clean.
+`Docs/HuggingFaceFoundation-2026-12-24.md`. Local gates: rc-huggingface 15/0, workspace 4,238/0/48, all-targets 4,215/0/48, fmt/strict Clippy/release clean. Windows VM on `f0f8bf7`: rc-huggingface 15/0. Hosted Linux UI regressions `51562176485`, Wallet regressions `51562176313` and Quality gates `51562176356` success.
 
 ## 2026-12-24 — P2 orderly shutdown and live partial output
 

@@ -9,7 +9,7 @@ commit, shard/auxiliary selection, license acknowledgement, path/symlink/disk/re
 rules (HF.3 groundwork), and GGUF variant detection/registration planning (HF.4
 groundwork). Tests 15/0. Desktop UI, network transport, downloader execution, actual
 Ollama import/test and native smoke remain open. Details:
-`Docs/HuggingFaceFoundation-2026-12-24.md`. Local gates: rc-huggingface 15/0, workspace **4,238/0/48**, all-targets **4,215/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+`Docs/HuggingFaceFoundation-2026-12-24.md`. Local gates: rc-huggingface 15/0, workspace **4,238/0/48**, all-targets **4,215/0/48**, fmt/strict Clippy/release clean. Windows VM on `f0f8bf7`: `rc-huggingface` **15/0**. Hosted Linux UI regressions `51562176485` success, Wallet regressions `51562176313` success and Quality gates `51562176356` success on `f0f8bf7`.
 
 ## 2026-12-24 — P2 orderly shutdown and live partial output
 
