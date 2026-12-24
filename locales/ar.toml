@@ -3399,3 +3399,7 @@ authors = ["RCommander contributors"]
 "bootstrap.step.proposal" = "مقترح"
 "bootstrap.step.verified" = "متحقق"
 "bootstrap.step.attention" = "يحتاج انتباهًا"
+
+# llama.cpp GPU evidence ------------------------------------------------
+"hf.llama.backend_gpu_verified" = "تم التحقق من الاستدلال على GPU عبر: {backend}"
+"hf.llama.backend_gpu_unverified" = "أبلغت البيئة عن {backend} عند البدء؛ لم يُتحقق من الاستدلال عليه بعد"

@@ -59,7 +59,10 @@ pub struct HfLlamaLoaded {
     pub context_tokens: u64,
     pub version: String,
     pub gpu_requested: Option<String>,
+    /// Device named by the runtime startup log (load evidence).
     pub gpu_used: Option<String>,
+    /// Set only after a real local completion returned tokens on that backend.
+    pub gpu_inference_verified: Option<String>,
     pub log_path: PathBuf,
 }
 
@@ -726,6 +729,7 @@ impl Model {
                                 .gpu_requested
                                 .map(|backend| backend.label().to_string()),
                             gpu_used: server.used_gpu.map(|backend| backend.label().to_string()),
+                            gpu_inference_verified: None,
                             log_path: server.log_path.clone(),
                         };
                         self.hf_llama.endpoint = Some(server.endpoint());
@@ -762,6 +766,13 @@ impl Model {
                 }
                 match result {
                     Ok(reply) => {
+                        if !reply.cancelled
+                            && (reply.answer_tokens.unwrap_or(0) > 0 || !reply.text.is_empty())
+                            && let Some(loaded) = self.hf_llama.loaded.as_mut()
+                            && loaded.gpu_inference_verified.is_none()
+                        {
+                            loaded.gpu_inference_verified = loaded.gpu_used.clone();
+                        }
                         let tokens_per_second = reply
                             .answer_tokens
                             .zip(Some(reply.total_ms))
@@ -778,7 +789,11 @@ impl Model {
                                 .loaded
                                 .as_ref()
                                 .map(|loaded| {
-                                    loaded.gpu_used.clone().unwrap_or_else(|| "CPU".into())
+                                    loaded
+                                        .gpu_inference_verified
+                                        .clone()
+                                        .or_else(|| loaded.gpu_used.clone())
+                                        .unwrap_or_else(|| "CPU".into())
                                 })
                                 .unwrap_or_else(|| "CPU".into()),
                             context_tokens: self.hf_llama.binding_context,
@@ -1158,7 +1173,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 
     #[cfg(unix)]
     #[test]
-    fn auto_gpu_requests_vulkan_and_claims_it_only_when_the_log_confirms() {
+    fn auto_gpu_requests_vulkan_and_verifies_it_only_after_real_inference() {
         let dir = tempfile::tempdir().unwrap();
         let (mut model, _root, args_file) = setup(dir.path());
         model.hf_llama.gpu_auto = true;
@@ -1173,10 +1188,33 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         let loaded = model.hf_llama.loaded.clone().unwrap();
         assert_eq!(loaded.gpu_requested.as_deref(), Some("Vulkan"));
         assert_eq!(loaded.gpu_used.as_deref(), Some("Vulkan"));
+        assert_eq!(
+            loaded.gpu_inference_verified, None,
+            "a startup log line is load evidence, not proof of inference"
+        );
         let args: Vec<String> =
             serde_json::from_slice(&std::fs::read(&args_file).unwrap()).unwrap();
         assert!(args.windows(2).any(|pair| pair == ["-ngl", "99"]));
         assert!(args.windows(2).any(|pair| pair == ["--device", "Vulkan0"]));
+        model.hf_llama.prompt_input = "Hello".into();
+        model.hf_llama_prompt().unwrap();
+        assert!(wait_llama(&mut model, Duration::from_secs(5), |model| {
+            !model.hf_llama.streaming
+        }));
+        let verified = model.hf_llama.loaded.clone().unwrap();
+        assert_eq!(verified.gpu_inference_verified.as_deref(), Some("Vulkan"));
+        assert_eq!(
+            model
+                .hf_llama
+                .telemetry
+                .as_ref()
+                .map(|telemetry| telemetry.backend.as_str()),
+            Some("Vulkan")
+        );
+        assert_eq!(
+            model.hf_llama.telemetry.as_ref().unwrap().answer_tokens,
+            Some(3)
+        );
         model.hf_llama_unload().unwrap();
     }
 }

@@ -718,14 +718,27 @@ impl LlamaEndpoint {
     }
 }
 
+/// Observed process state of an owned child, without guessing from `/health`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProcessState {
+    Running,
+    Exited(String),
+    Unknown,
+    Stopped,
+}
+
 /// One owned `llama-server` child process bound to loopback only.
 pub struct LlamaServer {
-    child: Child,
+    child: Option<Child>,
     pub port: u16,
     pub base_url: String,
     pub capabilities: LlamaCppCapabilities,
     pub gpu_requested: Option<GpuBackend>,
+    /// Device named by the runtime log at startup. This is load evidence, not
+    /// proof of successful inference on that device.
     pub used_gpu: Option<GpuBackend>,
+    /// Set only after a real completion returned tokens on this server instance.
+    pub inference_verified_backend: Option<GpuBackend>,
     pub log_path: PathBuf,
     pub alias: String,
     request_timeout: Duration,
@@ -741,65 +754,101 @@ impl LlamaServer {
         cancel: &StreamControl,
     ) -> Result<Self, LlamaCppError> {
         let gpu = select_gpu(capabilities, config.gpu)?;
-        let port = reserve_port()?;
-        let args = llama_server_args(config, port, gpu);
         if let Some(parent) = log_path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let log = std::fs::File::create(log_path).map_err(|_| LlamaCppError::LaunchFailed)?;
-        let log_err = log.try_clone().map_err(|_| LlamaCppError::LaunchFailed)?;
-        let mut command = Command::new(&config.program);
-        command
-            .args(&args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(log))
-            .stderr(Stdio::from(log_err));
-        configure_runtime_command(&mut command, &config.program);
-        let mut child = command.spawn().map_err(|_| LlamaCppError::LaunchFailed)?;
-        let client = loopback_client(port)?;
-        let deadline = Instant::now() + config.startup_timeout;
-        loop {
-            if cancel.is_cancelled() {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(LlamaCppError::Cancelled);
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    return Err(LlamaCppError::Exited(format!(
-                        "{status}; {}",
-                        log_tail(log_path)
-                    )));
+        // Ephemeral ports can race between concurrent launches; a bind failure is
+        // retried with a fresh port instead of treating it as a broken runtime.
+        for attempt in 0..3 {
+            let port = reserve_port()?;
+            let args = llama_server_args(config, port, gpu);
+            let log = std::fs::File::create(log_path).map_err(|_| LlamaCppError::LaunchFailed)?;
+            let log_err = log.try_clone().map_err(|_| LlamaCppError::LaunchFailed)?;
+            let mut command = Command::new(&config.program);
+            command
+                .args(&args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::from(log))
+                .stderr(Stdio::from(log_err));
+            configure_runtime_command(&mut command, &config.program);
+            let mut child = command.spawn().map_err(|_| LlamaCppError::LaunchFailed)?;
+            let client = loopback_client(port)?;
+            let deadline = Instant::now() + config.startup_timeout;
+            loop {
+                if cancel.is_cancelled() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(LlamaCppError::Cancelled);
                 }
-                Ok(None) => {}
-                Err(_) => {}
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let tail = log_tail(log_path);
+                        let lowered = tail.to_ascii_lowercase();
+                        if attempt < 2
+                            && (lowered.contains("address already in use")
+                                || lowered.contains("failed to bind")
+                                || lowered.contains("bind error"))
+                        {
+                            break;
+                        }
+                        return Err(LlamaCppError::Exited(format!("{status}; {tail}")));
+                    }
+                    Ok(None) => {}
+                    Err(_) => {}
+                }
+                let budget = Budget::new(Duration::from_millis(500));
+                if let Ok(response) = client.get("/health", budget, &StreamControl::default())
+                    && response.status == 200
+                {
+                    // Startup log evidence only names the device; it is not proof
+                    // that inference ran on it (see `inference_verified_backend`).
+                    let log_text = std::fs::read_to_string(log_path).unwrap_or_default();
+                    let verified_gpu = gpu.filter(|device| log_text.contains(&device.id));
+                    return Ok(Self {
+                        child: Some(child),
+                        port,
+                        base_url: format!("http://127.0.0.1:{port}"),
+                        capabilities: capabilities.clone(),
+                        gpu_requested: gpu.map(|device| device.backend),
+                        used_gpu: verified_gpu.map(|device| device.backend),
+                        inference_verified_backend: None,
+                        log_path: log_path.to_path_buf(),
+                        alias: config.alias.clone(),
+                        request_timeout: config.request_timeout,
+                    });
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(LlamaCppError::Timeout);
+                }
+                std::thread::sleep(Duration::from_millis(60));
             }
-            let budget = Budget::new(Duration::from_millis(500));
-            if let Ok(response) = client.get("/health", budget, &StreamControl::default())
-                && response.status == 200
-            {
-                // Claim GPU acceleration only when the engine log actually
-                // shows the selected device; otherwise report CPU fallback.
-                let log_text = std::fs::read_to_string(log_path).unwrap_or_default();
-                let verified_gpu = gpu.filter(|device| log_text.contains(&device.id));
-                return Ok(Self {
-                    child,
-                    port,
-                    base_url: format!("http://127.0.0.1:{port}"),
-                    capabilities: capabilities.clone(),
-                    gpu_requested: gpu.map(|device| device.backend),
-                    used_gpu: verified_gpu.map(|device| device.backend),
-                    log_path: log_path.to_path_buf(),
-                    alias: config.alias.clone(),
-                    request_timeout: config.request_timeout,
-                });
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(LlamaCppError::Timeout);
-            }
-            std::thread::sleep(Duration::from_millis(60));
+        }
+        Err(LlamaCppError::PortUnavailable)
+    }
+
+    /// Observed child state; detects a crash without relying on network health.
+    pub fn process_state(&mut self) -> ProcessState {
+        match self.child.as_mut() {
+            Some(child) => match child.try_wait() {
+                Ok(None) => ProcessState::Running,
+                Ok(Some(status)) => ProcessState::Exited(status.to_string()),
+                Err(_) => ProcessState::Unknown,
+            },
+            None => ProcessState::Stopped,
+        }
+    }
+
+    pub fn is_running(&mut self) -> bool {
+        self.process_state() == ProcessState::Running
+    }
+
+    /// Idempotent stop: kill and reap the child, releasing model and GPU memory.
+    pub fn stop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
@@ -829,22 +878,34 @@ impl LlamaServer {
 
     /// Stream one chat completion through this server's loopback endpoint.
     pub fn chat_stream(
-        &self,
+        &mut self,
         prompt: &str,
         max_tokens: u32,
         control: &StreamControl,
         on_chunk: &mut dyn FnMut(&str),
     ) -> Result<LlamaReply, LlamaCppError> {
-        self.endpoint()
-            .chat_stream(prompt, max_tokens, control, on_chunk)
+        let reply = self
+            .endpoint()
+            .chat_stream(prompt, max_tokens, control, on_chunk)?;
+        if reply.answer_tokens.unwrap_or(0) > 0 || !reply.text.is_empty() {
+            if let Some(backend) = self.used_gpu {
+                self.inference_verified_backend = Some(backend);
+            }
+        }
+        Ok(reply)
     }
 
-    /// Stop the child and release memory. Safe to call more than once logically
-    /// (it consumes the handle, so Rust enforces a single unload).
+    /// Stop the child and release memory. Consumes the handle; dropping it has
+    /// the same cleanup, so an unloaded or forgotten server never leaks a child.
     pub fn unload(mut self) -> Result<(), LlamaCppError> {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.stop();
         Ok(())
+    }
+}
+
+impl Drop for LlamaServer {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -1090,7 +1151,7 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             startup_timeout: Duration::from_secs(5),
             request_timeout: Duration::from_secs(5),
         };
-        let server = LlamaServer::launch(
+        let mut server = LlamaServer::launch(
             &config,
             &capabilities,
             &dir.path().join("server.log"),
@@ -1139,6 +1200,211 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
                 )
                 .is_err()
         );
+    }
+
+    #[cfg(unix)]
+    fn fixture_config(program: &Path, dir: &Path, alias: &str) -> LlamaCppConfig {
+        LlamaCppConfig {
+            program: program.to_path_buf(),
+            model: dir.join("model.gguf"),
+            projector: None,
+            alias: alias.into(),
+            context_tokens: 2048,
+            threads: Some(2),
+            parallel: 1,
+            gpu: GpuSelection::CpuOnly,
+            startup_timeout: Duration::from_secs(5),
+            request_timeout: Duration::from_secs(5),
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dropping_a_server_releases_its_child_and_loopback_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_server(dir.path(), "Available devices:\n");
+        let capabilities = probe_llama_cpp(&program, Duration::from_secs(5)).unwrap();
+        let config = fixture_config(&program, dir.path(), "drop-check");
+        let mut server = LlamaServer::launch(
+            &config,
+            &capabilities,
+            &dir.path().join("drop.log"),
+            &StreamControl::default(),
+        )
+        .unwrap();
+        let port = server.port;
+        assert_eq!(server.process_state(), ProcessState::Running);
+        assert!(server.health());
+        // Dropping the handle without calling unload must still stop the child.
+        drop(server);
+        let client = loopback_client(port).unwrap();
+        let mut released = false;
+        for _ in 0..40 {
+            if client
+                .get(
+                    "/health",
+                    Budget::new(Duration::from_millis(100)),
+                    &StreamControl::default(),
+                )
+                .is_err()
+            {
+                released = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(released, "dropping the server must release the port");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_instances_use_distinct_ports_and_stop_independently() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake_server(dir.path(), "Available devices:\n");
+        let capabilities = probe_llama_cpp(&program, Duration::from_secs(5)).unwrap();
+        let mut first = LlamaServer::launch(
+            &fixture_config(&program, dir.path(), "instance-a"),
+            &capabilities,
+            &dir.path().join("a.log"),
+            &StreamControl::default(),
+        )
+        .unwrap();
+        let mut second = LlamaServer::launch(
+            &fixture_config(&program, dir.path(), "instance-b"),
+            &capabilities,
+            &dir.path().join("b.log"),
+            &StreamControl::default(),
+        )
+        .unwrap();
+        assert_ne!(
+            first.port, second.port,
+            "two live servers must not share a port"
+        );
+        assert_eq!(first.alias, "instance-a");
+        assert_eq!(second.alias, "instance-b");
+        assert!(first.health() && second.health());
+        let first_reply = first
+            .chat_stream("One", 8, &StreamControl::default(), &mut |_| {})
+            .unwrap();
+        let second_reply = second
+            .chat_stream("Two", 8, &StreamControl::default(), &mut |_| {})
+            .unwrap();
+        assert!(!first_reply.text.is_empty());
+        assert!(!second_reply.text.is_empty());
+        let first_port = first.port;
+        first.unload().unwrap();
+        // The surviving instance keeps serving after the other is stopped.
+        assert!(second.health());
+        let second_reply = second
+            .chat_stream("Still here", 8, &StreamControl::default(), &mut |_| {})
+            .unwrap();
+        assert!(!second_reply.text.is_empty());
+        let client = loopback_client(first_port).unwrap();
+        assert!(
+            client
+                .get(
+                    "/health",
+                    Budget::new(Duration::from_millis(200)),
+                    &StreamControl::default(),
+                )
+                .is_err(),
+            "the unloaded instance must release its port"
+        );
+        let second_port = second.port;
+        drop(second);
+        let client = loopback_client(second_port).unwrap();
+        assert!(
+            client
+                .get(
+                    "/health",
+                    Budget::new(Duration::from_millis(200)),
+                    &StreamControl::default(),
+                )
+                .is_err(),
+            "dropping the remaining instance must release its port"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_crashed_server_is_detected_and_stopped_without_leaking() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("llama-server");
+        let server_py = dir.path().join("crash_server.py");
+        std::fs::write(
+            &server_py,
+            r#"import http.server, os, sys, threading
+port = 0
+for i, arg in enumerate(sys.argv):
+    if arg == "--port":
+        port = int(sys.argv[i+1])
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def do_GET(self):
+        body = b'{"status":"ok"}'
+        self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+        self.wfile.flush()
+        threading.Timer(0.2, lambda: os._exit(9)).start()
+http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
+"#,
+        )
+        .unwrap();
+        let script = format!(
+            "#!/bin/sh\nexec python3 \"{}\" \"$@\"\n",
+            server_py.display()
+        );
+        std::fs::write(&program, script).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = std::fs::metadata(&program).unwrap().permissions();
+            permissions.set_mode(0o755);
+            std::fs::set_permissions(&program, permissions).unwrap();
+        }
+        let capabilities = LlamaCppCapabilities {
+            version: "fixture".into(),
+            devices: vec![],
+            cpu_fallback: true,
+        };
+        let config = fixture_config(&program, dir.path(), "crash-check");
+        let mut server = LlamaServer::launch(
+            &config,
+            &capabilities,
+            &dir.path().join("crash.log"),
+            &StreamControl::default(),
+        )
+        .unwrap();
+        let port = server.port;
+        let mut exited = None;
+        for _ in 0..80 {
+            match server.process_state() {
+                ProcessState::Running => std::thread::sleep(Duration::from_millis(50)),
+                other => {
+                    exited = Some(other);
+                    break;
+                }
+            }
+        }
+        assert!(
+            matches!(exited, Some(ProcessState::Exited(_))),
+            "a crashed child must be reported as exited, got {exited:?}"
+        );
+        assert!(!server.is_running());
+        assert!(!server.health(), "the crashed server must not look healthy");
+        // Stopping a crashed instance is safe and leaves nothing behind.
+        server.stop();
+        assert_eq!(server.process_state(), ProcessState::Stopped);
+        let client = loopback_client(port).unwrap();
+        assert!(
+            client
+                .get(
+                    "/health",
+                    Budget::new(Duration::from_millis(150)),
+                    &StreamControl::default(),
+                )
+                .is_err()
+        );
+        assert!(server.unload().is_ok());
     }
 
     #[cfg(unix)]

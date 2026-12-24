@@ -3452,3 +3452,7 @@ authors = ["RCommander contributors"]
 "bootstrap.step.proposal" = "Návrh"
 "bootstrap.step.verified" = "Ověřeno"
 "bootstrap.step.attention" = "Vyžaduje pozornost"
+
+# llama.cpp GPU evidence ------------------------------------------------
+"hf.llama.backend_gpu_verified" = "GPU inference ověřena na tomto backendu: {backend}"
+"hf.llama.backend_gpu_unverified" = "Runtime při startu nahlásil {backend}; inference na něm zatím není ověřená"

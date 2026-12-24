@@ -147,12 +147,21 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                     .small()
                     .color(palette.hidden),
                 );
-                let backend = match (&loaded.gpu_used, &loaded.gpu_requested) {
-                    (Some(used), _) => model.tf("hf.llama.backend_gpu", &[("backend", used)]),
-                    (None, Some(requested)) => {
+                let backend = match (
+                    &loaded.gpu_inference_verified,
+                    &loaded.gpu_used,
+                    &loaded.gpu_requested,
+                ) {
+                    (Some(verified), _, _) => {
+                        model.tf("hf.llama.backend_gpu_verified", &[("backend", verified)])
+                    }
+                    (None, Some(reported), _) => {
+                        model.tf("hf.llama.backend_gpu_unverified", &[("backend", reported)])
+                    }
+                    (None, None, Some(requested)) => {
                         model.tf("hf.llama.backend_cpu_requested", &[("backend", requested)])
                     }
-                    (None, None) => model.t("hf.llama.backend_cpu").to_string(),
+                    (None, None, None) => model.t("hf.llama.backend_cpu").to_string(),
                 };
                 ui.label(RichText::new(backend).small().color(palette.accent));
                 let prompt_hint = model.t("hf.llama.prompt_hint");
