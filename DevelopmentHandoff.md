@@ -3,7 +3,7 @@
 Real Hub transport over EgressBroker + desktop Model Library browser (anonymous search,
 filters, pagination, card/detail, GGUF variants, token connect/logout, storage target and
 licence review). Next: durable background download manager, live OAuth/login, HF.4
-registration. Details: `Docs/HuggingFaceHubUi-2026-12-24.md`. Local gates: workspace 4,250/0/48, all-targets 4,227/0/48, fmt/strict Clippy/release clean.
+registration. Details: `Docs/HuggingFaceHubUi-2026-12-24.md`. Local gates: workspace 4,250/0/48, all-targets 4,227/0/48, fmt/strict Clippy/release clean. Windows VM on `88ad356`: hf_* 7/0, rc-i18n 68/0. Hosted Linux UI regressions `51585779862` and Quality gates `51585780063` success.
 
 ## 2026-12-24 — Next desktop milestone after HF storage UI
 

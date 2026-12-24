@@ -7,7 +7,7 @@ search/filter/pagination and repository detail/card/variant loading, owner-scope
 wallet connect/logout, and desktop Hugging Face models window (simple/advanced, EN/CS/AR).
 `hf_browser` 2/0, `hf_transport` 2/0, `hf_storage` 3/0. Background download manager, live
 OAuth, HF.4 registration and AB.1 remain open. Details:
-`Docs/HuggingFaceHubUi-2026-12-24.md`. Local gates: workspace **4,250/0/48**, all-targets **4,227/0/48** (re-run after boxing the detail job payload), fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+`Docs/HuggingFaceHubUi-2026-12-24.md`. Local gates: workspace **4,250/0/48**, all-targets **4,227/0/48** (re-run after boxing the detail job payload), fmt/strict Clippy/release clean. Windows VM on `88ad356`: `hf_*` focused tests **7/0**, `rc-i18n` **68/0**. Hosted Linux UI regressions `51585779862` and Quality gates `51585780063` success on `88ad356`.
 
 ## 2026-12-24 — HF.3 desktop storage and onboarding window
 
