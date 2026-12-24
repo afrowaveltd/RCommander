@@ -2365,4 +2365,66 @@ mod tests {
         );
         assert!(!root.join(".rc-library.lock").exists());
     }
+
+    #[test]
+    fn insufficient_space_is_typed_before_any_staged_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        std::fs::create_dir_all(&root).unwrap();
+        let receipt = ReviewReceipt {
+            version: 1,
+            receipt_id: "receipt-space".into(),
+            owner: "alice".into(),
+            operation: "hf.download".into(),
+            repo_id: "org/model".into(),
+            commit: "0123456789abcdef".into(),
+            variant: "Q8_0".into(),
+            files: vec![ReceiptFile {
+                path: "Q8_0/model.gguf".into(),
+                size: u64::MAX / 2,
+                sha256: None,
+            }],
+            license: None,
+            license_acknowledged: true,
+            library_id: LibraryId::parse("a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d").unwrap(),
+            destination_root: root.to_string_lossy().into(),
+            required_bytes: u64::MAX / 2,
+            expected_free_after: None,
+            network: NetworkScope {
+                origins: vec![],
+                max_bytes: u64::MAX,
+                purpose: "fixture".into(),
+            },
+            created_at: 1,
+            result: None,
+        };
+        struct NeverCalled;
+        impl super::DownloadTransport for NeverCalled {
+            fn fetch(
+                &mut self,
+                _request: &super::DownloadRequest,
+                _control: &super::StreamControl,
+                _on_head: &mut dyn FnMut(&super::DownloadHead) -> Result<(), super::DownloadError>,
+                _sink: &mut dyn FnMut(&[u8]) -> Result<(), super::DownloadError>,
+            ) -> Result<(), super::DownloadError> {
+                panic!("no network request may be sent when space is already known to be short")
+            }
+        }
+        let staging = root.join(".rc-staging");
+        let error = super::download_file(
+            &mut NeverCalled,
+            &receipt,
+            &root,
+            &staging,
+            &receipt.files[0],
+            "https://huggingface.co/org/model/resolve/abc/model.gguf",
+            None,
+            &super::StreamControl::default(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(error, super::DownloadError::InsufficientSpace);
+        assert!(!root.join("Q8_0/model.gguf").exists());
+        assert!(!staging.join("Q8_0/model.gguf.rc-part").exists());
+    }
 }

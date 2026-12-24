@@ -1,5 +1,18 @@
 # Implementation Status
 
+## 2026-12-24 — Priority 6 end-to-end Hugging Face journey and failure paths
+
+Full automated journey over a loopback recording Hub from search through detail,
+variant, storage, licence, download, pause/restart, rescan/resume, integrity,
+publication, runtime registration/catalogue and local prompt test (recording
+backend). Failure paths: corrupted content, insufficient space before writes,
+disconnected disk, library moved to a new path, concurrent receipts/descriptor
+publication. Loopback fixture-only Hub base transport; production host rule
+unchanged. `rcommander --lib` 1289/0 (23 ignored), rc-huggingface 35/0, i18n_keys
+5/0, clippy clean. Details: `Docs/HuggingFaceJourneyVerification-2026-12-24.md`.
+Known gaps: desktop keeps one foreground download job at a time; live llama.cpp
+prompt adapter, HF.5, Windows VM and hosted CI remain next.
+
 ## 2026-12-24 — HF.4 verified GGUF registration, local prompt and safe unregistration
 
 Added byte-level GGUF header/metadata verification, runtime capability evidence and

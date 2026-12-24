@@ -257,6 +257,29 @@ impl Model {
         self.show_hf_browser = false;
     }
 
+    fn hf_fixture_hub(&self, broker: &std::sync::Arc<rc_network::egress::EgressBroker>) {
+        let _ = broker;
+        #[cfg(test)]
+        if let Some(fixture) = &self.hf_fixture {
+            use rc_network::egress::WebOperation;
+            use rc_network::egress::{EgressGrant, Zone};
+            let mut grant = EgressGrant::new(
+                "app-huggingface-hub-fixture",
+                "loopback Hub fixture",
+                &[WebOperation::Fetch, WebOperation::Download],
+            )
+            .zones(&[Zone::Loopback])
+            .requests(64)
+            .response_bytes(16 * 1024 * 1024)
+            .total_bytes(256 * 1024 * 1024)
+            .deadline(std::time::Duration::from_secs(30));
+            for origin in &fixture.origins {
+                grant = grant.origin(origin.clone());
+            }
+            let _ = broker.grant(grant);
+        }
+    }
+
     pub fn hf_search(&mut self, cursor: Option<String>, reset_history: bool) -> Result<(), String> {
         self.hf_ensure_owner();
         self.hf_allow_network();
@@ -265,11 +288,19 @@ impl Model {
         }
         let broker = self.egress_broker();
         ensure_hub_grant(&broker).map_err(|_| "hf.error.broker".to_string())?;
+        self.hf_fixture_hub(&broker);
         let proxy = self.settings.proxy.clone();
         let token = self.hf_token();
         let (job_id, control) = self.hf_begin_job();
         let owner = self.hf_owner();
         let auth_epoch = self.hf_browser.auth_epoch;
+        #[cfg(test)]
+        let fixture_base = self
+            .hf_fixture
+            .as_ref()
+            .map(|fixture| fixture.base_url.clone());
+        #[cfg(not(test))]
+        let fixture_base: Option<String> = None;
         let text = self.hf_browser.query.trim().to_string();
         // A pasted Hub URL or direct owner/repo ID is accepted as search input.
         let parsed = rc_huggingface::hub::parse_hub_reference(&text).ok();
@@ -294,8 +325,20 @@ impl Model {
         let spawned = std::thread::Builder::new()
             .name("rc-hf-search".into())
             .spawn(move || {
-                let mut client =
-                    HubClient::new(BrokerHubTransport::with_control(broker, proxy, control));
+                let mut client = match fixture_base {
+                    Some(base) => {
+                        let transport = BrokerHubTransport::with_fixture_base(
+                            broker,
+                            proxy,
+                            control,
+                            base.clone(),
+                        );
+                        HubClient::with_base(transport, base)
+                    }
+                    None => {
+                        HubClient::new(BrokerHubTransport::with_control(broker, proxy, control))
+                    }
+                };
                 let result = if let Some(reference) = parsed {
                     // Direct repo reference: fetch its details immediately as a one-item page.
                     client
@@ -376,18 +419,38 @@ impl Model {
         }
         let broker = self.egress_broker();
         ensure_hub_grant(&broker).map_err(|_| "hf.error.broker".to_string())?;
+        self.hf_fixture_hub(&broker);
         let proxy = self.settings.proxy.clone();
         let token = self.hf_token();
         let (job_id, control) = self.hf_begin_job();
         let owner = self.hf_owner();
         let auth_epoch = self.hf_browser.auth_epoch;
+        #[cfg(test)]
+        let fixture_base = self
+            .hf_fixture
+            .as_ref()
+            .map(|fixture| fixture.base_url.clone());
+        #[cfg(not(test))]
+        let fixture_base: Option<String> = None;
         let repo_id = repo_id.to_string();
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("rc-hf-detail".into())
             .spawn(move || {
-                let mut client =
-                    HubClient::new(BrokerHubTransport::with_control(broker, proxy, control));
+                let mut client = match fixture_base {
+                    Some(base) => {
+                        let transport = BrokerHubTransport::with_fixture_base(
+                            broker,
+                            proxy,
+                            control,
+                            base.clone(),
+                        );
+                        HubClient::with_base(transport, base)
+                    }
+                    None => {
+                        HubClient::new(BrokerHubTransport::with_control(broker, proxy, control))
+                    }
+                };
                 let result = (|| {
                     let info = client
                         .model_info(&repo_id, "main", token.as_deref())

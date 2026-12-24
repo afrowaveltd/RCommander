@@ -322,11 +322,21 @@ fn scalar_text(value: &serde_json::Value) -> Option<String> {
 
 pub struct HubClient<T: HubTransport> {
     transport: T,
+    base: String,
 }
 
 impl<T: HubTransport> HubClient<T> {
     pub fn new(transport: T) -> Self {
-        Self { transport }
+        Self {
+            transport,
+            base: HUB_BASE.to_string(),
+        }
+    }
+
+    /// Point the client at a loopback fixture in tests. Production always uses
+    /// `HUB_BASE`; callers must not pass untrusted hosts here.
+    pub fn with_base(transport: T, base: String) -> Self {
+        Self { transport, base }
     }
 
     pub fn transport_mut(&mut self) -> &mut T {
@@ -359,6 +369,10 @@ impl<T: HubTransport> HubClient<T> {
     }
 
     pub fn search_url(query: &SearchQuery) -> String {
+        Self::search_url_with_base(HUB_BASE, query)
+    }
+
+    fn search_url_with_base(base: &str, query: &SearchQuery) -> String {
         let mut params: Vec<(&str, String)> = Vec::new();
         let limit = query.limit.unwrap_or(20).clamp(1, 100);
         params.push(("limit", limit.to_string()));
@@ -399,7 +413,7 @@ impl<T: HubTransport> HubClient<T> {
             .map(|(key, value)| format!("{key}={}", encode(value)))
             .collect::<Vec<_>>()
             .join("&");
-        format!("{}/api/models?{encoded}", HUB_BASE)
+        format!("{base}/api/models?{encoded}")
     }
 
     pub fn search(
@@ -407,7 +421,7 @@ impl<T: HubTransport> HubClient<T> {
         query: &SearchQuery,
         token: Option<&str>,
     ) -> Result<SearchPage, HubError> {
-        let url = Self::search_url(query);
+        let url = Self::search_url_with_base(&self.base, query);
         let response = self.get(url, token)?;
         let mut models: Vec<ModelSummary> =
             serde_json::from_str(&response.body).map_err(|_| HubError::InvalidResponse)?;
@@ -460,7 +474,7 @@ impl<T: HubTransport> HubClient<T> {
         validate_repo_id(repo)?;
         let url = format!(
             "{}/api/models/{repo}?revision={}&blobs=true",
-            HUB_BASE,
+            self.base,
             encode(revision)
         );
         let response = self.get(url, token)?;
@@ -514,7 +528,10 @@ impl<T: HubTransport> HubClient<T> {
         token: Option<&str>,
     ) -> Result<Vec<FileEntry>, HubError> {
         validate_repo_id(repo)?;
-        let url = format!("{HUB_BASE}/api/models/{repo}/tree/{revision}?recursive=true");
+        let url = format!(
+            "{}/api/models/{repo}/tree/{revision}?recursive=true",
+            self.base
+        );
         let response = self.get(url, token)?;
         let raw: Vec<TreeEntryRaw> =
             serde_json::from_str(&response.body).map_err(|_| HubError::InvalidResponse)?;
@@ -538,7 +555,7 @@ impl<T: HubTransport> HubClient<T> {
         token: Option<&str>,
     ) -> Result<String, HubError> {
         validate_repo_id(repo)?;
-        let url = format!("{HUB_BASE}/{repo}/raw/{revision}/README.md");
+        let url = format!("{}/{repo}/raw/{revision}/README.md", self.base);
         let response = self.get(url, token)?;
         Ok(sanitize_markdown(&response.body))
     }

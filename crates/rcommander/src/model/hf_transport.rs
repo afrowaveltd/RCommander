@@ -62,6 +62,7 @@ pub struct BrokerHubTransport {
     session: CallerSession,
     proxy: ProxySettings,
     control: StreamControl,
+    fixture_base: Option<String>,
 }
 
 impl BrokerHubTransport {
@@ -80,13 +81,36 @@ impl BrokerHubTransport {
             session,
             proxy,
             control,
+            fixture_base: None,
+        }
+    }
+
+    /// Loopback recording endpoint used only by fixture tests. Production always
+    /// uses `None`, which enforces the exact Hub host rule.
+    pub fn with_fixture_base(
+        broker: Arc<EgressBroker>,
+        proxy: ProxySettings,
+        control: StreamControl,
+        fixture_base: String,
+    ) -> Self {
+        let session = hub_session(&broker);
+        Self {
+            broker,
+            session,
+            proxy,
+            control,
+            fixture_base: Some(fixture_base),
         }
     }
 }
 
 impl HubTransport for BrokerHubTransport {
     fn get(&mut self, request: &HubRequest) -> Result<HubResponse, HubError> {
-        if !is_trusted_hub_host(&request.url) {
+        let allowed = match &self.fixture_base {
+            Some(base) => request.url.starts_with(base.as_str()),
+            None => is_trusted_hub_host(&request.url),
+        };
+        if !allowed {
             return Err(HubError::Transport(
                 "destination is not the Hugging Face Hub".into(),
             ));
@@ -1609,5 +1633,135 @@ mod tests {
             content
         );
         assert_eq!(*seen.lock().unwrap(), vec![false, true, false]);
+    }
+
+    #[test]
+    fn two_concurrent_receipts_share_one_library_without_losing_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = root_dir(&dir);
+        let content: Vec<u8> = (0..96 * 1024).map(|i| (i % 251) as u8).collect();
+        let body = content.clone();
+        let server = TestServer::spawn(move |_, request, stream| {
+            assert!(request.path.starts_with("/resolve/"));
+            respond(
+                stream,
+                "200 OK",
+                &[
+                    ("ETag", "\"etag-1\"".into()),
+                    ("Content-Type", "application/octet-stream".into()),
+                ],
+                &body,
+            );
+        });
+        let receipt_a = receipt_with(
+            &root,
+            "receipt-a",
+            &content,
+            content.len() as u64 + 1024 * 1024,
+        );
+        let mut receipt_b = receipt_a.clone();
+        receipt_b.receipt_id = "receipt-b".into();
+        receipt_b.repo_id = "org/model-b".into();
+        receipt_b.files[0].path = "Q4_0/model.gguf".into();
+        let broker = Arc::new(EgressBroker::new(
+            Arc::new(Policy::for_user_profile(None)),
+            Arc::new(SystemResolver),
+        ));
+        let config = fast_config();
+        let origins = vec![server.origin()];
+        register_download_grant(
+            &broker,
+            "download-a",
+            &receipt_a,
+            origins.clone(),
+            &[Zone::Loopback],
+            &config,
+        )
+        .unwrap();
+        register_download_grant(
+            &broker,
+            "download-b",
+            &receipt_b,
+            origins,
+            &[Zone::Loopback],
+            &config,
+        )
+        .unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let run = |receipt: ReviewReceipt,
+                   grant: &'static str,
+                   path: &'static str,
+                   barrier: Arc<std::sync::Barrier>| {
+            let broker = Arc::clone(&broker);
+            let root = root.clone();
+            let url = server.url(path);
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let mut transport = BrokerDownloadTransport::new(
+                    broker,
+                    grant,
+                    ProxySettings::Direct,
+                    None,
+                    config,
+                );
+                let mut receipt = receipt;
+                barrier.wait();
+                let result = download_receipt(
+                    &mut transport,
+                    &mut receipt,
+                    &root,
+                    &root.join(".rc-staging"),
+                    &[(url, Some("\"etag-1\"".into()))],
+                    &StreamControl::default(),
+                    &mut |_| {},
+                )
+                .unwrap();
+                assert_eq!(result.state, DownloadState::Completed);
+                assert!(result.verified && result.published);
+            })
+        };
+        let first = run(receipt_a, "download-a", "/resolve/a", Arc::clone(&barrier));
+        let second = run(receipt_b, "download-b", "/resolve/b", Arc::clone(&barrier));
+        first.join().unwrap();
+        second.join().unwrap();
+        let descriptor = rc_huggingface::library::read_descriptor(&root).unwrap();
+        assert!(
+            descriptor
+                .find_model("org/model", "0123456789abcdef", "Q8_0")
+                .is_some()
+        );
+        assert!(
+            descriptor
+                .find_model("org/model-b", "0123456789abcdef", "Q8_0")
+                .is_some()
+        );
+        assert_eq!(
+            std::fs::read(root.join("Q8_0/model.gguf")).unwrap(),
+            content
+        );
+        assert_eq!(
+            std::fs::read(root.join("Q4_0/model.gguf")).unwrap(),
+            content
+        );
+        fn has_partial(directory: &Path) -> bool {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return false;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    if has_partial(&path) {
+                        return true;
+                    }
+                } else if path
+                    .extension()
+                    .is_some_and(|extension| extension == "rc-part")
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        assert!(!has_partial(&root.join(".rc-staging")));
     }
 }

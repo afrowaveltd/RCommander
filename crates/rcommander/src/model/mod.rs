@@ -34,6 +34,8 @@ pub mod github_connections;
 pub mod hf_browser;
 pub mod hf_download;
 pub mod hf_register;
+#[cfg(test)]
+pub mod hf_scenario;
 pub mod hf_storage;
 pub mod hf_transport;
 pub mod install;

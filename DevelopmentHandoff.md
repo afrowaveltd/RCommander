@@ -1,3 +1,12 @@
+## 2026-12-24 — Priority 6 end-to-end scenario and failure paths
+
+Loopback Hub fixture journey: search → detail → variant → storage → licence →
+download → pause → restart → recovery scan → resume → verify → publish → register →
+catalogue → recording local prompt; plus corrupted content, low space, disconnected
+disk, moved library reattach, concurrent receipts. Full rcommander lib 1289/0
+(23 ignored), rc-huggingface 35/0, clippy clean. Next: HF.5, llama.cpp live prompt
+adapter, Windows VM/CI. Details: `Docs/HuggingFaceJourneyVerification-2026-12-24.md`.
+
 ## 2026-12-24 — HF.4 verified GGUF registration and local use
 
 GGUF header/metadata verification, runtime capability + real RAM/VRAM advice,
