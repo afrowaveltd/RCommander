@@ -1734,6 +1734,9 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_agent_jobs() || self.model.agent_worker_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        if self.model.poll_hf_browser() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         if self.model.poll_balance_read() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
@@ -1900,6 +1903,11 @@ impl eframe::App for RCommanderApp {
             && crate::ui::hf_storage_view::show(ctx, &mut self.model, &palette)
         {
             self.model.show_hf_storage = false;
+        }
+        if self.model.show_hf_browser
+            && crate::ui::hf_browser_view::show(ctx, &mut self.model, &palette)
+        {
+            self.model.show_hf_browser = false;
         }
         if self.model.assignment_review_open() {
             // The reviewed automatic assignment (39.10). It is a window rather than a modal dialog

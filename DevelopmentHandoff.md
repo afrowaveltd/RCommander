@@ -1,3 +1,10 @@
+## 2026-12-24 — HF.2 broker transport and desktop Hub browser
+
+Real Hub transport over EgressBroker + desktop Model Library browser (anonymous search,
+filters, pagination, card/detail, GGUF variants, token connect/logout, storage target and
+licence review). Next: durable background download manager, live OAuth/login, HF.4
+registration. Details: `Docs/HuggingFaceHubUi-2026-12-24.md`. Local gates: workspace 4,250/0/48, all-targets 4,227/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — Next desktop milestone after HF storage UI
 
 Base e06b6cd includes the 153b27b storage window. Reuse it and the

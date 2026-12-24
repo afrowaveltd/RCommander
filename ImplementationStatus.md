@@ -1,5 +1,14 @@
 # Implementation Status
 
+## 2026-12-24 — HF.2 broker transport and desktop Hub browser
+
+Added production EgressBroker Hub transport with bounded public grant, background
+search/filter/pagination and repository detail/card/variant loading, owner-scoped token
+wallet connect/logout, and desktop Hugging Face models window (simple/advanced, EN/CS/AR).
+`hf_browser` 2/0, `hf_transport` 2/0, `hf_storage` 3/0. Background download manager, live
+OAuth, HF.4 registration and AB.1 remain open. Details:
+`Docs/HuggingFaceHubUi-2026-12-24.md`. Local gates: workspace **4,250/0/48**, all-targets **4,227/0/48** (re-run after boxing the detail job payload), fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — HF.3 desktop storage and onboarding window
 
 Added Model Library button and desktop `hf_storage_view` window: first-run storage

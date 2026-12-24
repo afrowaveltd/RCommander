@@ -150,6 +150,13 @@ fn header(
         {
             model.open_hf_storage();
         }
+        if ui
+            .button(model.t("hf.browser.open"))
+            .on_hover_text(model.t("hf.browser.open.hint"))
+            .clicked()
+        {
+            model.open_hf_browser();
+        }
         // Installation is offered only where a provider actually implements it, which is the same
         // `operations` rule the rows follow.
         if !model.installable_connections().is_empty()

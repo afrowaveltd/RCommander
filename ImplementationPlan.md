@@ -354,6 +354,15 @@ network search/account UI, EgressBroker transport, background download manager a
 import remain open. See
 [Docs/HuggingFaceStorageUi-2026-12-24.md](Docs/HuggingFaceStorageUi-2026-12-24.md).
 
+### HF.2 Hub broker transport and desktop browser slice (2026-12-24)
+
+Production `HubTransport` over the shared EgressBroker with a bounded huggingface.co
+grant, background desktop search/filter/pagination, model detail/card, GGUF variants,
+owner-scoped wallet token connect/logout and destination/licence review are wired into
+the Model Library window. Background download manager execution, live OAuth login,
+HF.4 registration and AB.1 remain open. See
+[Docs/HuggingFaceHubUi-2026-12-24.md](Docs/HuggingFaceHubUi-2026-12-24.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,
