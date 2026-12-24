@@ -1,3 +1,11 @@
+## 2026-12-24 — HF.3 download queue and shared disk budget
+
+Queue with persisted concurrency (default 1, 1–4), per-job controls, shared
+library disk budget, restart recovery of the whole queue and UI queue summary.
+`model::hf_download` 5/0, hf_scenario 4/0, hf_register 3/0, i18n 5/0. Next: native
+Windows VM verification, desktop click-through, llama.cpp runtime.
+Details: `Docs/HuggingFaceDownloadQueue-2026-12-24.md`.
+
 ## 2026-12-24 — HF.5 bounded installation performance probe
 
 `InstallationProbe` median from reported tokens only, 3-sample cancellable worker,

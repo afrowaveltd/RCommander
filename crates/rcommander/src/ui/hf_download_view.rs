@@ -11,9 +11,11 @@ use std::path::PathBuf;
 
 enum DownloadAction {
     Start,
-    Pause,
-    Resume,
-    Cancel,
+    PauseJob(u64),
+    ResumeJob(u64),
+    CancelJob(u64),
+    SetConcurrency(u8),
+    ResumeAll,
     Scan,
     OpenStorage,
     Reveal(PathBuf),
@@ -144,12 +146,11 @@ pub fn show_review_and_jobs(
             {
                 actions.push(DownloadAction::OpenStorage);
             }
-        } else if !model.hf_download_running()
-            && model
-                .hf_download
-                .job
-                .as_ref()
-                .is_none_or(|job| job.state == DownloadState::Completed)
+        } else if !model
+            .hf_download
+            .jobs
+            .iter()
+            .any(|job| job.receipt_id == review.receipt_id && !job.state.is_terminal())
             && ui.button(model.t("hf.download.start")).clicked()
         {
             actions.push(DownloadAction::Start);
@@ -171,9 +172,7 @@ pub fn show_review_and_jobs(
     if let Some(error) = &model.hf_download.error {
         ui.label(RichText::new(model.t(error)).color(ui.visuals().error_fg_color));
     }
-    if let Some(job) = model.hf_download.job.clone() {
-        show_job(ui, model, palette, &job, &mut actions);
-    }
+    show_queue(ui, model, palette, mode, &mut actions);
     show_recovery(ui, model, palette, &mut actions);
     crate::ui::hf_register_view::show(ui, model, palette, mode);
     apply_actions(model, actions);
@@ -193,6 +192,53 @@ fn show_help(ui: &mut egui::Ui, model: &Model, palette: &Palette) {
             ui.label(RichText::new(model.t(key)).small().color(palette.hidden));
         }
     });
+}
+
+fn show_queue(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    palette: &Palette,
+    mode: HfStorageMode,
+    actions: &mut Vec<DownloadAction>,
+) {
+    if model.hf_download.jobs.is_empty() {
+        return;
+    }
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("hf.download.queue_title")).strong());
+        let concurrency = model.hf_download.concurrency();
+        let active = model.hf_download.active_jobs();
+        let queued = model.hf_download.queued_jobs();
+        ui.label(
+            RichText::new(model.tf(
+                "hf.download.queue_summary",
+                &[
+                    ("active", &active.to_string()),
+                    ("queued", &queued.to_string()),
+                    ("limit", &concurrency.to_string()),
+                ],
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+        if mode == HfStorageMode::Advanced {
+            if ui.button("-").clicked() && concurrency > 1 {
+                actions.push(DownloadAction::SetConcurrency((concurrency - 1) as u8));
+            }
+            if ui.button("+").clicked() && concurrency < 4 {
+                actions.push(DownloadAction::SetConcurrency((concurrency + 1) as u8));
+            }
+            ui.label(
+                RichText::new(model.t("hf.download.queue_concurrency_hint"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+    });
+    for job in model.hf_download.jobs.clone() {
+        show_job(ui, model, palette, &job, actions);
+    }
 }
 
 fn show_job(
@@ -292,47 +338,29 @@ fn show_job(
         actions.push(DownloadAction::OpenStorage);
     }
     ui.horizontal_wrapped(|ui| {
-        let running = model.hf_download_running();
-        if running
-            && !matches!(
-                job.state,
-                DownloadState::Paused
-                    | DownloadState::Completed
-                    | DownloadState::Cancelled
-                    | DownloadState::Failed
-            )
-            && ui.button(model.t("hf.download.pause")).clicked()
-        {
-            actions.push(DownloadAction::Pause);
-        }
-        if !running
-            && matches!(
-                job.state,
-                DownloadState::Paused
-                    | DownloadState::WaitingForNetwork
-                    | DownloadState::WaitingForStorage
-                    | DownloadState::WaitingForAuthorization
-            )
-            && ui.button(model.t("hf.download.resume")).clicked()
-        {
-            actions.push(DownloadAction::Resume);
-        }
-        if !running
-            && matches!(
-                job.state,
-                DownloadState::Paused | DownloadState::WaitingForStorage
-            )
-            && ui.button(model.t("hf.download.discard")).clicked()
-            && model.hf_download.pending_discard.as_deref() != Some(job.receipt_id.as_str())
-        {
-            actions.push(DownloadAction::Cancel);
-        }
-        if !matches!(
+        let active_state = matches!(
             job.state,
-            DownloadState::Completed | DownloadState::Cancelled
-        ) && ui.button(model.t("hf.download.cancel")).clicked()
+            DownloadState::Preparing
+                | DownloadState::Downloading
+                | DownloadState::Verifying
+                | DownloadState::Publishing
+        ) && model.hf_download.active_jobs() > 0
+            && model.hf_download_running();
+        if active_state && ui.button(model.t("hf.download.pause")).clicked() {
+            actions.push(DownloadAction::PauseJob(job.job_id));
+        }
+        if matches!(
+            job.state,
+            DownloadState::Paused
+                | DownloadState::WaitingForNetwork
+                | DownloadState::WaitingForStorage
+                | DownloadState::WaitingForAuthorization
+        ) && ui.button(model.t("hf.download.resume")).clicked()
         {
-            actions.push(DownloadAction::Cancel);
+            actions.push(DownloadAction::ResumeJob(job.job_id));
+        }
+        if !job.state.is_terminal() && ui.button(model.t("hf.download.cancel")).clicked() {
+            actions.push(DownloadAction::CancelJob(job.job_id));
         }
         if job.state == DownloadState::Completed
             && let Some(path) = &job.completed_path
@@ -384,6 +412,15 @@ fn show_recovery(
         ui.label(RichText::new(model.t("hf.download.recovered_title")).strong());
         if ui.button(model.t("hf.download.refresh")).clicked() {
             actions.push(DownloadAction::Scan);
+        }
+        if model.hf_download.recovered.iter().any(|job| {
+            matches!(
+                job.recovery,
+                RecoveryState::Resumable | RecoveryState::PublishPending
+            )
+        }) && ui.button(model.t("hf.download.resume_all")).clicked()
+        {
+            actions.push(DownloadAction::ResumeAll);
         }
         if model.hf_download.scanning {
             ui.spinner();
@@ -553,17 +590,27 @@ fn apply_actions(model: &mut Model, actions: Vec<DownloadAction>) {
                     model.hf_download.error = Some(key);
                 }
             }
-            DownloadAction::Pause => {
-                model.hf_download_pause();
+            DownloadAction::PauseJob(id) => {
+                model.hf_download_pause_job(id);
             }
-            DownloadAction::Resume => {
-                if let Err(key) = model.hf_download_resume() {
+            DownloadAction::ResumeJob(id) => {
+                if let Err(key) = model.hf_download_resume_job(id) {
                     model.hf_download.error = Some(key);
                 }
             }
-            DownloadAction::Cancel => {
-                model.hf_download_cancel();
+            DownloadAction::CancelJob(id) => {
+                model.hf_download_cancel_job(id);
                 model.hf_download.pending_discard = None;
+            }
+            DownloadAction::SetConcurrency(value) => {
+                if let Err(key) = model.hf_download_set_concurrency(value) {
+                    model.hf_download.error = Some(key);
+                }
+            }
+            DownloadAction::ResumeAll => {
+                if let Err(key) = model.hf_download_resume_all_recovered() {
+                    model.hf_download.error = Some(key);
+                }
             }
             DownloadAction::Scan => model.hf_download_scan(),
             DownloadAction::OpenStorage => model.open_hf_storage(),

@@ -3312,3 +3312,13 @@ authors = ["RCommander contributors"]
 "hf.register.status.benchmark_cancelling" = "Cancelling measurement after the current sample…"
 "hf.register.status.benchmarked" = "Performance probe recorded on the local binding."
 "hf.register.status.benchmark_cancelled" = "Performance probe cancelled; measured samples were kept."
+
+# HF.3 download queue ---------------------------------------------------------
+"hf.download.queue_title" = "Download queue"
+"hf.download.queue_summary" = "{active} active · {queued} queued · limit {limit}"
+"hf.download.queue_concurrency_hint" = "Advanced: raise the limit to run more transfers at once. Disk space is checked for the whole queue."
+"hf.download.resume_all" = "Resume all recoverable"
+"hf.download.status.queued" = "Added to the download queue."
+"hf.download.status.queue_resumed" = "Recoverable downloads queued; they start within the limit and shared disk budget."
+"hf.download.block.queue_space" = "Free space on this library is not enough for this download together with the queued transfers. Free space or choose another library."
+"hf.download.err.prefs" = "The local download queue preference could not be saved."

@@ -1465,12 +1465,14 @@ mod tests {
         };
         receipt.save(&root).unwrap();
         model.hf_download.job = Some(HfDownloadJob {
+            job_id: 1,
             receipt_id: receipt.receipt_id.clone(),
             repo_id: receipt.repo_id.clone(),
             commit: receipt.commit.clone(),
             variant: receipt.variant.clone(),
             library_name: "default".into(),
             library_root: root.clone(),
+            library_id: descriptor.library_id.clone(),
             total_bytes: receipt.required_bytes,
             file_count: 1,
             state: DownloadState::Completed,
@@ -1483,6 +1485,7 @@ mod tests {
             published: true,
             verified: true,
             completed_path: Some(root.join(file)),
+            publish_only: false,
         });
         model.hf_runtime_evidence = Some(vec![
             RuntimeEvidence {

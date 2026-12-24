@@ -3254,3 +3254,13 @@ authors = ["RCommander contributors"]
 "hf.register.status.benchmark_cancelling" = "إلغاء القياس بعد العينة الحالية…"
 "hf.register.status.benchmarked" = "سُجّل فحص الأداء في الرباطة المحلية."
 "hf.register.status.benchmark_cancelled" = "أُلغي فحص الأداء؛ احتُفظ بالعينات المقيسة."
+
+# HF.3 download queue ---------------------------------------------------------
+"hf.download.queue_title" = "قائمة التنزيل"
+"hf.download.queue_summary" = "{active} نشط · {queued} في الانتظار · الحد {limit}"
+"hf.download.queue_concurrency_hint" = "متقدم: ارفع الحد لتشغيل تنزيلات أكثر معًا. تُفحص مساحة القرص للقائمة كلها."
+"hf.download.resume_all" = "استئناف كل القابل للاستئناف"
+"hf.download.status.queued" = "أُضيف إلى قائمة التنزيل."
+"hf.download.status.queue_resumed" = "وُضعت التنزيلات القابلة للاستئناف في القائمة؛ تبدأ ضمن الحد والميزانية المشتركة للقرص."
+"hf.download.block.queue_space" = "المساحة الحرة في هذه المكتبة لا تكفي لهذا التنزيل مع التنزيلات المنتظرة. حرّر مساحة أو اختر مكتبة أخرى."
+"hf.download.err.prefs" = "تعذر حفظ تفضيل قائمة التنزيل المحلي."

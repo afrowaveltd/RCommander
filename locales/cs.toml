@@ -3307,3 +3307,13 @@ authors = ["RCommander contributors"]
 "hf.register.status.benchmark_cancelling" = "Ruším měření po dokončení aktuálního vzorku…"
 "hf.register.status.benchmarked" = "Sonda výkonu uložena k lokální vazbě."
 "hf.register.status.benchmark_cancelled" = "Sonda výkonu zrušena; naměřené vzorky zůstaly uložené."
+
+# HF.3 download queue ---------------------------------------------------------
+"hf.download.queue_title" = "Fronta stahování"
+"hf.download.queue_summary" = "{active} aktivní · {queued} ve frontě · limit {limit}"
+"hf.download.queue_concurrency_hint" = "Pokročilé: zvýšte limit pro více současných přenosů. Místo na disku se kontroluje pro celou frontu."
+"hf.download.resume_all" = "Obnovit vše obnovitelné"
+"hf.download.status.queued" = "Přidáno do fronty stahování."
+"hf.download.status.queue_resumed" = "Obnovitelné stahování zařazeno do fronty; spustí se podle limitu a společného rozpočtu disku."
+"hf.download.block.queue_space" = "Volné místo v této knihovně nestačí na tento přenos společně s čekajícími stahováními. Uvolněte místo nebo zvolte jinou knihovnu."
+"hf.download.err.prefs" = "Místní nastavení fronty stahování se nepodařilo uložit."

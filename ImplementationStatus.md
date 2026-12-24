@@ -1,5 +1,16 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 stabilization: multi-download queue and shared disk budget
+
+Added a submission-ordered download queue with persisted concurrency preference
+(default 1 active, configurable 1–4), per-job pause/resume/cancel, automatic start
+of queued jobs as slots free, shared per-library disk budget across waiting and
+active transfers, whole-queue restart recovery (`Resume all recoverable`), queue
+UI with concurrency controls and EN/CS/AR strings. `model::hf_download` 5/0,
+`model::hf_scenario` 4/0, `model::hf_register` 3/0, i18n_keys 5/0, clippy clean.
+Details: `Docs/HuggingFaceDownloadQueue-2026-12-24.md`. Native Windows VM and full
+desktop click-through remain next.
+
 ## 2026-12-24 — HF.5 bounded installation performance probe (measured vs estimated)
 
 Added optional, bounded and cancellable local performance probe on a registered
