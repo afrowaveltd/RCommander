@@ -3,7 +3,7 @@
 Foreign-OS/remote locks fail closed while same-host rebooted locks reclaim; descriptor
 publication lock prevents lost updates across concurrent model downloads. download 11/0.
 Next: real EgressBroker streaming adapter + local HTTP server test, desktop downloader
-UI, restart recovery UI, HF.4. Details: `Docs/HuggingFacePortableLocks-2026-12-24.md`. Local gates: rc-huggingface 31/0, workspace 4,265/0/48, all-targets 4,242/0/48, fmt/strict Clippy/release clean.
+UI, restart recovery UI, HF.4. Details: `Docs/HuggingFacePortableLocks-2026-12-24.md`. Local gates: rc-huggingface 31/0, workspace 4,265/0/48, all-targets 4,242/0/48, fmt/strict Clippy/release clean. Windows VM on `31335b9`: rc-huggingface 31/0 (test foreign OS fixed). Hosted Quality gates `51643987604` success.
 
 ## 2026-12-24 — HF.3 downloader resilience, stale locks and reconciliation
 

@@ -6,7 +6,7 @@ Download locks carry host/OS; foreign-OS (dual boot), remote-machine and legacy 
 fail closed, local rebooted identity is reclaimable. Descriptor read-modify-write in
 `finalize_publish` is serialized with `.rc-library.lock`; concurrent publications retain
 both models. download 11/0 (crate 31/0). EgressBroker adapter and desktop downloader UI
-still open. Details: `Docs/HuggingFacePortableLocks-2026-12-24.md`. Local gates: rc-huggingface **31/0**, workspace **4,265/0/48**, all-targets **4,242/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+still open. Details: `Docs/HuggingFacePortableLocks-2026-12-24.md`. Local gates: rc-huggingface **31/0**, workspace **4,265/0/48**, all-targets **4,242/0/48**, fmt/strict Clippy/release clean. Windows VM on `a83362a` exposed the test using `os=windows` on Windows; fixed in `31335b9` and VM passed `rc-huggingface` **31/0**. Hosted Quality gates `51643987604` success on `31335b9` (Linux workspace and Windows tests passed).
 
 ## 2026-12-24 — HF.3 downloader resilience, stale locks and reconciliation
 
