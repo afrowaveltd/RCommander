@@ -5,6 +5,17 @@ Owner direction, 2026-12-24. Planned work only. Extend [39.5–39.7 and
 review, receipts and recovery. Keep current HF delivery independent.
 [Handoff](../DevelopmentHandoff.md) · [Evidence](../ImplementationStatus.md)
 
+## Shared principle — legitimate means and honest limits
+
+Owner direction, 2026-12-24. An agent may request a missing tool, permission,
+resource or experimental environment, explain why it is needed and propose a
+safe alternative. If the legitimate means are not sufficient, an honest
+explanation of the obstacle is a correct outcome of the work. Granting and
+enforcing permissions stays independent of the model: no model request creates
+authority, and the helper, owner approval and platform controls remain the only
+source of permission. This principle applies to every BA, MH and FH step and to
+any guest agent operating inside a Family House allocation.
+
 ## BA — One job for the first agent
 
 The technician prepares and verifies an AI environment for this machine.

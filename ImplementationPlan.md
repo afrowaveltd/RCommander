@@ -52,7 +52,11 @@ Keep HF.1–HF.4 delivery independent and first in the current queue.
 
 **2026-12-24 — First local AI technician, maintenance and Family House
 (planned).** [Delivery contract, boundaries and acceptance tests](Docs/BootstrapAndFamilyHouse-2026-12-24.md).
-BA.1–BA.10 extend 39.5–39.7, 40.1–40.3 and HF.3–HF.6 with optional CPU
+Shared principle: an agent may ask for a missing tool, permission, resource or
+experimental environment and must explain the need and offer a safe
+alternative; when legitimate means are insufficient, an honest explanation of
+the obstacle is a correct result, and permission granting/enforcement remains
+independent of the model. BA.1–BA.10 extend 39.5–39.7, 40.1–40.3 and HF.3–HF.6 with optional CPU
 llama.cpp bootstrap, a setup-only agent, measured backend selection,
 deterministic fallback and repair. MH.1–MH.3 separate reviewed privileged
 installation and recovery from AI. FH.1–FH.4 cover owner-allocated VMware
