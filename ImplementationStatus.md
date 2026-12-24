@@ -7,7 +7,7 @@ and owner switch cancel in-flight transport and clear private metadata/card/file
 selection/licence/target; new detail request invalidates prior revision state and clears
 old selections; busy clears on completion. `auth_guard` transient fork-lock retries use
 a bounded 150 ms budget (regression with 25 ms hold). hf_browser 5/0, auth_guard 9/0.
-Downloader/HF.4 remain open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace **4,254/0/48**, all-targets **4,231/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+Downloader/HF.4 remain open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace **4,254/0/48**, all-targets **4,231/0/48**, fmt/strict Clippy/release clean. Windows VM on `8c4c315`: `model::hf_browser` **5/0**, `rc-core auth_guard` **9/0** (8 threads), `rc-i18n` **68/0**. Hosted Linux UI regressions `51592868425` and Quality gates `51592868516` success on `8c4c315`.
 
 ## 2026-12-24 — HF.2 broker transport and desktop Hub browser
 

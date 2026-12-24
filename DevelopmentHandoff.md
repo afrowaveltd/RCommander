@@ -3,7 +3,7 @@
 Fenced late replies across logout/token rotation/owner switch; cleared private/selection/
 licence/target on identity or model change; fixed browser busy flag never clearing; fixed
 flaky auth_guard by bounded 150 ms fork-retry budget with slow-fork regression. Downloader
-and HF.4 still open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace 4,254/0/48, all-targets 4,231/0/48, fmt/strict Clippy/release clean.
+and HF.4 still open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace 4,254/0/48, all-targets 4,231/0/48, fmt/strict Clippy/release clean. Windows VM on `8c4c315`: model::hf_browser 5/0, auth_guard 9/0, rc-i18n 68/0. Hosted Linux UI regressions `51592868425` and Quality gates `51592868516` success.
 
 ## 2026-12-24 — HF.2 broker transport and desktop Hub browser
 
