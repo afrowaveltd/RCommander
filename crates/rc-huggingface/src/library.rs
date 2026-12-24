@@ -609,7 +609,7 @@ mod tests {
 
     #[test]
     fn one_physical_library_at_two_mounts_is_detected_and_no_system_disk_fallback() {
-        let (dir, descriptor) = temp_lib("shared");
+        let (dir, _descriptor) = temp_lib("shared");
         let mut config = LocalStorageConfig::default();
         config
             .attach("debian", dir.path(), Some("uuid-vol".into()), false)
@@ -628,7 +628,7 @@ mod tests {
                     "windows-alt",
                     &mount,
                     Some("uuid-vol".into()),
-                    Some(&descriptor.library_id)
+                    Some(&_descriptor.library_id)
                 ),
                 Err(LibraryError::DuplicateIdentity)
             );

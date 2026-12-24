@@ -156,15 +156,17 @@ fn entry_from_metadata(name: String, path: PathBuf, metadata: &std::fs::Metadata
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map(|since| since.as_secs() as i64);
-    let mut attrs = Attrs {
+    #[cfg(unix)]
+    let unix_mode = {
+        use std::os::unix::fs::MetadataExt;
+        Some(metadata.mode() & 0o7777)
+    };
+    let attrs = Attrs {
         readonly: metadata.permissions().readonly(),
+        #[cfg(unix)]
+        unix_mode,
         ..Attrs::default()
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        attrs.unix_mode = Some(metadata.mode() & 0o7777);
-    }
     let link_target = if metadata.file_type().is_symlink() {
         std::fs::read_link(&path).ok()
     } else {

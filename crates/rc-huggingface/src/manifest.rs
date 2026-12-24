@@ -394,10 +394,10 @@ mod tests {
             assert!(validate_relative_path(bad).is_err(), "accepted {bad}");
         }
         let temp = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
+        let _outside = tempfile::tempdir().unwrap();
         #[cfg(unix)]
         {
-            std::os::unix::fs::symlink(outside.path(), temp.path().join("link")).unwrap();
+            std::os::unix::fs::symlink(_outside.path(), temp.path().join("link")).unwrap();
             assert!(safe_destination(temp.path(), "link/escape.gguf").is_err());
         }
         assert!(safe_destination(temp.path(), "normal/file.gguf").is_ok());
