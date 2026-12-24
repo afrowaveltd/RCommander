@@ -393,6 +393,15 @@ EgressBroker streaming adapter + local HTTP test and desktop job/UI integration 
 open. See
 [Docs/HuggingFaceDownloadResilience-2026-12-24.md](Docs/HuggingFaceDownloadResilience-2026-12-24.md).
 
+### HF.3 portable locks and concurrent descriptor publication (2026-12-24)
+
+Lock identity includes host/OS; foreign-OS, remote-machine and legacy locks fail closed
+instead of being reclaimed from local PID absence, while same-host/OS rebooted locks are
+reclaimed safely. Descriptor publication is serialized with `.rc-library.lock` so
+concurrent model publishes cannot lose updates. See
+[Docs/HuggingFacePortableLocks-2026-12-24.md](Docs/HuggingFacePortableLocks-2026-12-24.md).
+EgressBroker streaming adapter, desktop downloader UI and HF.4 remain next.
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

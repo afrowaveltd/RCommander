@@ -424,9 +424,25 @@ fn staging_paths(
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct DownloadLock {
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    os: String,
     pid: u32,
     started: Option<String>,
     token: u64,
+}
+
+fn current_host() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "unknown".to_string())
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn current_os() -> String {
+    std::env::consts::OS.to_string()
 }
 
 struct LockGuard {
@@ -456,6 +472,16 @@ fn lock_is_stale(path: &Path) -> bool {
     if lock.pid == 0 {
         return false;
     }
+    // A lock written by another OS or another machine (dual boot / shared network
+    // library) can never be proven stale from local PID absence. Fail closed and let
+    // the owner clear it explicitly after confirming the other side is not running.
+    if lock.host.is_empty()
+        || lock.os.is_empty()
+        || lock.host != current_host()
+        || lock.os != current_os()
+    {
+        return false;
+    }
     let identity = rc_core::process_identity::ProcessIdentity {
         pid: lock.pid,
         started: lock.started.clone(),
@@ -470,6 +496,8 @@ fn acquire_lock(path: &Path) -> Result<LockGuard, DownloadError> {
     let token = rand::random::<u64>().max(1);
     let current = rc_core::process_identity::ProcessIdentity::current();
     let lock = DownloadLock {
+        host: current_host(),
+        os: current_os(),
         pid: current.pid,
         started: current.started.clone(),
         token,
@@ -498,6 +526,19 @@ fn acquire_lock(path: &Path) -> Result<LockGuard, DownloadError> {
         }
     }
     Err(DownloadError::AlreadyInProgress)
+}
+
+fn acquire_lock_wait(path: &Path, budget: std::time::Duration) -> Result<LockGuard, DownloadError> {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        match acquire_lock(path) {
+            Ok(guard) => return Ok(guard),
+            Err(DownloadError::AlreadyInProgress) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn free_bytes(root: &Path) -> Option<u64> {
@@ -1119,6 +1160,12 @@ pub fn finalize_publish(
     if verified != receipt.files.len() {
         return Err(DownloadError::LengthMismatch);
     }
+    // Serialize descriptor read-modify-write so two concurrent publications of
+    // different models cannot lose an update; the lock is local and fail-closed.
+    let _library_lock = acquire_lock_wait(
+        &root.join(".rc-library.lock"),
+        std::time::Duration::from_secs(5),
+    )?;
     let mut descriptor = read_descriptor(root).map_err(|_| DownloadError::InvalidBinding)?;
     if descriptor.library_id != receipt.library_id {
         return Err(DownloadError::InvalidBinding);
@@ -1629,6 +1676,8 @@ mod tests {
         let path = dir.path().join("target.lock");
         // A lock held by a confirmed-exited process is stale and may be reclaimed.
         let stale = DownloadLock {
+            host: current_host(),
+            os: current_os(),
             pid: u32::MAX - 7,
             started: None,
             token: 9,
@@ -1892,5 +1941,124 @@ mod tests {
             unknown.reconcile_full(&root, &staging).state,
             RecoveryState::NeedsUserDecision
         );
+    }
+
+    #[test]
+    fn foreign_os_or_machine_lock_is_never_stolen_from_local_pid_absence() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.lock");
+        // Windows lock seen from Linux (dual boot): dead Windows PID locally says nothing.
+        let foreign_os = DownloadLock {
+            host: current_host(),
+            os: "windows".into(),
+            pid: u32::MAX - 7,
+            started: None,
+            token: 11,
+        };
+        std::fs::write(&path, serde_json::to_vec(&foreign_os).unwrap()).unwrap();
+        assert!(matches!(
+            acquire_lock(&path),
+            Err(DownloadError::AlreadyInProgress)
+        ));
+        assert!(path.exists());
+        // Another computer on a shared network library, even with a dead local PID.
+        let remote = DownloadLock {
+            host: "another-machine".into(),
+            os: current_os(),
+            pid: u32::MAX - 7,
+            started: None,
+            token: 12,
+        };
+        std::fs::write(&path, serde_json::to_vec(&remote).unwrap()).unwrap();
+        assert!(matches!(
+            acquire_lock(&path),
+            Err(DownloadError::AlreadyInProgress)
+        ));
+        // Legacy lock without machine identity also fails closed.
+        let legacy = r#"{"pid":999999,"started":null,"token":13}"#;
+        std::fs::write(&path, legacy).unwrap();
+        assert!(matches!(
+            acquire_lock(&path),
+            Err(DownloadError::AlreadyInProgress)
+        ));
+        // Same host+OS with a rebooted/expired identity token is stale and reclaimable.
+        let rebooted = DownloadLock {
+            host: current_host(),
+            os: current_os(),
+            pid: u32::MAX - 7,
+            started: Some("old-boot-token".into()),
+            token: 14,
+        };
+        std::fs::write(&path, serde_json::to_vec(&rebooted).unwrap()).unwrap();
+        let guard = acquire_lock(&path).unwrap();
+        drop(guard);
+    }
+
+    #[test]
+    fn concurrent_publications_of_different_models_do_not_lose_descriptor_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        std::fs::create_dir_all(&root).unwrap();
+        let descriptor = crate::library::initialize_library(&root, "lib").unwrap();
+        let make = |repo: &str, path: &str, content: &[u8], id: &str| {
+            let receipt = ReviewReceipt {
+                version: 1,
+                receipt_id: id.into(),
+                owner: "alice".into(),
+                operation: "hf.download".into(),
+                repo_id: repo.into(),
+                commit: "0123456789abcdef".into(),
+                variant: "Q8_0".into(),
+                files: vec![ReceiptFile {
+                    path: path.into(),
+                    size: content.len() as u64,
+                    sha256: Some(hex(&Sha256::digest(content))),
+                }],
+                license: None,
+                license_acknowledged: false,
+                library_id: descriptor.library_id.clone(),
+                destination_root: root.to_string_lossy().into(),
+                required_bytes: content.len() as u64,
+                expected_free_after: None,
+                network: NetworkScope {
+                    origins: vec!["https://huggingface.co".into()],
+                    max_bytes: 1024,
+                    purpose: "test".into(),
+                },
+                created_at: 1,
+                result: None,
+            };
+            receipt.save(&root).unwrap();
+            receipt
+        };
+        let one = make("org/one", "Q8_0/one.gguf", b"one-model", "receipt-one");
+        let two = make("org/two", "Q8_0/two.gguf", b"two-model", "receipt-two");
+        std::fs::create_dir_all(root.join("Q8_0")).unwrap();
+        std::fs::write(root.join("Q8_0/one.gguf"), b"one-model").unwrap();
+        std::fs::write(root.join("Q8_0/two.gguf"), b"two-model").unwrap();
+        let root_one = root.clone();
+        let root_two = root.clone();
+        let t1 = std::thread::spawn(move || {
+            let mut receipt = one;
+            finalize_publish(&mut receipt, &root_one).unwrap();
+        });
+        let t2 = std::thread::spawn(move || {
+            let mut receipt = two;
+            finalize_publish(&mut receipt, &root_two).unwrap();
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let final_descriptor = read_descriptor(&root).unwrap();
+        assert!(
+            final_descriptor
+                .find_model("org/one", "0123456789abcdef", "Q8_0")
+                .is_some()
+        );
+        assert!(
+            final_descriptor
+                .find_model("org/two", "0123456789abcdef", "Q8_0")
+                .is_some()
+        );
+        assert!(!root.join(".rc-library.lock").exists());
     }
 }

@@ -1,5 +1,13 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 portable cross-OS locks and serialized descriptor publish
+
+Download locks carry host/OS; foreign-OS (dual boot), remote-machine and legacy locks
+fail closed, local rebooted identity is reclaimable. Descriptor read-modify-write in
+`finalize_publish` is serialized with `.rc-library.lock`; concurrent publications retain
+both models. download 11/0 (crate 31/0). EgressBroker adapter and desktop downloader UI
+still open. Details: `Docs/HuggingFacePortableLocks-2026-12-24.md`. Local gates: rc-huggingface **31/0**, workspace **4,265/0/48**, all-targets **4,242/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — HF.3 downloader resilience, stale locks and reconciliation
 
 Added process-identity lock ownership with safe stale reclamation, full receipt/staging/
