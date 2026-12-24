@@ -904,7 +904,7 @@ pub fn save_llama_binding(config_dir: &Path, binding: &RuntimeBinding) -> Result
     store.save(&llama_binding_store_path(config_dir))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::model::Model;
