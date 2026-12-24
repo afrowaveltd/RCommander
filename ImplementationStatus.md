@@ -1,5 +1,17 @@
 # Implementation Status
 
+## 2026-12-24 — HF.4 verified GGUF registration, local prompt and safe unregistration
+
+Added byte-level GGUF header/metadata verification, runtime capability evidence and
+plain-language RAM/VRAM recommendation (llama.cpp direct vs Ollama copy vs Strata
+unsupported), an owner-scoped portable binding store, background runtime probe and
+registration workers, Ollama CLI import verified through the existing provider,
+catalogue wiring for Ollama bindings, recording-backend local prompt test, safe
+unregister that never deletes library files, and simple/advanced EN/CS/AR UI.
+`model::hf_register` 2/0, `model::hf_*` 24/0, rc-huggingface 34/0, i18n_keys 5/0.
+Details: `Docs/HuggingFaceLocalRegistration-2026-12-24.md`. Live Ollama store was not
+mutated; llama.cpp live prompt adapter and the full end-to-end scenario remain next.
+
 ## 2026-12-24 — HF.3 desktop Download Manager, recovery and portability UI
 
 Connected the headless downloader to the desktop model and Hub browser: review (files,

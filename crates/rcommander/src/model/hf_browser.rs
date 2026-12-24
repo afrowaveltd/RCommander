@@ -107,6 +107,7 @@ impl Model {
     /// token rotation, owner switch or a new model/detail request.
     pub(crate) fn hf_clear_identity(&mut self) {
         self.hf_download_reset_identity();
+        self.hf_register_reset_identity();
         self.hf_browser.auth_epoch = self.hf_browser.auth_epoch.wrapping_add(1);
         self.hf_browser.job_id = self.hf_browser.job_id.wrapping_add(1);
         if let Some(control) = self.hf_browser.job_control.take() {
@@ -128,6 +129,7 @@ impl Model {
             self.hf_browser.account_connected = self.hf_has_account();
         }
         self.hf_download_identity_changed();
+        self.hf_register_identity_changed();
     }
 
     fn hf_begin_job(&mut self) -> (u64, StreamControl) {

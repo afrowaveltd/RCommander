@@ -12,6 +12,7 @@ pub mod gguf;
 pub mod hub;
 pub mod library;
 pub mod manifest;
+pub mod register;
 
 pub use auth::{
     AccountInfo, AccountKind, AccountManager, AuthAction, AuthDecision, AuthError, Capability,

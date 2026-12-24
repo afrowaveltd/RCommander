@@ -1,3 +1,12 @@
+## 2026-12-24 — HF.4 verified GGUF registration and local use
+
+GGUF header/metadata verification, runtime capability + real RAM/VRAM advice,
+binding store, background probe/register/prompt workers, Ollama import/catalogue
+wiring, safe unregister, recording-backend local prompt and EN/CS/AR UI.
+`model::hf_register` 2/0, `model::hf_*` 24/0, rc-huggingface 34/0. Next: full
+end-to-end scenario including failure cases, HF.5, Windows VM/CI.
+Details: `Docs/HuggingFaceLocalRegistration-2026-12-24.md`.
+
 ## 2026-12-24 — HF.3 desktop Download Manager and recovery UI
 
 Review-to-download desktop flow over a background worker with throttled progress,

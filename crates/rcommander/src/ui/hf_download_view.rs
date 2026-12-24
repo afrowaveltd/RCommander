@@ -175,6 +175,7 @@ pub fn show_review_and_jobs(
         show_job(ui, model, palette, &job, &mut actions);
     }
     show_recovery(ui, model, palette, &mut actions);
+    crate::ui::hf_register_view::show(ui, model, palette, mode);
     apply_actions(model, actions);
 }
 

@@ -33,6 +33,7 @@ pub mod git;
 pub mod github_connections;
 pub mod hf_browser;
 pub mod hf_download;
+pub mod hf_register;
 pub mod hf_storage;
 pub mod hf_transport;
 pub mod install;
@@ -597,11 +598,18 @@ pub struct Model {
     pub show_hf_browser: bool,
     pub hf_browser: hf_browser::HfBrowserUi,
     pub hf_download: hf_download::HfDownloadUi,
+    pub hf_register: hf_register::HfRegisterUi,
     pub hf_storage: hf_storage::HfStorageUi,
     pub hf_storage_mode: Option<hf_storage::HfStorageMode>,
     /// Test-only local Hub/download endpoint override (loopback fixtures).
     #[cfg(test)]
     pub hf_fixture: Option<hf_download::HfFixture>,
+    #[cfg(test)]
+    pub hf_runtime_evidence: Option<Vec<rc_huggingface::gguf::RuntimeEvidence>>,
+    #[cfg(test)]
+    pub hf_register_hardware: Option<rc_huggingface::gguf::HardwareEvidence>,
+    #[cfg(test)]
+    pub hf_register_backend_override: Option<std::sync::Arc<dyn hf_register::HfRegisterBackend>>,
     /// The reviewed installation window is open (Phase 39.4).
     pub show_install_window: bool,
     /// The installation under review, while its window is open.
@@ -1012,10 +1020,17 @@ impl Model {
             show_hf_browser: false,
             hf_browser: hf_browser::HfBrowserUi::default(),
             hf_download: hf_download::HfDownloadUi::default(),
+            hf_register: hf_register::HfRegisterUi::default(),
             hf_storage: hf_storage::HfStorageUi::default(),
             hf_storage_mode: None,
             #[cfg(test)]
             hf_fixture: None,
+            #[cfg(test)]
+            hf_runtime_evidence: None,
+            #[cfg(test)]
+            hf_register_hardware: None,
+            #[cfg(test)]
+            hf_register_backend_override: None,
             show_install_window: false,
             install_draft: None,
             install_job: None,
