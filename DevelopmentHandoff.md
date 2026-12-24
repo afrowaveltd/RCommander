@@ -1,3 +1,11 @@
+## 2026-12-24 — AB.1 browser session first slice
+
+Backend interface + deterministic offline fixture + revision fencing, queue,
+pause, takeover/return reobserve, activity snapshot and explicit evidence
+outcomes. No live browser started. rc-runtime agent_browser 3/0. Next: AB.2
+containment, live headless backend, Task Board UI.
+Details: `Docs/AgentBrowserSession-2026-12-24.md`.
+
 ## 2026-12-24 — Bootstrap Agent foundations and maintenance contract
 
 Read-only inventory + deterministic small-model recommendation + wizard

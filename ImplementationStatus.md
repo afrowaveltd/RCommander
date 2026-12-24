@@ -1,5 +1,17 @@
 # Implementation Status
 
+## 2026-12-24 — AB.1 inspectable background browser session (first slice)
+
+Added `rc-runtime::agent_browser`: backend interface with typed actions, a
+deterministic offline fixture site (tab, form, scroll, redirect, blocked page,
+untrusted injected text), revision-fenced queue, hidden/visible shared session,
+pause/resume, owner takeover fencing + reobserve on return, stop/dispose,
+TaskBoardActivity snapshot and explicit Found/NoMatch/Blocked/Incomplete evidence
+with source URL, retrieval time, passage and digest. No live browser/network is
+started; live navigation waits for AB.2 containment. Tests: agent_browser 3/0,
+clippy clean. Details: `Docs/AgentBrowserSession-2026-12-24.md`. Live backend,
+Task Board UI, AB.2–AB.4 remain next.
+
 ## 2026-12-24 — Bootstrap Agent foundations (BA.1–BA.3) and bounded maintenance contract
 
 Added read-only machine inventory (CPU/features/cores, installed/available RAM,
