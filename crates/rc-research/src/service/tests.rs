@@ -61,6 +61,31 @@ impl Page {
                                 Err(_) => break,
                             }
                         }
+                        // Drain the request body too. Answering while a POST body is still in
+                        // flight can reset the Windows client connection (os error 10054).
+                        if let Some(offset) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head_end = offset + 4;
+                            let head = String::from_utf8_lossy(&request[..offset]);
+                            let content_length = head
+                                .lines()
+                                .find_map(|line| {
+                                    let (name, value) = line.split_once(':')?;
+                                    name.eq_ignore_ascii_case("content-length")
+                                        .then(|| value.trim().parse::<usize>().ok())
+                                        .flatten()
+                                })
+                                .unwrap_or(0)
+                                .min(1024 * 1024);
+                            let mut remaining =
+                                content_length.saturating_sub(request.len() - head_end);
+                            while remaining > 0 {
+                                let want = remaining.min(buffer.len());
+                                match socket.read(&mut buffer[..want]) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(read) => remaining -= read,
+                                }
+                            }
+                        }
                         let _ = socket.write_all(response.as_bytes());
                         let _ = socket.flush();
                     }
