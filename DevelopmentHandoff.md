@@ -1,3 +1,10 @@
+## 2026-12-24 — HF browser identity fencing and auth guard retry budget
+
+Fenced late replies across logout/token rotation/owner switch; cleared private/selection/
+licence/target on identity or model change; fixed browser busy flag never clearing; fixed
+flaky auth_guard by bounded 150 ms fork-retry budget with slow-fork regression. Downloader
+and HF.4 still open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace 4,254/0/48, all-targets 4,231/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — HF.2 broker transport and desktop Hub browser
 
 Real Hub transport over EgressBroker + desktop Model Library browser (anonymous search,

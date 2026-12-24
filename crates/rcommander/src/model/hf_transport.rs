@@ -46,15 +46,25 @@ pub struct BrokerHubTransport {
     broker: Arc<EgressBroker>,
     session: CallerSession,
     proxy: ProxySettings,
+    control: StreamControl,
 }
 
 impl BrokerHubTransport {
     pub fn new(broker: Arc<EgressBroker>, proxy: ProxySettings) -> Self {
+        Self::with_control(broker, proxy, StreamControl::default())
+    }
+
+    pub fn with_control(
+        broker: Arc<EgressBroker>,
+        proxy: ProxySettings,
+        control: StreamControl,
+    ) -> Self {
         let session = hub_session(&broker);
         Self {
             broker,
             session,
             proxy,
+            control,
         }
     }
 }
@@ -83,9 +93,8 @@ impl HubTransport for BrokerHubTransport {
                 .header(name, value)
                 .map_err(|error| HubError::Transport(error.to_string()))?;
         }
-        let control = StreamControl::default();
         let response = authorized
-            .get_request(self.proxy.clone(), None, &control, &options)
+            .get_request(self.proxy.clone(), None, &self.control, &options)
             .map_err(|error| HubError::Transport(error.to_string()))?
             .complete_limited(16 * 1024 * 1024)
             .map_err(|error| HubError::Transport(error.to_string()))?;

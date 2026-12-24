@@ -3119,3 +3119,4 @@ authors = ["RCommander contributors"]
 "hf.error.ratelimit" = "Hugging Face rate limit reached; wait a moment and retry."
 "hf.error.network" = "Hugging Face could not be reached through the approved network broker."
 "hf.error.broker" = "The network broker refused the destination."
+"hf.error.stale_identity" = "The account or profile changed while the request was running. The stale result was discarded; search again."

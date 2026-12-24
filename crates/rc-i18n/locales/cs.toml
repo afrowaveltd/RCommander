@@ -3114,3 +3114,4 @@ authors = ["RCommander contributors"]
 "hf.error.ratelimit" = "Dosažen limit Hugging Face; chvíli počkejte a zkuste znovu."
 "hf.error.network" = "Hugging Face nebylo možné dosáhnout přes schváleného síťového brokera."
 "hf.error.broker" = "Síťový broker cíl odmítl."
+"hf.error.stale_identity" = "Během požadavku se změnil účet nebo profil. Zastaralý výsledek byl zahozen; vyhledejte znovu."

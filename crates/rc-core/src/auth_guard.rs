@@ -144,21 +144,24 @@ fn lock(path: &Path) -> Result<File, GuardError> {
 /// that lands there is refused even though nobody is authenticating. A real concurrent
 /// authentication holds the lock for the whole network round trip, measured in seconds, so it is
 /// still refused after the retries below are spent.
-const BUSY_RETRIES: u32 = 6;
 const BUSY_STEP: std::time::Duration = std::time::Duration::from_millis(2);
+/// A fork->exec window can exceed a few milliseconds when the machine is heavily loaded; a
+/// fixed six-attempt (~12 ms) window refused legitimate attempts under parallel load. Retry
+/// until this bounded budget is spent instead. A real concurrent authentication holds the
+/// lock for its whole network round trip, so it is still refused after the budget.
+const BUSY_BUDGET: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// Pruning another account's record must not be skipped because a fork happened to be in flight,
 /// but it also must not wait as long as an attempt: a record that stays busy is simply left for the
 /// next attempt, while an attempt needs its own lock to make a decision now.
-const CLEANUP_RETRIES: u32 = 3;
+const CLEANUP_BUDGET: std::time::Duration = std::time::Duration::from_millis(6);
 
-fn lock_with_retries(path: &Path, retries: u32) -> Result<File, GuardError> {
-    let mut spent = 0;
+fn lock_with_budget(path: &Path, budget: std::time::Duration) -> Result<File, GuardError> {
+    let deadline = std::time::Instant::now() + budget;
     loop {
         match lock(path) {
             Ok(file) => return Ok(file),
-            Err(GuardError::Busy) if spent + 1 < retries => {
-                spent += 1;
+            Err(GuardError::Busy) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(BUSY_STEP);
             }
             Err(error) => return Err(error),
@@ -220,7 +223,7 @@ fn cleanup(dir: &Path, now: u64, own: &Path) -> io::Result<()> {
         }
         // Never remove a record while another process is updating that account. A refusal that
         // clears at once is a forked child holding the inherited descriptor, not that process.
-        let Ok(_lock) = lock_with_retries(&path.with_extension("lock"), CLEANUP_RETRIES) else {
+        let Ok(_lock) = lock_with_budget(&path.with_extension("lock"), CLEANUP_BUDGET) else {
             continue;
         };
         if let Ok(Some(mut record)) = load(&path) {
@@ -267,7 +270,7 @@ impl Attempt {
         // Other accounts are pruned first; this account's record is pruned here, under the one lock
         // this attempt takes and holds until it finishes.
         cleanup(dir, now, &path)?;
-        let lock = lock_with_retries(&path.with_extension("lock"), BUSY_RETRIES)?;
+        let lock = lock_with_budget(&path.with_extension("lock"), BUSY_BUDGET)?;
         let mut record = load(&path)?.unwrap_or_else(|| Record {
             account: account.clone(),
             failures: Vec::new(),
@@ -404,6 +407,26 @@ mod tests {
         assert!(
             Attempt::begin_at(p, "EXAMPLE.test.", 22, "alice", 1001).is_ok(),
             "a descriptor held by a child that has not execed yet is not another instance"
+        );
+        child.join().unwrap();
+    }
+
+    #[test]
+    fn a_slow_fork_exec_window_still_does_not_refuse_a_new_attempt() {
+        // Regression: a fixed ~12 ms retry window was shorter than a loaded child's
+        // fork->exec latency. A real child holds the inherited descriptor for 25 ms here.
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        let held = attempt(p, 1000);
+        let inherited = held._lock.try_clone().unwrap();
+        drop(held);
+        let child = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            drop(inherited);
+        });
+        assert!(
+            Attempt::begin_at(p, "EXAMPLE.test.", 22, "alice", 1001).is_ok(),
+            "transient inherited lock must be retried within the bounded fork budget"
         );
         child.join().unwrap();
     }

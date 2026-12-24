@@ -1,5 +1,14 @@
 # Implementation Status
 
+## 2026-12-24 — HF browser identity fencing and auth guard retry budget
+
+Search/detail replies are identity-fenced (job/owner/auth epoch); logout, token rotation
+and owner switch cancel in-flight transport and clear private metadata/card/files/
+selection/licence/target; new detail request invalidates prior revision state and clears
+old selections; busy clears on completion. `auth_guard` transient fork-lock retries use
+a bounded 150 ms budget (regression with 25 ms hold). hf_browser 5/0, auth_guard 9/0.
+Downloader/HF.4 remain open. Details: `Docs/HuggingFaceBrowserFencing-2026-12-24.md`. Local gates: workspace **4,254/0/48**, all-targets **4,231/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — HF.2 broker transport and desktop Hub browser
 
 Added production EgressBroker Hub transport with bounded public grant, background

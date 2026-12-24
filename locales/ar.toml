@@ -3061,3 +3061,4 @@ authors = ["RCommander contributors"]
 "hf.error.ratelimit" = "تم بلوغ حد Hugging Face؛ انتظر قليلًا ثم أعد المحاولة."
 "hf.error.network" = "تعذر الوصول إلى Hugging Face عبر وسيط الشبكة المعتمد."
 "hf.error.broker" = "رفض وسيط الشبكة الوجهة."
+"hf.error.stale_identity" = "تغيّر الحساب أو الملف الشخصي أثناء تنفيذ الطلب. تم تجاهل النتيجة القديمة؛ ابحث مجددًا."
