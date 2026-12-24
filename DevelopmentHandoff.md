@@ -1,3 +1,10 @@
+## 2026-12-24 — Native Windows VM verification
+
+Windows 11 VM, Rust 1.100.1 MSVC: release build ok; model::hf_ 33/0, i18n_keys
+5/0, new rc-runtime modules green (llama_cpp process tests Unix-only skipped);
+10 pre-existing unrelated rc-runtime failures recorded.
+Details: `Docs/WindowsVerification-2026-12-24.md`.
+
 ## 2026-12-24 — AB.1 browser session first slice
 
 Backend interface + deterministic offline fixture + revision fencing, queue,

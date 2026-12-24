@@ -1,5 +1,15 @@
 # Implementation Status
 
+## 2026-12-24 — Native Windows VM verification (HF.3–HF.5, llama.cpp, Bootstrap, AB.1)
+
+Ran on Windows 11 VM (Rust 1.100.1 MSVC, vcpkg OpenSSL): release build of
+rcommander succeeded; `model::hf_` 33/0 and i18n_keys 5/0 after fixing two
+test-only Windows path comparisons; new rc-runtime modules llama_cpp 2/0
+(Unix-only process tests skipped), bootstrap 4/0, maintenance 2/0, agent_browser
+3/0. Full rc-runtime lib had 10 pre-existing unrelated failures (local_service
+missing host programs, native path prefix tests). No live Windows llama.cpp
+binary or GUI click-through yet. Details: `Docs/WindowsVerification-2026-12-24.md`.
+
 ## 2026-12-24 — AB.1 inspectable background browser session (first slice)
 
 Added `rc-runtime::agent_browser`: backend interface with typed actions, a
