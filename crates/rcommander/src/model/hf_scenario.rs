@@ -802,7 +802,10 @@ fn library_moved_to_a_new_path_is_reattached_and_resumed_without_rewriting_it() 
         model.hf_download.recovered[0].recovery,
         RecoveryState::Resumable
     );
-    assert_eq!(model.hf_download.recovered[0].library_root, moved);
+    assert_eq!(
+        std::fs::canonicalize(&model.hf_download.recovered[0].library_root).unwrap(),
+        std::fs::canonicalize(&moved).unwrap()
+    );
     let receipt_id = model.hf_download.recovered[0].receipt_id.clone();
     model.hf_download_resume_recovered(&receipt_id).unwrap();
     assert!(wait_download(

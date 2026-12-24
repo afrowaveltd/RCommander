@@ -2015,7 +2015,12 @@ mod tests {
         assert!(job.published && job.verified);
         let published = config.join("models/model-Q8_0.gguf");
         assert_eq!(std::fs::read(&published).unwrap(), content);
-        assert_eq!(job.completed_path.as_deref(), Some(published.as_path()));
+        assert_eq!(
+            job.completed_path
+                .as_deref()
+                .and_then(|path| std::fs::canonicalize(path).ok()),
+            std::fs::canonicalize(&published).ok()
+        );
         let descriptor = read_descriptor(&config.join("models")).unwrap();
         assert!(
             descriptor
