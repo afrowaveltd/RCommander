@@ -3001,3 +3001,4 @@ authors = ["RCommander contributors"]
 "agent.board.worker_running" = "Agent worker running…"
 "agent.board.stop_worker" = "Stop worker"
 "agent.worker.error_disconnected" = "The agent worker stopped unexpectedly; the task remains in the durable ledger."
+"context.state.unknown" = "Unknown context capacity"

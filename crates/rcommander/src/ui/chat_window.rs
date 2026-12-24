@@ -374,6 +374,7 @@ fn body(
             crate::model::context_indicator::ContextIndicatorState::Insufficient => {
                 ui.visuals().error_fg_color
             }
+            crate::model::context_indicator::ContextIndicatorState::Unknown => palette.hidden,
         };
         let occupancy = measurement
             .occupancy_percent

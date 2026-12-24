@@ -1,5 +1,15 @@
 # Implementation Status
 
+## 2026-12-24 — Chat fixes: unknown context capacity and sticky recovery notice
+
+Context indicator now distinguishes `Unknown` capacity (unknown window/source or missing
+profile) from proven `Insufficient`; unknown capacity shows `?`, localized
+`context.state.unknown` (EN/CS/AR) and muted colour instead of red error. Terminal
+`ChatRecovery` stages (Unavailable/Cancelled) are cleared when the owner starts a fresh
+question and when a turn completes successfully, while an active recovery is preserved.
+Tests: `unknown_capacity_is_reported_as_unknown_not_insufficient` and
+`terminal_recovery_notice_is_not_sticky_but_active_recovery_is_kept`. Local gates: workspace **4,218/0/48**, all-targets **4,195/0/48**, fmt/strict Clippy/release clean; CI/Windows evidence in handoff after verification.
+
 ## 2026-12-23 — P2 background scheduler worker, safe stop and telemetry
 
 Desktop scheduler rounds now run on a background `rc-agent-scheduler` thread polled

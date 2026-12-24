@@ -216,6 +216,18 @@ impl Model {
     pub fn chat_recovery(&self) -> Option<&ChatRecovery> {
         self.chat_recovery.as_ref()
     }
+    /// Drop a finished recovery notice once the owner starts a fresh turn or a turn
+    /// succeeds. An active recovery is never discarded here.
+    pub(crate) fn clear_terminal_chat_recovery(&mut self) {
+        if self
+            .chat_recovery
+            .as_ref()
+            .is_some_and(|recovery| !recovery.stage.is_active())
+        {
+            // Waiting queued work is preserved; only the stale notice is removed.
+            self.chat_recovery = None;
+        }
+    }
 
     /// The profile's choice for the next new chat request.
     pub fn model_selection(&self) -> ModelSelection {

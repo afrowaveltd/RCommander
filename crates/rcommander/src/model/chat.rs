@@ -1861,6 +1861,9 @@ impl Model {
         if self.chat_session.pending_remote.is_some() {
             return CommandOutcome::None;
         }
+        // A previous exhausted recovery notice is stale once the owner asks a fresh
+        // question; an active recovery is kept and continues its own work.
+        self.clear_terminal_chat_recovery();
         // A new question keeps older waiting work; cancellation is an explicit owner action.
         if self.has_queued_handover() {
             self.report(self.t("handover.queued_kept"));
@@ -6514,6 +6517,7 @@ impl Model {
                 self.release_sent_clipboard_draft(&job);
                 self.report(self.t("workspace.read_more"));
             } else if done {
+                self.clear_terminal_chat_recovery();
                 self.release_sent_clipboard_draft(&job);
                 if self.chat_workspace_is_progressive()
                     && self

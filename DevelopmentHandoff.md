@@ -1,3 +1,9 @@
+## 2026-12-24 — Chat fixes: unknown context capacity and sticky recovery line
+
+Fixed the red “Nedostatečná kapacita kontextu” at chat start with unknown window/profile
+(now Unknown state, not Insufficient) and cleared terminal provider-recovery notices on
+a fresh turn or successful completion while keeping active recoveries and queued waiting work. Local gates: workspace 4,218/0/48, all-targets 4,195/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-23 — P2 background scheduler worker, safe stop and telemetry
 
 Background `AgentJob` thread + poll in UI loop, safe-boundary stop, real active/waiting

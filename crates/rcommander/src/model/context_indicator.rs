@@ -22,6 +22,8 @@ pub enum ContextIndicatorState {
     NearCompression,
     Compressing,
     Insufficient,
+    /// Capacity is not known; this is neither unlimited nor proven insufficient.
+    Unknown,
 }
 
 impl ContextIndicatorState {
@@ -32,6 +34,7 @@ impl ContextIndicatorState {
             Self::NearCompression => "context.state.near_compression",
             Self::Compressing => "context.state.compressing",
             Self::Insufficient => "context.state.insufficient",
+            Self::Unknown => "context.state.unknown",
         }
     }
 
@@ -43,6 +46,7 @@ impl ContextIndicatorState {
             Self::NearCompression => "◆",
             Self::Compressing => "↻",
             Self::Insufficient => "✕",
+            Self::Unknown => "?",
         }
     }
 }
@@ -177,7 +181,7 @@ impl Model {
                     ..ContextBudgetFacts::default()
                 }),
                 model_label: String::new(),
-                state: ContextIndicatorState::Insufficient,
+                state: ContextIndicatorState::Unknown,
                 technical,
                 technical_outcome: TechnicalCompressionOutcome::BelowThreshold,
                 last_compression: None,
@@ -273,23 +277,24 @@ impl Model {
             window.unwrap_or(0),
         );
         let occupancy = measurement.occupancy_percent;
-        let state =
-            if !measurement.whole_request_fits() || measurement.usable_capacity_tokens.is_none() {
-                ContextIndicatorState::Insufficient
-            } else if matches!(
-                technical_outcome,
-                TechnicalCompressionOutcome::Compress { .. }
-            ) && occupancy.is_some_and(|percent| percent >= technical.trigger_percent)
-            {
-                ContextIndicatorState::NearCompression
-            } else if technical.enabled
-                && occupancy
-                    .is_some_and(|percent| percent.saturating_add(5) >= technical.trigger_percent)
-            {
-                ContextIndicatorState::Elevated
-            } else {
-                ContextIndicatorState::Normal
-            };
+        let state = if window.is_none() || measurement.usable_capacity_tokens.is_none() {
+            ContextIndicatorState::Unknown
+        } else if !measurement.whole_request_fits() {
+            ContextIndicatorState::Insufficient
+        } else if matches!(
+            technical_outcome,
+            TechnicalCompressionOutcome::Compress { .. }
+        ) && occupancy.is_some_and(|percent| percent >= technical.trigger_percent)
+        {
+            ContextIndicatorState::NearCompression
+        } else if technical.enabled
+            && occupancy
+                .is_some_and(|percent| percent.saturating_add(5) >= technical.trigger_percent)
+        {
+            ContextIndicatorState::Elevated
+        } else {
+            ContextIndicatorState::Normal
+        };
         let model_label = rc_core::providers::resolve(&self.effective_catalogue(), &profile.id)
             .map(|resolved| format!("{} · {}", resolved.kind.label(), resolved.provider_model))
             .unwrap_or_else(|_| profile.model_id.clone());
@@ -389,7 +394,9 @@ impl Model {
             0,
             window.unwrap_or(0),
         );
-        let state = if !measurement.whole_request_fits() {
+        let state = if window.is_none() || measurement.usable_capacity_tokens.is_none() {
+            ContextIndicatorState::Unknown
+        } else if !measurement.whole_request_fits() {
             ContextIndicatorState::Insufficient
         } else if technical.enabled
             && measurement
@@ -674,5 +681,44 @@ mod tests {
         facts.history_tokens = 901;
         let over = ContextBudgetService::measure(&facts);
         assert!(!over.whole_request_fits());
+    }
+
+    #[test]
+    fn unknown_capacity_is_reported_as_unknown_not_insufficient() {
+        use rc_core::config::Settings;
+        use rc_core::location::Location;
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.agent.model = "tiny:1b".into();
+        settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection::new(
+                "default",
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "tiny".into(),
+                connection_id: "default".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                context_tokens: None,
+                provider_context_tokens: None,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut model = Model::for_test(
+            settings,
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        model.chat_session.input = "Dobrý večer".into();
+        let indicator = model.chat_context_indicator();
+        assert_eq!(indicator.state, ContextIndicatorState::Unknown);
+        assert_eq!(indicator.state.code(), "context.state.unknown");
+        assert_eq!(indicator.state.glyph(), "?");
+        assert_ne!(indicator.state, ContextIndicatorState::Insufficient);
+        assert!(indicator.measurement.max_context_tokens.is_none());
     }
 }

@@ -1327,3 +1327,67 @@ fn a_czech_turn_with_reasoning_and_offered_tools_freezes_real_handover_requireme
     assert_ne!(frozen.participant, "chat");
     model.chat_stop();
 }
+
+#[test]
+fn terminal_recovery_notice_is_not_sticky_but_active_recovery_is_kept() {
+    use crate::model::{
+        chat_recovery::{
+            AttemptOutcome, ChatRecovery, ModelSelection, RecoveryStage, RecoveryStep,
+        },
+        local_service::PendingRestart,
+    };
+    let (mut model, _calls, _profile) = routed_model(true, 100_000);
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Frozen question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    let exhausted = ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny.clone(),
+        stage: RecoveryStage::Unavailable,
+        evidence: Some("nothing answered".into()),
+        steps: vec![RecoveryStep {
+            attempt: tiny.clone(),
+            outcome: AttemptOutcome::Failed,
+        }],
+        alternatives: Vec::new(),
+        resumed_once: false,
+    };
+    model.chat_recovery = Some(exhausted);
+    assert!(model.chat_recovery().is_some());
+    model.chat_recovery = Some(ChatRecovery {
+        stage: RecoveryStage::Planning,
+        ..model.chat_recovery.take().unwrap()
+    });
+    model.clear_terminal_chat_recovery();
+    assert!(
+        model.chat_recovery().is_some(),
+        "an active recovery is never discarded by the stale-notice cleanup"
+    );
+    model.chat_recovery.as_mut().unwrap().stage = RecoveryStage::Unavailable;
+    model.clear_terminal_chat_recovery();
+    assert!(model.chat_recovery().is_none());
+    // Starting a fresh question also clears a previously exhausted notice.
+    let tiny = model.attempt_for("tiny").unwrap();
+    let mut request = PendingRestart::new("default", "Frozen question");
+    request.selection = ModelSelection::Automatic;
+    request.binding.clone_from(&tiny.binding);
+    model.chat_recovery = Some(ChatRecovery {
+        request,
+        preferred: tiny.clone(),
+        current: tiny,
+        stage: RecoveryStage::Unavailable,
+        evidence: None,
+        steps: Vec::new(),
+        alternatives: Vec::new(),
+        resumed_once: false,
+    });
+    model.chat().input = "Fresh question".into();
+    let _ = model.chat_send_from(None);
+    assert!(
+        model.chat_recovery().is_none(),
+        "a new owner question clears the stale unavailable banner"
+    );
+    model.chat_stop();
+}
