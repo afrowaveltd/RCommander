@@ -143,8 +143,22 @@ impl Profiles for FakeProfiles {
     }
 }
 
+/// The exact file name `find_program` looks for on this platform.
+fn fixture_executable(base: &str) -> String {
+    if cfg!(windows) {
+        format!("/fixture/bin/{base}.exe")
+    } else {
+        format!("/fixture/bin/{base}")
+    }
+}
+
+fn fixture_program(base: &str) -> PathBuf {
+    PathBuf::from(fixture_executable(base))
+}
+
 fn installed_strata() -> FakeHost {
-    FakeHost::with(&["/fixture/bin/strata"])
+    let program = fixture_executable("strata");
+    FakeHost::with(&[program.as_str()])
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -355,7 +369,7 @@ fn a_strata_plan_uses_the_engines_own_documented_serve_command() {
     )
     .expect("a plan");
     assert_eq!(plan.engine, LocalEngine::Strata);
-    assert_eq!(plan.program, PathBuf::from("/fixture/bin/strata"));
+    assert_eq!(plan.program, fixture_program("strata"));
     assert_eq!(
         plan.args,
         vec![
@@ -380,10 +394,9 @@ fn a_strata_plan_uses_the_engines_own_documented_serve_command() {
         plan.note
     );
     // The review line is display text and never a shell command.
-    assert!(
-        plan.command_line()
-            .starts_with("/fixture/bin/strata serve --profile")
-    );
+    let command_line = plan.command_line();
+    assert!(command_line.starts_with(&plan.program.display().to_string()));
+    assert!(command_line.contains("serve --profile"));
 }
 
 #[test]
@@ -523,7 +536,8 @@ fn an_owner_named_run_configuration_must_be_one_the_engine_reports() {
 
 #[test]
 fn an_ollama_plan_binds_the_endpoint_the_owner_configured() {
-    let host = FakeHost::with(&["/fixture/bin/ollama"]);
+    let program = fixture_executable("ollama");
+    let host = FakeHost::with(&[program.as_str()]);
     let plan = start_plan(
         &connection(ProviderKind::Ollama, "http://127.0.0.1:11435"),
         &["tiny:1b".to_string()],
@@ -642,7 +656,7 @@ fn an_ipv6_loopback_endpoint_is_written_with_brackets_and_accepted() {
     let plan = start_plan(
         &connection(ProviderKind::Ollama, "http://[::1]:11434"),
         &[],
-        &FakeHost::with(&["/fixture/bin/ollama"]),
+        &FakeHost::with(&[fixture_executable("ollama").as_str()]),
         &FakeProfiles::empty(),
     )
     .expect("loopback IPv6");

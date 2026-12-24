@@ -532,11 +532,9 @@ fn a_denied_folder_is_not_listed_searched_or_named() {
     assert_eq!(allowed["hits"][0]["path"], "src/main.rs", "{allowed}");
 
     // The tools also know the answer without a caller passing it: this is the wiring the app uses.
-    assert!(
-        tools
-            .denials()
-            .denies(&root.join("secrets").join("key.txt"))
-    );
+    let denied_path = root.join("secrets").join("key.txt");
+    let canonical = std::fs::canonicalize(&denied_path).unwrap_or(denied_path);
+    assert!(tools.denials().denies(&canonical));
 }
 
 #[test]

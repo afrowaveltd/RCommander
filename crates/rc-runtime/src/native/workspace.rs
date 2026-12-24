@@ -110,14 +110,30 @@ impl NativeTool for WorkspaceRequestTool {
         Ok(json!({
             "status": "approval_required",
             "name": name,
-            "path": path.display().to_string(),
-            "parent": display_parent.display().to_string(),
+            "path": display_path(&path),
+            "parent": display_path(&display_parent),
             "parent_exists": parent_exists,
             "exists": exists,
             "inside_project": self.context.inside_project(),
             "note": "Nothing has been created. The owner must approve this exact folder in the application."
         }))
     }
+}
+
+/// A path for the owner to read, without the Windows verbatim prefix that
+/// `canonicalize` adds. The approval still refers to the same resolved entry.
+fn display_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return format!(r"\\{rest}");
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return rest.to_string();
+        }
+    }
+    text
 }
 
 /// One portable folder name.
