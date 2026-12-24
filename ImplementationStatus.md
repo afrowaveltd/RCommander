@@ -1,5 +1,14 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 downloader resilience, stale locks and reconciliation
+
+Added process-identity lock ownership with safe stale reclamation, full receipt/staging/
+descriptor reconciliation, recoverable publish-pending without network, rollback of
+unpublished files preserving old models, detached/re-attached volume handling and
+deterministic fault injection. download 9/0 (crate 29/0). EgressBroker streaming adapter
+and desktop downloader UI still open. Details:
+`Docs/HuggingFaceDownloadResilience-2026-12-24.md`. Local gates: rc-huggingface **29/0**, workspace **4,263/0/48**, all-targets **4,240/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — HF.3 download core, review receipts and durable staging
 
 Added `rc-huggingface::download`: durable review receipt + reconciliation, chunked

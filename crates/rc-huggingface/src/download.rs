@@ -27,6 +27,7 @@ pub enum DownloadState {
     WaitingForAuthorization,
     Verifying,
     Publishing,
+    PublishPending,
     Completed,
     Cancelled,
     Failed,
@@ -421,23 +422,82 @@ fn staging_paths(
     Ok((part, meta, lock))
 }
 
-struct LockGuard(PathBuf);
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct DownloadLock {
+    pid: u32,
+    started: Option<String>,
+    token: u64,
+}
+
+struct LockGuard {
+    path: PathBuf,
+    token: u64,
+}
+
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        // Never remove a lock another operation has since taken over.
+        if let Ok(bytes) = std::fs::read(&self.path)
+            && let Ok(lock) = serde_json::from_slice::<DownloadLock>(&bytes)
+            && lock.token == self.token
+        {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
+}
+
+fn lock_is_stale(path: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(path) else {
+        return false;
+    };
+    let Ok(lock) = serde_json::from_slice::<DownloadLock>(&bytes) else {
+        return false;
+    };
+    if lock.pid == 0 {
+        return false;
+    }
+    let identity = rc_core::process_identity::ProcessIdentity {
+        pid: lock.pid,
+        started: lock.started.clone(),
+    };
+    identity.status().is_confirmed_gone()
 }
 
 fn acquire_lock(path: &Path) -> Result<LockGuard, DownloadError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|_| DownloadError::StorageUnavailable)?;
     }
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map(|_| LockGuard(path.to_path_buf()))
-        .map_err(|_| DownloadError::AlreadyInProgress)
+    let token = rand::random::<u64>().max(1);
+    let current = rc_core::process_identity::ProcessIdentity::current();
+    let lock = DownloadLock {
+        pid: current.pid,
+        started: current.started.clone(),
+        token,
+    };
+    let bytes = serde_json::to_vec(&lock).map_err(|_| DownloadError::Io)?;
+    for attempt in 0..2 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(mut file) => {
+                file.write_all(&bytes).map_err(|_| DownloadError::Io)?;
+                file.sync_all().map_err(|_| DownloadError::Io)?;
+                return Ok(LockGuard {
+                    path: path.to_path_buf(),
+                    token,
+                });
+            }
+            Err(_) if attempt == 0 && lock_is_stale(path) => {
+                // Only a lock whose captured process is confirmed exited/replaced may be
+                // reclaimed; live, access-denied, unknown or malformed locks fail closed.
+                let _ = std::fs::remove_file(path);
+            }
+            Err(_) => return Err(DownloadError::AlreadyInProgress),
+        }
+    }
+    Err(DownloadError::AlreadyInProgress)
 }
 
 fn free_bytes(root: &Path) -> Option<u64> {
@@ -739,9 +799,35 @@ pub fn download_receipt(
     control: &StreamControl,
     progress: &mut dyn FnMut(DownloadProgress),
 ) -> Result<ReceiptResult, DownloadError> {
+    download_receipt_with_fault(
+        transport,
+        receipt,
+        library_root,
+        staging_root,
+        urls,
+        control,
+        progress,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn download_receipt_with_fault(
+    transport: &mut dyn DownloadTransport,
+    receipt: &mut ReviewReceipt,
+    library_root: &Path,
+    staging_root: &Path,
+    urls: &[(String, Option<String>)],
+    control: &StreamControl,
+    progress: &mut dyn FnMut(DownloadProgress),
+    fault: Option<DownloadFault>,
+) -> Result<ReceiptResult, DownloadError> {
     receipt.validate()?;
     if urls.len() != receipt.files.len() {
         return Err(DownloadError::InvalidBinding);
+    }
+    if !library_root.is_dir() {
+        return Err(DownloadError::StorageUnavailable);
     }
     receipt.save(library_root)?;
     receipt.record_result(
@@ -808,28 +894,234 @@ pub fn download_receipt(
         bytes_per_second: None,
         eta_seconds: Some(0),
     });
-    // Update descriptor only after all files are verified and published; write_descriptor
-    // uses temp+rename so a crash leaves the previous descriptor intact.
-    let mut descriptor = match read_descriptor(library_root) {
-        Ok(descriptor) => descriptor,
-        Err(_) => LibraryDescriptor {
-            version: 1,
-            library_id: receipt.library_id.clone(),
-            name: "library".into(),
-            models: Vec::new(),
-        },
-    };
-    if descriptor.library_id != receipt.library_id {
-        let result = ReceiptResult {
-            state: DownloadState::Failed,
+    receipt.record_result(
+        library_root,
+        ReceiptResult {
+            state: DownloadState::Publishing,
             transferred_bytes: transferred,
             verified: true,
             published: false,
-            completed_at: Some(now_seconds()),
-            detail: Some("library identity mismatch".into()),
+            completed_at: None,
+            detail: None,
+        },
+    )?;
+    if fault == Some(DownloadFault::FailBeforeDescriptor) {
+        receipt.record_result(
+            library_root,
+            ReceiptResult {
+                state: DownloadState::PublishPending,
+                transferred_bytes: transferred,
+                verified: true,
+                published: false,
+                completed_at: None,
+                detail: Some("injected fault before descriptor publication".into()),
+            },
+        )?;
+        return Err(DownloadError::Io);
+    }
+    match finalize_publish(receipt, library_root) {
+        Ok(result) => Ok(result),
+        Err(error) => {
+            if error != DownloadError::InvalidBinding {
+                let _ = receipt.record_result(
+                    library_root,
+                    ReceiptResult {
+                        state: DownloadState::PublishPending,
+                        transferred_bytes: transferred,
+                        verified: true,
+                        published: false,
+                        completed_at: None,
+                        detail: Some(format!("descriptor publication failed: {error}")),
+                    },
+                );
+            }
+            Err(error)
+        }
+    }
+}
+
+fn finish_error(
+    library_root: &Path,
+    receipt: &mut ReviewReceipt,
+    state: DownloadState,
+    detail: String,
+) -> Result<ReceiptResult, DownloadError> {
+    let result = ReceiptResult {
+        state,
+        transferred_bytes: receipt.result.as_ref().map_or(0, |r| r.transferred_bytes),
+        verified: false,
+        published: false,
+        completed_at: if state.is_terminal() {
+            Some(now_seconds())
+        } else {
+            None
+        },
+        detail: Some(detail),
+    };
+    receipt.record_result(library_root, result.clone())?;
+    Ok(result)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryState {
+    /// Files verified and descriptor references the model.
+    Complete,
+    /// Files verified but descriptor update did not happen; safe to publish without network.
+    PublishPending,
+    /// Partial/missing files with a valid checkpoint/staging binding; safe to resume.
+    Resumable,
+    /// Conflicting or unverifiable state; requires an explicit owner decision.
+    NeedsUserDecision,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reconciliation {
+    pub state: RecoveryState,
+    pub files_expected: usize,
+    pub files_verified: usize,
+    pub verified_bytes: u64,
+    pub descriptor_has_model: bool,
+    pub staging_bytes: u64,
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DownloadFault {
+    /// Simulates process loss after all files were renamed and before the descriptor write.
+    FailBeforeDescriptor,
+}
+
+fn descriptor_matches_model(descriptor: &LibraryDescriptor, receipt: &ReviewReceipt) -> bool {
+    descriptor
+        .find_model(&receipt.repo_id, &receipt.commit, &receipt.variant)
+        .is_some_and(|model| {
+            model.files.len() == receipt.files.len()
+                && receipt.files.iter().all(|file| {
+                    model.files.iter().any(|stored| {
+                        stored.path == file.path
+                            && stored.size == file.size
+                            && stored.sha256 == file.sha256
+                    })
+                })
+        })
+}
+
+fn files_verified_count(
+    root: &Path,
+    receipt: &ReviewReceipt,
+    require_digest: bool,
+) -> (usize, u64, bool) {
+    let mut count = 0usize;
+    let mut bytes = 0u64;
+    let mut all_have_digest = true;
+    for file in &receipt.files {
+        if file.sha256.is_none() {
+            all_have_digest = false;
+        }
+        let Ok(path) = safe_join(root, &file.path) else {
+            continue;
         };
-        let _ = receipt.record_result(library_root, result.clone());
-        return Ok(result);
+        let Ok(meta) = std::fs::metadata(&path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() != file.size {
+            continue;
+        }
+        let verified = match &file.sha256 {
+            Some(expected) => hash_file(&path).ok().is_some_and(|actual| {
+                actual.eq_ignore_ascii_case(expected.strip_prefix("sha256:").unwrap_or(expected))
+            }),
+            None => !require_digest,
+        };
+        if verified {
+            count += 1;
+            bytes += file.size;
+        }
+    }
+    (count, bytes, all_have_digest)
+}
+
+pub fn staging_bytes(staging_root: &Path, receipt: &ReviewReceipt) -> u64 {
+    receipt
+        .files
+        .iter()
+        .filter_map(|file| staging_paths(staging_root, &file.path).ok())
+        .filter_map(|(part, _, _)| std::fs::metadata(part).ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+impl ReviewReceipt {
+    /// Reconcile approved intent, staging, published files and the portable descriptor.
+    pub fn reconcile_full(&self, root: &Path, staging_root: &Path) -> Reconciliation {
+        let (files_verified, verified_bytes, all_have_digest) =
+            files_verified_count(root, self, false);
+        let descriptor = read_descriptor(root).ok();
+        let descriptor_has_model = descriptor
+            .as_ref()
+            .is_some_and(|descriptor| descriptor_matches_model(descriptor, self));
+        let staging = staging_bytes(staging_root, self);
+        let terminal_bad = matches!(
+            self.result.as_ref().map(|r| r.state),
+            Some(DownloadState::Failed | DownloadState::Cancelled)
+        );
+        let state = if files_verified == self.files.len() && descriptor_has_model {
+            RecoveryState::Complete
+        } else if files_verified == self.files.len() && descriptor.is_some() && all_have_digest {
+            RecoveryState::PublishPending
+        } else if !terminal_bad && files_verified < self.files.len() {
+            RecoveryState::Resumable
+        } else {
+            RecoveryState::NeedsUserDecision
+        };
+        let detail = match state {
+            RecoveryState::PublishPending => {
+                Some("files verified; descriptor publication pending".into())
+            }
+            RecoveryState::NeedsUserDecision => {
+                Some("partial or unverifiable content requires owner decision".into())
+            }
+            _ => None,
+        };
+        Reconciliation {
+            state,
+            files_expected: self.files.len(),
+            files_verified,
+            verified_bytes,
+            descriptor_has_model,
+            staging_bytes: staging,
+            detail,
+        }
+    }
+
+    pub fn complete(&self, root: &Path) -> bool {
+        let descriptor = read_descriptor(root).ok();
+        let (verified, _, _) = files_verified_count(root, self, false);
+        verified == self.files.len()
+            && descriptor
+                .as_ref()
+                .is_some_and(|d| descriptor_matches_model(d, self))
+    }
+}
+
+/// Publish a receipt whose files are already verified on the library volume. This is
+/// idempotent, updates only the matching model entry, preserves every other existing
+/// model, and writes the descriptor atomically so a failure leaves the previous one.
+pub fn finalize_publish(
+    receipt: &mut ReviewReceipt,
+    root: &Path,
+) -> Result<ReceiptResult, DownloadError> {
+    receipt.validate()?;
+    if !root.is_dir() {
+        return Err(DownloadError::StorageUnavailable);
+    }
+    let (verified, _, _) = files_verified_count(root, receipt, true);
+    if verified != receipt.files.len() {
+        return Err(DownloadError::LengthMismatch);
+    }
+    let mut descriptor = read_descriptor(root).map_err(|_| DownloadError::InvalidBinding)?;
+    if descriptor.library_id != receipt.library_id {
+        return Err(DownloadError::InvalidBinding);
     }
     let model = LibraryModel {
         repo_id: receipt.repo_id.clone(),
@@ -856,50 +1148,82 @@ pub fn download_receipt(
             && existing.variant == model.variant)
     });
     descriptor.models.push(model);
-    if write_descriptor(library_root, &descriptor).is_err() {
-        let result = ReceiptResult {
-            state: DownloadState::Failed,
-            transferred_bytes: transferred,
+    if write_descriptor(root, &descriptor).is_err() {
+        let pending = ReceiptResult {
+            state: DownloadState::PublishPending,
+            transferred_bytes: receipt.result.as_ref().map_or(0, |r| r.transferred_bytes),
             verified: true,
             published: false,
-            completed_at: Some(now_seconds()),
-            detail: Some("descriptor publish failed; previous descriptor preserved".into()),
+            completed_at: None,
+            detail: Some("descriptor publication failed; previous descriptor preserved".into()),
         };
-        let _ = receipt.record_result(library_root, result.clone());
-        return Ok(result);
+        let _ = receipt.record_result(root, pending);
+        return Err(DownloadError::Io);
     }
     let result = ReceiptResult {
         state: DownloadState::Completed,
-        transferred_bytes: transferred,
+        transferred_bytes: receipt.result.as_ref().map_or(0, |r| r.transferred_bytes),
         verified: true,
         published: true,
         completed_at: Some(now_seconds()),
         detail: None,
     };
-    receipt.record_result(library_root, result.clone())?;
+    receipt.record_result(root, result.clone())?;
     Ok(result)
 }
 
-fn finish_error(
-    library_root: &Path,
+/// Roll back unpublished renamed files into `.rc-rollback/<receipt_id>/`, touching
+/// only files that match the receipt and leaving a published model untouched.
+pub fn rollback_unpublished(receipt: &ReviewReceipt, root: &Path) -> Result<usize, DownloadError> {
+    receipt.validate()?;
+    if let Ok(descriptor) = read_descriptor(root)
+        && descriptor_matches_model(&descriptor, receipt)
+    {
+        return Err(DownloadError::Collision);
+    }
+    let target = root.join(".rc-rollback").join(&receipt.receipt_id);
+    let mut moved = 0usize;
+    for file in &receipt.files {
+        let source = safe_join(root, &file.path).map_err(|_| DownloadError::InvalidPath)?;
+        if !source.is_file() {
+            continue;
+        }
+        if let Some(expected) = &file.sha256
+            && hash_file(&source).ok().as_deref()
+                != Some(expected.strip_prefix("sha256:").unwrap_or(expected))
+        {
+            continue;
+        }
+        let destination =
+            target.join(validate_relative(&file.path).map_err(|_| DownloadError::InvalidPath)?);
+        if let Some(parent) = destination.parent() {
+            std::fs::create_dir_all(parent).map_err(|_| DownloadError::StorageUnavailable)?;
+        }
+        std::fs::rename(&source, &destination).map_err(|_| DownloadError::Io)?;
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+/// Recover without network when files are already verified but publication was
+/// interrupted; returns `Resumable`/`NeedsUserDecision` for other states.
+pub fn recover_receipt(
     receipt: &mut ReviewReceipt,
-    state: DownloadState,
-    detail: String,
-) -> Result<ReceiptResult, DownloadError> {
-    let result = ReceiptResult {
-        state,
-        transferred_bytes: receipt.result.as_ref().map_or(0, |r| r.transferred_bytes),
-        verified: false,
-        published: false,
-        completed_at: if state.is_terminal() {
-            Some(now_seconds())
+    root: &Path,
+    staging_root: &Path,
+) -> Result<Reconciliation, DownloadError> {
+    let report = receipt.reconcile_full(root, staging_root);
+    if report.state == RecoveryState::PublishPending {
+        finalize_publish(receipt, root)?;
+        let mut after = receipt.reconcile_full(root, staging_root);
+        after.state = if receipt.complete(root) {
+            RecoveryState::Complete
         } else {
-            None
-        },
-        detail: Some(detail),
-    };
-    receipt.record_result(library_root, result.clone())?;
-    Ok(result)
+            after.state
+        };
+        return Ok(after);
+    }
+    Ok(report)
 }
 
 fn now_seconds() -> i64 {
@@ -1297,5 +1621,276 @@ mod tests {
         );
         drop(_held);
         assert!(!lock.exists());
+    }
+
+    #[test]
+    fn stale_lock_is_reclaimed_but_live_or_malformed_lock_is_not_stolen() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("target.lock");
+        // A lock held by a confirmed-exited process is stale and may be reclaimed.
+        let stale = DownloadLock {
+            pid: u32::MAX - 7,
+            started: None,
+            token: 9,
+        };
+        std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let guard = acquire_lock(&path).unwrap();
+        let current: DownloadLock = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(current.pid, std::process::id());
+        assert_ne!(current.token, 9);
+        drop(guard);
+        assert!(!path.exists(), "owner removes only its own lock");
+
+        // A live owner's lock is never taken over, even if another caller races it.
+        let live = acquire_lock(&path).unwrap();
+        assert!(matches!(
+            acquire_lock(&path),
+            Err(DownloadError::AlreadyInProgress)
+        ));
+        let lock_bytes = std::fs::read(&path).unwrap();
+        drop(live);
+        let _ = lock_bytes;
+        // Malformed lock fails closed instead of being deleted.
+        std::fs::write(&path, b"not-json").unwrap();
+        assert!(matches!(
+            acquire_lock(&path),
+            Err(DownloadError::AlreadyInProgress)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), b"not-json");
+    }
+
+    #[test]
+    fn interrupted_publication_reconciles_recovers_without_network_and_preserves_old_models() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        let staging = root.join(".rc-staging");
+        std::fs::create_dir_all(&root).unwrap();
+        let content = b"verified-model";
+        let file = fixture_file(content);
+        let mut receipt = fixture_receipt(&root, vec![file.clone()], content.len() as u64);
+        // Seed a previous working model in the descriptor.
+        let mut descriptor = read_descriptor(&root).unwrap();
+        descriptor.models.push(LibraryModel {
+            repo_id: "old/model".into(),
+            repo_type: "model".into(),
+            commit: "fedcba9876543210".into(),
+            variant: "Q4_K_M".into(),
+            quantization: Some("Q4_K_M".into()),
+            total_bytes: 3,
+            files: vec![LibraryFile {
+                path: "old.gguf".into(),
+                size: 3,
+                sha256: None,
+            }],
+            license: None,
+            provenance: "huggingface.co/old/model@fedcba9876543210".into(),
+        });
+        write_descriptor(&root, &descriptor).unwrap();
+        let mut transport = ScriptedDownload {
+            responses: vec![Ok((
+                DownloadHead {
+                    status: 200,
+                    content_length: Some(content.len() as u64),
+                    content_range: None,
+                    validator: None,
+                },
+                vec![content.to_vec()],
+            ))]
+            .into(),
+            requests: vec![],
+        };
+        let fault = download_receipt_with_fault(
+            &mut transport,
+            &mut receipt,
+            &root,
+            &staging,
+            &[(
+                "https://huggingface.co/org/model/resolve/main/x".into(),
+                None,
+            )],
+            &StreamControl::default(),
+            &mut |_| {},
+            Some(DownloadFault::FailBeforeDescriptor),
+        );
+        assert_eq!(fault, Err(DownloadError::Io));
+        assert_eq!(
+            std::fs::read(root.join("Q8_0/model.gguf")).unwrap(),
+            content
+        );
+        let old_descriptor = read_descriptor(&root).unwrap();
+        assert_eq!(
+            old_descriptor.models.len(),
+            1,
+            "previous descriptor preserved"
+        );
+        assert_eq!(old_descriptor.models[0].repo_id, "old/model");
+        let loaded = ReviewReceipt::load(&root, "receipt-1").unwrap();
+        assert_eq!(
+            loaded.result.as_ref().unwrap().state,
+            DownloadState::PublishPending
+        );
+        assert_eq!(
+            loaded.reconcile_full(&root, &staging).state,
+            RecoveryState::PublishPending
+        );
+
+        // Crash/restart recovery publishes without any network transfer.
+        let mut recovered = loaded;
+        let report = recover_receipt(&mut recovered, &root, &staging).unwrap();
+        assert_eq!(report.state, RecoveryState::Complete);
+        assert_eq!(transport.requests.len(), 1, "no second network call");
+        let final_descriptor = read_descriptor(&root).unwrap();
+        assert_eq!(final_descriptor.models.len(), 2, "old model retained");
+        assert!(
+            final_descriptor
+                .find_model("old/model", "fedcba9876543210", "Q4_K_M")
+                .is_some()
+        );
+        assert!(
+            final_descriptor
+                .find_model("org/model", "0123456789abcdef", "Q8_0")
+                .is_some()
+        );
+        assert_eq!(
+            recovered.result.as_ref().unwrap().state,
+            DownloadState::Completed
+        );
+    }
+
+    #[test]
+    fn rollback_of_unpublished_files_preserves_previous_model_and_published_model_is_never_rolled_back()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        let staging = root.join(".rc-staging");
+        std::fs::create_dir_all(&root).unwrap();
+        let content = b"rollback-data";
+        let file = fixture_file(content);
+        let mut receipt = fixture_receipt(&root, vec![file.clone()], content.len() as u64);
+        let mut transport = ScriptedDownload {
+            responses: vec![Ok((
+                DownloadHead {
+                    status: 200,
+                    content_length: Some(content.len() as u64),
+                    content_range: None,
+                    validator: None,
+                },
+                vec![content.to_vec()],
+            ))]
+            .into(),
+            requests: vec![],
+        };
+        let _ = download_receipt_with_fault(
+            &mut transport,
+            &mut receipt,
+            &root,
+            &staging,
+            &[("https://huggingface.co/x".into(), None)],
+            &StreamControl::default(),
+            &mut |_| {},
+            Some(DownloadFault::FailBeforeDescriptor),
+        );
+        let moved = rollback_unpublished(&receipt, &root).unwrap();
+        assert_eq!(moved, 1);
+        assert!(!root.join("Q8_0/model.gguf").exists());
+        assert_eq!(
+            std::fs::read(root.join(".rc-rollback/receipt-1/Q8_0/model.gguf")).unwrap(),
+            content
+        );
+        assert!(
+            read_descriptor(&root)
+                .unwrap()
+                .find_model("org/model", "0123456789abcdef", "Q8_0")
+                .is_none()
+        );
+        // Publish properly, then rollback must refuse to touch a published model.
+        let mut receipt2 = receipt.clone();
+        receipt2.receipt_id = "receipt-2".into();
+        receipt2.result = None;
+        std::fs::create_dir_all(root.join("Q8_0")).unwrap();
+        std::fs::write(root.join("Q8_0/model.gguf"), content).unwrap();
+        finalize_publish(&mut receipt2, &root).unwrap();
+        assert_eq!(
+            rollback_unpublished(&receipt2, &root),
+            Err(DownloadError::Collision)
+        );
+        assert!(root.join("Q8_0/model.gguf").is_file());
+    }
+
+    #[test]
+    fn detached_storage_waits_then_resumes_and_unknown_state_needs_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        let moved = dir.path().join("lib-offline");
+        let staging = root.join(".rc-staging");
+        std::fs::create_dir_all(&root).unwrap();
+        let content = b"offline-resume";
+        let file = fixture_file(content);
+        let mut receipt = fixture_receipt(&root, vec![file.clone()], content.len() as u64);
+        let mut transport = ScriptedDownload {
+            responses: vec![].into(),
+            requests: vec![],
+        };
+        // Volume detached before the job starts: never falls back to another disk.
+        std::fs::rename(&root, &moved).unwrap();
+        assert_eq!(
+            download_receipt(
+                &mut transport,
+                &mut receipt,
+                &root,
+                &staging,
+                &[("https://huggingface.co/x".into(), None)],
+                &StreamControl::default(),
+                &mut |_| {},
+            ),
+            Err(DownloadError::StorageUnavailable)
+        );
+        assert!(!root.exists());
+        // Reattach at the same local mapping and complete from scratch (no silent disk).
+        std::fs::rename(&moved, &root).unwrap();
+        let mut transport = ScriptedDownload {
+            responses: vec![Ok((
+                DownloadHead {
+                    status: 200,
+                    content_length: Some(content.len() as u64),
+                    content_range: None,
+                    validator: None,
+                },
+                vec![content.to_vec()],
+            ))]
+            .into(),
+            requests: vec![],
+        };
+        let result = download_receipt(
+            &mut transport,
+            &mut receipt,
+            &root,
+            &staging,
+            &[("https://huggingface.co/x".into(), None)],
+            &StreamControl::default(),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(result.state, DownloadState::Completed);
+        // A failed job with an unverifiable staging remnant is never auto-resumed.
+        let mut unknown = receipt.clone();
+        unknown.receipt_id = "receipt-unknown".into();
+        unknown.files = vec![fixture_file(b"different")];
+        unknown.required_bytes = 9;
+        unknown.network.max_bytes = 9 + 1024;
+        unknown.result = Some(ReceiptResult {
+            state: DownloadState::Failed,
+            transferred_bytes: 2,
+            verified: false,
+            published: false,
+            completed_at: Some(1),
+            detail: Some("unknown".into()),
+        });
+        std::fs::create_dir_all(staging.join("Q8_0")).unwrap();
+        std::fs::write(staging.join("Q8_0/model.rc-part"), b"xx").unwrap();
+        assert_eq!(
+            unknown.reconcile_full(&root, &staging).state,
+            RecoveryState::NeedsUserDecision
+        );
     }
 }

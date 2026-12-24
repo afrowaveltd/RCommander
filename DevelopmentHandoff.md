@@ -1,3 +1,11 @@
+## 2026-12-24 — HF.3 downloader resilience, stale locks and reconciliation
+
+Safe stale lock detection via shared process identity, recovery without network after
+publication interruption, rollback preserving old descriptor, detach/reattach handling
+and fault injection; download 9/0. Next: EgressBroker streaming adapter with local HTTP
+fixture, then desktop job/UI wiring. Details:
+`Docs/HuggingFaceDownloadResilience-2026-12-24.md`. Local gates: rc-huggingface 29/0, workspace 4,263/0/48, all-targets 4,240/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — HF.3 download core, review receipts and durable staging
 
 Headless streaming downloader + review receipt + 64-bit resume + digest/atomic publish +

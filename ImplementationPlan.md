@@ -383,6 +383,16 @@ atomic publication and portable descriptor update, with 5/0 tests including synt
 remain open. See
 [Docs/HuggingFaceDownloadCore-2026-12-24.md](Docs/HuggingFaceDownloadCore-2026-12-24.md).
 
+### HF.3 downloader resilience slice (2026-12-24)
+
+Process-identity stale-lock reclamation (fail-closed for live/denied/unknown/malformed),
+full receipt/staging/files/descriptor reconciliation, recoverable publish-pending without
+network, unpublished-file rollback preserving old models and deterministic pre-descriptor
+fault injection are implemented in `rc-huggingface::download` (9/0 tests). Production
+EgressBroker streaming adapter + local HTTP test and desktop job/UI integration remain
+open. See
+[Docs/HuggingFaceDownloadResilience-2026-12-24.md](Docs/HuggingFaceDownloadResilience-2026-12-24.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,
