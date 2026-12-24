@@ -50,6 +50,16 @@ Start offline with an inspectable session and owner takeover. Require AB.2
 containment before live navigation. Reuse P2, Inbox and research evidence.
 Keep HF.1–HF.4 delivery independent and first in the current queue.
 
+**2026-12-24 — First local AI technician, maintenance and Family House
+(planned).** [Delivery contract, boundaries and acceptance tests](Docs/BootstrapAndFamilyHouse-2026-12-24.md).
+BA.1–BA.10 extend 39.5–39.7, 40.1–40.3 and HF.3–HF.6 with optional CPU
+llama.cpp bootstrap, a setup-only agent, measured backend selection,
+deterministic fallback and repair. MH.1–MH.3 separate reviewed privileged
+installation and recovery from AI. FH.1–FH.4 cover owner-allocated VMware
+workspaces, guest autonomy, host isolation and optional low-reboot FamilyOS
+research. Keep HF Hub search → reviewed download → catalogue as the next
+desktop milestone. None of BA/MH/FH blocks it or ordinary file management.
+
 **HF.3 storage and onboarding (owner direction, planned).** Before the first
 model download, explain potential sizes from MB to hundreds of GB. Offer
 the profile default, Choose folder and Use existing library. Allow skipping
