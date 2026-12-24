@@ -1,5 +1,16 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 portable model library storage contracts
+
+Added `rc-huggingface::library`: portable `rc-model-library.json` UUID identity with
+relative paths/provenance/license and forbidden-secret/absolute-path checks, local named
+storage config (default/per-job override), explicit-consent attach, reinstall reattach,
+duplicate/volume-change/read-only/space/identity fail-closed resolution with no
+system-disk fallback, staging under approved root, verified existing content and
+read-only native-store scan. rc-huggingface 20/0. Desktop chooser UI, downloader
+execution, HF desktop UI and HF.4 engine import remain open. Details:
+`Docs/HuggingFaceStorage-2026-12-24.md`. Local gates: rc-huggingface **20/0**, workspace **4,243/0/48**, all-targets **4,220/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — Hugging Face foundation (HF.1–HF.4 groundwork)
 
 Added `rc-huggingface` headless crate: scoped accounts/OAuth PKCE/device/token storage

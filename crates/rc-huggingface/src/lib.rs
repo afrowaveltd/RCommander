@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod gguf;
 pub mod hub;
+pub mod library;
 pub mod manifest;
 
 pub use auth::{

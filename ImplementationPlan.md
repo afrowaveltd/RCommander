@@ -323,6 +323,17 @@ selection/registration planning. Desktop UI, network transport wiring, backgroun
 download execution, actual Ollama import/local test and native smoke remain open; see
 [Docs/HuggingFaceFoundation-2026-12-24.md](Docs/HuggingFaceFoundation-2026-12-24.md).
 
+### HF.3 portable library storage slice (2026-12-24)
+
+Headless `rc-huggingface::library` now provides the portable `rc-model-library.json`
+descriptor (UUID identity, relative paths, provenance, license, no secrets/absolute
+paths), local named storage config with default/per-job override, owner-consented
+attach and reinstall `reattach`, fail-closed volume/identity/read-only/space checks
+with no system-disk fallback, staging under approved root, verified-existing-content
+checks and read-only runtime-store scan. Desktop chooser UI, OS volume fingerprint
+discovery, actual downloader execution, HF desktop UI and HF.4 engine import remain
+open. See [Docs/HuggingFaceStorage-2026-12-24.md](Docs/HuggingFaceStorage-2026-12-24.md).
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,
