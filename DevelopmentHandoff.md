@@ -1,3 +1,27 @@
+## 2026-12-24 — Next desktop delivery after HF foundation
+
+Read the new HF.3 storage and onboarding requirements near the top of
+[the roadmap](ImplementationPlan.md). New AB.1–AB.4
+[Agent Browser plan](Docs/AgentBrowser-2026-12-24.md) is queued separately.
+No implementation or new test evidence is claimed here.
+
+1. Test first. Extend the existing Model Library and rc-huggingface contracts.
+   Ship the first-run destination chooser and read-only reattach flow first.
+   Prove one physical library at two mount points, no duplicate download,
+   no silent system disk use and no mutation of Ollama/Strata stores.
+2. Connect brokered Hub search, details and variant selection to desktop.
+   Start anonymous, then wire owner-scoped account flows with wallet and
+   revocation checks. Never forward a bearer to an unapproved origin.
+3. Prove a tiny fixture goes from search through pinned review and consent
+   to staged, cancellable, resumable, verified and atomic publication and
+   catalogue discovery. Test 200/206, validator changes, redirects, hash
+   mismatch, crash, concurrent jobs and volume replacement. Keep UI responsive.
+4. Proceed to HF.4 reviewed registration where supported. Report actual
+   inference separately from mock registration. Then begin AB.1 offline.
+   Preserve existing P2 recovery and wait backlog. No live paid calls, large
+   downloads or production configuration changes. Record Linux, Windows,
+   localization, GUI and CI evidence by exact SHA.
+
 ## 2026-12-24 — Hugging Face foundation (HF.1–HF.4 groundwork)
 
 New headless `rc-huggingface` crate: HF.1 auth/wallet/OAuth/device contracts, HF.2 Hub
