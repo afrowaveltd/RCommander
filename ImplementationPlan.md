@@ -252,6 +252,24 @@ and a stale provider result cannot overwrite a newer revision. See
 Coordinated app shutdown drain, inbox list/history/reminders/conditional approvals, wait
 adapters and HF.1–HF.4 remain open.
 
+### P2 interruption reasons and restart continuation (owner direction, 2026-12-24)
+
+Planned additive requirements for the durable agent scheduler:
+
+- Persist a typed interruption reason distinct from a generic error: explicit owner
+  pause, orderly application shutdown, unexpected crash/process loss, and provider
+  cancellation. A shutdown timeout where the provider ignores cancellation and the
+  process exits must be recorded as incomplete/unknown execution, never as successful
+  worker completion.
+- Configurable automatic continuation after restart, both globally and per agent.
+  Default stays conservative (no automatic replay of interrupted work until evaluated).
+- Before any automatic continuation verify the saved checkpoint, current permissions,
+  current task revision and lease validity; stale or mismatched work is not resumed
+  automatically. Never automatically repeat an external operation whose outcome is
+  unknown (`OutcomeUnknown` requires explicit owner resolution).
+- Tests must cover providers that ignore cancel and exceed the shutdown timeout, and
+  prove process exit is not equated with successful completion.
+
 ### P2 orderly shutdown note (2026-12-24)
 
 App quit drains the agent worker with bounded cancel/wait (`shutdown_agent_worker`) so
@@ -259,6 +277,15 @@ in-flight generation checkpoints partial output as interrupted and restart does 
 auto-repeat it; explicit Resume continues. Task Board shows live partial preview.
 See [Docs/P2ShutdownAndPartialOutput-2026-12-24.md](Docs/P2ShutdownAndPartialOutput-2026-12-24.md).
 Lease fencing, chat transcript partial streaming, inbox/adapters and HF.1–HF.4 remain.
+
+### Hugging Face foundation slice (2026-12-24)
+
+Headless `rc-huggingface` crate now has HF.1 authorization/account contracts over the
+existing SecretStore, HF.2 Hub search/model/tree/card contracts over an injected
+transport, HF.3 reviewed selection/path/license/resume rules, and HF.4 GGUF variant
+selection/registration planning. Desktop UI, network transport wiring, background
+download execution, actual Ollama import/local test and native smoke remain open; see
+[Docs/HuggingFaceFoundation-2026-12-24.md](Docs/HuggingFaceFoundation-2026-12-24.md).
 
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 

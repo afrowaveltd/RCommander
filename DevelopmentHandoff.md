@@ -1,3 +1,11 @@
+## 2026-12-24 — Hugging Face foundation (HF.1–HF.4 groundwork)
+
+New headless `rc-huggingface` crate: HF.1 auth/wallet/OAuth/device contracts, HF.2 Hub
+catalogue/card contracts, HF.3 selection/path/license/resume rules, HF.4 GGUF
+planning; 15/0 tests. Remaining: desktop integration, real transport, downloader
+execution, engine import and native smoke. Details:
+`Docs/HuggingFaceFoundation-2026-12-24.md`. Local gates: rc-huggingface 15/0, workspace 4,238/0/48, all-targets 4,215/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — P2 orderly shutdown and live partial output
 
 Quit/on_exit bounded drain + cancel of agent worker, interrupted checkpoint without

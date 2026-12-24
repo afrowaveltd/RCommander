@@ -1,5 +1,16 @@
 # Implementation Status
 
+## 2026-12-24 — Hugging Face foundation (HF.1–HF.4 groundwork)
+
+Added `rc-huggingface` headless crate: scoped accounts/OAuth PKCE/device/token storage
+over existing SecretStore (HF.1), Hub search/model/tree/card contracts with host-safe
+auth and sanitized untrusted cards (HF.2), reviewed selection manifest with immutable
+commit, shard/auxiliary selection, license acknowledgement, path/symlink/disk/resume
+rules (HF.3 groundwork), and GGUF variant detection/registration planning (HF.4
+groundwork). Tests 15/0. Desktop UI, network transport, downloader execution, actual
+Ollama import/test and native smoke remain open. Details:
+`Docs/HuggingFaceFoundation-2026-12-24.md`. Local gates: rc-huggingface 15/0, workspace **4,238/0/48**, all-targets **4,215/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — P2 orderly shutdown and live partial output
 
 `Model::shutdown_agent_worker` cancels/drains generation on quit and on_exit; interrupt

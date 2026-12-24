@@ -3533,6 +3533,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "rc-huggingface"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "rand",
+ "rc-core",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "rc-i18n"
 version = "0.1.0"
 dependencies = [
