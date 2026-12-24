@@ -32,7 +32,7 @@
 
 ## Verified locally
 
-`model::agentflow` **13/0** including:
+`model::agentflow` **12/0** including:
 * streaming backend emits chunks after 160 ms pre-content delay: live telemetry observed
   with a real rate and generating phase; persisted task has non-zero measured speed,
   active time and waiting time >= 100 ms for pre-content wait;
@@ -43,7 +43,7 @@
 * blocking non-streaming backend still returns submit in <200 ms with wait counted as
   waiting rather than active speed.
 
-`agent_scheduler` **12/0** including `late_provider_result_cannot_overwrite_revised_or_cancelled_task`:
+`agent_scheduler` **11/0** including `late_provider_result_cannot_overwrite_revised_or_cancelled_task`:
 concurrent revise while provider blocked → stale result discarded, actual tokens
 charged, new revision dispatched and completed. `rc-i18n` 68/0.
 

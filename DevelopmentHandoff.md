@@ -2,8 +2,8 @@
 
 Streaming provider + StreamControl + GenerationTracker, live board telemetry,
 interrupt generation with partial checkpoint, auto-dispatch of tasks added during a
-run, and stale-result guard. 13/0 agentflow, 12/0 scheduler; remaining limits and next
-steps in `Docs/P2SchedulerStreaming-2026-12-23.md`. Local gates: workspace 4,222/0/48, all-targets 4,199/0/48, fmt/strict Clippy/release clean.
+run, and stale-result guard. 12/0 agentflow, 11/0 scheduler; remaining limits and next
+steps in `Docs/P2SchedulerStreaming-2026-12-23.md`. Local gates: workspace 4,222/0/48, all-targets 4,199/0/48, fmt/strict Clippy/release clean. Windows VM on `7b46a71`: model::agentflow 12/0, agent_scheduler 11/0, rc-i18n 68/0. Hosted Linux UI regressions `51549308386` and Quality gates `51549308404` success.
 
 ## 2026-12-24 — Chat fixes: unknown context capacity and sticky recovery line
 
