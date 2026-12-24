@@ -2,7 +2,7 @@
 
 Fixed the red “Nedostatečná kapacita kontextu” at chat start with unknown window/profile
 (now Unknown state, not Insufficient) and cleared terminal provider-recovery notices on
-a fresh turn or successful completion while keeping active recoveries and queued waiting work. Local gates: workspace 4,218/0/48, all-targets 4,195/0/48, fmt/strict Clippy/release clean.
+a fresh turn or successful completion while keeping active recoveries and queued waiting work. Local gates: workspace 4,218/0/48, all-targets 4,195/0/48, fmt/strict Clippy/release clean. Windows VM on `8de30ca`: three focused tests 1/0 each, rc-i18n 68/0. Hosted Linux UI regressions `51478988727` and Quality gates `51478988713` success.
 
 ## 2026-12-23 — P2 background scheduler worker, safe stop and telemetry
 

@@ -8,7 +8,7 @@ profile) from proven `Insufficient`; unknown capacity shows `?`, localized
 `ChatRecovery` stages (Unavailable/Cancelled) are cleared when the owner starts a fresh
 question and when a turn completes successfully, while an active recovery is preserved.
 Tests: `unknown_capacity_is_reported_as_unknown_not_insufficient` and
-`terminal_recovery_notice_is_not_sticky_but_active_recovery_is_kept`. Local gates: workspace **4,218/0/48**, all-targets **4,195/0/48**, fmt/strict Clippy/release clean; CI/Windows evidence in handoff after verification.
+`terminal_recovery_notice_is_not_sticky_but_active_recovery_is_kept`. Local gates: workspace **4,218/0/48**, all-targets **4,195/0/48**, fmt/strict Clippy/release clean. Windows VM on `8de30ca`: unknown capacity 1/0, terminal recovery 1/0, waiting-work regression 1/0, rc-i18n 68/0. Hosted Linux UI regressions `51478988727` success and Quality gates `51478988713` success on `8de30ca`.
 
 ## 2026-12-23 — P2 background scheduler worker, safe stop and telemetry
 
