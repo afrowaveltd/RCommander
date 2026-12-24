@@ -7,7 +7,7 @@ checkpoints partial as `PARTIAL_OUTPUT`, task stays Paused on restart without au
 replay, explicit Resume completes; Task Board shows live partial preview. Test
 `orderly_shutdown_drains_generation_and_restart_resumes_without_duplicate_work` 1/0;
 agentflow 13/0, scheduler/i18n unchanged. Details:
-`Docs/P2ShutdownAndPartialOutput-2026-12-24.md`. Local gates: workspace **4,223/0/48**, all-targets **4,200/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+`Docs/P2ShutdownAndPartialOutput-2026-12-24.md`. Local gates: workspace **4,223/0/48**, all-targets **4,200/0/48**, fmt/strict Clippy/release clean. Windows VM on `d13318a`: `model::agentflow` **13/0**, `rc-i18n` **68/0**. Hosted Linux UI regressions `51554973663` success and Quality gates `51554973507` success on `d13318a`.
 
 ## 2026-12-23 — P2 scheduler streaming, live telemetry and concurrency guards
 
