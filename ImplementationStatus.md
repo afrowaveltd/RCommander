@@ -1,5 +1,23 @@
 # Implementation Status
 
+## 2026-12-24 — Strict workspace verification (Linux and Windows)
+
+- Linux: `cargo clippy --locked --workspace --all-targets -- -D warnings`,
+  `cargo test --locked --workspace --all-targets` and
+  `cargo build --locked --release --workspace` all completed with exit 0
+  (workspace run based on `b6996fb`; later commits are portability/test gates
+  re-verified per crate).
+- Windows VM: `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  clean at `251ad14`; `rc-runtime --lib` 522/0/2 ignored; release build of
+  `rcommander` succeeded at `251ad14`. Windows-only clippy warnings in rc-core,
+  rc-network (boxed TLS Wire), rc-runtime/rc-agent/rc-huggingface test fixtures
+  and the desktop llama test module were fixed without weakening assertions.
+- Real Chrome AB.2 tests pass on Linux Chrome 159; skipped when Chrome absent.
+- No suitable small local GGUF model exists on the host (only ggml-vocab
+  tokenizer files); no real model download was made, so llama.cpp inference
+  remains fixture-verified only and no GPU acceleration is claimed verified.
+- Details: `Docs/WindowsVerification-2026-12-24.md`.
+
 ## 2026-12-24 — AB.2 real isolated Chrome backend
 
 Added `rc-runtime::browser_chrome`: real headless Chrome over loopback DevTools

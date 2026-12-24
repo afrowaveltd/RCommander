@@ -1,3 +1,10 @@
+## 2026-12-24 — Strict workspace verification
+
+Linux workspace all-targets clippy/tests/release exit 0 at b6996fb; Windows
+workspace all-targets clippy clean at 251ad14, rc-runtime 522/0/2 ignored,
+rcommander release built. No local real GGUF model; no GPU inference claimed.
+Details: `Docs/WindowsVerification-2026-12-24.md`.
+
 ## 2026-12-24 — AB.2 real isolated Chrome backend
 
 Chrome headless over loopback CDP, isolated temp profile, blocked external DNS,

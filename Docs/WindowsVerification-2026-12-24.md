@@ -1,5 +1,30 @@
 # Native Windows VM verification — HF.3–HF.5, llama.cpp, Bootstrap, AB.1
 
+## Follow-up 2026-12-24 (portability, strict Clippy, release)
+
+- All 10 earlier `rc-runtime` lib failures were test/platform portability, not
+  product logic: local_service fixtures now install platform-suffixed `.exe`
+  program names, workspace proposals strip the Windows `\\?\` verbatim prefix
+  from displayed paths, and the deny-set test passes a canonical path as its
+  contract requires.
+- Windows VM reruns after the fixes:
+  - `cargo test --locked -p rc-runtime --lib`: **522 passed, 0 failed, 2 ignored**
+    (commit `b6996fb`), including llama.cpp lifecycle tests that apply on
+    Windows and all new bootstrap run/agent tests.
+  - `cargo clippy --locked --workspace --all-targets -- -D warnings`: **clean**
+    at commit `251ad14`; fixed Windows-only warnings in `rc-core` (drive/home
+    return forms, unused `mounted_now`, executable bool), `rc-network` (boxed
+    TLS `Wire` variant), `rc-runtime` (Unix-only test module gate),
+    `rc-agent`/`rc-huggingface` test fixture warnings, and the desktop
+    Unix-only llama test module.
+  - `cargo build --locked --release -p rcommander`: **success** at commit
+    `251ad14`.
+- `browser_chrome` tests run and return early when Chrome is not installed on
+  the VM; no live Chrome launch is claimed there (real Chrome tests are on the
+  Linux host, Chrome 159).
+
+## Initial verification on commit 9eb1c4a
+
 Environment: `SLAVEK-WIN11` (192.168.1.27), Windows 11, Rust 1.100.1 MSVC,
 worktree `C:\Users\vmware\RCommander-hf` at commit `9eb1c4a` (includes all new
 code through the Windows path-canonicalization test fix), vcpkg OpenSSL
