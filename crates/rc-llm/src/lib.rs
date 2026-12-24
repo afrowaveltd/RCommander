@@ -13,11 +13,13 @@ pub use rc_network::http;
 
 mod deepseek;
 mod live_acceptance;
+mod llama_cpp;
 mod ollama_cloud;
 mod ollama_generation;
 mod openai_chat;
 mod strata;
 pub use deepseek::{Balance, BalanceLine, DeepSeekProvider};
+pub use llama_cpp::LlamaCppProvider;
 pub use ollama_cloud::{Balance as CloudBalance, Usage as CloudUsage};
 pub use strata::StrataProvider;
 #[cfg(test)]
@@ -719,7 +721,7 @@ pub fn inference_destination(
     let base = base.trim_end_matches('/');
     let url = match kind {
         ProviderKind::Ollama => format!("{base}/api/chat"),
-        ProviderKind::Strata => format!(
+        ProviderKind::Strata | ProviderKind::LlamaCpp => format!(
             "{}/v1/chat/completions",
             base.strip_suffix("/v1").unwrap_or(base)
         ),
@@ -1755,13 +1757,13 @@ pub fn reviewed_request_body(
             body["stream_options"] = serde_json::json!({"include_usage": true});
             Ok(body.to_string())
         }
-        ProviderKind::Strata => {
+        ProviderKind::Strata | ProviderKind::LlamaCpp => {
             if request.requested_runtime_context.is_some()
                 || request.max_output_tokens == Some(0)
                 || request.reasoning.is_some()
             {
                 return Err(LlmError::new(
-                    "reviewed Strata inference requires provider-default reasoning and context",
+                    "reviewed local inference requires provider-default reasoning and context",
                 ));
             }
             let mut body = openai_chat::request_body(request, true);

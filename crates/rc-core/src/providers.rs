@@ -36,6 +36,10 @@ pub enum ProviderKind {
     Ollama,
     /// Optional Strata inference through Chat Completions.
     Strata,
+    /// A supervised local llama.cpp server serving GGUF files directly from the
+    /// approved model library. It speaks OpenAI-compatible Chat Completions on
+    /// loopback and is launched and unloaded by RCommander.
+    LlamaCpp,
     /// DeepSeek's own API, over its documented Chat Completions protocol.
     ///
     /// A separate connection kind rather than "Strata pointing at another URL": the endpoint, the
@@ -89,6 +93,7 @@ impl ProviderKind {
         match self {
             ProviderKind::Ollama => "ollama",
             ProviderKind::Strata => "strata",
+            ProviderKind::LlamaCpp => "llama-cpp",
             ProviderKind::DeepSeek => "deepseek",
             ProviderKind::OllamaCloud => "ollama-cloud",
         }
@@ -98,6 +103,7 @@ impl ProviderKind {
         match self {
             Self::Ollama => "http://127.0.0.1:11434",
             Self::Strata => "http://127.0.0.1:8080",
+            Self::LlamaCpp => "http://127.0.0.1:8080",
             // The documented server address; the API is reached over HTTPS only.
             Self::DeepSeek => "https://api.deepseek.com",
             // The documented direct cloud endpoint; a local server is a different connection kind.
@@ -113,7 +119,10 @@ impl ProviderKind {
     /// merely shares a protocol — an OpenAI-compatible endpoint that forwards elsewhere — is not
     /// covered by this and stays [`crate::locality::Locality::Unknown`] until it proves otherwise.
     pub fn serves_local_inference(self) -> bool {
-        matches!(self, ProviderKind::Ollama | ProviderKind::Strata)
+        matches!(
+            self,
+            ProviderKind::Ollama | ProviderKind::Strata | ProviderKind::LlamaCpp
+        )
     }
 
     /// Which model-management operations this provider kind actually implements.
@@ -144,6 +153,16 @@ impl ProviderKind {
                 update: false,
                 storage: false,
             },
+            // The llama.cpp server lists the model it currently serves; model
+            // lifecycle is owned by the supervised runtime binding, not by a
+            // remote management API.
+            ProviderKind::LlamaCpp => ModelManagement {
+                discover: true,
+                install: false,
+                remove: false,
+                update: false,
+                storage: false,
+            },
             // A hosted service manages its own catalogue. Nothing here can install, remove or inspect the
             // provider's storage, and pretending otherwise would invite a user to try.
             ProviderKind::DeepSeek | ProviderKind::OllamaCloud => ModelManagement {
@@ -160,7 +179,7 @@ impl ProviderKind {
                 configured.strip_suffix(":latest").unwrap_or(configured)
                     == observed.strip_suffix(":latest").unwrap_or(observed)
             }
-            Self::Strata => configured == observed,
+            Self::Strata | Self::LlamaCpp => configured == observed,
             // A hosted provider's model identifiers are exact: `deepseek-chat` and
             // `deepseek-reasoner` are different deployments, and so is every later revision.
             Self::DeepSeek => configured == observed,
@@ -184,6 +203,7 @@ impl ProviderKind {
         match text.trim().to_ascii_lowercase().as_str() {
             "" | "ollama" => Some(ProviderKind::Ollama),
             "strata" => Some(ProviderKind::Strata),
+            "llama-cpp" | "llama_cpp" | "llamacpp" | "llama.cpp" => Some(ProviderKind::LlamaCpp),
             "deepseek" => Some(ProviderKind::DeepSeek),
             // The documented spelling, plus the underscores an older settings file might carry.
             "ollama-cloud" | "ollama_cloud" | "ollamacloud" => Some(ProviderKind::OllamaCloud),

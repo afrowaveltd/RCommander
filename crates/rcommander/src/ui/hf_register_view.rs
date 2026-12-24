@@ -75,6 +75,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, mode: HfSto
         );
     }
     show_bindings(ui, model, palette, mode, &mut actions);
+    crate::ui::hf_llama_view::show(ui, model, palette);
     if mode == HfStorageMode::Simple {
         ui.label(
             RichText::new(model.t("hf.register.simple_note"))

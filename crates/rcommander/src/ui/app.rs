@@ -1737,6 +1737,7 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_hf_browser()
             || self.model.poll_hf_download()
             || self.model.poll_hf_register()
+            || self.model.poll_hf_llama()
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }

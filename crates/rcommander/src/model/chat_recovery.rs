@@ -1439,6 +1439,7 @@ pub(crate) fn engine_label(kind: ProviderKind) -> &'static str {
     match kind {
         ProviderKind::Ollama => "Ollama",
         ProviderKind::Strata => "Strata",
+        ProviderKind::LlamaCpp => "llama.cpp",
         ProviderKind::DeepSeek => "DeepSeek",
         ProviderKind::OllamaCloud => "Ollama Cloud",
     }

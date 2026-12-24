@@ -42,6 +42,7 @@ pub enum ServiceClass {
     OllamaLocal,
     OllamaCloud,
     StrataLocal,
+    LlamaCppLocal,
     DeepSeek,
     OpenAi,
     Other,
@@ -51,7 +52,9 @@ impl ServiceClass {
     /// The factory table from CHAT.2a.3a, evaluated for this service.
     pub fn factory(self) -> FactoryProfile {
         let mode = match self {
-            ServiceClass::OllamaLocal | ServiceClass::StrataLocal => EconomicMode::Disabled,
+            ServiceClass::OllamaLocal | ServiceClass::StrataLocal | ServiceClass::LlamaCppLocal => {
+                EconomicMode::Disabled
+            }
             ServiceClass::OllamaCloud | ServiceClass::DeepSeek | ServiceClass::Other => {
                 EconomicMode::Light
             }

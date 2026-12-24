@@ -1149,6 +1149,11 @@ impl Model {
         }
     }
 
+    pub(crate) fn hf_register_store_probe(&mut self, binding_id: &str, probe: InstallationProbe) {
+        self.hf_register.benchmark = Some(probe.clone());
+        self.record_binding_benchmark(binding_id, probe);
+    }
+
     fn record_binding_benchmark(&mut self, binding_id: &str, probe: InstallationProbe) {
         let path = self.hf_register_bindings_path();
         let Ok(mut store) = BindingStore::load(&path) else {

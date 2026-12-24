@@ -1,3 +1,13 @@
+## 2026-12-24 — llama.cpp runtime integration
+
+Verified runtime packages + notices, capability probe (CPU fallback, Vulkan/
+CUDA/ROCm/Metal), CPU/GPU args, loopback lifecycle/streaming/cancel/telemetry,
+unload, `ProviderKind::LlamaCpp`, catalogue wiring, desktop panel. Live Linux CPU
+probe passed (version 1 ba360ef, devices []). `model::hf_llama` 2/0,
+`model::hf_*` 34/0, rc-runtime llama_cpp 4/0. Next: BA.1 bootstrap, real model
+smoke, Windows runtime verification. Details:
+`Docs/LlamaCppRuntimeIntegration-2026-12-24.md`.
+
 ## 2026-12-24 — HF.3 download queue and shared disk budget
 
 Queue with persisted concurrency (default 1, 1–4), per-job controls, shared

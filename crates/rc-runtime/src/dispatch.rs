@@ -374,6 +374,17 @@ impl LlmBackend {
                 }
                 Box::new(provider)
             }
+            ProviderKind::LlamaCpp => {
+                let mut provider =
+                    rc_llm::LlamaCppProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = self.timeout {
+                    provider = provider.with_timeout(timeout);
+                }
+                if let Some(timeout) = self.generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                Box::new(provider)
+            }
             ProviderKind::Strata => {
                 let mut provider =
                     rc_llm::StrataProvider::new(base_url).with_proxy(self.proxy.clone());

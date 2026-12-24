@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-24 — llama.cpp runtime integration (HF.4 stabilization)
+
+Added `rc-runtime::llama_cpp`: verified redistributable runtime packages with
+MIT licence/notices and digest checks, bounded capability probe (CPU fallback,
+Vulkan/CUDA/ROCm/Metal devices from `--list-devices`), CPU/GPU launch args,
+loopback-only process lifecycle with health timeout, cancellation, streaming SSE
+chat, token telemetry and unload; `ProviderKind::LlamaCpp` + `LlamaCppProvider`
+for catalogue/dispatcher wiring; desktop probe/load/prompt/cancel/unload/
+performance-probe panel with EN/CS/AR strings. Live Linux probe of local CPU
+build: version 1 (ba360ef), devices [], CPU fallback. Tests: rc-runtime llama_cpp
+4/0, model::hf_llama 2/0, model::hf_* 34/0, i18n 5/0, clippy clean. Details:
+`Docs/LlamaCppRuntimeIntegration-2026-12-24.md`. No real model inference or GPU
+execution yet; Windows runtime verification remains next.
+
 ## 2026-12-24 — HF.3 stabilization: multi-download queue and shared disk budget
 
 Added a submission-ordered download queue with persisted concurrency preference

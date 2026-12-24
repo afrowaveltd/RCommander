@@ -1713,6 +1713,13 @@ fn service_class(
                 ServiceClass::Other
             }
         }
+        ProviderKind::LlamaCpp => {
+            if local_weights() {
+                ServiceClass::LlamaCppLocal
+            } else {
+                ServiceClass::Other
+            }
+        }
     }
 }
 
