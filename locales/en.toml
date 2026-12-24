@@ -3002,3 +3002,6 @@ authors = ["RCommander contributors"]
 "agent.board.stop_worker" = "Stop worker"
 "agent.worker.error_disconnected" = "The agent worker stopped unexpectedly; the task remains in the durable ledger."
 "context.state.unknown" = "Unknown context capacity"
+"agent.board.interrupt_generation" = "Interrupt generation"
+"agent.board.phase" = "Phase"
+"agent.board.partial" = "chars"

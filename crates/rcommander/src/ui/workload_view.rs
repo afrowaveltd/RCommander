@@ -324,6 +324,12 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
             if ui.button(model.t("agent.board.stop_worker")).clicked() {
                 model.stop_agent_worker();
             }
+            if ui
+                .button(model.t("agent.board.interrupt_generation"))
+                .clicked()
+            {
+                model.interrupt_agent_generation();
+            }
         }
     });
     ui.horizontal_wrapped(|ui| {
@@ -440,28 +446,50 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                 .small(),
             );
             let now = chrono::Local::now().timestamp();
+            let live = model.agent_live_telemetry(&row.workload_id, &row.task.task_id);
             let waiting_ms = row.task.waiting_ms.saturating_add(
                 row.task
                     .waiting_since
                     .map(|since| ((now - since).max(0) as u64).saturating_mul(1_000))
                     .unwrap_or(0),
             );
-            let speed = row
-                .task
-                .speed_basis_points
-                .map(|basis| format!("{:.2} tok/s", f64::from(basis) / 100.0))
-                .unwrap_or_else(|| "—".into());
-            let runtime = if row.task.started_at.is_some() || row.task.active_ms > 0 {
-                format_duration_ms(row.task.active_ms)
+            let (speed, runtime, waiting, phase) = if let Some(live) = live {
+                let stats = live.stats;
+                let speed = stats
+                    .rate
+                    .map(|rate| format!("{rate:.2} tok/s"))
+                    .unwrap_or_else(|| "—".into());
+                let runtime = format_duration_ms(stats.active_duration.as_millis() as u64);
+                let waiting = format_duration_ms(stats.waiting_duration.as_millis() as u64);
+                (
+                    speed,
+                    runtime,
+                    waiting,
+                    Some(format!(
+                        "{} ({})",
+                        model.t(live.phase_code),
+                        live.partial_chars
+                    )),
+                )
             } else {
-                "—".into()
+                let speed = row
+                    .task
+                    .speed_basis_points
+                    .map(|basis| format!("{:.2} tok/s", f64::from(basis) / 100.0))
+                    .unwrap_or_else(|| "—".into());
+                let runtime = if row.task.started_at.is_some() || row.task.active_ms > 0 {
+                    format_duration_ms(row.task.active_ms)
+                } else {
+                    "—".into()
+                };
+                let waiting = if row.task.waiting_ms > 0 || row.task.waiting_since.is_some() {
+                    format_duration_ms(waiting_ms)
+                } else {
+                    "—".into()
+                };
+                (speed, runtime, waiting, None)
             };
-            let waiting = if row.task.waiting_ms > 0 || row.task.waiting_since.is_some() {
-                format_duration_ms(waiting_ms)
-            } else {
-                "—".into()
-            };
-            ui.label(format!(
+            let mut detail = format!(
                 "{}: {}  {}: {}  {}: {}  {}: {}  {}: {}  {}: {}  {}: {}  {}: {}",
                 model.t("agent.board.status"),
                 model.t(state_key(row.task.state)),
@@ -483,7 +511,11 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                     .zip(row.model.as_deref())
                     .map(|(provider, model)| format!("{provider}/{model}"))
                     .unwrap_or_else(|| "—".into()),
-            ));
+            );
+            if let Some(phase) = phase {
+                detail.push_str(&format!("  {}: {phase}", model.t("agent.board.phase")));
+            }
+            ui.label(detail);
             if let Some(result) = &row.task.result {
                 ui.label(
                     RichText::new(format!("{}: {result}", model.t("agent.board.result"))).strong(),

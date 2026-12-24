@@ -2944,3 +2944,6 @@ authors = ["RCommander contributors"]
 "agent.board.stop_worker" = "إيقاف العامل"
 "agent.worker.error_disconnected" = "توقف عامل الوكيل بشكل غير متوقع؛ تبقى المهمة في السجل الدائم."
 "context.state.unknown" = "سعة سياق غير معروفة"
+"agent.board.interrupt_generation" = "مقاطعة التوليد"
+"agent.board.phase" = "المرحلة"
+"agent.board.partial" = "حرف"

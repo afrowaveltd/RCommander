@@ -241,6 +241,17 @@ stop does not interrupt an in-flight non-streaming call; streaming chunks are st
 open. See [Docs/P2BackgroundAgentWorker-2026-12-23.md](Docs/P2BackgroundAgentWorker-2026-12-23.md).
 HF.1–HF.4 were reviewed but not started; inbox list/history/filter/adapters remain.
 
+### P2 scheduler streaming and live telemetry note (2026-12-23)
+
+Scheduler provider steps now use the streaming backend and `StreamControl` with shared
+`GenerationTracker` semantics; live phase/rate/active/waiting telemetry feeds the Task
+Board, Interrupt current generation is distinct from stop worker/pause/cancel, partial
+output is checkpointed on interrupt, Ready tasks added during a run are auto-dispatched,
+and a stale provider result cannot overwrite a newer revision. See
+[Docs/P2SchedulerStreaming-2026-12-23.md](Docs/P2SchedulerStreaming-2026-12-23.md).
+Coordinated app shutdown drain, inbox list/history/reminders/conditional approvals, wait
+adapters and HF.1–HF.4 remain open.
+
 ### Owner priorities 2026-12-23 — P4 pinned context (planned)
 
 The owner can pin specific messages, message excerpts, documents/source excerpts, agent results,

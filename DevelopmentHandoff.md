@@ -1,3 +1,10 @@
+## 2026-12-23 — P2 scheduler streaming, live telemetry and concurrency guards
+
+Streaming provider + StreamControl + GenerationTracker, live board telemetry,
+interrupt generation with partial checkpoint, auto-dispatch of tasks added during a
+run, and stale-result guard. 13/0 agentflow, 12/0 scheduler; remaining limits and next
+steps in `Docs/P2SchedulerStreaming-2026-12-23.md`. Local gates: workspace 4,222/0/48, all-targets 4,199/0/48, fmt/strict Clippy/release clean.
+
 ## 2026-12-24 — Chat fixes: unknown context capacity and sticky recovery line
 
 Fixed the red “Nedostatečná kapacita kontextu” at chat start with unknown window/profile

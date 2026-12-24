@@ -7,16 +7,17 @@
 //! explicit `allow_remote` policy; a refused request never reaches the backend.
 
 use crate::agent_scheduler::{
-    ModelBinding, ProviderAction, ProviderReply, SchedulerProvider, TaskView,
+    ModelBinding, ProviderAction, ProviderReply, SchedulerProgress, SchedulerProvider, TaskView,
 };
 use crate::context_budget::estimate_text_tokens;
 use crate::dispatch::{
     Backend, DEFAULT_MAX_OUTPUT_TOKENS, DispatchOutcome, DispatchRequest, Dispatcher,
 };
+use crate::generation_telemetry::GenerationTracker;
 use rc_core::model_catalog::{Capability, ModelCatalog};
 use rc_core::providers;
 use rc_core::quota::QuotaLedger;
-use rc_llm::{ChatReply, Message};
+use rc_llm::{ChatReply, GenerationMetrics, Message, StreamControl, StreamEvent};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
@@ -142,6 +143,16 @@ impl<B: Backend> DispatchSchedulerProvider<B> {
 
 impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
     fn run(&self, task: &TaskView, binding: &ModelBinding) -> Result<ProviderReply, String> {
+        self.run_controlled(task, binding, &StreamControl::default(), &mut |_| {})
+    }
+
+    fn run_controlled(
+        &self,
+        task: &TaskView,
+        binding: &ModelBinding,
+        control: &StreamControl,
+        on_progress: &mut dyn FnMut(SchedulerProgress),
+    ) -> Result<ProviderReply, String> {
         let resolved = providers::resolve(&self.catalog, &binding.model)
             .map_err(|error| format!("binding_unresolvable: {error}"))?;
         if !binding.provider.trim().is_empty() && binding.provider != resolved.kind.label() {
@@ -199,9 +210,31 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
                 Err(outcome) => return Err(format_dispatch_refusal(&outcome)),
             }
         };
+        let mut tracker = GenerationTracker::new();
+        let started = std::time::Instant::now();
+        tracker.round_started(started, prompt_tokens);
+        let mut metrics = GenerationMetrics::default();
+        let mut partial = String::new();
+        let mut partial_chars = 0usize;
         let executed = self.dispatcher.execute(&admitted, &mut |resolved, chat| {
-            self.dispatcher.backend().chat(resolved, chat)
+            let backend = self.dispatcher.backend();
+            backend.chat_stream(resolved, chat, control, &mut |event| match event {
+                StreamEvent::Activity => tracker.activity(std::time::Instant::now()),
+                StreamEvent::Text(text) => {
+                    partial.push_str(text);
+                    partial_chars = partial_chars.saturating_add(text.chars().count());
+                    tracker.content(std::time::Instant::now(), text.chars().count(), true);
+                    report_progress(&tracker, partial_chars, on_progress);
+                }
+                StreamEvent::Reasoning(text) => {
+                    tracker.content(std::time::Instant::now(), text.chars().count(), false);
+                    report_progress(&tracker, partial_chars, on_progress);
+                }
+                StreamEvent::LoadDuration(_) => {}
+                StreamEvent::Metrics(measured) => metrics.merge(measured),
+            })
         });
+        let finished = std::time::Instant::now();
         let outcome = {
             let mut ledger = self
                 .ledger
@@ -211,6 +244,16 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
         };
         match outcome {
             DispatchOutcome::Answered { reply, receipt } => {
+                tracker.finish_round(
+                    finished,
+                    reply.prompt_tokens.or(Some(prompt_tokens)),
+                    reply.answer_tokens,
+                    metrics.generation_duration,
+                    metrics.reasoning_tokens,
+                    metrics.cached_input_tokens,
+                );
+                tracker.complete(finished);
+                report_progress(&tracker, partial_chars, on_progress);
                 let tokens = receipt
                     .charged
                     .or_else(|| {
@@ -222,9 +265,41 @@ impl<B: Backend> SchedulerProvider for DispatchSchedulerProvider<B> {
                     .unwrap_or(0);
                 Ok(parse_protocol_reply(&reply, &task.context, tokens))
             }
-            other => Err(format_dispatch_refusal(&other)),
+            DispatchOutcome::Failed { error, .. }
+                if control.is_cancelled() || error.to_ascii_lowercase().contains("cancelled") =>
+            {
+                tracker.interrupt(finished);
+                report_progress(&tracker, partial_chars, on_progress);
+                let tokens = (partial.chars().count() as u64).div_ceil(4).max(1);
+                Ok(ProviderReply {
+                    context: task.context.clone(),
+                    tokens,
+                    action: ProviderAction::Interrupted { partial },
+                })
+            }
+            other => {
+                tracker.interrupt(finished);
+                report_progress(&tracker, partial_chars, on_progress);
+                Err(format_dispatch_refusal(&other))
+            }
         }
     }
+}
+
+fn report_progress(
+    tracker: &GenerationTracker,
+    partial_chars: usize,
+    on_progress: &mut dyn FnMut(SchedulerProgress),
+) {
+    let stats = tracker.snapshot(std::time::Instant::now());
+    let phase_code = stats
+        .transport_phase_code
+        .unwrap_or_else(|| stats.state.code());
+    on_progress(SchedulerProgress {
+        phase_code,
+        stats,
+        partial_chars,
+    });
 }
 
 fn format_dispatch_refusal(outcome: &DispatchOutcome) -> String {

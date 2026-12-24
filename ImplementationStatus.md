@@ -1,5 +1,16 @@
 # Implementation Status
 
+## 2026-12-23 — P2 scheduler streaming, live telemetry and concurrency guards
+
+`SchedulerProvider::run_controlled` + `DispatchSchedulerProvider` streaming via existing
+`Backend::chat_stream`/`StreamControl` with `GenerationTracker`; live phase/rate/active/
+waiting telemetry in Task Board; Interrupt generation preserves partial output and
+pauses task; Ready task submitted during run auto-dispatched; stale provider result
+cannot overwrite newer revision. Tests: `model::agentflow` 13/0, `agent_scheduler`
+12/0, i18n 68/0. Limits: no transcript streaming, no coordinated shutdown drain;
+Priority 2/3/4 and HF.1–HF.4 not started. Details:
+`Docs/P2SchedulerStreaming-2026-12-23.md`. Local gates: workspace **4,222/0/48**, all-targets **4,199/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+
 ## 2026-12-24 — Chat fixes: unknown context capacity and sticky recovery notice
 
 Context indicator now distinguishes `Unknown` capacity (unknown window/source or missing

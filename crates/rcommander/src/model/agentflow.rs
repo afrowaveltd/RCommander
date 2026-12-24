@@ -6,8 +6,10 @@
 
 use super::{CommandOutcome, Model};
 use rc_core::workload::{AgentTaskRecord, AgentTaskState, InboxRequestRecord, Journal, WaitKind};
+use rc_llm::StreamControl;
 use rc_runtime::agent_provider::DispatchSchedulerProvider;
 use rc_runtime::agent_scheduler::{AgentScheduler, ModelBinding, TaskBinding};
+use rc_runtime::generation_telemetry::GenerationStats;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -32,10 +34,22 @@ pub struct AgentSnapshot {
     pub pending_inbox: usize,
 }
 
+/// Live telemetry for the provider step currently running on the worker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveTaskTelemetry {
+    pub workload_id: String,
+    pub task_id: String,
+    pub phase_code: &'static str,
+    pub stats: GenerationStats,
+    pub partial_chars: usize,
+}
+
 /// One background scheduler round. The UI polls it without blocking.
 pub struct AgentJob {
     receiver: Receiver<Result<Vec<rc_runtime::agent_scheduler::SchedulerEvent>, String>>,
     stop: Arc<AtomicBool>,
+    control: Arc<StreamControl>,
+    live: Arc<Mutex<Option<LiveTaskTelemetry>>>,
     pub started_at: Instant,
 }
 
@@ -253,12 +267,30 @@ impl Model {
         };
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = stop.clone();
+        let control = Arc::new(StreamControl::default());
+        let thread_control = control.clone();
+        let live = Arc::new(Mutex::new(None::<LiveTaskTelemetry>));
+        let thread_live = live.clone();
         let (sender, receiver) = mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("rc-agent-scheduler".into())
             .spawn(move || {
                 let result = scheduler
-                    .run_round_with_stop(move || thread_stop.load(Ordering::Acquire))
+                    .run_round_streaming(
+                        move || thread_stop.load(Ordering::Acquire),
+                        &thread_control,
+                        &mut |workload_id, task_id, progress| {
+                            if let Ok(mut slot) = thread_live.lock() {
+                                *slot = Some(LiveTaskTelemetry {
+                                    workload_id: workload_id.to_string(),
+                                    task_id: task_id.to_string(),
+                                    phase_code: progress.phase_code,
+                                    stats: progress.stats,
+                                    partial_chars: progress.partial_chars,
+                                });
+                            }
+                        },
+                    )
                     .map_err(|error| error.to_string());
                 let _ = sender.send(result);
             });
@@ -267,6 +299,8 @@ impl Model {
                 self.agent_job = Some(AgentJob {
                     receiver,
                     stop,
+                    control,
+                    live,
                     started_at: Instant::now(),
                 });
                 self.invalidate_agent_snapshot();
@@ -281,12 +315,26 @@ impl Model {
         let Some(job) = self.agent_job.as_ref() else {
             return false;
         };
+        let user_stopped = job.stop.load(Ordering::Acquire);
         match job.receiver.try_recv() {
             Ok(result) => {
                 self.agent_job = None;
                 self.invalidate_agent_snapshot();
                 if let Err(error) = result {
                     self.report_error(error);
+                } else if !user_stopped {
+                    // A task submitted while the worker was busy is durable and Ready;
+                    // automatically start the next round so it is never stranded. An
+                    // explicit Stop worker keeps it Ready until the next owner action.
+                    let has_ready = self.agent_ui.snapshot.as_ref().is_some_and(|snapshot| {
+                        snapshot
+                            .tasks
+                            .iter()
+                            .any(|row| row.task.state == AgentTaskState::Ready)
+                    });
+                    if has_ready {
+                        let _ = self.run_agent_tasks();
+                    }
                 }
                 true
             }
@@ -309,6 +357,25 @@ impl Model {
         if let Some(job) = &self.agent_job {
             job.stop.store(true, Ordering::Release);
         }
+    }
+
+    /// Interrupt the provider generation in flight; partial output is checkpointed and
+    /// the task pauses as interrupted instead of failing or retrying.
+    pub fn interrupt_agent_generation(&mut self) {
+        if let Some(job) = &self.agent_job {
+            job.control.cancel();
+        }
+    }
+
+    /// Live telemetry of the currently running provider step for one task, if any.
+    pub fn agent_live_telemetry(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+    ) -> Option<LiveTaskTelemetry> {
+        let job = self.agent_job.as_ref()?;
+        let live = job.live.lock().ok()?.clone()?;
+        (live.workload_id == workload_id && live.task_id == task_id).then_some(live)
     }
 
     /// Submit a durable agent task and start its first step.
@@ -1112,8 +1179,10 @@ mod tests {
         assert_eq!(*backend.calls.lock().unwrap(), 1);
         let task = model.agent_snapshot().tasks[0].task.clone();
         assert_eq!(task.state, AgentTaskState::Waiting);
-        assert!(task.active_ms >= 300, "active_ms={}", task.active_ms);
-        assert!(task.speed_basis_points.is_some());
+        // Time before the first generated content is wait time, not generation speed.
+        assert!(task.waiting_ms >= 250, "waiting_ms={}", task.waiting_ms);
+        assert!(task.active_ms >= 1, "active_ms={}", task.active_ms);
+        assert!(task.speed_basis_points.unwrap_or(0) > 0);
         assert!(task.waiting_since.is_some());
         assert!(task.started_at.is_some());
     }
@@ -1139,8 +1208,14 @@ mod tests {
                 .unwrap();
         }
         model.run_agent_tasks();
-        // Let the first provider call start, then ask to stop at the safe boundary.
-        std::thread::sleep(Duration::from_millis(40));
+        // Wait until the first provider call really started, then ask to stop at the
+        // safe boundary (so a slow thread spawn cannot make the stop flag win the race).
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while *backend.calls.lock().unwrap() == 0 && Instant::now() < deadline {
+            model.poll_agent_jobs();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*backend.calls.lock().unwrap(), 1);
         model.stop_agent_worker();
         wait_agent(&mut model);
         assert_eq!(
@@ -1165,6 +1240,232 @@ mod tests {
             AgentTaskState::Ready,
             "queued work is preserved"
         );
+    }
+
+    struct StreamingBackend {
+        pre_delay: Duration,
+        chunks: Vec<String>,
+        content: String,
+        calls: Mutex<usize>,
+        block_after_partial: bool,
+    }
+
+    impl rc_runtime::Backend for StreamingBackend {
+        fn chat(
+            &self,
+            _resolved: &ResolvedModel,
+            _request: &ChatRequest,
+        ) -> Result<ChatReply, LlmError> {
+            Err(LlmError::new("streaming-only test backend"))
+        }
+
+        fn chat_stream(
+            &self,
+            _resolved: &ResolvedModel,
+            _request: &ChatRequest,
+            control: &StreamControl,
+            on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
+        ) -> Result<ChatReply, LlmError> {
+            *self.calls.lock().unwrap() += 1;
+            if !self.pre_delay.is_zero() {
+                std::thread::sleep(self.pre_delay);
+            }
+            for chunk in &self.chunks {
+                if control.is_cancelled() {
+                    return Err(LlmError::new("request cancelled"));
+                }
+                std::thread::sleep(Duration::from_millis(70));
+                on_event(rc_llm::StreamEvent::Text(chunk));
+                if self.block_after_partial {
+                    for _ in 0..100 {
+                        if control.is_cancelled() {
+                            return Err(LlmError::new("request cancelled"));
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    return Err(LlmError::new("request cancelled"));
+                }
+            }
+            if control.is_cancelled() {
+                return Err(LlmError::new("request cancelled"));
+            }
+            let generation = Duration::from_millis(70 * self.chunks.len().max(1) as u64);
+            on_event(rc_llm::StreamEvent::Metrics(rc_llm::GenerationMetrics {
+                generation_duration: Some(generation),
+                ..Default::default()
+            }));
+            Ok(ChatReply {
+                content: self.content.clone(),
+                model: "tiny:1b".into(),
+                done_reason: Some("stop".into()),
+                prompt_tokens: Some(10),
+                answer_tokens: Some(20),
+                tool_calls: Vec::new(),
+                reasoning: None,
+            })
+        }
+    }
+
+    #[test]
+    fn streaming_backend_reports_live_speed_phase_and_excludes_pre_content_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let content = r#"{"action":"complete","context":"STREAM-DONE","result":"STREAM-RESULT"}"#;
+        let backend = Arc::new(StreamingBackend {
+            pre_delay: Duration::from_millis(160),
+            chunks: vec![
+                r#"{"action":"#.into(),
+                r#""complete","context":"STREAM-DONE""#.into(),
+                r#","result":"STREAM-RESULT"}"#.into(),
+            ],
+            content: content.into(),
+            calls: Mutex::new(0),
+            block_after_partial: false,
+        });
+        let mut model = model(dir.path(), Arc::new(ScriptedBackend::new(vec![])));
+        model.ai_backend = Some(backend.clone());
+        model.submit_agent_task(
+            "project-a",
+            "task-a",
+            "A",
+            "agent-a",
+            "tiny",
+            "conv-a",
+            "Stream it",
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut saw_live = false;
+        while Instant::now() < deadline {
+            model.poll_agent_jobs();
+            if let Some(live) = model.agent_live_telemetry("project-a", "task-a")
+                && live.partial_chars > 0
+                && live.stats.rate.is_some()
+            {
+                saw_live = true;
+                assert!(
+                    live.phase_code.contains("generating") || live.phase_code.contains("stream"),
+                    "phase={}",
+                    live.phase_code
+                );
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(saw_live, "live streaming telemetry was never observed");
+        wait_agent(&mut model);
+        let task = model.agent_snapshot().tasks[0].task.clone();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.result.as_deref(), Some("STREAM-RESULT"));
+        assert!(task.speed_basis_points.is_some());
+        assert!(task.active_ms > 0);
+        assert!(
+            task.waiting_ms >= 100,
+            "pre-content wait belongs to waiting time, got {}",
+            task.waiting_ms
+        );
+        assert_eq!(*backend.calls.lock().unwrap(), 1);
+    }
+
+    #[test]
+    fn interrupting_generation_preserves_partial_output_and_pauses_task() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(StreamingBackend {
+            pre_delay: Duration::ZERO,
+            chunks: vec!["partial answer text".into()],
+            content: "never returned".into(),
+            calls: Mutex::new(0),
+            block_after_partial: true,
+        });
+        let mut model = model(dir.path(), Arc::new(ScriptedBackend::new(vec![])));
+        model.ai_backend = Some(backend.clone());
+        model.submit_agent_task(
+            "project-a",
+            "task-a",
+            "A",
+            "agent-a",
+            "tiny",
+            "conv-a",
+            "Interrupt me",
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            model.poll_agent_jobs();
+            if model
+                .agent_live_telemetry("project-a", "task-a")
+                .is_some_and(|live| live.partial_chars > 0)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(model.agent_live_telemetry("project-a", "task-a").is_some());
+        model.interrupt_agent_generation();
+        wait_agent(&mut model);
+        let task = model.agent_snapshot().tasks[0].task.clone();
+        assert_eq!(task.state, AgentTaskState::Paused);
+        assert_eq!(task.error.as_deref(), Some("interrupted"));
+        assert!(task.context.contains("PARTIAL_OUTPUT"));
+        assert!(task.context.contains("partial answer text"));
+        assert_eq!(
+            *backend.calls.lock().unwrap(),
+            1,
+            "no automatic retry after interrupt"
+        );
+        assert!(!model.agent_worker_running());
+    }
+
+    #[test]
+    fn task_submitted_while_worker_runs_is_picked_up_automatically() {
+        let dir = tempfile::tempdir().unwrap();
+        let backend = Arc::new(SlowBackend {
+            delay: Duration::from_millis(160),
+            content: r#"{"action":"complete","context":"DONE","result":"OK"}"#.into(),
+            calls: Mutex::new(0),
+        });
+        let mut model = model(dir.path(), Arc::new(ScriptedBackend::new(vec![])));
+        model.ai_backend = Some(backend.clone());
+        model.submit_agent_task(
+            "project-a",
+            "task-1",
+            "A",
+            "agent",
+            "tiny",
+            "conv-1",
+            "First",
+        );
+        assert!(model.agent_worker_running());
+        // Submitted while the first provider call is still running.
+        model.submit_agent_task(
+            "project-b",
+            "task-2",
+            "B",
+            "agent",
+            "tiny",
+            "conv-2",
+            "Second",
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            model.poll_agent_jobs();
+            if !model.agent_worker_running()
+                && model
+                    .agent_snapshot()
+                    .tasks
+                    .iter()
+                    .all(|row| row.task.state == AgentTaskState::Completed)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let snapshot = model.agent_snapshot();
+        assert_eq!(snapshot.tasks.len(), 2);
+        assert!(
+            snapshot
+                .tasks
+                .iter()
+                .all(|row| row.task.state == AgentTaskState::Completed)
+        );
+        assert_eq!(*backend.calls.lock().unwrap(), 2);
     }
 
     struct DummyProvider;

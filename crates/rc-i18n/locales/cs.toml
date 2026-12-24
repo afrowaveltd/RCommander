@@ -2997,3 +2997,6 @@ authors = ["RCommander contributors"]
 "agent.board.stop_worker" = "Zastavit worker"
 "agent.worker.error_disconnected" = "Agent worker se neočekávaně ukončil; úloha zůstává v durable ledgeru."
 "context.state.unknown" = "Neznámá kapacita kontextu"
+"agent.board.interrupt_generation" = "Přerušit generování"
+"agent.board.phase" = "Fáze"
+"agent.board.partial" = "znaků"

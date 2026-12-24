@@ -8,10 +8,12 @@
 
 use crate::agent_inbox::{AgentInbox, AskRequest};
 use crate::agent_waits::{ClaimBatch, WaitClock, WaitError, WaitService};
+use crate::generation_telemetry::GenerationStats;
 use rc_core::workload::{
     AgentTaskRecord, AgentTaskState, InboxAnswerKind, InboxExpected, InboxOption, InboxRequestKind,
     InboxRequestStatus, Journal, WaitKind, WaitOutcome, Workload, WorkloadError,
 };
+use rc_llm::StreamControl;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -111,6 +113,11 @@ pub enum ProviderAction {
     WaitAll {
         targets: Vec<(String, String)>,
     },
+    /// The current generation was interrupted; partial text is preserved in context
+    /// and the task is paused at a safe checkpoint rather than marked failed.
+    Interrupted {
+        partial: String,
+    },
     /// Ask the owner through the durable Agent Inbox and release the inference slot.
     Ask {
         kind: InboxRequestKind,
@@ -131,9 +138,30 @@ pub struct ProviderReply {
     pub action: ProviderAction,
 }
 
+/// Live progress reported by a streaming provider step. Rate excludes connection,
+/// model loading and waiting for the first generated content.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SchedulerProgress {
+    pub phase_code: &'static str,
+    pub stats: GenerationStats,
+    pub partial_chars: usize,
+}
+
 /// Recording/mock/local provider adapter used by the headless scheduler.
 pub trait SchedulerProvider: Send + Sync {
     fn run(&self, task: &TaskView, binding: &ModelBinding) -> Result<ProviderReply, String>;
+
+    /// Streaming/controlled step. The default keeps non-streaming providers working.
+    fn run_controlled(
+        &self,
+        task: &TaskView,
+        binding: &ModelBinding,
+        control: &StreamControl,
+        on_progress: &mut dyn FnMut(SchedulerProgress),
+    ) -> Result<ProviderReply, String> {
+        let _ = (control, on_progress);
+        self.run(task, binding)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +200,13 @@ pub enum SchedulerEvent {
         workload_id: String,
         task_id: String,
         reason: String,
+    },
+    /// A provider result arrived after the task revision/state changed; it was not
+    /// applied to the newer work, only its actual token charge was recorded.
+    TaskStaleResult {
+        workload_id: String,
+        task_id: String,
+        stale_revision: u64,
     },
 }
 
@@ -416,6 +451,17 @@ impl AgentScheduler {
         &self,
         should_stop: impl Fn() -> bool,
     ) -> Result<Vec<SchedulerEvent>, SchedulerError> {
+        let control = StreamControl::default();
+        self.run_round_streaming(should_stop, &control, &mut |_, _, _| {})
+    }
+
+    /// Run rounds with a cancellation control and live progress callback.
+    pub fn run_round_streaming(
+        &self,
+        should_stop: impl Fn() -> bool,
+        control: &StreamControl,
+        on_progress: &mut dyn FnMut(&str, &str, SchedulerProgress),
+    ) -> Result<Vec<SchedulerEvent>, SchedulerError> {
         let mut events = Vec::new();
         let mut guard_steps = 0usize;
         loop {
@@ -489,19 +535,55 @@ impl AgentScheduler {
                 context: task.context.clone(),
             };
             let provider_started = std::time::Instant::now();
+            let mut last_progress: Option<SchedulerProgress> = None;
             let reply = self
                 .provider
-                .run(&view, &binding)
+                .run_controlled(&view, &binding, control, &mut |progress| {
+                    last_progress = Some(progress.clone());
+                    on_progress(&workload_id, &task.task_id, progress);
+                })
                 .map_err(SchedulerError::Provider)?;
             let elapsed = provider_started.elapsed();
-            let elapsed_ms = (elapsed.as_millis() as u64).max(1);
-            let elapsed_us = (elapsed.as_micros() as u64).max(1);
-            let speed_basis_points = reply
-                .tokens
-                .saturating_mul(100_000_000)
-                .checked_div(elapsed_us)
-                .unwrap_or(0)
-                .min(u64::from(u32::MAX)) as u32;
+            let mut step_waiting_ms = 0u64;
+            let (elapsed_ms, speed_basis_points) = if let Some(progress) = &last_progress {
+                let stats = progress.stats;
+                let active_ms = (stats.active_duration.as_millis() as u64).max(1);
+                let waiting_ms = stats.waiting_duration.as_millis() as u64;
+                step_waiting_ms = waiting_ms;
+                let rate = stats.rate.or(stats.average_rate).unwrap_or(0.0).max(0.0);
+                let basis = (rate * 100.0).min(f64::from(u32::MAX)) as u32;
+                (active_ms.max(1), basis)
+            } else {
+                let elapsed_ms = (elapsed.as_millis() as u64).max(1);
+                let elapsed_us = (elapsed.as_micros() as u64).max(1);
+                let speed_basis_points = reply
+                    .tokens
+                    .saturating_mul(100_000_000)
+                    .checked_div(elapsed_us)
+                    .unwrap_or(0)
+                    .min(u64::from(u32::MAX)) as u32;
+                (elapsed_ms, speed_basis_points)
+            };
+            let current = self.task(&workload_id, &task.task_id)?;
+            let still_current = current.as_ref().is_some_and(|current| {
+                current.task_revision.max(1) == view.task_revision
+                    && current.state == AgentTaskState::Ready
+            });
+            if !still_current {
+                if current.is_some() {
+                    let charged = reply.tokens;
+                    let _ = self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.tokens = task.tokens.saturating_add(charged);
+                        task.updated_at = now;
+                    });
+                }
+                events.push(SchedulerEvent::TaskStaleResult {
+                    workload_id,
+                    task_id: task.task_id,
+                    stale_revision: view.task_revision,
+                });
+                continue;
+            }
             match reply.action {
                 ProviderAction::Wait { kind, deadline } => {
                     let wait = self.service.register(
@@ -516,7 +598,13 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.wait_id = Some(wait.id.clone());
                         task.state = AgentTaskState::Waiting;
-                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        record_provider_step(
+                            task,
+                            now,
+                            elapsed_ms,
+                            speed_basis_points,
+                            step_waiting_ms,
+                        );
                         task.waiting_since = Some(now);
                         task.updated_at = now;
                     })?;
@@ -533,7 +621,13 @@ impl AgentScheduler {
                         task.result = Some(result.clone());
                         task.error = None;
                         task.state = AgentTaskState::Completed;
-                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        record_provider_step(
+                            task,
+                            now,
+                            elapsed_ms,
+                            speed_basis_points,
+                            step_waiting_ms,
+                        );
                         settle_waiting(task, now);
                         task.updated_at = now;
                     })?;
@@ -554,7 +648,13 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.error = Some(error.clone());
                         task.state = AgentTaskState::Failed;
-                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        record_provider_step(
+                            task,
+                            now,
+                            elapsed_ms,
+                            speed_basis_points,
+                            step_waiting_ms,
+                        );
                         settle_waiting(task, now);
                         task.updated_at = now;
                     })?;
@@ -567,6 +667,35 @@ impl AgentScheduler {
                         workload_id,
                         task_id: task.task_id,
                         error,
+                    });
+                }
+                ProviderAction::Interrupted { partial } => {
+                    let context =
+                        if partial.trim().is_empty() || reply.context.contains("PARTIAL_OUTPUT") {
+                            reply.context.clone()
+                        } else {
+                            format!("{}\nPARTIAL_OUTPUT: {partial}", reply.context)
+                        };
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.context = context;
+                        task.tokens = task.tokens.saturating_add(reply.tokens);
+                        task.wait_id = None;
+                        task.error = Some("interrupted".into());
+                        task.state = AgentTaskState::Paused;
+                        record_provider_step(
+                            task,
+                            now,
+                            elapsed_ms,
+                            speed_basis_points,
+                            step_waiting_ms,
+                        );
+                        settle_waiting(task, now);
+                        task.updated_at = now;
+                    })?;
+                    events.push(SchedulerEvent::TaskPaused {
+                        workload_id,
+                        task_id: task.task_id,
+                        reason: "interrupted".into(),
                     });
                 }
                 ProviderAction::Ask {
@@ -621,7 +750,13 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.wait_id = Some(wait.id.clone());
                         task.state = AgentTaskState::Waiting;
-                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        record_provider_step(
+                            task,
+                            now,
+                            elapsed_ms,
+                            speed_basis_points,
+                            step_waiting_ms,
+                        );
                         task.waiting_since = Some(now);
                         task.updated_at = now;
                     })?;
@@ -637,7 +772,13 @@ impl AgentScheduler {
                         task.tokens = task.tokens.saturating_add(reply.tokens);
                         task.wait_targets = targets.clone();
                         task.state = AgentTaskState::Waiting;
-                        record_provider_step(task, now, elapsed_ms, speed_basis_points);
+                        record_provider_step(
+                            task,
+                            now,
+                            elapsed_ms,
+                            speed_basis_points,
+                            step_waiting_ms,
+                        );
                         task.waiting_since = Some(now);
                         task.updated_at = now;
                     })?;
@@ -1061,9 +1202,11 @@ fn record_provider_step(
     now: i64,
     elapsed_ms: u64,
     speed_basis_points: u32,
+    waiting_ms: u64,
 ) {
     task.started_at.get_or_insert(now);
     task.active_ms = task.active_ms.saturating_add(elapsed_ms);
+    task.waiting_ms = task.waiting_ms.saturating_add(waiting_ms);
     task.speed_basis_points = Some(speed_basis_points);
     task.attempts = task.attempts.saturating_add(1);
 }
@@ -1848,5 +1991,116 @@ mod tests {
         assert!(done.started_at.is_some());
         assert!(done.speed_basis_points.is_some());
         let _ = provider.calls().len();
+    }
+
+    #[test]
+    fn late_provider_result_cannot_overwrite_revised_or_cancelled_task() {
+        struct BlockingReply {
+            started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+            calls: Mutex<Vec<String>>,
+        }
+        impl SchedulerProvider for BlockingReply {
+            fn run(
+                &self,
+                task: &TaskView,
+                _binding: &ModelBinding,
+            ) -> Result<ProviderReply, String> {
+                self.calls.lock().unwrap().push(task.task_prompt.clone());
+                if self.calls.lock().unwrap().len() == 1 {
+                    if let Some(started) = self.started.lock().unwrap().take() {
+                        let _ = started.send(());
+                    }
+                    let _ = self.release.lock().unwrap().recv();
+                    return Ok(ProviderReply {
+                        context: "OLD-CONTEXT".into(),
+                        tokens: 7,
+                        action: ProviderAction::Complete {
+                            result: "STALE-RESULT".into(),
+                        },
+                    });
+                }
+                Ok(ProviderReply {
+                    context: "NEW-CONTEXT-DONE".into(),
+                    tokens: 3,
+                    action: ProviderAction::Complete {
+                        result: "NEW-RESULT".into(),
+                    },
+                })
+            }
+        }
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Arc::new(AtomicI64::new(1_000));
+        let provider = Arc::new(BlockingReply {
+            started: Mutex::new(Some(started_tx)),
+            release: Mutex::new(release_rx),
+            calls: Mutex::new(Vec::new()),
+        });
+        let clock_fn: WaitClock = Arc::new(move || clock.load(Ordering::Acquire));
+        let scheduler = AgentScheduler::new(
+            Journal::at(dir.path().join("workloads")),
+            clock_fn.clone(),
+            provider.clone(),
+            bindings(),
+            "worker",
+        );
+        let ui_scheduler = AgentScheduler::new(
+            Journal::at(dir.path().join("workloads")),
+            clock_fn,
+            provider.clone(),
+            bindings(),
+            "ui",
+        );
+        scheduler
+            .submit_task_bound(
+                "project-a",
+                "task",
+                "agent",
+                "A",
+                "local",
+                1,
+                "OLD",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv".into(),
+                    task_revision: 1,
+                    scope_digest: "scope".into(),
+                    task_prompt: "OLD assignment".into(),
+                },
+            )
+            .unwrap();
+        let running = std::thread::spawn(move || scheduler.run_round());
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        ui_scheduler
+            .revise_task("project-a", "task", "NEW assignment")
+            .unwrap();
+        release_tx.send(()).unwrap();
+        let events = running.join().unwrap().unwrap();
+        let scheduler = ui_scheduler;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            SchedulerEvent::TaskStaleResult {
+                stale_revision: 1,
+                ..
+            }
+        )));
+        let task = scheduler.task("project-a", "task").unwrap().unwrap();
+        assert_eq!(task.task_revision, 2);
+        assert_eq!(task.task_prompt, "NEW assignment");
+        assert_eq!(task.result.as_deref(), Some("NEW-RESULT"));
+        assert!(task.context.contains("NEW-CONTEXT-DONE"));
+        assert!(
+            !task.context.contains("OLD-CONTEXT"),
+            "stale result must not overwrite newer work"
+        );
+        assert_eq!(task.tokens, 10, "both actual provider charges are recorded");
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(provider.calls.lock().unwrap().len(), 2);
+        assert_eq!(provider.calls.lock().unwrap()[1], "NEW assignment");
+        let _ = scheduler;
     }
 }
