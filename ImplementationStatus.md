@@ -6,7 +6,7 @@ Added Model Library button and desktop `hf_storage_view` window: first-run stora
 onboarding, named roots/default, capacity, read-only GGUF/Ollama detection, reattach,
 simple/advanced views, localized EN/CS/AR; cached readings refreshed only on open/action.
 `model::hf_storage` 3/0; i18n 68/0. HF network UI/transport, downloader and HF.4 import
-remain open. Details: `Docs/HuggingFaceStorageUi-2026-12-24.md`. Local gates: workspace **4,246/0/48**, all-targets **4,223/0/48**, fmt/strict Clippy/release clean; CI/Windows in handoff after verification.
+remain open. Details: `Docs/HuggingFaceStorageUi-2026-12-24.md`. Local gates: workspace **4,246/0/48**, all-targets **4,223/0/48**, fmt/strict Clippy/release clean. Windows VM on `153b27b`: `model::hf_storage` **3/0**, `rc-i18n` **68/0**. Hosted Quality gates `51576292602`, Linux UI regressions `51576292391` and Wallet regressions `51576292447` success on `153b27b`.
 
 ## 2026-12-24 — HF.3 portable model library storage contracts
 

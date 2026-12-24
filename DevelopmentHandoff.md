@@ -3,7 +3,7 @@
 Model Library opens the storage wizard/manager window (named roots, default, capacity,
 read-only existing model detection, reattach, simple/advanced, EN/CS/AR). `model::hf_storage`
 3/0. Next: real Hub search/account UI via EgressBroker and background downloader.
-Details: `Docs/HuggingFaceStorageUi-2026-12-24.md`. Local gates: workspace 4,246/0/48, all-targets 4,223/0/48, fmt/strict Clippy/release clean.
+Details: `Docs/HuggingFaceStorageUi-2026-12-24.md`. Local gates: workspace 4,246/0/48, all-targets 4,223/0/48, fmt/strict Clippy/release clean. Windows VM on `153b27b`: model::hf_storage 3/0, rc-i18n 68/0. Hosted Quality gates `51576292602`, Linux UI regressions `51576292391` and Wallet regressions `51576292447` success.
 
 ## 2026-12-24 — HF.3 portable model library storage contracts
 
