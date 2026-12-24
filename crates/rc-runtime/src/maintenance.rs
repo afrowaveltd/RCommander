@@ -294,6 +294,14 @@ mod tests {
         "a".repeat(64)
     }
 
+    fn target_root() -> String {
+        if cfg!(windows) {
+            "C:\\Users\\alice\\.local\\rcommander".into()
+        } else {
+            "/home/alice/.local/rcommander".into()
+        }
+    }
+
     fn request(kind: MaintenanceKind) -> MaintenanceRequest {
         MaintenanceRequest {
             version: MAINTENANCE_VERSION,
@@ -301,7 +309,7 @@ mod tests {
             owner: "alice".into(),
             machine_id: "machine-1".into(),
             kind,
-            targets: vec!["/home/alice/.local/rcommander/llama-runtime".into()],
+            targets: vec![target_root()],
             artifact_sha256: Some(digest()),
             package_version: Some("b3600".into()),
             current_state: "runtime-missing".into(),
@@ -331,7 +339,7 @@ mod tests {
             Err(MaintenanceError::MachineMismatch)
         );
         let mut changed = request.clone();
-        changed.targets = vec!["/home/alice/other".into()];
+        changed.targets = vec![format!("{}-other", target_root())];
         assert_eq!(
             verify_approval(&approval, &changed, "machine-1", 500, None),
             Err(MaintenanceError::FingerprintMismatch)
