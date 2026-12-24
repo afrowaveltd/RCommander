@@ -69,6 +69,8 @@ pub enum DownloadError {
     RedirectRefused,
     #[error("approved download budget exhausted")]
     BudgetExhausted,
+    #[error("explicit owner confirmation required")]
+    ConfirmationRequired,
     #[error("digest mismatch")]
     DigestMismatch,
     #[error("cancelled")]
@@ -470,30 +472,114 @@ impl Drop for LockGuard {
 }
 
 fn lock_is_stale(path: &Path) -> bool {
+    matches!(inspect_lock_file(path), TargetLockState::StaleReclaimable)
+}
+
+/// What the per-target staging lock says about who is (or was) writing.
+///
+/// A lock from another OS or machine is never proof that its owner is gone, so
+/// it is reported as `Foreign` and stays in place until the owner explicitly
+/// clears it after confirming the other side is not writing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TargetLockState {
+    Absent,
+    OwnOrLive,
+    StaleReclaimable,
+    Foreign { host: String, os: String, pid: u32 },
+    LegacyOrMalformed,
+}
+
+fn inspect_lock_file(path: &Path) -> TargetLockState {
     let Ok(bytes) = std::fs::read(path) else {
-        return false;
+        return TargetLockState::Absent;
     };
     let Ok(lock) = serde_json::from_slice::<DownloadLock>(&bytes) else {
-        return false;
+        return TargetLockState::LegacyOrMalformed;
     };
     if lock.pid == 0 {
-        return false;
+        return TargetLockState::LegacyOrMalformed;
     }
-    // A lock written by another OS or another machine (dual boot / shared network
-    // library) can never be proven stale from local PID absence. Fail closed and let
-    // the owner clear it explicitly after confirming the other side is not running.
-    if lock.host.is_empty()
-        || lock.os.is_empty()
-        || lock.host != current_host()
-        || lock.os != current_os()
-    {
-        return false;
+    if lock.host.is_empty() || lock.os.is_empty() {
+        return TargetLockState::LegacyOrMalformed;
+    }
+    if lock.host != current_host() || lock.os != current_os() {
+        return TargetLockState::Foreign {
+            host: lock.host,
+            os: lock.os,
+            pid: lock.pid,
+        };
     }
     let identity = rc_core::process_identity::ProcessIdentity {
         pid: lock.pid,
         started: lock.started.clone(),
     };
-    identity.status().is_confirmed_gone()
+    if identity.status().is_confirmed_gone() {
+        TargetLockState::StaleReclaimable
+    } else {
+        TargetLockState::OwnOrLive
+    }
+}
+
+/// Inspect the staging locks for every file of a receipt, reporting the most
+/// significant state. Never mutates or removes anything.
+pub fn inspect_target_lock(receipt: &ReviewReceipt, staging_root: &Path) -> TargetLockState {
+    let mut state = TargetLockState::Absent;
+    for file in &receipt.files {
+        let Ok((_, _, lock)) = staging_paths(staging_root, &file.path) else {
+            continue;
+        };
+        match inspect_lock_file(&lock) {
+            TargetLockState::Absent => {}
+            TargetLockState::OwnOrLive => return TargetLockState::OwnOrLive,
+            TargetLockState::Foreign { .. } => {
+                if !matches!(state, TargetLockState::OwnOrLive) {
+                    state = inspect_lock_file(&lock);
+                }
+            }
+            TargetLockState::LegacyOrMalformed => {
+                if matches!(
+                    state,
+                    TargetLockState::Absent | TargetLockState::StaleReclaimable
+                ) {
+                    state = TargetLockState::LegacyOrMalformed;
+                }
+            }
+            TargetLockState::StaleReclaimable => {
+                if state == TargetLockState::Absent {
+                    state = TargetLockState::StaleReclaimable;
+                }
+            }
+        }
+    }
+    state
+}
+
+/// Explicit owner action: clear foreign/malformed/stale staging locks after the
+/// owner confirmed the other machine is not writing. A live lock is refused.
+pub fn clear_foreign_target_lock(
+    receipt: &ReviewReceipt,
+    staging_root: &Path,
+    confirmed: bool,
+) -> Result<usize, DownloadError> {
+    if !confirmed {
+        return Err(DownloadError::ConfirmationRequired);
+    }
+    receipt.validate()?;
+    let mut removed = 0usize;
+    for file in &receipt.files {
+        let (_, _, lock) = staging_paths(staging_root, &file.path)?;
+        match inspect_lock_file(&lock) {
+            TargetLockState::Absent => {}
+            TargetLockState::OwnOrLive => return Err(DownloadError::AlreadyInProgress),
+            TargetLockState::Foreign { .. }
+            | TargetLockState::LegacyOrMalformed
+            | TargetLockState::StaleReclaimable => {
+                std::fs::remove_file(&lock).map_err(|_| DownloadError::Io)?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
 }
 
 fn acquire_lock(path: &Path) -> Result<LockGuard, DownloadError> {
@@ -990,7 +1076,8 @@ pub fn download_receipt_with_fault(
                     | DownloadError::BudgetExhausted => DownloadState::WaitingForAuthorization,
                     DownloadError::InsufficientSpace
                     | DownloadError::StorageUnavailable
-                    | DownloadError::Collision => DownloadState::WaitingForStorage,
+                    | DownloadError::Collision
+                    | DownloadError::AlreadyInProgress => DownloadState::WaitingForStorage,
                     DownloadError::Cancelled => DownloadState::Cancelled,
                     DownloadError::Network
                     | DownloadError::Timeout
@@ -1223,6 +1310,74 @@ impl ReviewReceipt {
                 .as_ref()
                 .is_some_and(|d| descriptor_matches_model(d, self))
     }
+}
+
+/// List the valid review receipts stored under `root/.rc-receipts`. Corrupt or
+/// invalid receipt files are skipped; nothing is modified.
+pub fn list_receipts(root: &Path) -> Result<Vec<ReviewReceipt>, DownloadError> {
+    let dir = root.join(".rc-receipts");
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut receipts = Vec::new();
+    let entries = std::fs::read_dir(&dir).map_err(|_| DownloadError::Io)?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if let Ok(receipt) = serde_json::from_slice::<ReviewReceipt>(&bytes)
+            && receipt.validate().is_ok()
+        {
+            receipts.push(receipt);
+        }
+    }
+    receipts.sort_by_key(|receipt| receipt.created_at);
+    Ok(receipts)
+}
+
+/// Remove staging partial files and the receipt record for one job. Published
+/// library content and the portable descriptor are never touched.
+pub fn discard_staging(
+    receipt: &ReviewReceipt,
+    staging_root: &Path,
+) -> Result<usize, DownloadError> {
+    receipt.validate()?;
+    let mut removed = 0usize;
+    for file in &receipt.files {
+        let (part, meta, lock) = staging_paths(staging_root, &file.path)?;
+        for path in [&part, &meta, &lock] {
+            if path.exists() {
+                std::fs::remove_file(path).map_err(|_| DownloadError::Io)?;
+                removed += 1;
+            }
+        }
+    }
+    let state_path = staging_root.join(format!("{}.state.json", receipt.receipt_id));
+    if state_path.exists() {
+        std::fs::remove_file(state_path).map_err(|_| DownloadError::Io)?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// Remove the persisted receipt record after an explicit cancel/discard.
+pub fn remove_receipt(root: &Path, receipt_id: &str) -> Result<(), DownloadError> {
+    if receipt_id.is_empty()
+        || !receipt_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(DownloadError::InvalidBinding);
+    }
+    let path = root.join(".rc-receipts").join(format!("{receipt_id}.json"));
+    if path.exists() {
+        std::fs::remove_file(path).map_err(|_| DownloadError::Io)?;
+    }
+    Ok(())
 }
 
 /// Publish a receipt whose files are already verified on the library volume. This is
@@ -2062,6 +2217,85 @@ mod tests {
         std::fs::write(&path, serde_json::to_vec(&rebooted).unwrap()).unwrap();
         let guard = acquire_lock(&path).unwrap();
         drop(guard);
+    }
+
+    #[test]
+    fn foreign_lock_is_reported_and_cleared_only_with_explicit_confirmation() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("lib");
+        std::fs::create_dir_all(&root).unwrap();
+        let staging = root.join(".rc-staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let content = b"tiny";
+        let file = fixture_file(content);
+        let receipt = fixture_receipt(&root, vec![file.clone()], content.len() as u64);
+        let (part, meta, lock) = staging_paths(&staging, &file.path).unwrap();
+        std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+        std::fs::write(&part, b"part").unwrap();
+        std::fs::write(&meta, b"{}").unwrap();
+        let foreign = DownloadLock {
+            host: "another-machine".into(),
+            os: current_os(),
+            pid: u32::MAX - 9,
+            started: None,
+            token: 77,
+        };
+        std::fs::write(&lock, serde_json::to_vec(&foreign).unwrap()).unwrap();
+        assert_eq!(
+            inspect_target_lock(&receipt, &staging),
+            TargetLockState::Foreign {
+                host: "another-machine".into(),
+                os: current_os(),
+                pid: u32::MAX - 9
+            }
+        );
+        assert_eq!(
+            clear_foreign_target_lock(&receipt, &staging, false),
+            Err(DownloadError::ConfirmationRequired)
+        );
+        assert!(lock.exists(), "unconfirmed clear must not remove a lock");
+        assert_eq!(
+            clear_foreign_target_lock(&receipt, &staging, true).unwrap(),
+            1
+        );
+        assert!(!lock.exists());
+        assert_eq!(
+            inspect_target_lock(&receipt, &staging),
+            TargetLockState::Absent
+        );
+
+        // A live same-host lock is never cleared even with confirmation.
+        let me = rc_core::process_identity::ProcessIdentity::current();
+        let live = DownloadLock {
+            host: current_host(),
+            os: current_os(),
+            pid: me.pid,
+            started: me.started.clone(),
+            token: 78,
+        };
+        std::fs::write(&lock, serde_json::to_vec(&live).unwrap()).unwrap();
+        assert_eq!(
+            inspect_target_lock(&receipt, &staging),
+            TargetLockState::OwnOrLive
+        );
+        assert_eq!(
+            clear_foreign_target_lock(&receipt, &staging, true),
+            Err(DownloadError::AlreadyInProgress)
+        );
+        assert!(lock.exists());
+
+        // Discard removes only staging and the receipt record, never published files.
+        std::fs::create_dir_all(root.join("Q8_0")).unwrap();
+        std::fs::write(root.join("Q8_0/published.gguf"), b"keep").unwrap();
+        let removed = discard_staging(&receipt, &staging).unwrap();
+        assert!(removed >= 3);
+        assert!(!part.exists() && !meta.exists());
+        receipt.save(&root).unwrap();
+        assert_eq!(list_receipts(&root).unwrap().len(), 1);
+        remove_receipt(&root, &receipt.receipt_id).unwrap();
+        assert!(list_receipts(&root).unwrap().is_empty());
+        assert!(!root.join("Q8_0/model.gguf").exists());
+        assert!(root.join("Q8_0/published.gguf").exists());
     }
 
     #[test]

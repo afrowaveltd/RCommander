@@ -32,6 +32,7 @@ pub mod fonts;
 pub mod git;
 pub mod github_connections;
 pub mod hf_browser;
+pub mod hf_download;
 pub mod hf_storage;
 pub mod hf_transport;
 pub mod install;
@@ -595,8 +596,12 @@ pub struct Model {
     /// Hugging Face Hub search/detail window.
     pub show_hf_browser: bool,
     pub hf_browser: hf_browser::HfBrowserUi,
+    pub hf_download: hf_download::HfDownloadUi,
     pub hf_storage: hf_storage::HfStorageUi,
     pub hf_storage_mode: Option<hf_storage::HfStorageMode>,
+    /// Test-only local Hub/download endpoint override (loopback fixtures).
+    #[cfg(test)]
+    pub hf_fixture: Option<hf_download::HfFixture>,
     /// The reviewed installation window is open (Phase 39.4).
     pub show_install_window: bool,
     /// The installation under review, while its window is open.
@@ -1006,8 +1011,11 @@ impl Model {
             show_hf_storage: false,
             show_hf_browser: false,
             hf_browser: hf_browser::HfBrowserUi::default(),
+            hf_download: hf_download::HfDownloadUi::default(),
             hf_storage: hf_storage::HfStorageUi::default(),
             hf_storage_mode: None,
+            #[cfg(test)]
+            hf_fixture: None,
             show_install_window: false,
             install_draft: None,
             install_job: None,

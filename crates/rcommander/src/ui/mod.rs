@@ -11,6 +11,7 @@ pub mod dialogs;
 pub mod editor_window;
 pub mod help_window;
 pub mod hf_browser_view;
+pub mod hf_download_view;
 pub mod hf_storage_view;
 pub mod install_view;
 pub mod markdown_view;

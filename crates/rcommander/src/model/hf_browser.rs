@@ -105,7 +105,8 @@ impl Model {
 
     /// Drop every in-flight job and any private/stale result; called on logout,
     /// token rotation, owner switch or a new model/detail request.
-    fn hf_invalidate_identity(&mut self) {
+    pub(crate) fn hf_clear_identity(&mut self) {
+        self.hf_download_reset_identity();
         self.hf_browser.auth_epoch = self.hf_browser.auth_epoch.wrapping_add(1);
         self.hf_browser.job_id = self.hf_browser.job_id.wrapping_add(1);
         if let Some(control) = self.hf_browser.job_control.take() {
@@ -116,16 +117,17 @@ impl Model {
         self.hf_clear_results();
     }
 
-    fn hf_ensure_owner(&mut self) {
+    pub(crate) fn hf_ensure_owner(&mut self) {
         let owner = self.hf_owner();
         if self.hf_browser.bound_owner != owner {
             if !self.hf_browser.bound_owner.is_empty() {
-                self.hf_invalidate_identity();
+                self.hf_clear_identity();
                 self.hf_browser.error = Some("hf.error.stale_identity".into());
             }
             self.hf_browser.bound_owner = owner;
             self.hf_browser.account_connected = self.hf_has_account();
         }
+        self.hf_download_identity_changed();
     }
 
     fn hf_begin_job(&mut self) -> (u64, StreamControl) {
@@ -138,6 +140,7 @@ impl Model {
         self.hf_browser.selected_variant = None;
         self.hf_browser.terms_accepted = false;
         self.hf_browser.selected_target = None;
+        self.hf_download.review = None;
         let control = StreamControl::default();
         self.hf_browser.job_control = Some(control.clone());
         (self.hf_browser.job_id, control)
@@ -157,12 +160,21 @@ impl Model {
             .is_ok_and(|value| value.is_some_and(|token| !token.is_empty()))
     }
 
-    fn hf_token(&self) -> Option<String> {
+    pub(crate) fn hf_token(&self) -> Option<String> {
         self.secrets
             .get(&self.hf_secret_slot())
             .ok()
             .flatten()
             .filter(|token| !token.is_empty())
+    }
+
+    /// The owner explicitly opened the Model Library or asked it to transfer:
+    /// allow the policy's Network operation for this session. The bounded egress
+    /// grant and per-hop broker authorization still decide every destination.
+    pub(crate) fn hf_allow_network(&mut self) {
+        self.policy
+            .approve_for_session(rc_core::policy::Operation::Network);
+        self.egress.broker().update_policy(&self.policy);
     }
 
     /// Store a fine-grained Hugging Face token in the existing owner-scoped
@@ -193,7 +205,7 @@ impl Model {
             self.pending_secrets.retain(|(pending, _)| pending != &slot);
             self.pending_secrets.push((slot, token.to_string()));
         }
-        self.hf_invalidate_identity();
+        self.hf_clear_identity();
         self.hf_browser.token_input.clear();
         self.hf_browser.account_connected = true;
         self.hf_browser.status = Some("hf.status.connected".into());
@@ -213,7 +225,7 @@ impl Model {
             return Err("hf.error.wallet".into());
         }
         self.pending_secrets.retain(|(pending, _)| pending != &slot);
-        self.hf_invalidate_identity();
+        self.hf_clear_identity();
         self.hf_browser.account_connected = false;
         self.hf_browser.status = Some("hf.status.disconnected".into());
         Ok(())
@@ -222,10 +234,12 @@ impl Model {
     pub fn open_hf_browser(&mut self) {
         self.show_hf_browser = true;
         self.hf_ensure_owner();
+        self.hf_allow_network();
         self.hf_browser.account_connected = self.hf_has_account();
         self.hf_browser.error = None;
         self.hf_browser.mode = self.hf_storage_mode.unwrap_or(HfStorageMode::Simple);
         self.hf_storage_refresh();
+        self.hf_download_scan();
         if self.hf_browser.selected_target.is_none() {
             self.hf_browser.selected_target = self
                 .hf_storage
@@ -243,6 +257,7 @@ impl Model {
 
     pub fn hf_search(&mut self, cursor: Option<String>, reset_history: bool) -> Result<(), String> {
         self.hf_ensure_owner();
+        self.hf_allow_network();
         if self.hf_browser.busy {
             return Err("hf.error.busy".into());
         }
@@ -353,6 +368,7 @@ impl Model {
 
     pub fn hf_open_repo(&mut self, repo_id: &str) -> Result<(), String> {
         self.hf_ensure_owner();
+        self.hf_allow_network();
         if self.hf_browser.busy {
             return Err("hf.error.busy".into());
         }
@@ -417,7 +433,7 @@ impl Model {
                 self.hf_browser.busy = false;
                 let owner_now = self.hf_owner();
                 if done.owner != owner_now || done.auth_epoch != self.hf_browser.auth_epoch {
-                    self.hf_invalidate_identity();
+                    self.hf_clear_identity();
                     self.hf_browser.error = Some("hf.error.stale_identity".into());
                     return true;
                 }

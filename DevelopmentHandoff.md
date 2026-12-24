@@ -1,3 +1,12 @@
+## 2026-12-24 — HF.3 desktop Download Manager and recovery UI
+
+Review-to-download desktop flow over a background worker with throttled progress,
+pause/resume/cancel, persisted Paused state, restart recovery scan, publish-pending
+finish, explicit foreign-lock clear, reattach warning, reveal and EN/CS/AR help;
+lock/receipt/staging helpers in rc-huggingface. `model::hf_download` 3/0, `model::hf_*`
+22/0, rc-huggingface 32/0, i18n 5/0. Next: HF.4 registration and local prompt test.
+Details: `Docs/HuggingFaceDownloadManager-2026-12-24.md`.
+
 ## 2026-12-24 — HF.3 production streaming download transport
 
 `BrokerDownloadTransport` streams through EgressBroker with a separate manifest-bounded

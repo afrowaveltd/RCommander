@@ -314,6 +314,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                             {
                                 model.hf_browser.selected_variant = Some(index);
                                 model.hf_browser.terms_accepted = false;
+                                model.hf_download.review = None;
                             }
                             if mode == HfStorageMode::Advanced {
                                 let names: Vec<&str> =
@@ -383,6 +384,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                                         {
                                             model.hf_browser.selected_target =
                                                 Some(view.name.clone());
+                                            model.hf_download.review = None;
                                         }
                                     }
                                 }
@@ -397,7 +399,12 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                         if let Some(license) = &info.license {
                             let terms_label =
                                 model.tf("hf.download.terms", &[("license", license)]);
-                            ui.checkbox(&mut model.hf_browser.terms_accepted, terms_label);
+                            if ui
+                                .checkbox(&mut model.hf_browser.terms_accepted, terms_label)
+                                .changed()
+                            {
+                                model.hf_download.review = None;
+                            }
                         } else {
                             ui.label(
                                 RichText::new(model.t("hf.download.license_unknown"))
@@ -405,11 +412,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                                     .color(palette.hidden),
                             );
                         }
-                        ui.label(
-                            RichText::new(model.t("hf.download.next_step"))
-                                .small()
-                                .color(palette.hidden),
-                        );
+                        crate::ui::hf_download_view::show_review_and_jobs(ui, model, palette, mode);
                     }
                 });
         });

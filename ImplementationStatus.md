@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-24 — HF.3 desktop Download Manager, recovery and portability UI
+
+Connected the headless downloader to the desktop model and Hub browser: review (files,
+size, free space, licence, target, unknown hashes), background worker with throttled
+progress and speed/ETA, pause/resume/cancel, restart recovery scan, publish-pending
+completion without network, reveal location, explicit discard and explicit foreign-lock
+clearing, unavailable-library warning with reattach, identity fencing on logout/token
+rotation, plain-language help and EN/CS/AR in both locale trees. Owner-initiated Hub
+access now approves the policy Network operation for the session behind the existing
+bounded egress grants. Headless lock inspection/clear, receipt listing and staging
+discard added. `model::hf_download` 3/0, `model::hf_*` 22/0, rc-huggingface 32/0,
+i18n_keys 5/0, rc-i18n 10/0. Details: `Docs/HuggingFaceDownloadManager-2026-12-24.md`.
+HF.4 registration/local prompt, end-to-end scenario, Windows VM and hosted CI remain.
+
 ## 2026-12-24 — HF.3 production streaming download transport over EgressBroker
 
 Added `BrokerDownloadTransport` + dedicated per-receipt download grant (bytes = approved
