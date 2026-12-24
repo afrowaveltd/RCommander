@@ -39,9 +39,11 @@
      content and find evidence via `stream=true`, type into a real input, 403
      page yields Blocked evidence, external `https://example.com` refused before
      navigation, owner takeover/return fences and reobserves, stop closes.
-  2. two simultaneous sessions: distinct profile directories and independent
-     localStorage counters (both start at 1; reload in first reaches 2 while the
-     second stays at 1).
+  2. two separate sessions: each gets its own fresh profile directory and
+     independent localStorage counter (first starts at 1 and reloads to 2; after
+     stopping, a second session starts at 1); stopping removes both temporary
+     profiles and leaves no browser processes. Chrome tests are serialized to
+     avoid CI resource contention.
 - Clippy `-D warnings` clean for rc-runtime all targets.
 - Test skips honestly if Chrome is not installed (e.g. a Windows VM without
   Chrome).

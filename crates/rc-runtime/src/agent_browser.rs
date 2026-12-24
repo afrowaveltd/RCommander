@@ -623,6 +623,12 @@ impl<B: BrowserBackend> BrowserSession<B> {
         &self.observation
     }
 
+    /// Backend handle for diagnostics owned by the backend type (for example
+    /// the isolated Chrome profile directory).
+    pub fn backend(&self) -> &B {
+        &self.backend
+    }
+
     pub fn state(&self) -> SessionState {
         self.state
     }

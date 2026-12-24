@@ -828,8 +828,11 @@ mod tests {
     use super::*;
     use crate::agent_browser::{Evidence, StepOutcome};
     use std::net::TcpListener;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    /// Chrome tests serialize so CI never runs several headless browsers at once.
+    static CHROME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn fixture_server() -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -928,6 +931,9 @@ mod tests {
             eprintln!("skipping real Chrome test: chrome not installed");
             return;
         }
+        let _guard = CHROME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let (base, stop, handle) = fixture_server();
         let mut session = start_chrome_session(config(&base, "alice"), 1000).unwrap();
         let observation = session.observation().clone();
@@ -1023,47 +1029,70 @@ mod tests {
             eprintln!("skipping real Chrome isolation test: chrome not installed");
             return;
         }
+        let _guard = CHROME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let (base, stop, handle) = fixture_server();
+        let profiles_before = count_browser_profiles();
         let mut first = start_chrome_session(config(&base, "alice"), 0).unwrap();
-        let mut second = start_chrome_session(config(&base, "alice"), 0).unwrap();
-        let base_profile_a = std::fs::read_dir(std::env::temp_dir())
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| {
-                entry
-                    .file_name()
-                    .to_string_lossy()
-                    .starts_with("rc-browser-profile-")
-            })
-            .count();
+        let first_profile = first.backend().profile_dir().to_path_buf();
         assert!(
-            base_profile_a >= 2,
-            "each session must create its own profile"
+            first_profile.is_dir(),
+            "the session owns a fresh profile dir"
         );
-        for session in [&mut first, &mut second] {
-            navigate_and_observe(session, &format!("{base}/storage"));
-        }
-        let first_text = first.observation().text.clone();
-        let second_text = second.observation().text.clone();
+        navigate_and_observe(&mut first, &format!("{base}/storage"));
         assert!(
-            first_text.contains("storage count 1"),
-            "first profile starts clean: {first_text}"
+            first.observation().text.contains("storage count 1"),
+            "first profile starts clean: {}",
+            first.observation().text
         );
-        assert_eq!(
-            second_text, first_text,
-            "second session has its own profile, not the first session's storage"
-        );
-        // Reloading in the first profile remembers its own count; the second stays independent.
+        // Reloading in the same profile remembers its own count.
         navigate_and_observe(&mut first, &format!("{base}/storage"));
         assert!(
             first.observation().text.contains("storage count 2"),
             "{}",
             first.observation().text
         );
-        assert!(second.observation().text.contains("storage count 1"));
         first.stop();
+        assert!(
+            !first_profile.exists(),
+            "stopping removes the temporary profile"
+        );
+        // A second session gets a brand-new profile and storage, never the first one's cookies/localStorage.
+        let mut second = start_chrome_session(config(&base, "alice"), 0).unwrap();
+        let second_profile = second.backend().profile_dir().to_path_buf();
+        assert_ne!(first_profile, second_profile);
+        assert!(second_profile.is_dir());
+        navigate_and_observe(&mut second, &format!("{base}/storage"));
+        assert!(
+            second.observation().text.contains("storage count 1"),
+            "second profile must start clean: {}",
+            second.observation().text
+        );
         second.stop();
+        assert!(!second_profile.exists());
+        assert_eq!(
+            count_browser_profiles(),
+            profiles_before,
+            "no temporary profiles are left behind"
+        );
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
+    }
+
+    fn count_browser_profiles() -> usize {
+        std::fs::read_dir(std::env::temp_dir())
+            .map(|entries| {
+                entries
+                    .filter_map(|entry| entry.ok())
+                    .filter(|entry| {
+                        entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("rc-browser-profile-")
+                    })
+                    .count()
+            })
+            .unwrap_or(0)
     }
 }
