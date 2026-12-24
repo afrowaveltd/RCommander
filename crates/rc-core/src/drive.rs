@@ -79,7 +79,7 @@ impl Space {
 pub fn home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        return win_home_dir();
+        win_home_dir()
     }
     #[cfg(not(windows))]
     {
@@ -139,7 +139,7 @@ pub fn volumes() -> Vec<Volume> {
             let label = if name.is_empty() { root.clone() } else { name };
             out.push(Volume::new(PathBuf::from(&root), label, kind));
         }
-        return out;
+        out
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -217,7 +217,7 @@ pub(crate) fn inventory_of(
 }
 
 /// The kernel's current mount inventory, preferring the richer format.
-#[cfg(any(target_os = "linux", target_os = "android", test))]
+#[cfg(not(target_os = "windows"))]
 fn mounted_now() -> Vec<crate::mounts::MountEntry> {
     std::fs::read_to_string("/proc/self/mountinfo")
         .map(|text| crate::mounts::parse_mountinfo(&text))
