@@ -887,10 +887,10 @@ impl LlamaServer {
         let reply = self
             .endpoint()
             .chat_stream(prompt, max_tokens, control, on_chunk)?;
-        if reply.answer_tokens.unwrap_or(0) > 0 || !reply.text.is_empty() {
-            if let Some(backend) = self.used_gpu {
-                self.inference_verified_backend = Some(backend);
-            }
+        if (reply.answer_tokens.unwrap_or(0) > 0 || !reply.text.is_empty())
+            && let Some(backend) = self.used_gpu
+        {
+            self.inference_verified_backend = Some(backend);
         }
         Ok(reply)
     }
