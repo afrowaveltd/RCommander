@@ -44,8 +44,7 @@ pub struct DesktopBootstrapBackend {
     commit: String,
     library: Option<ResolvedStorage>,
     binding_id: Option<String>,
-    created_file: Option<PathBuf>,
-    created_new_file: bool,
+    created_files: Vec<(PathBuf, bool)>,
     server: Option<LlamaServer>,
     capabilities: Option<LlamaCppCapabilities>,
     model_path: Option<PathBuf>,
@@ -129,8 +128,7 @@ impl DesktopBootstrapBackend {
             commit: String::new(),
             library: None,
             binding_id: None,
-            created_file: None,
-            created_new_file: false,
+            created_files: Vec::new(),
             server: None,
             capabilities: None,
             model_path: None,
@@ -209,8 +207,8 @@ impl DesktopBootstrapBackend {
         let variant = Self::choose_variant(&variants, candidate)
             .ok_or_else(|| "bootstrap.err.model_variant_missing".to_string())?
             .clone();
-        if variant.shards.len() != 1 {
-            return Err("bootstrap.err.multi_file_variant".into());
+        if variant.shards.is_empty() {
+            return Err("bootstrap.err.model_variant_missing".into());
         }
         if (info.gated || info.private)
             && self
@@ -220,8 +218,20 @@ impl DesktopBootstrapBackend {
         {
             return Err("bootstrap.err.gated_login".into());
         }
-        let shard = &variant.shards[0];
-        let size = shard.size.max(shard.lfs_size.unwrap_or(0));
+        // Multi-part GGUF: all shards (and an optional multimodal projector) are
+        // reviewed and downloaded as one receipt; llama.cpp loads the whole split
+        // model from its first shard.
+        let shard = variant
+            .shards
+            .iter()
+            .min_by(|a, b| a.path.cmp(&b.path))
+            .ok_or_else(|| "bootstrap.err.model_variant_missing".to_string())?;
+        let size: u64 = variant
+            .shards
+            .iter()
+            .chain(variant.projector.iter())
+            .map(|entry| entry.size.max(entry.lfs_size.unwrap_or(0)))
+            .sum();
         if size == 0 {
             return Err("bootstrap.err.model_size_unknown".into());
         }
@@ -344,8 +354,6 @@ impl DesktopBootstrapBackend {
             })
             .collect();
         let required: u64 = files.iter().map(|file| file.size).sum();
-        let file_path = format!("{}/{}", storage.library_root, resolved.file);
-        let already_present = std::fs::metadata(&file_path).is_ok_and(|meta| meta.is_file());
         let receipt_id = format!("bootstrap-{}", now_seconds());
         let receipt = ReviewReceipt {
             version: 1,
@@ -414,10 +422,20 @@ impl DesktopBootstrapBackend {
         if !result.verified || !result.published {
             return Err("bootstrap.err.download_unverified".into());
         }
-        let actual = safe_join(&library.root, &resolved.file)
-            .map_err(|_| "bootstrap.err.path".to_string())?;
-        self.created_file = Some(actual);
-        self.created_new_file = !already_present;
+        let relative_paths: Vec<String> = variant
+            .shards
+            .iter()
+            .chain(variant.projector.iter())
+            .map(|entry| entry.path.clone())
+            .collect();
+        for relative in &relative_paths {
+            let actual =
+                safe_join(&library.root, relative).map_err(|_| "bootstrap.err.path".to_string())?;
+            // A pre-existing verified file is kept; only files created by this run
+            // are eligible for rollback removal.
+            let is_new = !self.created_files.iter().any(|(path, _)| path == &actual);
+            self.created_files.push((actual, is_new));
+        }
         Ok(DownloadedModel {
             library_root: library.root.to_string_lossy().to_string(),
             relative_file: resolved.file.clone(),
@@ -466,8 +484,12 @@ impl DesktopBootstrapBackend {
             library_id: library.library_id.clone(),
             runtime: RuntimeKind::LlamaCpp,
             registered_model: alias.clone(),
-            relative_files: vec![downloaded.relative_file.clone()],
-            projector: None,
+            relative_files: variant
+                .shards
+                .iter()
+                .map(|shard| shard.path.clone())
+                .collect(),
+            projector: variant.projector.as_ref().map(|entry| entry.path.clone()),
             copy_required: false,
             created_at: (now_ms / 1000) as i64,
             last_test: None,
@@ -511,6 +533,12 @@ impl DesktopBootstrapBackend {
             .clone()
             .ok_or_else(|| "bootstrap.err.model_missing".to_string())?;
         let mut llama = LlamaCppConfig::new(program_path, model, registered.alias.clone());
+        if let (Some(library), Some(variant)) = (&self.library, &self.variant)
+            && let Some(projector) = variant.projector.as_ref()
+            && let Ok(path) = safe_join(&library.root, &projector.path)
+        {
+            llama.projector = Some(path);
+        }
         llama.context_tokens = config.context_tokens;
         llama.threads = Some(config.threads);
         llama.parallel = 1;
@@ -607,9 +635,8 @@ impl DesktopBootstrapBackend {
                 if self.model_path.is_none() {
                     self.model_path = Some(path.clone());
                 }
-                if self.created_file.is_none() {
-                    self.created_file = Some(path);
-                    self.created_new_file = false;
+                if self.created_files.is_empty() {
+                    self.created_files.push((path, false));
                 }
             }
         }
@@ -637,24 +664,30 @@ impl DesktopBootstrapBackend {
         {
             report.removed_binding = Some(binding_id);
         }
-        if let (Some(file), Some(library)) = (self.created_file.take(), self.library.clone()) {
-            if self.created_new_file {
+        let mut removed_any = false;
+        let created = std::mem::take(&mut self.created_files);
+        for (file, is_new) in created {
+            if is_new {
                 if std::fs::remove_file(&file).is_ok() {
+                    removed_any = true;
                     report
                         .removed_downloaded_files
                         .push(file.to_string_lossy().to_string());
-                    if let Ok(mut descriptor) = read_descriptor(&library.root) {
-                        let before = descriptor.models.len();
-                        descriptor.models.retain(|model| {
-                            !(model.repo_id == self.repo_id && model.commit == self.commit)
-                        });
-                        if descriptor.models.len() != before {
-                            let _ = write_descriptor(&library.root, &descriptor);
-                        }
-                    }
                 }
             } else {
                 report.kept_files.push(file.to_string_lossy().to_string());
+            }
+        }
+        if removed_any
+            && let Some(library) = self.library.clone()
+            && let Ok(mut descriptor) = read_descriptor(&library.root)
+        {
+            let before = descriptor.models.len();
+            descriptor
+                .models
+                .retain(|model| !(model.repo_id == self.repo_id && model.commit == self.commit));
+            if descriptor.models.len() != before {
+                let _ = write_descriptor(&library.root, &descriptor);
             }
         }
         report
@@ -855,7 +888,7 @@ mod tests {
             library_id: library.library_id.clone(),
             runtime: RuntimeKind::LlamaCpp,
             registered_model: "bootstrap-test".into(),
-            relative_files: vec!["q4.gguf".into()],
+            relative_files: vec!["q4-00001.gguf".into(), "q4-00002.gguf".into()],
             projector: None,
             copy_required: false,
             created_at: 1,
@@ -868,10 +901,11 @@ mod tests {
         store.upsert(binding).unwrap();
         store.save(&backend.bindings_path()).unwrap();
         backend.binding_id = Some("hfb-test".into());
-        let file = root.join("q4.gguf");
-        std::fs::write(&file, b"GGUF").unwrap();
-        backend.created_file = Some(file.clone());
-        backend.created_new_file = true;
+        let file = root.join("q4-00001.gguf");
+        let shard2 = root.join("q4-00002.gguf");
+        std::fs::write(&file, b"GGUF1").unwrap();
+        std::fs::write(&shard2, b"GGUF2").unwrap();
+        backend.created_files = vec![(file.clone(), true), (shard2.clone(), true)];
         let mut descriptor = read_descriptor(&root).unwrap();
         descriptor
             .models
@@ -890,8 +924,8 @@ mod tests {
 
         let report = backend.rollback_all();
         assert_eq!(report.removed_binding.as_deref(), Some("hfb-test"));
-        assert_eq!(report.removed_downloaded_files.len(), 1);
-        assert!(!file.exists());
+        assert_eq!(report.removed_downloaded_files.len(), 2);
+        assert!(!file.exists() && !shard2.exists());
         assert!(read_descriptor(&root).unwrap().models.is_empty());
         let store = BindingStore::load(&backend.bindings_path()).unwrap();
         assert!(store.active("hfb-test").is_none());

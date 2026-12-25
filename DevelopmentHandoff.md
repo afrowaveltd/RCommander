@@ -1,3 +1,10 @@
+## 2026-12-25 — Bootstrap multi-part GGUF support
+
+Resolve/bootstrap now accepts multi-shard GGUF (and projector), downloads all files in
+one receipt, registers all shards/projector, launches llama-server with projector and
+rolls back only newly created files. bootstrap_backend 2/0, rcommander clippy clean.
+Next: runtime distribution helper, Bootstrap prompt routing, restart hydration.
+
 ## 2026-12-24 — Real model inference verified
 
 SmolLM2-360M-Instruct Q8_0 downloaded with owner consent through production HF/EgressBroker, digest matched, kept at ~/.cache/rc-model-tests/smollm2-360m-q8. Real CPU: 24 tokens, 33 prompt, first 126 ms, total 477 ms (~50.3 tok/s), RSS ~502 MiB, n_ctx 2048, cancel/cleanup/reload verified; no GPU device, CPU fallback only. Fixed Xet CDN origin us.aws.cdn.hf.co and real list_files in bootstrap backend. Details: Docs/RealModelVerification-2026-12-24.md.
