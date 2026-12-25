@@ -114,6 +114,29 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                                 .small()
                                 .color(palette.hidden),
                         );
+                        if ui.button(model.t("hf.account.token_help_button")).clicked() {
+                            model.hf_browser.show_token_help = !model.hf_browser.show_token_help;
+                        }
+                        if model.hf_browser.show_token_help {
+                            ui.group(|ui| {
+                                ui.label(
+                                    RichText::new(model.t("hf.account.token_help_title")).strong(),
+                                );
+                                for line in [
+                                    "hf.account.token_help.step1",
+                                    "hf.account.token_help.step2",
+                                    "hf.account.token_help.step3",
+                                    "hf.account.token_help.step4",
+                                    "hf.account.token_help.step5",
+                                ] {
+                                    ui.label(model.t(line));
+                                }
+                                ui.hyperlink_to(
+                                    model.t("hf.account.token_help_link"),
+                                    "https://huggingface.co/settings/tokens",
+                                );
+                            });
+                        }
                     }
                 });
             }

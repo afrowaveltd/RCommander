@@ -2913,6 +2913,15 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             add = Some(ProviderKind::OllamaCloud);
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(model.t("ai.hf.source"));
+        if ui.button(model.t("ai.hf.open_browser")).clicked() {
+            model.open_hf_browser();
+        }
+        if ui.button(model.t("ai.hf.open_storage")).clicked() {
+            model.open_hf_storage();
+        }
+    });
     if let Some(kind) = add {
         let connection = model.new_connection_of_kind(&state.draft.agent.model_catalog, kind);
         match model.add_connection_to(&mut state.draft.agent.model_catalog, connection) {

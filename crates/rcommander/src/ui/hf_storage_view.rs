@@ -123,9 +123,13 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                 ui.label(model.t("hf.storage.path"));
                 ui.add(
                     egui::TextEdit::singleline(&mut model.hf_storage.path_input)
+                        .interactive(false)
                         .desired_width(260.0)
                         .hint_text(path_hint),
                 );
+                if ui.button(model.t("hf.storage.browse")).clicked() {
+                    model.hf_storage_browse(false);
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 if ui.button(model.t("hf.storage.attach_existing")).clicked() {
@@ -153,9 +157,60 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                     ui.label(model.t("hf.storage.path"));
                     ui.add(
                         egui::TextEdit::singleline(&mut model.hf_storage.reattach_path)
+                            .interactive(false)
                             .desired_width(260.0),
                     );
+                    if ui.button(model.t("hf.storage.browse")).clicked() {
+                        model.hf_storage_browse(true);
+                    }
                 });
+            }
+            if model.hf_storage.picker_open {
+                ui.separator();
+                ui.label(RichText::new(model.t("hf.storage.browse_title")).strong());
+                let dir = std::path::PathBuf::from(&model.hf_storage.picker_dir);
+                ui.monospace(dir.to_string_lossy());
+                let mut enter: Option<String> = None;
+                let mut up = false;
+                let mut choose = false;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(model.t("hf.storage.browse_up")).clicked() {
+                        up = true;
+                    }
+                    if ui.button(model.t("hf.storage.browse_choose")).clicked() {
+                        choose = true;
+                    }
+                    if ui.button(model.t("hf.storage.browse_cancel")).clicked() {
+                        model.hf_storage.picker_open = false;
+                    }
+                });
+                if let Ok(entries) = std::fs::read_dir(&dir) {
+                    let mut names: Vec<String> = entries
+                        .filter_map(|entry| entry.ok())
+                        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                        .filter_map(|entry| entry.file_name().into_string().ok())
+                        .collect();
+                    names.sort();
+                    egui::ScrollArea::vertical()
+                        .max_height(180.0)
+                        .id_salt("hf-storage-picker")
+                        .show(ui, |ui| {
+                            for name in names {
+                                if ui.selectable_label(false, format!("📁 {name}")).clicked() {
+                                    enter = Some(name);
+                                }
+                            }
+                        });
+                }
+                if let Some(name) = enter {
+                    model.hf_storage_picker_enter(&name);
+                }
+                if up {
+                    model.hf_storage_picker_up();
+                }
+                if choose {
+                    model.hf_storage_picker_choose();
+                }
             }
         });
 

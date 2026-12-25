@@ -39,6 +39,10 @@ pub struct HfStorageUi {
     pub views: Vec<HfLibraryView>,
     pub external: Option<HfLibraryView>,
     pub scanned: bool,
+    pub picker_open: bool,
+    pub picker_dir: String,
+    pub picker_target_reattach: bool,
+    pub picker_error: Option<String>,
 }
 
 /// Local profile file for named model libraries (absolute paths stay local).
@@ -224,6 +228,54 @@ impl Model {
         self.hf_storage.loaded = true;
         self.hf_storage.error = None;
         self.hf_storage_refresh();
+    }
+
+    pub fn hf_storage_browse(&mut self, reattach: bool) {
+        let current = if reattach {
+            &self.hf_storage.reattach_path
+        } else {
+            &self.hf_storage.path_input
+        };
+        let start = Path::new(current.trim());
+        let dir = if start.is_dir() {
+            start.to_path_buf()
+        } else {
+            start
+                .parent()
+                .filter(|parent| parent.is_dir())
+                .map(Path::to_path_buf)
+                .or_else(|| rc_core::drive::home_dir())
+                .unwrap_or_else(|| self.config_dir())
+        };
+        self.hf_storage.picker_dir = dir.to_string_lossy().into_owned();
+        self.hf_storage.picker_target_reattach = reattach;
+        self.hf_storage.picker_open = true;
+        self.hf_storage.picker_error = None;
+    }
+
+    pub fn hf_storage_picker_enter(&mut self, name: &str) {
+        let next = Path::new(&self.hf_storage.picker_dir).join(name);
+        if next.is_dir() {
+            self.hf_storage.picker_dir = next.to_string_lossy().into_owned();
+            self.hf_storage.picker_error = None;
+        }
+    }
+
+    pub fn hf_storage_picker_up(&mut self) {
+        let current = Path::new(&self.hf_storage.picker_dir);
+        if let Some(parent) = current.parent() {
+            self.hf_storage.picker_dir = parent.to_string_lossy().into_owned();
+        }
+    }
+
+    pub fn hf_storage_picker_choose(&mut self) {
+        let dir = self.hf_storage.picker_dir.clone();
+        if self.hf_storage.picker_target_reattach {
+            self.hf_storage.reattach_path = dir;
+        } else {
+            self.hf_storage.path_input = dir;
+        }
+        self.hf_storage.picker_open = false;
     }
 
     /// Refresh cached storage readings only on explicit open/action/rescan, never
