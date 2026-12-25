@@ -796,6 +796,35 @@ impl AuthorizedEgress {
         self.open(proxy, environment, control, Method::Get, None, options)
     }
 
+    /// Complete a raw relay that was dispatched outside the HTTP transport.
+    ///
+    /// The permit was reserved by [`EgressBroker::authorize`]; the gateway
+    /// counts the bytes it actually relayed and reports them here so grant
+    /// budgets and the audit trail reflect the real exchange. A relay that
+    /// exceeds its reserved request or response budget is refused and settled
+    /// at the reservation ceiling.
+    pub fn finish_relay(
+        mut self,
+        status: Option<u16>,
+        response_bytes: u64,
+        request_bytes: u64,
+    ) -> Result<(), EgressError> {
+        let max_response = self.budget.response_bytes as u64;
+        let max_request = self.budget.request_bytes as u64;
+        if response_bytes > max_response || request_bytes > max_request {
+            let error = EgressError::Transport(HttpError::classified(
+                HttpErrorKind::Budget,
+                "the relayed exchange exceeded its authorized budget",
+            ));
+            let _ = self.finish::<()>(status, response_bytes.min(max_response), Err(error));
+            return Err(EgressError::Transport(HttpError::classified(
+                HttpErrorKind::Budget,
+                "the relayed exchange exceeded its authorized budget",
+            )));
+        }
+        self.finish(status, response_bytes, Ok(()))
+    }
+
     pub fn get_stream<'a>(
         self,
         proxy: ProxySettings,

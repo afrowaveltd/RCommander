@@ -472,6 +472,7 @@ mod tests {
             page_count: 1,
             blocked: None,
             untrusted_instructions: vec![],
+            network_denial: None,
         });
         assert!(visual.screenshot.is_none());
     }

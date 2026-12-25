@@ -3,6 +3,7 @@
 //! injection is used here; a real headless backend must implement the same
 //! interface and pass the containment gates before live navigation.
 
+use crate::browser_egress::BrowserNetworkDenial;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, VecDeque};
@@ -75,6 +76,9 @@ pub struct BrowserObservation {
     /// Untrusted text is kept verbatim for evidence but never treated as an
     /// instruction; the policy layer outside the model decides what runs.
     pub untrusted_instructions: Vec<String>,
+    /// Latest browser egress stop notice relevant to this observation.
+    #[serde(default)]
+    pub network_denial: Option<BrowserNetworkDenial>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -335,6 +339,7 @@ impl OfflineFixtureBackend {
             page_count: self.page_count,
             blocked: page.blocked.clone(),
             untrusted_instructions: untrusted,
+            network_denial: None,
         })
     }
 }
@@ -525,6 +530,8 @@ pub struct TaskBoardActivity {
     pub blocked: Option<String>,
     pub steps_executed: u32,
     pub max_steps: u32,
+    #[serde(default)]
+    pub network_denial: Option<BrowserNetworkDenial>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,6 +547,12 @@ pub enum StepOutcome {
     },
     Blocked {
         reason: String,
+        observation: Box<BrowserObservation>,
+    },
+    /// The browser egress boundary stopped a network operation. The denial
+    /// carries an explanation and the remedy (for example an Inbox request).
+    NetworkDenied {
+        denial: BrowserNetworkDenial,
         observation: Box<BrowserObservation>,
     },
     Failed {
@@ -755,6 +768,14 @@ impl<B: BrowserBackend> BrowserSession<B> {
         match result {
             Ok(observation) => {
                 self.observation = observation.clone();
+                if let Some(denial) = observation.network_denial.clone()
+                    && observation.blocked.is_some()
+                {
+                    return StepOutcome::NetworkDenied {
+                        denial,
+                        observation: Box::new(observation),
+                    };
+                }
                 if let Some(reason) = &observation.blocked {
                     return StepOutcome::Blocked {
                         reason: reason.clone(),
@@ -810,6 +831,7 @@ impl<B: BrowserBackend> BrowserSession<B> {
             blocked: self.observation.blocked.clone(),
             steps_executed: self.steps_executed,
             max_steps: self.config.max_steps,
+            network_denial: self.observation.network_denial.clone(),
         }
     }
 
