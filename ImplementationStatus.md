@@ -1,5 +1,46 @@
 # Implementation Status
 
+## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
+
+- Commits `19a6cf2`, `af22f4e`, `877e436`, `03de0fd` on `main`. `ProxyUrl` and
+  `OriginKey` have dedicated unit tests (IPv6, default ports, invalid
+  addresses/credentials, normalization; 4 rc-core tests). Production Chrome
+  sessions refuse loopback unless `allow_loopback_fixtures` is explicitly true
+  for a test session; visual point actions keep the explicit fixture gate.
+- `rc_runtime::browser_egress` now enforces every real Chrome HTTP/CONNECT/
+  WebSocket exchange at the existing EgressBroker boundary with no direct
+  fallback. Direct/system/environment/manual proxy settings are preserved;
+  public CONNECT tunnels use the configured upstream proxy with a pinned numeric
+  target; relayed bytes settle through `AuthorizedEgress::finish_relay` with
+  typed over-budget refusal; revocation closes active streaming exchanges and
+  future ones and produces a readable notice with remedy; Inbox Access
+  restoration requests restore the exact reviewed grant after owner approval.
+  Real Chrome tests cover fixture page/script loading through the broker,
+  navigation, revocation, notice, Inbox restore and resumption, plus manual and
+  environment upstream proxy routes.
+- Task Board integration in `rcommander::model::browser_board` and
+  `ui/workload_view.rs`: one active browser session with grant/revoke, start
+  real Chrome, open URL, pause/resume/owner takeover/return/stop, activity row
+  (origin, page count, elapsed, last action, queued count, title and text
+  excerpt), readable denial notice, restoration request and approval auto-
+  restoring the exact grant. EN/CS/AR keys added in both locale trees. A real
+  desktop-model + Chrome test completes the full owner scenario with local
+  fixtures; opt-in public HTTPS smoke to example.com passed on Chrome
+  159.0.8154.112 on Linux.
+- Local gates at `03de0fd` (isolated config): fmt exit 0; strict workspace
+  all-targets clippy exit 0; `cargo test --locked --workspace` 4401 passed /
+  0 failed / 52 ignored; `--all-targets` 4378 passed / 0 failed / 52 ignored;
+  release workspace build exit 0. Focused: rc-network egress 61/61,
+  rc-runtime browser_ 14 passed + 1 ignored (public smoke passed separately),
+  model::browser_board 4/4, model::agent 18/18, i18n_keys 5/5. Details:
+  `Docs/AgentBrowserEgress-2026-12-25.md`. Hosted CI for the final commit was
+  still in progress at handoff; check the latest `main` push run.
+- Still open: MolmoWeb2 visual prompt/coordinate adapter and live model
+  dispatch, AgentScheduler/WaitService capacity release, separate visible
+  browser window/live mirroring, AB.4 evidence retention/indexing, multi-session
+  lease fencing and persistence across restart, chunked request uploads,
+  upstream proxy credentials, native Windows VM acceptance when reachable.
+
 ## 2026-12-25 — Windows First AI portable, proposal folder and AB.3
 
 - PR #98, source `7f2a868`, merged in `4915958`. [Portable test instructions](Docs/WindowsFirstAiPortable-2026-12-25.md).

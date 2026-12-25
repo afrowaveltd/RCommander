@@ -1,3 +1,26 @@
+## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
+
+`19a6cf2`, `af22f4e`, `877e436`, `03de0fd` on `main`. Added dedicated
+`ProxyUrl`/`OriginKey` tests and removed implicit loopback from production
+Chrome sessions (explicit `allow_loopback_fixtures` only). New
+`rc_runtime::browser_egress` gateway enforces every Chrome HTTP/CONNECT/
+WebSocket exchange via EgressBroker, preserves direct/system/environment/manual
+proxy routes, pins upstream CONNECT targets, bills real relayed bytes with
+typed budget refusal, closes active exchanges on revocation with a readable
+notice and restores the exact reviewed grant after Inbox approval. Task Board
+now exposes one managed browser session: grant/revoke, start real Chrome, open
+URL, pause/resume/takeover/return/stop, activity with origin/pages/elapsed/
+title/text excerpt and restoration request; EN/CS/AR strings in both trees.
+Real Chrome fixture tests cover the full owner scenario and manual/environment
+proxy routes; opt-in public HTTPS smoke passed (example.com on Chrome
+159.0.8154.112). Local gates at `03de0fd`: fmt/clippy exit 0; workspace 4401
+passed/52 ignored, all-targets 4378 passed/52 ignored, release build exit 0;
+focused rc-network egress 61/61, browser_ 14+1 opt-in, browser_board 4/4,
+model::agent 18/18, i18n_keys 5/5. Details:
+`Docs/AgentBrowserEgress-2026-12-25.md`. Next: hosted CI on the final commit,
+then AB.3 AgentScheduler/WaitService + MolmoWeb2 visual adapter, visible view
+and AB.4 evidence retention; Windows VM verification when reachable.
+
 ## 2026-12-25 — Windows First AI portable, proposal folder and AB.3
 
 - PR #98, source `7f2a868`, merged in `4915958`. [Portable test instructions](Docs/WindowsFirstAiPortable-2026-12-25.md).
