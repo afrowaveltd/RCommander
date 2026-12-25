@@ -27,7 +27,13 @@ use rc_runtime::bootstrap_run::{
 };
 use rc_runtime::llama_cpp::{
     GpuSelection, LlamaCppCapabilities, LlamaCppConfig, LlamaServer, probe_llama_cpp,
+    verify_runtime_package,
 };
+use rc_runtime::maintenance::{
+    BoundedMaintenanceHelper, MAINTENANCE_VERSION, MaintenanceKind, MaintenanceRequest,
+    approve_request,
+};
+use rc_runtime::runtime_store::{self, RuntimeVersionInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -52,6 +58,10 @@ pub struct DesktopBootstrapBackend {
     server: Option<LlamaServer>,
     capabilities: Option<LlamaCppCapabilities>,
     model_path: Option<PathBuf>,
+    runtime_store_root: PathBuf,
+    runtime_package_source: Option<PathBuf>,
+    helper_consumed_request: Option<String>,
+    discover_system_runtime: bool,
 }
 
 pub fn host_machine_id() -> String {
@@ -160,6 +170,10 @@ impl DesktopBootstrapBackend {
         program: Option<PathBuf>,
         control: StreamControl,
     ) -> Self {
+        let runtime_store_root = config_dir.join("runtimes").join("llama.cpp");
+        let runtime_package_source = std::env::var_os("RC_LLAMA_RUNTIME_PACKAGE")
+            .map(PathBuf::from)
+            .filter(|path| path.is_dir());
         Self {
             owner,
             config_dir,
@@ -180,6 +194,44 @@ impl DesktopBootstrapBackend {
             server: None,
             capabilities: None,
             model_path: None,
+            runtime_store_root,
+            runtime_package_source,
+            helper_consumed_request: None,
+            discover_system_runtime: true,
+        }
+    }
+
+    /// Allow disabling PATH/home runtime discovery (used when verifying a clean
+    /// first launch and when only the managed user store should be used).
+    pub fn set_system_runtime_discovery(&mut self, enabled: bool) {
+        self.discover_system_runtime = enabled;
+    }
+
+    /// User-space runtime store used by the verified package installer.
+    pub fn runtime_store_root(&self) -> &Path {
+        &self.runtime_store_root
+    }
+
+    /// Configure a prepared, verified runtime package directory for installation
+    /// (used by desktop packaging and deterministic tests).
+    pub fn set_runtime_package_source(&mut self, source: PathBuf) {
+        self.runtime_package_source = Some(source);
+    }
+
+    pub fn runtime_versions(&self) -> Result<Vec<RuntimeVersionInfo>, String> {
+        runtime_store::installed_versions(&self.runtime_store_root)
+            .map_err(|error| format!("bootstrap.err.runtime_store:{error}"))
+    }
+
+    /// Switch to the previous installed runtime version after verifying it.
+    pub fn rollback_runtime_version(&mut self) -> Result<String, String> {
+        let installed = runtime_store::rollback_runtime(&self.runtime_store_root)
+            .map_err(|error| format!("bootstrap.err.runtime_store:{error}"))?;
+        self.program = Some(installed.executable.clone());
+        self.capabilities = None;
+        match self.probe_runtime_program(installed.executable) {
+            RuntimeCheck::Ready { program, .. } => Ok(program),
+            RuntimeCheck::Missing { detail, .. } => Err(detail),
         }
     }
 
@@ -1176,20 +1228,8 @@ impl DesktopBootstrapBackend {
     }
 }
 
-impl BootstrapRunBackend for DesktopBootstrapBackend {
-    fn check_runtime(&mut self, runtime: BootstrapRuntime) -> RuntimeCheck {
-        if runtime != BootstrapRuntime::LlamaCpp {
-            return RuntimeCheck::Missing {
-                install_request: None,
-                detail: "bootstrap.err.runtime_unsupported".into(),
-            };
-        }
-        let Some(program) = self.program.clone().or_else(find_llama_program) else {
-            return RuntimeCheck::Missing {
-                install_request: None,
-                detail: "bootstrap.err.runtime_missing".into(),
-            };
-        };
+impl DesktopBootstrapBackend {
+    fn probe_runtime_program(&mut self, program: PathBuf) -> RuntimeCheck {
         match probe_llama_cpp(&program, Duration::from_secs(10)) {
             Ok(capabilities) => {
                 let gpu = capabilities
@@ -1212,11 +1252,120 @@ impl BootstrapRunBackend for DesktopBootstrapBackend {
         }
     }
 
+    fn runtime_install_request(&self) -> RuntimeCheck {
+        let Some(source) = self.runtime_package_source.clone() else {
+            return RuntimeCheck::Missing {
+                install_request: None,
+                detail: "bootstrap.err.runtime_missing".into(),
+            };
+        };
+        let package = match runtime_store::read_package_manifest(&source) {
+            Ok(package) => package,
+            Err(error) => {
+                return RuntimeCheck::Missing {
+                    install_request: None,
+                    detail: format!("bootstrap.err.runtime_package:{error}"),
+                };
+            }
+        };
+        if let Err(error) = verify_runtime_package(&source, &package) {
+            return RuntimeCheck::Missing {
+                install_request: None,
+                detail: format!("bootstrap.err.runtime_package:{error}"),
+            };
+        }
+        let digest = match runtime_store::runtime_package_digest(&package) {
+            Ok(digest) => digest,
+            Err(error) => {
+                return RuntimeCheck::Missing {
+                    install_request: None,
+                    detail: format!("bootstrap.err.runtime_package:{error}"),
+                };
+            }
+        };
+        let request = MaintenanceRequest {
+            version: MAINTENANCE_VERSION,
+            request_id: format!(
+                "runtime-install-{}-{}",
+                package.runtime_version,
+                &digest[..12]
+            ),
+            owner: self.owner.clone(),
+            machine_id: host_machine_id(),
+            kind: MaintenanceKind::RuntimePackageInstall,
+            targets: vec![self.runtime_store_root.to_string_lossy().to_string()],
+            artifact_sha256: Some(digest),
+            package_version: Some(package.runtime_version.clone()),
+            current_state: "runtime-missing".into(),
+            expires_at: now_seconds() + 900,
+        };
+        RuntimeCheck::Missing {
+            install_request: Some(request),
+            detail: "bootstrap.err.runtime_missing".into(),
+        }
+    }
+}
+
+impl BootstrapRunBackend for DesktopBootstrapBackend {
+    fn check_runtime(&mut self, runtime: BootstrapRuntime) -> RuntimeCheck {
+        if runtime != BootstrapRuntime::LlamaCpp {
+            return RuntimeCheck::Missing {
+                install_request: None,
+                detail: "bootstrap.err.runtime_unsupported".into(),
+            };
+        }
+        if let Some(program) = self.program.clone() {
+            return self.probe_runtime_program(program);
+        }
+        match runtime_store::current_runtime(&self.runtime_store_root) {
+            Ok(Some(installed)) => return self.probe_runtime_program(installed.executable),
+            Err(error) => {
+                return RuntimeCheck::Missing {
+                    install_request: None,
+                    detail: format!("bootstrap.err.runtime_store:{error}"),
+                };
+            }
+            Ok(None) => {}
+        }
+        if self.discover_system_runtime
+            && let Some(program) = find_llama_program()
+        {
+            return self.probe_runtime_program(program);
+        }
+        self.runtime_install_request()
+    }
+
     fn install_runtime(
         &mut self,
-        _request: &rc_runtime::maintenance::MaintenanceRequest,
+        request: &rc_runtime::maintenance::MaintenanceRequest,
     ) -> Result<String, String> {
-        Err("bootstrap.err.helper_unavailable".into())
+        let source = self
+            .runtime_package_source
+            .clone()
+            .ok_or_else(|| "bootstrap.err.helper_unavailable".to_string())?;
+        let package = runtime_store::read_package_manifest(&source)
+            .map_err(|error| format!("bootstrap.err.runtime_package:{error}"))?;
+        let machine_id = host_machine_id();
+        let now = now_seconds();
+        let approval = approve_request(request, &self.owner, &machine_id, now)
+            .map_err(|error| format!("bootstrap.err.helper:{error}"))?;
+        let mut helper = BoundedMaintenanceHelper::new(
+            self.owner.clone(),
+            machine_id,
+            self.runtime_store_root.clone(),
+        )
+        .with_consumed_request(self.helper_consumed_request.clone());
+        let installed = helper
+            .execute_runtime_install(request, &approval, &source, &package, now)
+            .map_err(|error| format!("bootstrap.err.helper:{error}"))?;
+        self.helper_consumed_request = helper.consumed_request_id().map(str::to_string);
+        let program = installed.executable;
+        self.program = Some(program.clone());
+        self.capabilities = None;
+        match self.probe_runtime_program(program.clone()) {
+            RuntimeCheck::Ready { program, .. } => Ok(program),
+            RuntimeCheck::Missing { detail, .. } => Err(detail),
+        }
     }
 
     fn resolve_model(&mut self, candidate: &ModelCandidate) -> Result<ResolvedModel, String> {
@@ -1917,5 +2066,152 @@ mod tests {
                 .iter()
                 .all(|binding| binding.removed_at.is_some())
         );
+    }
+
+    #[cfg(unix)]
+    fn runtime_package_fixture(source: &Path, version: &str, device_line: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir_all(source).unwrap();
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"version: {version} (fixture)\"; exit 0; fi\nif [ \"$1\" = \"--list-devices\" ]; then echo \"Available devices:\"; echo \"{device_line}\"; exit 0; fi\nexit 1\n"
+        );
+        let executable = source.join("llama-server");
+        std::fs::write(&executable, script).unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(source.join("LICENSE"), b"MIT License").unwrap();
+        std::fs::write(source.join("THIRD_PARTY_NOTICES.md"), b"llama.cpp MIT").unwrap();
+        let package = rc_runtime::llama_cpp::build_runtime_package(
+            source,
+            rc_runtime::llama_cpp::RuntimePackageSpec {
+                runtime_version: version.into(),
+                target_os: std::env::consts::OS.into(),
+                target_arch: std::env::consts::ARCH.into(),
+                backend: "cpu".into(),
+                executable: "llama-server".into(),
+                files: vec!["llama-server".into()],
+                license_spdx: "MIT".into(),
+                upstream_url: "https://github.com/ggml-org/llama.cpp".into(),
+                notices: vec!["LICENSE".into(), "THIRD_PARTY_NOTICES.md".into()],
+            },
+        )
+        .unwrap();
+        std::fs::write(
+            source.join(rc_runtime::runtime_store::RUNTIME_MANIFEST_FILE),
+            serde_json::to_vec_pretty(&package).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runtime_package_installs_updates_rolls_back_in_user_store_and_detects_gpu() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("profile");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let source_v1 = dir.path().join("pkg-v1");
+        let source_v2 = dir.path().join("pkg-v2");
+        runtime_package_fixture(&source_v1, "3600", "  Vulkan0: Fixture GPU (2048 MiB)");
+        runtime_package_fixture(&source_v2, "3700", "  CUDA0: Fixture GPU (4096 MiB)");
+        let mut backend = backend_at(&cfg);
+        backend.set_system_runtime_discovery(false);
+        backend.set_runtime_package_source(source_v1.clone());
+
+        let check = backend.check_runtime(BootstrapRuntime::LlamaCpp);
+        let RuntimeCheck::Missing {
+            install_request: Some(request),
+            detail,
+        } = check
+        else {
+            panic!("expected runtime install request, got {check:?}");
+        };
+        assert_eq!(detail, "bootstrap.err.runtime_missing");
+        assert!(request.targets[0].ends_with("runtimes/llama.cpp"));
+        let installed_program = backend.install_runtime(&request).unwrap();
+        assert!(
+            Path::new(&installed_program).starts_with(backend.runtime_store_root()),
+            "runtime must live in the profile user store"
+        );
+        assert!(Path::new(&installed_program).is_file());
+        assert!(source_v1.join("llama-server").is_file());
+        let versions = backend.runtime_versions().unwrap();
+        assert_eq!(versions.len(), 1);
+        assert!(versions[0].active);
+        assert_eq!(versions[0].runtime_version, "3600");
+        match backend.check_runtime(BootstrapRuntime::LlamaCpp) {
+            RuntimeCheck::Ready {
+                gpu_backend,
+                version,
+                ..
+            } => {
+                assert_eq!(gpu_backend.as_deref(), Some("Vulkan"));
+                assert_eq!(version.as_deref(), Some("3600 (fixture)"));
+            }
+            other => panic!("installed runtime should be ready, got {other:?}"),
+        }
+        // The single-use request cannot be replayed through a fresh helper.
+        assert!(backend.install_runtime(&request).is_err());
+
+        // Updating installs a second version and activates it.
+        backend.set_runtime_package_source(source_v2.clone());
+        let check = backend.check_runtime(BootstrapRuntime::LlamaCpp);
+        // The current runtime is ready; a rollback target is still listed.
+        assert!(matches!(check, RuntimeCheck::Ready { .. }));
+        let update_request = backend.runtime_install_request();
+        let RuntimeCheck::Missing {
+            install_request: Some(update_request),
+            ..
+        } = update_request
+        else {
+            panic!("expected update request");
+        };
+        backend.install_runtime(&update_request).unwrap();
+        let versions = backend.runtime_versions().unwrap();
+        assert_eq!(versions.len(), 2);
+        assert!(
+            versions
+                .iter()
+                .any(|v| v.active && v.runtime_version == "3700")
+        );
+        assert!(
+            versions
+                .iter()
+                .any(|v| v.previous && v.runtime_version == "3600")
+        );
+        match backend.check_runtime(BootstrapRuntime::LlamaCpp) {
+            RuntimeCheck::Ready { gpu_backend, .. } => {
+                assert_eq!(gpu_backend.as_deref(), Some("CUDA"))
+            }
+            other => panic!("updated runtime should be ready, got {other:?}"),
+        }
+
+        // Rollback verifies and re-probes the previous version.
+        let rolled = backend.rollback_runtime_version().unwrap();
+        assert_eq!(
+            backend
+                .runtime_versions()
+                .unwrap()
+                .iter()
+                .filter(|v| v.active)
+                .count(),
+            1
+        );
+        assert!(
+            backend
+                .runtime_versions()
+                .unwrap()
+                .iter()
+                .any(|v| v.active && v.runtime_version == "3600")
+        );
+        match backend.check_runtime(BootstrapRuntime::LlamaCpp) {
+            RuntimeCheck::Ready {
+                program,
+                gpu_backend,
+                ..
+            } => {
+                assert_eq!(program, rolled);
+                assert_eq!(gpu_backend.as_deref(), Some("Vulkan"));
+            }
+            other => panic!("rolled back runtime should be ready, got {other:?}"),
+        }
     }
 }

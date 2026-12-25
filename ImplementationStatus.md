@@ -1,5 +1,26 @@
 # Implementation Status
 
+## 2026-12-25 — User-space llama.cpp runtime store, bounded helper and model suitability check
+
+Verified package installation into the profile user store
+(`<config_dir>/runtimes/llama.cpp`) now uses staged copy, post-copy
+verification and atomic version pointer update; update keeps the previous
+version and rollback verifies it before switching. `BoundedMaintenanceHelper`
+accepts only approved `RuntimePackageInstall` requests with exact target,
+version, manifest digest, owner/machine/expiry and single-use replay refusal.
+`DesktopBootstrapBackend` resolves explicit → installed store → legacy local
+build, produces typed install requests for a prepared package source, probes
+`--version`/`--list-devices` for honest CPU/GPU capability detection, and
+exposes version listing and rollback. EN/CS/AR error strings added in both
+locale trees. Tests: runtime_store 4/0, maintenance 4/0, bootstrap_backend 8/0,
+focused clippy clean. Details: `Docs/RuntimeStoreAndMaintenanceHelper-2026-12-25.md`.
+Re-ran the approved local SmolLM2-360M Q8_0 real test (no download): 24 tokens,
+first token 135 ms, total 463 ms, ~51.8 tok/s, RSS ~502 MiB, reload 4 tokens,
+123 ms TTFT, CPU fallback (0 devices). Qualitative hardware-help prompts exposed
+wrong advice (128 threads) and incorrect 40 GB/8 GB safety answer and no usable
+Czech output; deterministic recommendations must stay authoritative. Details:
+`Docs/SmolLM2Suitability-2026-12-25.md`.
+
 ## 2026-12-25 — Verified Hugging Face token flow, account states and OAuth contract check
 
 HF account handling now distinguishes anonymous access, missing token, stored

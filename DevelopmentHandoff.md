@@ -1,3 +1,20 @@
+## 2026-12-25 — User-space runtime store and bounded helper
+
+Added `rc_runtime::runtime_store` (verified staged install, version pointer,
+update, verified rollback, version listing, corruption refusal) and
+`BoundedMaintenanceHelper` with exact approval binding and replay refusal.
+Desktop backend now checks explicit/store/legacy runtime, creates a typed
+install request from a prepared package source, executes it through the helper,
+probes CPU/GPU devices honestly and exposes listing/rollback; EN/CS/AR strings
+added. Tests: runtime_store 4/0, maintenance 4/0, bootstrap_backend 8/0, focused
+clippy clean. Re-ran approved local SmolLM2 real test (no download): 24 tokens,
+135 ms TTFT, 463 ms total, ~51.8 tok/s, RSS ~502 MiB, reload 4 tokens/123 ms,
+CPU fallback; qualitative prompts showed wrong hardware advice/Czech, so
+deterministic recommendation stays authoritative. Docs:
+`Docs/RuntimeStoreAndMaintenanceHelper-2026-12-25.md`,
+`Docs/SmolLM2Suitability-2026-12-25.md`. Next: wire runtime update/rollback UI
+and clean-profile desktop chat restart acceptance; native Windows verification.
+
 ## 2026-12-25 — Verified HF token flow and OAuth contract check
 
 Token paste now verifies against official whoami-v2 via EgressBroker before

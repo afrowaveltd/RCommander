@@ -286,6 +286,159 @@ pub fn verify_approval(
     Ok(())
 }
 
+/// Errors returned by the bounded maintenance helper before or during execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HelperError {
+    Maintenance(MaintenanceError),
+    UnsupportedKind,
+    UnsafeStore,
+    TargetMismatch,
+    PackageVersionMismatch,
+    DigestMismatch,
+    Package(crate::llama_cpp::LlamaCppError),
+}
+
+impl From<MaintenanceError> for HelperError {
+    fn from(error: MaintenanceError) -> Self {
+        Self::Maintenance(error)
+    }
+}
+
+impl std::fmt::Display for HelperError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Maintenance(error) => write!(formatter, "{error}"),
+            Self::UnsupportedKind => formatter.write_str("unsupported maintenance kind"),
+            Self::UnsafeStore => formatter.write_str("runtime store is not a safe user directory"),
+            Self::TargetMismatch => formatter.write_str("request target is not this runtime store"),
+            Self::PackageVersionMismatch => formatter.write_str("package version does not match"),
+            Self::DigestMismatch => formatter.write_str("package digest does not match"),
+            Self::Package(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for HelperError {}
+
+/// In-process bounded executor for user-space runtime package installation.
+///
+/// It accepts only `RuntimePackageInstall` requests whose approval matches the
+/// exact owner, machine, target store root, package version and manifest digest,
+/// executes each request id once, and delegates to the verified runtime store.
+/// It never elevates privileges, runs shell commands or touches other paths.
+pub struct BoundedMaintenanceHelper {
+    owner: String,
+    machine_id: String,
+    store_root: std::path::PathBuf,
+    consumed_request_id: Option<String>,
+}
+
+impl BoundedMaintenanceHelper {
+    pub fn new(
+        owner: impl Into<String>,
+        machine_id: impl Into<String>,
+        store_root: impl Into<std::path::PathBuf>,
+    ) -> Self {
+        Self {
+            owner: owner.into(),
+            machine_id: machine_id.into(),
+            store_root: store_root.into(),
+            consumed_request_id: None,
+        }
+    }
+
+    pub fn consumed_request_id(&self) -> Option<&str> {
+        self.consumed_request_id.as_deref()
+    }
+
+    pub fn store_root(&self) -> &std::path::Path {
+        &self.store_root
+    }
+
+    /// Restore the consumed request id from durable state so a recreated helper
+    /// continues to reject replays.
+    pub fn with_consumed_request(mut self, consumed: Option<String>) -> Self {
+        self.consumed_request_id = consumed;
+        self
+    }
+
+    /// Verify every binding and execute one approved runtime package install.
+    pub fn execute_runtime_install(
+        &mut self,
+        request: &MaintenanceRequest,
+        approval: &MaintenanceApproval,
+        source_root: &std::path::Path,
+        package: &crate::llama_cpp::RuntimePackage,
+        now: i64,
+    ) -> Result<crate::runtime_store::InstalledRuntime, HelperError> {
+        if request.kind != MaintenanceKind::RuntimePackageInstall {
+            return Err(HelperError::UnsupportedKind);
+        }
+        if self.store_root.as_os_str().is_empty() || self.store_root.parent().is_none() {
+            return Err(HelperError::UnsafeStore);
+        }
+        if request.targets.len() != 1 || !same_store_target(&request.targets[0], &self.store_root) {
+            return Err(HelperError::TargetMismatch);
+        }
+        verify_approval(
+            approval,
+            request,
+            &self.machine_id,
+            now,
+            self.consumed_request_id.as_deref(),
+        )?;
+        if request.owner != self.owner {
+            return Err(HelperError::Maintenance(
+                MaintenanceError::FingerprintMismatch,
+            ));
+        }
+        if request.package_version.as_deref() != Some(package.runtime_version.as_str()) {
+            return Err(HelperError::PackageVersionMismatch);
+        }
+        let expected_digest = request
+            .artifact_sha256
+            .as_deref()
+            .ok_or(MaintenanceError::MissingArtifactDigest)?;
+        let actual_digest =
+            crate::runtime_store::runtime_package_digest(package).map_err(HelperError::Package)?;
+        if !actual_digest.eq_ignore_ascii_case(expected_digest) {
+            return Err(HelperError::DigestMismatch);
+        }
+        // Consume the single-use request before effects so a crash or retry
+        // cannot replay the same approval.
+        self.consumed_request_id = Some(request.request_id.clone());
+        crate::runtime_store::install_runtime_package(&self.store_root, source_root, package)
+            .map_err(HelperError::Package)
+    }
+}
+
+fn same_store_target(target: &str, store_root: &std::path::Path) -> bool {
+    let target = target.trim_end_matches(['/', '\\']);
+    let root = store_root.to_string_lossy();
+    let root = root.trim_end_matches(['/', '\\']);
+    if cfg!(windows) {
+        if target.eq_ignore_ascii_case(root) {
+            return true;
+        }
+    } else if target == root {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(target),
+        std::fs::canonicalize(store_root),
+    ) {
+        (Ok(left), Ok(right)) => {
+            if cfg!(windows) {
+                left.to_string_lossy()
+                    .eq_ignore_ascii_case(&right.to_string_lossy())
+            } else {
+                left == right
+            }
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,5 +561,156 @@ mod tests {
         let mut repair = request(MaintenanceKind::Repair);
         repair.artifact_sha256 = None;
         validate_request(&repair, "machine-1", 100).unwrap();
+    }
+
+    #[test]
+    fn bounded_helper_installs_approved_package_once_and_rejects_mismatches() {
+        use crate::llama_cpp::{RuntimePackageSpec, build_runtime_package};
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("llama-server"), b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(source.join("LICENSE"), b"MIT License").unwrap();
+        std::fs::write(source.join("NOTICE.md"), b"llama.cpp MIT").unwrap();
+        let package = build_runtime_package(
+            &source,
+            RuntimePackageSpec {
+                runtime_version: "b3600".into(),
+                target_os: std::env::consts::OS.into(),
+                target_arch: std::env::consts::ARCH.into(),
+                backend: "cpu".into(),
+                executable: "llama-server".into(),
+                files: vec!["llama-server".into()],
+                license_spdx: "MIT".into(),
+                upstream_url: "https://github.com/ggml-org/llama.cpp".into(),
+                notices: vec!["LICENSE".into(), "NOTICE.md".into()],
+            },
+        )
+        .unwrap();
+        let store = dir.path().join("user").join("runtimes").join("llama.cpp");
+        let digest = crate::runtime_store::runtime_package_digest(&package).unwrap();
+        let mut request = request(MaintenanceKind::RuntimePackageInstall);
+        request.targets = vec![store.to_string_lossy().to_string()];
+        request.artifact_sha256 = Some(digest);
+        request.package_version = Some("b3600".into());
+        let approval = approve_request(&request, "alice", "machine-1", 100).unwrap();
+        let mut helper = BoundedMaintenanceHelper::new("alice", "machine-1", store.clone());
+
+        let mut wrong_request = request.clone();
+        wrong_request.targets = vec![dir.path().join("elsewhere").to_string_lossy().to_string()];
+        let wrong_approval = approve_request(&wrong_request, "alice", "machine-1", 100).unwrap();
+        assert_eq!(
+            helper.execute_runtime_install(&wrong_request, &wrong_approval, &source, &package, 101),
+            Err(HelperError::TargetMismatch)
+        );
+
+        let mut wrong_digest = request.clone();
+        wrong_digest.artifact_sha256 = Some("b".repeat(64));
+        let wrong_digest_approval =
+            approve_request(&wrong_digest, "alice", "machine-1", 100).unwrap();
+        assert_eq!(
+            helper.execute_runtime_install(
+                &wrong_digest,
+                &wrong_digest_approval,
+                &source,
+                &package,
+                101
+            ),
+            Err(HelperError::DigestMismatch)
+        );
+
+        let mut wrong_version = request.clone();
+        wrong_version.package_version = Some("b9999".into());
+        let wrong_version_approval =
+            approve_request(&wrong_version, "alice", "machine-1", 100).unwrap();
+        assert_eq!(
+            helper.execute_runtime_install(
+                &wrong_version,
+                &wrong_version_approval,
+                &source,
+                &package,
+                101
+            ),
+            Err(HelperError::PackageVersionMismatch)
+        );
+
+        let mut wrong_kind = request.clone();
+        wrong_kind.kind = MaintenanceKind::Repair;
+        wrong_kind.package_version = None;
+        let wrong_kind_approval = approve_request(&wrong_kind, "alice", "machine-1", 100).unwrap();
+        assert_eq!(
+            helper.execute_runtime_install(
+                &wrong_kind,
+                &wrong_kind_approval,
+                &source,
+                &package,
+                101
+            ),
+            Err(HelperError::UnsupportedKind)
+        );
+        assert!(helper.consumed_request_id().is_none());
+
+        let installed = helper
+            .execute_runtime_install(&request, &approval, &source, &package, 101)
+            .unwrap();
+        assert_eq!(helper.consumed_request_id(), Some("req-1"));
+        assert!(installed.executable.is_file());
+        let current = crate::runtime_store::current_runtime(&store)
+            .unwrap()
+            .unwrap();
+        assert_eq!(current.version_id, installed.version_id);
+        assert_eq!(
+            helper.execute_runtime_install(&request, &approval, &source, &package, 102),
+            Err(HelperError::Maintenance(MaintenanceError::Replayed))
+        );
+        let mut helper2 = BoundedMaintenanceHelper::new("alice", "machine-1", store.clone());
+        let mut next = request.clone();
+        next.request_id = "req-2".into();
+        let next_approval = approve_request(&next, "alice", "machine-1", 100).unwrap();
+        assert_eq!(
+            helper2.execute_runtime_install(&next, &next_approval, &source, &package, 1000),
+            Err(HelperError::Maintenance(MaintenanceError::AlreadyExpired))
+        );
+    }
+
+    #[test]
+    fn rejected_approval_or_owner_mismatch_never_touch_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("llama-server"), b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::write(source.join("LICENSE"), b"MIT License").unwrap();
+        std::fs::write(source.join("NOTICE.md"), b"llama.cpp MIT").unwrap();
+        let package = crate::llama_cpp::build_runtime_package(
+            &source,
+            crate::llama_cpp::RuntimePackageSpec {
+                runtime_version: "b3600".into(),
+                target_os: std::env::consts::OS.into(),
+                target_arch: std::env::consts::ARCH.into(),
+                backend: "cpu".into(),
+                executable: "llama-server".into(),
+                files: vec!["llama-server".into()],
+                license_spdx: "MIT".into(),
+                upstream_url: "https://github.com/ggml-org/llama.cpp".into(),
+                notices: vec!["LICENSE".into(), "NOTICE.md".into()],
+            },
+        )
+        .unwrap();
+        let store = dir.path().join("store");
+        let mut request = request(MaintenanceKind::RuntimePackageInstall);
+        request.owner = "bob".into();
+        request.targets = vec![store.to_string_lossy().to_string()];
+        request.artifact_sha256 =
+            Some(crate::runtime_store::runtime_package_digest(&package).unwrap());
+        request.package_version = Some("b3600".into());
+        let approval = approve_request(&request, "bob", "machine-1", 100).unwrap();
+        let mut helper = BoundedMaintenanceHelper::new("alice", "machine-1", store.clone());
+        assert_eq!(
+            helper.execute_runtime_install(&request, &approval, &source, &package, 101),
+            Err(HelperError::Maintenance(
+                MaintenanceError::FingerprintMismatch
+            ))
+        );
+        assert!(!store.exists());
     }
 }

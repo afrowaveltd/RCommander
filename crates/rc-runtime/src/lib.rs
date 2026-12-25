@@ -58,6 +58,7 @@ pub mod project_transfer;
 pub mod provider_view;
 pub mod proxy_setup;
 pub mod research;
+pub mod runtime_store;
 pub mod workload_approval;
 pub mod workload_board;
 pub mod workload_exec;

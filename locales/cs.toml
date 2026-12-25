@@ -3607,3 +3607,5 @@ authors = ["RCommander contributors"]
 "bootstrap.error.scope_limited" = "Bootstrap Agent zvládá jen úlohy lokálního AI nastavení a nemůže používat zdroje, pracovní prostory, web ani vzdálené modely."
 "bootstrap.error.model_not_ready" = "Schválený lokální model ještě není načtený v katalogu modelů; nejprve jej načtěte nebo ověřte."
 "bootstrap.run.waiting_chat" = "Nastavení dokončeno; chat Bootstrap Agenta se otevře po dokončení aktuální odpovědi."
+"bootstrap.err.runtime_store" = "Nainstalovaný runtime llama.cpp je poškozený nebo nečitelný: {error}"
+"bootstrap.err.runtime_package" = "Balíček runtime llama.cpp není platný: {error}"

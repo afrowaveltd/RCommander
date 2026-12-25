@@ -3554,3 +3554,5 @@ authors = ["RCommander contributors"]
 "bootstrap.error.scope_limited" = "يتعامل وكيل الإقلاع فقط مع مهام إعداد الذكاء الاصطناعي المحلي ولا يمكنه استخدام المصادر أو مساحات العمل أو الويب أو النماذج البعيدة."
 "bootstrap.error.model_not_ready" = "النموذج المحلي المعتمد غير محمَّل بعد في فهرس النماذج؛ حمّله أو تحقق منه أولًا."
 "bootstrap.run.waiting_chat" = "اكتمل الإعداد؛ ستُفتح محادثة وكيل الإقلاع بعد انتهاء الإجابة الحالية."
+"bootstrap.err.runtime_store" = "بيئة تشغيل llama.cpp المثبتة تالفة أو غير قابلة للقراءة: {error}"
+"bootstrap.err.runtime_package" = "حزمة بيئة تشغيل llama.cpp غير صالحة: {error}"
