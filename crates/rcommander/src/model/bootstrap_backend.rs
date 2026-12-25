@@ -1782,7 +1782,11 @@ mod tests {
         let mut backend = backend_at(&cfg);
         let choice = inspect_bootstrap_folder(&root).unwrap();
         let exact = choice.exact.as_ref().unwrap();
-        assert!(backend.exact_storage(&choice.mount, exact, u64::MAX).is_err());
+        assert!(
+            backend
+                .exact_storage(&choice.mount, exact, u64::MAX)
+                .is_err()
+        );
         assert!(!root.join("rc-model-library.json").exists());
         let target = backend.exact_storage(&choice.mount, exact, 1).unwrap();
         assert_eq!(
