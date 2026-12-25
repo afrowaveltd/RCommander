@@ -31,7 +31,14 @@ pub struct BootstrapRunFinished {
     pub error: Option<String>,
 }
 
+struct FolderReview {
+    owner: String,
+    proposal: SetupProposal,
+    receiver: mpsc::Receiver<Result<rc_runtime::bootstrap::StorageChoice, String>>,
+}
+
 pub struct HfBootstrapUi {
+    folder_review: Option<FolderReview>,
     pub wizard: BootstrapWizard,
     pub visible: bool,
     pub approved: bool,
@@ -53,6 +60,7 @@ pub struct HfBootstrapUi {
 impl Default for HfBootstrapUi {
     fn default() -> Self {
         Self {
+            folder_review: None,
             wizard: BootstrapWizard::new(),
             visible: false,
             approved: false,
@@ -628,6 +636,7 @@ impl Model {
             self.hf_bootstrap.run = Some(run);
         }
         self.hf_bootstrap_apply_saved_profile();
+        self.hf_bootstrap.folder_review = None;
         self.hf_bootstrap.wizard.set_inventory(inventory);
         self.hf_bootstrap.approved = false;
         self.hf_bootstrap.approved_proposal = None;
@@ -636,16 +645,21 @@ impl Model {
     }
 
     pub fn hf_bootstrap_set_mode(&mut self, mode: SetupMode) {
+        self.hf_bootstrap.folder_review = None;
         self.hf_bootstrap.wizard.set_mode(mode);
+        self.hf_bootstrap.approved_proposal = None;
         self.hf_bootstrap.approved = false;
     }
 
     pub fn hf_bootstrap_set_workload(&mut self, workload: Workload) {
+        self.hf_bootstrap.folder_review = None;
         self.hf_bootstrap.wizard.set_workload(workload);
+        self.hf_bootstrap.approved_proposal = None;
         self.hf_bootstrap.approved = false;
     }
 
     pub fn hf_bootstrap_select_candidate(&mut self, id: &str) -> Result<(), String> {
+        self.hf_bootstrap.folder_review = None;
         let result = self.hf_bootstrap.wizard.select_candidate(id);
         if result.is_err() {
             self.hf_bootstrap.error = Some("bootstrap.err.candidate_does_not_fit".into());
@@ -658,6 +672,9 @@ impl Model {
     }
 
     pub fn hf_bootstrap_build_proposal(&mut self) -> Result<SetupProposal, String> {
+        self.hf_bootstrap.folder_review = None;
+        self.hf_bootstrap.approved_proposal = None;
+        self.hf_bootstrap.approved = false;
         match self.hf_bootstrap.wizard.build_proposal() {
             Ok(proposal) => {
                 self.hf_bootstrap.error = None;
@@ -670,10 +687,62 @@ impl Model {
         }
     }
 
+    pub fn hf_bootstrap_pick_folder(&mut self, path: std::path::PathBuf) {
+        let Some(proposal) = self.hf_bootstrap.wizard.proposal.clone() else {
+            return;
+        };
+        if self.hf_bootstrap.run.is_some() {
+            return;
+        }
+        let (sender, receiver) = mpsc::channel();
+        self.hf_bootstrap.approved = false;
+        self.hf_bootstrap.approved_proposal = None;
+        self.hf_bootstrap.error = None;
+        self.hf_bootstrap.message = None;
+        self.hf_bootstrap.folder_review = Some(FolderReview {
+            owner: self.hf_owner(),
+            proposal,
+            receiver,
+        });
+        std::thread::spawn(move || {
+            let _ = sender.send(super::bootstrap_backend::inspect_bootstrap_folder(&path));
+        });
+    }
+
+    pub fn hf_bootstrap_poll_folder(&mut self) -> bool {
+        let Some(review) = self.hf_bootstrap.folder_review.take() else {
+            return false;
+        };
+        if self.hf_owner() != review.owner || self.hf_bootstrap.run.is_some() {
+            return false;
+        }
+        let Some(proposal) = self.hf_bootstrap.wizard.proposal.as_mut() else {
+            return false;
+        };
+        if *proposal != review.proposal {
+            return false;
+        }
+        match review.receiver.try_recv() {
+            Ok(Ok(choice)) => proposal.storage = Some(choice),
+            Ok(Err(key)) => self.hf_bootstrap.error = Some(key),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                self.hf_bootstrap.error = Some("bootstrap.err.storage_missing".into());
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.hf_bootstrap.folder_review = Some(review);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Owner approval of the reviewed proposal. Nothing is executed here; the
     /// following actions are the ordinary HF review/helper requests.
     pub fn hf_bootstrap_approve(&mut self) -> Result<SetupProposal, String> {
         let owner = self.hf_owner();
+        if self.hf_bootstrap.folder_review.is_some() {
+            return Err("hf.error.busy".into());
+        }
         match self.hf_bootstrap.wizard.approve(&owner) {
             Ok(proposal) => {
                 self.hf_bootstrap.approved = true;
@@ -950,6 +1019,50 @@ mod tests {
             offline: None,
             unknowns: vec![],
         }
+    }
+
+    #[test]
+    fn picking_a_folder_requires_fresh_approval_and_never_creates_a_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().join("cfg"));
+        model.hf_bootstrap_inventory_override = Some(inventory());
+        model.hf_bootstrap_inventory();
+        model.hf_bootstrap_build_proposal().unwrap();
+        model.hf_bootstrap_approve().unwrap();
+        use crate::model::dir_picker::{DirPickerOutcome, DirPickerTarget};
+        model.directory_picker.outcome = Some(DirPickerOutcome::Cancelled {
+            target: DirPickerTarget::BootstrapStorage,
+        });
+        model.route_directory_picker_outcome();
+        assert!(model.hf_bootstrap.approved);
+        model.directory_picker.outcome = Some(DirPickerOutcome::Chosen {
+            target: DirPickerTarget::BootstrapStorage,
+            path: dir.path().to_owned(),
+        });
+        model.route_directory_picker_outcome();
+        assert_eq!(model.hf_bootstrap_approve().unwrap_err(), "hf.error.busy");
+        let start = std::time::Instant::now();
+        while model.hf_bootstrap_poll_folder() {
+            assert!(start.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!model.hf_bootstrap.approved);
+        assert!(model.hf_bootstrap.approved_proposal.is_none());
+        let approved = model.hf_bootstrap_approve().unwrap();
+        let choice = approved.storage.unwrap();
+        assert!(choice.exact.is_some());
+        assert_eq!(
+            std::fs::canonicalize(choice.mount).unwrap(),
+            std::fs::canonicalize(dir.path()).unwrap()
+        );
+        assert!(!dir.path().join("rc-model-library.json").exists());
+        model.hf_bootstrap_set_mode(SetupMode::Advanced);
+        assert!(model.hf_bootstrap.approved_proposal.is_none());
     }
 
     #[test]

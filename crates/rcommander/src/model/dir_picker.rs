@@ -14,6 +14,7 @@ pub enum DirPickerTarget {
     HfStorageAdd,
     HfStorageReattach,
     RuntimePackage,
+    BootstrapStorage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -339,6 +340,29 @@ impl Model {
 
     pub fn dir_picker_take_outcome(&mut self) -> Option<DirPickerOutcome> {
         self.directory_picker.outcome.take()
+    }
+
+    /// Either window may render first. Route by the opening action, not draw order.
+    pub fn route_directory_picker_outcome(&mut self) {
+        let Some(outcome) = self.dir_picker_take_outcome() else {
+            return;
+        };
+        match outcome {
+            DirPickerOutcome::Chosen {
+                target: DirPickerTarget::BootstrapStorage,
+                path,
+            } => self.hf_bootstrap_pick_folder(path),
+            DirPickerOutcome::Chosen {
+                target: DirPickerTarget::RuntimePackage,
+                ..
+            } => {
+                self.bootstrap_runtime_apply_picker_outcome(outcome);
+            }
+            DirPickerOutcome::Chosen { .. } => {
+                self.hf_storage_apply_picker_outcome(outcome);
+            }
+            DirPickerOutcome::Cancelled { .. } => {}
+        }
     }
 
     /// The local folder open in a panel, when that location is a supported

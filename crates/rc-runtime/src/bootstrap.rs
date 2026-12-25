@@ -500,9 +500,18 @@ pub enum SetupMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExactLibrary {
+    pub volume: Option<String>,
+    pub library_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageChoice {
     pub mount: String,
     pub available_bytes: Option<u64>,
+    /// None preserves the automatic volume policy of older journals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact: Option<ExactLibrary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,6 +601,7 @@ fn choose_storage(inventory: &SystemInventory, needed_disk: u64) -> (Option<Stor
     if let Some(disk) = fits {
         return (
             Some(StorageChoice {
+                exact: None,
                 mount: disk.mount.clone(),
                 available_bytes: disk.available,
             }),
@@ -602,6 +612,7 @@ fn choose_storage(inventory: &SystemInventory, needed_disk: u64) -> (Option<Stor
     if let Some(disk) = unknown {
         return (
             Some(StorageChoice {
+                exact: None,
                 mount: disk.mount.clone(),
                 available_bytes: None,
             }),
@@ -611,6 +622,7 @@ fn choose_storage(inventory: &SystemInventory, needed_disk: u64) -> (Option<Stor
     let largest = fixed.iter().max_by_key(|disk| disk.available.unwrap_or(0));
     (
         largest.map(|disk| StorageChoice {
+            exact: None,
             mount: disk.mount.clone(),
             available_bytes: disk.available,
         }),

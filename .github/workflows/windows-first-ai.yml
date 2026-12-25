@@ -3,6 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/windows-first-ai-20261225]
+    paths-ignore: ["**/*.md"]
 permissions:
   contents: read
 
@@ -21,6 +22,17 @@ jobs:
         uses: actions/checkout@v5
         with:
           persist-credentials: false
+
+      - name: Prepare reviewed CPU and Vulkan bundles in an isolated build
+        shell: pwsh
+        run: |
+          python scripts/test-windows-ai.py
+          if ($LASTEXITCODE) { throw 'Packaging test failed' }
+          python scripts/prepare-windows-ai.py "$env:RUNNER_TEMP/ai"
+          if ($LASTEXITCODE) { throw 'Runtime verification failed' }
+          $cpu = Get-ChildItem "$env:RUNNER_TEMP/ai/bundle/runtimes/llama.cpp/*-cpu-*/llama-server.exe"
+          & $cpu.FullName --version
+          if ($LASTEXITCODE) { throw 'CPU runtime failed to start' }
 
       - name: Install stable Rust (Windows MSVC)
         uses: dtolnay/rust-toolchain@stable
@@ -48,18 +60,6 @@ jobs:
           cargo test --locked -p rcommander --lib bootstrap
           if ($LASTEXITCODE) { throw 'Bootstrap tests failed' }
 
-      - name: Prepare reviewed CPU and Vulkan bundles in an isolated build
-        shell: pwsh
-        run: |
-          python scripts/test-windows-ai.py
-          if ($LASTEXITCODE) { throw 'Packaging test failed' }
-          python scripts/prepare-windows-ai.py "$env:RUNNER_TEMP/ai"
-          if ($LASTEXITCODE) { throw 'Runtime verification failed' }
-          Copy-Item "$env:RUNNER_TEMP/ai/catalog.json" crates/rc-runtime/trusted-runtimes.json -Force
-          $cpu = Get-ChildItem "$env:RUNNER_TEMP/ai/bundle/runtimes/llama.cpp/*-cpu-*/llama-server.exe"
-          & $cpu.FullName --version
-          if ($LASTEXITCODE) { throw 'CPU runtime failed to start' }
-
       - name: Verify runtime catalogue and bootstrap on Windows
         shell: pwsh
         env:
@@ -67,6 +67,7 @@ jobs:
           VCPKGRS_TRIPLET: x64-windows-static-md
           RC_TEST_RUNTIME_ROOT: ${{ runner.temp }}/ai/bundle/runtimes/llama.cpp
         run: |
+          Copy-Item "$env:RUNNER_TEMP/ai/catalog.json" crates/rc-runtime/trusted-runtimes.json -Force
           cargo test --locked -p rc-runtime --lib runtime_distribution
           if ($LASTEXITCODE) { throw 'Runtime verification failed' }
       - name: Compile Windows x64 release
