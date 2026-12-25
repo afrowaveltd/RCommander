@@ -139,6 +139,7 @@ fn proposal(fixture: &AcceptanceFixture) -> SetupProposal {
         copy_required: false,
         extra_copy_bytes: 0,
         storage: Some(StorageChoice {
+            exact: None,
             mount: fixture.library_root.to_string_lossy().to_string(),
             available_bytes: Some(10 * 1024 * 1024 * 1024),
         }),
@@ -342,6 +343,7 @@ fn unavailable_model_disk_and_untrusted_runtime_do_not_fall_back_or_change_state
     let mut backend = make_backend(&fixture);
     let mut missing = proposal(&fixture);
     missing.storage = Some(StorageChoice {
+        exact: None,
         mount: fixture
             ._dir
             .path()

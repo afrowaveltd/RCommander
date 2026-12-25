@@ -254,7 +254,9 @@ impl Model {
                 match target {
                     DirPickerTarget::HfStorageAdd => self.hf_storage.path_input = text,
                     DirPickerTarget::HfStorageReattach => self.hf_storage.reattach_path = text,
-                    DirPickerTarget::RuntimePackage => return false,
+                    DirPickerTarget::RuntimePackage | DirPickerTarget::BootstrapStorage => {
+                        return false;
+                    }
                 }
                 true
             }

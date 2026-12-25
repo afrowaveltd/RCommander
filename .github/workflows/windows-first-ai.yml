@@ -1,0 +1,126 @@
+name: Windows first AI portable
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/windows-first-ai-20261225]
+    paths-ignore: ["**/*.md"]
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-first-ai-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-x64:
+    name: Compile RCommander (Windows x64)
+    runs-on: windows-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Prepare reviewed CPU and Vulkan bundles in an isolated build
+        shell: pwsh
+        run: |
+          python scripts/test-windows-ai.py
+          if ($LASTEXITCODE) { throw 'Packaging test failed' }
+          python scripts/prepare-windows-ai.py "$env:RUNNER_TEMP/ai"
+          if ($LASTEXITCODE) { throw 'Runtime verification failed' }
+          $cpu = Get-ChildItem "$env:RUNNER_TEMP/ai/bundle/runtimes/llama.cpp/*-cpu-*/llama-server.exe"
+          & $cpu.FullName --version
+          if ($LASTEXITCODE) { throw 'CPU runtime failed to start' }
+
+      - name: Install stable Rust (Windows MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache dependencies and build results
+        uses: Swatinem/rust-cache@v2
+
+      # SFTP uses libssh2/OpenSSL: link OpenSSL statically so no OpenSSL DLL
+      # is required at runtime when running the portable ZIP.
+      - name: Install MSVC OpenSSL with vcpkg
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'C:\vcpkg\vcpkg.exe')) { throw 'vcpkg unavailable on runner' }
+          & 'C:\vcpkg\vcpkg.exe' install openssl:x64-windows-static-md
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg OpenSSL installation failed' }
+
+      - name: Test bootstrap with the source catalogue
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+          VCPKGRS_TRIPLET: x64-windows-static-md
+        run: |
+          cargo test --locked -p rcommander --lib bootstrap
+          if ($LASTEXITCODE) { throw 'Bootstrap tests failed' }
+
+      - name: Verify runtime catalogue and bootstrap on Windows
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+          VCPKGRS_TRIPLET: x64-windows-static-md
+          RC_TEST_RUNTIME_ROOT: ${{ runner.temp }}/ai/bundle/runtimes/llama.cpp
+        run: |
+          Copy-Item "$env:RUNNER_TEMP/ai/catalog.json" crates/rc-runtime/trusted-runtimes.json -Force
+          cargo test --locked -p rc-runtime --lib runtime_distribution
+          if ($LASTEXITCODE) { throw 'Runtime verification failed' }
+      - name: Compile Windows x64 release
+        shell: pwsh
+        env:
+          VCPKG_ROOT: C:\vcpkg
+          VCPKGRS_TRIPLET: x64-windows-static-md
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p rcommander
+          if ($LASTEXITCODE -ne 0) { throw 'cargo build failed' }
+
+      - name: Package portable ZIP with runtime data
+        shell: pwsh
+        run: |
+          $exe = 'target\x86_64-pc-windows-msvc\release\rcommander.exe'
+          if (-not (Test-Path $exe)) { throw 'Missing rcommander.exe' }
+          $dest = Join-Path $env:RUNNER_TEMP 'RCommander-Windows-x64'
+          New-Item -ItemType Directory -Path $dest -Force | Out-Null
+          Copy-Item $exe $dest
+          foreach ($name in @('locales', 'Docs', 'themes', 'prompts', 'plugins')) {
+            if (-not (Test-Path $name -PathType Container)) { throw "Missing folder: $name" }
+            Copy-Item $name (Join-Path $dest $name) -Recurse
+          }
+          Copy-Item README.md $dest
+          Copy-Item LICENSE $dest
+          Copy-Item "$env:RUNNER_TEMP/ai/bundle/runtimes" $dest -Recurse
+          $notes = @(
+            'First AI setup: llama.cpp CPU and Vulkan included. Models are separate.',
+            'https://github.com/ggml-org/llama.cpp/releases/tag/b13710',
+            'RCommander - Windows x64 portable test build',
+            '',
+            'Extract the entire ZIP, then run rcommander.exe.',
+            'Keep Docs, locales, themes, prompts and plugins alongside the executable.',
+            'No Rust installation is required on the target PC.',
+            'This build is UNSIGNED; workplace endpoint policies may block it.',
+            'Do not bypass your employer security policy.',
+            'Configuration defaults to %APPDATA%\RCommander.',
+            'Set RCOMMANDER_CONFIG_DIR for a custom configuration directory.'
+          )
+          $notes | Set-Content (Join-Path $dest 'WINDOWS-README.txt') -Encoding utf8
+          python -m zipfile -c RCommander-Windows-x64.zip "$dest"
+          if ($LASTEXITCODE) { throw 'ZIP failed' }
+          python -m zipfile -t RCommander-Windows-x64.zip
+          if ($LASTEXITCODE) { throw 'ZIP validation failed' }
+          Get-FileHash RCommander-Windows-x64.zip
+          $zip = Get-Item 'RCommander-Windows-x64.zip'
+          Write-Host "Package: $($zip.Length) bytes"
+          if ($zip.Length -lt 200000) { throw 'Suspiciously small ZIP' }
+
+      - name: Upload GitHub Actions artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RCommander-Windows-x64-FirstAI
+          path: RCommander-Windows-x64.zip
+          retention-days: 30
+          if-no-files-found: error

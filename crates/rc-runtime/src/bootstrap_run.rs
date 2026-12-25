@@ -298,6 +298,15 @@ pub trait BootstrapRunBackend: Send {
     fn install_runtime(&mut self, request: &MaintenanceRequest) -> Result<String, String>;
     fn resolve_model(&mut self, candidate: &ModelCandidate) -> Result<ResolvedModel, String>;
     fn storage_target(&mut self, mount: &str, needed_bytes: u64) -> Result<StorageTarget, String>;
+    /// Backends without exact-folder support cannot silently substitute a volume.
+    fn exact_storage(
+        &mut self,
+        _root: &str,
+        _identity: &crate::bootstrap::ExactLibrary,
+        _needed: u64,
+    ) -> Result<StorageTarget, String> {
+        Err("bootstrap.err.storage_identity".into())
+    }
     fn download(
         &mut self,
         resolved: &ResolvedModel,
@@ -642,7 +651,17 @@ pub fn advance(
                         detail,
                     };
                 }
-                match backend.storage_target(&mount, needed) {
+                let exact = run
+                    .proposal
+                    .storage
+                    .as_ref()
+                    .filter(|choice| choice.mount == mount)
+                    .and_then(|choice| choice.exact.as_ref());
+                let target = match exact {
+                    Some(identity) => backend.exact_storage(&mount, identity, needed),
+                    None => backend.storage_target(&mount, needed),
+                };
+                match target {
                     Ok(target) => {
                         run.storage = Some(target);
                         if let Some(manifest) = backend.approved_manifest() {

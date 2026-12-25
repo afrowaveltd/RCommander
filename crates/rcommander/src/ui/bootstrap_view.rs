@@ -15,6 +15,7 @@ enum BootstrapAction {
     Workload(Workload),
     SelectCandidate(String),
     BuildProposal,
+    BrowseStorage(std::path::PathBuf),
     Approve,
     OpenBrowser,
     Verify,
@@ -37,8 +38,11 @@ enum BootstrapAction {
 
 pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     let mut actions = Vec::new();
-    while let Some(outcome) = model.dir_picker_take_outcome() {
-        model.bootstrap_runtime_apply_picker_outcome(outcome);
+    model.route_directory_picker_outcome();
+    let checking_folder = model.hf_bootstrap_poll_folder();
+    if checking_folder {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(80));
     }
     if !model.runtime_manager.loaded {
         model.bootstrap_runtime_refresh();
@@ -151,7 +155,12 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
             .clone()
             .or_else(|| model.hf_bootstrap.wizard.proposal.clone())
         {
-            show_proposal(ui, model, palette, &proposal, &mut actions);
+            ui.add_enabled_ui(!checking_folder, |ui| {
+                show_proposal(ui, model, palette, &proposal, &mut actions);
+            });
+            if checking_folder {
+                ui.spinner();
+            }
         }
         if let Some(verification) = model.hf_bootstrap.wizard.verification.clone() {
             show_verification(ui, model, palette, &verification);
@@ -911,6 +920,24 @@ fn show_proposal(
             ("context", &proposal.context_tokens.to_string()),
         ],
     ));
+    if model.hf_bootstrap.run.is_none() {
+        ui.horizontal_wrapped(|ui| {
+            let mut start = std::path::PathBuf::new();
+            if let Some(storage) = &proposal.storage {
+                start = std::path::PathBuf::from(&storage.mount);
+                let label = match &storage.exact {
+                    Some(identity) if identity.library_id.is_none() => "bootstrap.folder_create",
+                    Some(_) => "bootstrap.folder_reuse",
+                    None => "bootstrap.folder_auto",
+                };
+                let path = rc_core::dir_picker::display_path(&start);
+                ui.label(model.tf(label, &[("path", &path)]));
+            }
+            if ui.button(model.t("hf.storage.browse")).clicked() {
+                actions.push(BootstrapAction::BrowseStorage(start));
+            }
+        });
+    }
     for change in &proposal.changes {
         let key = match change {
             PlannedChange::InstallRuntimePackage { .. } => "bootstrap.change.install_runtime",
@@ -998,6 +1025,10 @@ fn apply(model: &mut Model, actions: Vec<BootstrapAction>) {
             BootstrapAction::Workload(workload) => model.hf_bootstrap_set_workload(workload),
             BootstrapAction::SelectCandidate(id) => {
                 let _ = model.hf_bootstrap_select_candidate(&id);
+            }
+            BootstrapAction::BrowseStorage(start) => {
+                use crate::model::dir_picker::DirPickerTarget;
+                model.dir_picker_open(&start, DirPickerTarget::BootstrapStorage);
             }
             BootstrapAction::BuildProposal => {
                 let _ = model.hf_bootstrap_build_proposal();

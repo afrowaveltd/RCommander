@@ -17,9 +17,7 @@ enum Action {
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
-    while let Some(outcome) = model.dir_picker_take_outcome() {
-        model.hf_storage_apply_picker_outcome(outcome);
-    }
+    model.route_directory_picker_outcome();
     let mut open = true;
     let mut actions: Vec<Action> = Vec::new();
     let views = model.hf_storage.views.clone();

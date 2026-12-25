@@ -19,7 +19,9 @@ use rc_huggingface::library::{
 use rc_huggingface::register::{BINDING_STORE_VERSION, BindingStore, RuntimeBinding};
 use rc_llm::StreamControl;
 use rc_network::egress::EgressBroker;
-use rc_runtime::bootstrap::{BootstrapRuntime, ModelCandidate, SetupProposal};
+use rc_runtime::bootstrap::{
+    BootstrapRuntime, ExactLibrary, ModelCandidate, SetupProposal, StorageChoice,
+};
 use rc_runtime::bootstrap_qualification::QualificationReport;
 use rc_runtime::bootstrap_run::{
     ApprovedManifest, BootstrapRunBackend, DownloadedModel, EffectiveConfig, LoadedModel,
@@ -38,6 +40,35 @@ use rc_runtime::runtime_store::{self, RuntimeVersionInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Capture the approved directory independently of the automatic volume policy.
+pub(super) fn inspect_bootstrap_folder(path: &Path) -> Result<StorageChoice, String> {
+    let root = path
+        .canonicalize()
+        .map_err(|_| "bootstrap.err.storage_missing".to_string())?;
+    if !root.is_dir() || root.to_str().is_none() {
+        return Err("bootstrap.err.storage_missing".into());
+    }
+    let descriptor = root.join(rc_huggingface::library::DESCRIPTOR_NAME);
+    let library_id = match descriptor.symlink_metadata() {
+        Ok(meta) if meta.is_file() => Some(
+            read_descriptor(&root)
+                .map_err(|_| "bootstrap.err.storage_identity".to_string())?
+                .library_id
+                .0,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        _ => return Err("bootstrap.err.storage_identity".into()),
+    };
+    Ok(StorageChoice {
+        mount: root.to_string_lossy().into_owned(),
+        available_bytes: rc_core::drive::free_space(&root).map(|space| space.available),
+        exact: Some(ExactLibrary {
+            volume: rc_core::drive::volume_identity(&root),
+            library_id,
+        }),
+    })
+}
 
 pub struct DesktopBootstrapBackend {
     owner: String,
@@ -510,7 +541,7 @@ impl DesktopBootstrapBackend {
         }
         let observed_fingerprint = rc_core::drive::volume_identity(&mount_canonical);
         let path = self.storage_config_path();
-        let mut config = LocalStorageConfig::load(&path).map_err(|e| e.to_string())?;
+        let config = LocalStorageConfig::load(&path).map_err(|e| e.to_string())?;
 
         // The approved library of a resumed run stays selected while it is still
         // on the chosen mount, even if the profile's default changed meanwhile.
@@ -581,6 +612,18 @@ impl DesktopBootstrapBackend {
         }
         let root = mount_canonical.join("rc-models");
         std::fs::create_dir_all(&root).map_err(|_| "bootstrap.err.storage_create".to_string())?;
+        self.attach_storage(config, root, mount_text, observed_fingerprint, needed)
+    }
+
+    fn attach_storage(
+        &mut self,
+        mut config: LocalStorageConfig,
+        root: PathBuf,
+        mount_text: &str,
+        observed_fingerprint: Option<String>,
+        needed: u64,
+    ) -> Result<StorageTarget, String> {
+        let path = self.storage_config_path();
         let mut name = "bootstrap".to_string();
         let mut suffix = 2;
         while config.libraries.iter().any(|library| library.name == name) {
@@ -1571,6 +1614,43 @@ impl BootstrapRunBackend for DesktopBootstrapBackend {
         self.ensure_storage(mount, needed_bytes)
     }
 
+    fn exact_storage(
+        &mut self,
+        mount: &str,
+        identity: &ExactLibrary,
+        needed: u64,
+    ) -> Result<StorageTarget, String> {
+        let root = Path::new(mount);
+        let current = inspect_bootstrap_folder(root)?;
+        if current.mount != mount || current.exact.as_ref() != Some(identity) {
+            return Err("bootstrap.err.storage_identity".into());
+        }
+        let Some(free) = current.available_bytes else {
+            return Err("bootstrap.err.storage_missing".into());
+        };
+        if free < needed {
+            return Err("bootstrap.err.storage_short".into());
+        }
+        let config = LocalStorageConfig::load(&self.storage_config_path())
+            .map_err(|error| error.to_string())?;
+        if let Some(library) = config.libraries.iter().find(|entry| entry.root == root) {
+            let (resolved, available) = Self::resolve_selected_library(
+                &config,
+                &library.name,
+                identity.volume.as_deref(),
+                needed,
+            )?;
+            return self.finish_storage_selection(resolved, available, mount);
+        }
+        self.attach_storage(
+            config,
+            root.to_owned(),
+            mount,
+            identity.volume.clone(),
+            needed,
+        )
+    }
+
     fn download(
         &mut self,
         resolved: &ResolvedModel,
@@ -1686,6 +1766,40 @@ mod tests {
         let chosen = DesktopBootstrapBackend::choose_variant(&variants, &candidate()).unwrap();
         assert!(chosen.shards[0].path.ends_with("q4_k_m.gguf"));
         assert_eq!(chosen.total_bytes, 270);
+    }
+
+    #[test]
+    fn exact_folder_wins_over_nested_default_and_rejects_replaced_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let root = dir.path().join("chosen");
+        let nested = root.join("old");
+        std::fs::create_dir_all(&cfg).unwrap();
+        std::fs::create_dir_all(&nested).unwrap();
+        let mut config = LocalStorageConfig::default();
+        config.attach("old", &nested, None, true).unwrap();
+        config.save(&cfg.join("hf_storage.json")).unwrap();
+        let mut backend = backend_at(&cfg);
+        let choice = inspect_bootstrap_folder(&root).unwrap();
+        let exact = choice.exact.as_ref().unwrap();
+        assert!(
+            backend
+                .exact_storage(&choice.mount, exact, u64::MAX)
+                .is_err()
+        );
+        assert!(!root.join("rc-model-library.json").exists());
+        let target = backend.exact_storage(&choice.mount, exact, 1).unwrap();
+        assert_eq!(
+            PathBuf::from(target.library_root),
+            std::fs::canonicalize(&root).unwrap()
+        );
+        assert!(!root.join("rc-models").exists());
+        let choice = inspect_bootstrap_folder(&root).unwrap();
+        let mut changed = choice.exact.unwrap();
+        changed.library_id = Some("different".into());
+        assert!(backend.exact_storage(&choice.mount, &changed, 1).is_err());
+        let config = LocalStorageConfig::load(&cfg.join("hf_storage.json")).unwrap();
+        assert_eq!(config.default_library.as_deref(), Some("old"));
     }
 
     #[test]
@@ -1900,6 +2014,7 @@ mod tests {
             copy_required: false,
             extra_copy_bytes: 0,
             storage: Some(rc_runtime::bootstrap::StorageChoice {
+                exact: None,
                 mount: "/unused".into(),
                 available_bytes: Some(1000),
             }),
