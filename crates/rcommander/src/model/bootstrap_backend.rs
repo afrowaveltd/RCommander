@@ -20,6 +20,7 @@ use rc_huggingface::register::{BINDING_STORE_VERSION, BindingStore, RuntimeBindi
 use rc_llm::StreamControl;
 use rc_network::egress::EgressBroker;
 use rc_runtime::bootstrap::{BootstrapRuntime, ModelCandidate, SetupProposal};
+use rc_runtime::bootstrap_qualification::QualificationReport;
 use rc_runtime::bootstrap_run::{
     ApprovedManifest, BootstrapRunBackend, DownloadedModel, EffectiveConfig, LoadedModel,
     ManifestFile, PromptProbe, RegisteredModel, ResolvedModel, RollbackReport, RuntimeCheck,
@@ -1347,6 +1348,34 @@ impl DesktopBootstrapBackend {
 }
 
 impl DesktopBootstrapBackend {
+    pub fn qualify_loaded(&mut self, loaded: &LoadedModel) -> Option<QualificationReport> {
+        if self.binding_id.as_deref() != Some(loaded.handle.as_str()) {
+            return None;
+        }
+        let server = self.server.as_mut()?;
+        let alias = server.alias.clone();
+        let control = StreamControl::default();
+        Some(
+            rc_runtime::bootstrap_qualification::run_bootstrap_qualification(
+                &alias,
+                rc_runtime::bootstrap_agent::now_millis(),
+                |case| {
+                    let mut streamed = String::new();
+                    let reply = server
+                        .chat_stream(case.prompt, case.max_tokens, &control, &mut |chunk| {
+                            streamed.push_str(chunk)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    if reply.text.trim().is_empty() {
+                        Ok(streamed)
+                    } else {
+                        Ok(reply.text)
+                    }
+                },
+            ),
+        )
+    }
+
     fn probe_runtime_program(&mut self, program: PathBuf) -> RuntimeCheck {
         match probe_llama_cpp(&program, Duration::from_secs(10)) {
             Ok(capabilities) => {
@@ -1574,6 +1603,13 @@ impl BootstrapRunBackend for DesktopBootstrapBackend {
     fn prompt(&mut self, _loaded: &LoadedModel) -> Result<PromptProbe, String> {
         let control = self.control.clone();
         self.prompt_loaded(&control)
+    }
+
+    fn qualify(
+        &mut self,
+        loaded: &LoadedModel,
+    ) -> Option<rc_runtime::bootstrap_qualification::QualificationReport> {
+        self.qualify_loaded(loaded)
     }
 
     fn unload(&mut self, _loaded: &LoadedModel) {

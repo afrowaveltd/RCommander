@@ -155,6 +155,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         if let Some(verification) = model.hf_bootstrap.wizard.verification.clone() {
             show_verification(ui, model, palette, &verification);
         }
+        show_qualification(ui, model, palette);
         show_run(ui, model, palette, &mut actions);
         show_runtime(ui, model, palette, &mut actions);
     });
@@ -354,6 +355,52 @@ fn show_runtime(
             }
         },
     );
+}
+
+fn show_qualification(ui: &mut egui::Ui, model: &Model, palette: &Palette) {
+    let Some(report) = &model.hf_bootstrap.qualification else {
+        return;
+    };
+    ui.separator();
+    ui.label(
+        RichText::new(model.tf(
+            "bootstrap.qualification.summary",
+            &[
+                ("passed", &report.passed().to_string()),
+                ("total", &report.total().to_string()),
+            ],
+        ))
+        .strong(),
+    );
+    for result in &report.results {
+        let text = format!(
+            "{}: {}",
+            model.t(result.capability.label_key()),
+            model.t(if result.passed {
+                "bootstrap.qualification.pass"
+            } else {
+                "bootstrap.qualification.fail"
+            })
+        );
+        ui.label(RichText::new(text).small().color(if result.passed {
+            palette.accent
+        } else {
+            ui.visuals().warn_fg_color
+        }));
+    }
+    if report.all_passed() {
+        ui.label(
+            RichText::new(model.t("bootstrap.qualification.all_passed"))
+                .small()
+                .color(palette.accent),
+        );
+    } else {
+        ui.label(
+            RichText::new(model.t("bootstrap.qualification.unqualified"))
+                .small()
+                .color(ui.visuals().warn_fg_color),
+        );
+    }
 }
 
 fn show_run(

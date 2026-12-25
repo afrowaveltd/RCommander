@@ -1,3 +1,16 @@
+## 2026-12-25 — Bootstrap grounding and practical qualification
+
+App-verified fact/recommendation/limitation block appended to Bootstrap Agent
+requests; model explanations explicitly marked as proposals requiring
+verification; five-case practical suite (instruction, Czech, JSON, uncertainty,
+bounded technical advice) integrated into Verify and durable journal with
+localized unqualified note; deterministic guide unaffected. Real SmolLM2: 3/5
+passed (failed uncertainty, technical advice); 24 tokens, 117 ms TTFT, 455 ms,
+~52.7 tok/s, RSS ~502 MiB. Tests: bootstrap_qualification 4/0, bootstrap_run
+9/0, hf_bootstrap 7/0, i18n_keys 5/0. Docs:
+`Docs/BootstrapGroundingAndQualification-2026-12-25.md`. Next: Priority 5
+isolated real first-run acceptance, then Windows/UI gates and remaining HF UX.
+
 ## 2026-12-25 — Desktop runtime manager and trusted distribution
 
 Independent trusted catalog pins full package manifest + digest (package

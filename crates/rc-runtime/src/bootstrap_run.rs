@@ -10,6 +10,7 @@ use crate::bootstrap::{
     BootstrapRuntime, ModelCandidate, SetupMode, SetupProposal, VerificationResult,
     storage_is_available,
 };
+use crate::bootstrap_qualification::QualificationReport;
 use crate::maintenance::{MaintenanceRequest, validate_request};
 use rc_llm::StreamControl;
 use serde::{Deserialize, Serialize};
@@ -318,6 +319,11 @@ pub trait BootstrapRunBackend: Send {
         program: &str,
     ) -> Result<LoadedModel, String>;
     fn prompt(&mut self, loaded: &LoadedModel) -> Result<PromptProbe, String>;
+    /// Optional small practical qualification report for the loaded model.
+    /// A missing report never blocks setup; it is honest evidence only.
+    fn qualify(&mut self, _loaded: &LoadedModel) -> Option<QualificationReport> {
+        None
+    }
     fn unload(&mut self, loaded: &LoadedModel);
     fn rollback(&mut self, run: &BootstrapRun) -> RollbackReport;
 
@@ -397,6 +403,8 @@ pub struct BootstrapRun {
     pub registered: Option<RegisteredModel>,
     pub loaded: Option<LoadedModel>,
     pub verification: Option<VerificationResult>,
+    #[serde(default)]
+    pub qualification: Option<QualificationReport>,
     pub acceleration: Option<AccelerationNotice>,
     pub acceleration_history: Vec<AccelerationNotice>,
     pub pending_helper_request: Option<MaintenanceRequest>,
@@ -461,6 +469,7 @@ impl BootstrapRun {
             registered: None,
             loaded: None,
             verification: None,
+            qualification: None,
             acceleration: None,
             acceleration_history: Vec::new(),
             pending_helper_request: None,
@@ -839,6 +848,9 @@ pub fn advance(
                             detail_key: "bootstrap.status.verified".into(),
                         };
                         run.verification = Some(result);
+                        if run.qualification.is_none() {
+                            run.qualification = backend.qualify(&loaded);
+                        }
                         let registered = run.registered.clone();
                         let handoff = BootstrapHandoff {
                             qualification: "bootstrap.local-ai-setup".into(),
@@ -979,6 +991,7 @@ mod tests {
         live: bool,
         load_sets_live: bool,
         load_calls: usize,
+        qualification: Option<QualificationReport>,
     }
 
     impl FixtureBackend {
@@ -1006,6 +1019,7 @@ mod tests {
                 live: true,
                 load_sets_live: true,
                 load_calls: 0,
+                qualification: None,
             }
         }
     }
@@ -1177,6 +1191,10 @@ mod tests {
             })
         }
 
+        fn qualify(&mut self, _loaded: &LoadedModel) -> Option<QualificationReport> {
+            self.qualification.clone()
+        }
+
         fn unload(&mut self, _loaded: &LoadedModel) {
             self.unloaded += 1;
             self.active = None;
@@ -1342,6 +1360,36 @@ mod tests {
                 .backend,
             "cpu"
         );
+    }
+
+    #[test]
+    fn practical_qualification_is_recorded_in_journal_without_blocking_handoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = dir.path().join("bootstrap-run.json");
+        let mut run = fresh_run();
+        let mut backend = FixtureBackend::new();
+        backend.qualification = Some(crate::bootstrap_qualification::run_bootstrap_qualification(
+            "weak",
+            7,
+            |_| Ok("wrong answer".into()),
+        ));
+        let outcome = advance(
+            &mut run,
+            &mut backend,
+            &StreamControl::default(),
+            &mut |_, _| {},
+            Some(8),
+            2,
+        );
+        assert!(matches!(outcome, RunOutcome::Completed { .. }));
+        let report = run.qualification.as_ref().expect("qualification report");
+        assert_eq!(report.total(), 5);
+        assert_eq!(report.passed(), 0);
+        assert!(!report.all_passed());
+        assert_eq!(report.failed_capabilities().len(), 5);
+        save_run(&journal, &run).unwrap();
+        let reloaded = load_run(&journal).unwrap().unwrap();
+        assert_eq!(reloaded.qualification, run.qualification);
     }
 
     #[test]

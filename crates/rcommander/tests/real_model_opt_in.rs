@@ -349,6 +349,29 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
         capabilities.devices.len(),
         capabilities.cpu_fallback
     );
+    let qualification =
+        rc_runtime::bootstrap_qualification::run_bootstrap_qualification("optin-cpu", 0, |case| {
+            let reply = reloaded
+                .chat_stream(
+                    case.prompt,
+                    case.max_tokens,
+                    &StreamControl::default(),
+                    &mut |_| {},
+                )
+                .map_err(|error| error.to_string())?;
+            Ok(reply.text)
+        });
+    assert_eq!(qualification.total(), 5);
+    eprintln!(
+        "REAL_QUALIFICATION: {}/{} passed failed={:?}",
+        qualification.passed(),
+        qualification.total(),
+        qualification
+            .failed_capabilities()
+            .iter()
+            .map(|capability| capability.id())
+            .collect::<Vec<_>>()
+    );
 
     // Optional real GPU verification: claim only after a real completion.
     if std::env::var("RC_REAL_GPU").ok().as_deref() == Some("1") {

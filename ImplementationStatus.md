@@ -1,5 +1,21 @@
 # Implementation Status
 
+## 2026-12-25 — Bootstrap Agent grounding and practical qualification suite
+
+Separated application-verified facts and deterministic recommendation/limitation
+from model explanation via a grounding block appended to Bootstrap Agent system
+requests (unknown values never guessed; model numbers marked proposals requiring
+verification). Added versioned five-case practical capability suite (instruction
+following, user language, structured JSON, uncertainty admission, bounded
+technical recommendation) reusing the existing local generation path; Verify
+records an optional report in the durable run journal and the wizard shows it
+with a localized note that deterministic guidance remains authoritative when a
+model fails. Real opt-in SmolLM2 run (no download): 3/5 passed; failed
+`uncertainty_admission` and `basic_technical_recommendation`; 24 tokens, 117 ms
+TTFT, 455 ms total, ~52.7 tok/s, RSS ~502 MiB, CPU fallback. Tests:
+bootstrap_qualification 4/0, bootstrap_run 9/0, hf_bootstrap 7/0, i18n_keys 5/0.
+Details: `Docs/BootstrapGroundingAndQualification-2026-12-25.md`.
+
 ## 2026-12-25 — Desktop runtime manager, trusted catalog and distribution pipeline
 
 Added independent trusted runtime catalog (`crates/rc-runtime/trusted-runtimes.json`,

@@ -35,6 +35,7 @@ pub mod answer_continuation;
 pub mod billing_view;
 pub mod bootstrap;
 pub mod bootstrap_agent;
+pub mod bootstrap_qualification;
 pub mod bootstrap_run;
 pub mod broker;
 pub mod browser_chrome;

@@ -42,6 +42,7 @@ pub struct HfBootstrapUi {
     pub run_running: bool,
     pub run_progress: Option<(u64, u64)>,
     pub run_outcome: Option<RunOutcome>,
+    pub qualification: Option<rc_runtime::bootstrap_qualification::QualificationReport>,
     pub run_receiver: Option<mpsc::Receiver<BootstrapRunMsg>>,
     pub run_control: Option<StreamControl>,
     pending_profile: Option<BootstrapAgentProfile>,
@@ -62,6 +63,7 @@ impl Default for HfBootstrapUi {
             run_running: false,
             run_progress: None,
             run_outcome: None,
+            qualification: None,
             run_receiver: None,
             run_control: None,
             pending_profile: None,
@@ -191,6 +193,15 @@ impl Model {
         self.chat_session.specialization = Some(profile.clone());
         self.chat_session.system = profile.system_prompt.clone();
         self.chat_session.model = profile.model_alias.clone();
+    }
+
+    /// Grounding block for a Bootstrap Agent request, derived only from the
+    /// application's inventory and deterministic recommendation.
+    pub(crate) fn bootstrap_grounding_prompt(&self) -> String {
+        rc_runtime::bootstrap_qualification::bootstrap_grounding_block(
+            self.hf_bootstrap.wizard.inventory.as_ref(),
+            self.hf_bootstrap.wizard.outcome.as_ref(),
+        )
     }
 
     /// Remove the specialization from the current conversation only; an
@@ -479,6 +490,7 @@ impl Model {
         self.hf_bootstrap.run_running = false;
         self.hf_bootstrap.run_control = None;
         self.hf_bootstrap.run = Some(finished.run.clone());
+        self.hf_bootstrap.qualification = finished.run.qualification.clone();
         self.hf_bootstrap.run_outcome = Some(finished.outcome.clone());
         match finished.outcome {
             RunOutcome::Completed { handoff } => {
@@ -1281,6 +1293,28 @@ mod tests {
         // Binding owned by another profile is refused too.
         save_test_binding(&cfg, "someone-else");
         assert!(!removed.hf_bootstrap_apply_saved_profile());
+    }
+
+    #[test]
+    fn grounding_prompt_uses_deterministic_inventory_and_marks_model_explanations() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let owner = Model::for_test(
+            Settings::default(),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        )
+        .hf_owner();
+        let mut model = setup_model(dir.path(), &cfg, &owner);
+        model.hf_bootstrap.wizard.set_inventory(inventory());
+        let prompt = model.bootstrap_grounding_prompt();
+        assert!(prompt.contains("APPLICATION-VERIFIED LAYERS"));
+        assert!(prompt.contains("Fixture CPU"));
+        assert!(prompt.contains("Deterministic"));
+        assert!(prompt.contains("MODEL EXPLANATION only"));
+        assert!(prompt.contains("proposal requiring verification"));
+        assert!(prompt.contains("authoritative"));
+        assert!(prompt.contains("never as a verified fact"));
     }
 
     #[test]
