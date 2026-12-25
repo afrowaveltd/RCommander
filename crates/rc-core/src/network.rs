@@ -113,3 +113,104 @@ impl From<ProxyEndpoint> for String {
         }
     }
 }
+
+/// Proxy URL accepted by browser backends (HTTP, HTTPS tunnel or SOCKS5).
+/// Normalized to lowercase scheme and host and an explicit port. Credentials,
+/// paths, queries and fragments are rejected so secrets never reach argv/logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyScheme {
+    Http,
+    Https,
+    Socks5,
+}
+
+impl ProxyScheme {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Socks5 => "socks5",
+        }
+    }
+    pub fn default_port(self) -> u16 {
+        match self {
+            Self::Http => 80,
+            Self::Https => 443,
+            Self::Socks5 => 1080,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProxyUrl {
+    pub scheme: ProxyScheme,
+    pub host: String,
+    pub port: u16,
+}
+
+impl TryFrom<&str> for ProxyUrl {
+    type Error = InvalidProxyEndpoint;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        let value = value.trim();
+        let (scheme, authority) = value.split_once("://").ok_or(InvalidProxyEndpoint)?;
+        let scheme = if scheme.eq_ignore_ascii_case("http") {
+            ProxyScheme::Http
+        } else if scheme.eq_ignore_ascii_case("https") {
+            ProxyScheme::Https
+        } else if scheme.eq_ignore_ascii_case("socks5") {
+            ProxyScheme::Socks5
+        } else {
+            return Err(InvalidProxyEndpoint);
+        };
+        if authority.is_empty()
+            || authority.contains(['/', '?', '#', '@'])
+            || authority
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err(InvalidProxyEndpoint);
+        }
+        let port = |text: &str| {
+            text.parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or(InvalidProxyEndpoint)
+        };
+        let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+            let (ipv6, suffix) = rest.split_once(']').ok_or(InvalidProxyEndpoint)?;
+            ipv6.parse::<Ipv6Addr>().map_err(|_| InvalidProxyEndpoint)?;
+            let port = if suffix.is_empty() {
+                scheme.default_port()
+            } else {
+                port(suffix.strip_prefix(':').ok_or(InvalidProxyEndpoint)?)?
+            };
+            (ipv6.to_ascii_lowercase(), port)
+        } else {
+            let (host, port) = match authority.rsplit_once(':') {
+                Some((host, suffix)) if !host.contains(':') => (host, port(suffix)?),
+                Some(_) => return Err(InvalidProxyEndpoint),
+                None => (authority, scheme.default_port()),
+            };
+            if host.is_empty()
+                || host.len() > 253
+                || !host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+            {
+                return Err(InvalidProxyEndpoint);
+            }
+            (host.to_ascii_lowercase(), port)
+        };
+        Ok(Self { scheme, host, port })
+    }
+}
+
+impl ProxyUrl {
+    pub fn canonical(&self) -> String {
+        if self.host.contains(':') {
+            format!("{}://[{}]:{}", self.scheme.as_str(), self.host, self.port)
+        } else {
+            format!("{}://{}:{}", self.scheme.as_str(), self.host, self.port)
+        }
+    }
+}

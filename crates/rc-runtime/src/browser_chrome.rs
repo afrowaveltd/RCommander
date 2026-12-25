@@ -410,7 +410,9 @@ impl Cdp {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let origin = url.split('/').take(3).collect::<Vec<_>>().join("/");
+        let origin = parse_origin(&url)
+            .map(|key| format!("{}://{}:{}", key.scheme, key.host, key.port))
+            .unwrap_or_default();
         let title = data
             .get("title")
             .and_then(Value::as_str)
@@ -490,6 +492,50 @@ fn extract_untrusted_instructions(text: &str) -> Vec<String> {
         .collect()
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OriginKey {
+    scheme: String,
+    host: String,
+    port: u16,
+}
+
+fn parse_origin(url: &str) -> Option<OriginKey> {
+    let (scheme, rest) = url.split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    if scheme != "http" && scheme != "https" {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let (host, port) = if let Some(ipv6) = authority.strip_prefix('[') {
+        let (host, suffix) = ipv6.split_once(']')?;
+        host.parse::<std::net::Ipv6Addr>().ok()?;
+        let port = if suffix.is_empty() {
+            default_port
+        } else {
+            suffix
+                .strip_prefix(':')?
+                .parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)?
+        };
+        (host.to_ascii_lowercase(), port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) if !host.contains(':') => (
+                host.to_ascii_lowercase(),
+                port.parse::<u16>().ok().filter(|p| *p > 0)?,
+            ),
+            Some(_) => return None,
+            None => (authority.to_ascii_lowercase(), default_port),
+        }
+    };
+    Some(OriginKey { scheme, host, port })
+}
+
 #[derive(PartialEq, Eq)]
 struct FrameKey {
     revision: u64,
@@ -549,18 +595,9 @@ impl ChromeBackend {
     /// never placed in the command line (use the OS/browser proxy configuration).
     pub fn with_mode(mut self, headless: bool, proxy: Option<&str>) -> Result<Self, BrowserError> {
         if let Some(proxy) = proxy {
-            let proxy = proxy.trim();
-            if proxy.is_empty()
-                || proxy.len() > 256
-                || proxy.contains('@')
-                || proxy.chars().any(|c| c.is_whitespace() || c.is_control())
-                || !(proxy.starts_with("http://")
-                    || proxy.starts_with("https://")
-                    || proxy.starts_with("socks5://"))
-            {
-                return Err(BrowserError::Blocked("invalid_proxy".into()));
-            }
-            self.proxy = Some(proxy.to_string());
+            let parsed = rc_core::network::ProxyUrl::try_from(proxy)
+                .map_err(|_| BrowserError::Blocked("invalid_proxy".into()))?;
+            self.proxy = Some(parsed.canonical());
         } else {
             self.proxy = None;
         }
@@ -711,21 +748,22 @@ impl ChromeBackend {
     }
 
     fn check_origin(&self, url: &str) -> Result<(), BrowserError> {
-        if !(url.starts_with("http://") || url.starts_with("https://")) {
-            return Err(BrowserError::OriginNotAllowed(url.into()));
-        }
-        if url.starts_with("http://127.0.0.1") || url.starts_with("http://localhost") {
+        let key = parse_origin(url).ok_or_else(|| BrowserError::OriginNotAllowed(url.into()))?;
+        if key.host == "127.0.0.1" || key.host == "localhost" || key.host == "::1" {
             return Ok(());
         }
-        let origin = url.split('/').take(3).collect::<Vec<_>>().join("/");
-        if self
+        let allowed = self
             .allowed_origins
             .iter()
-            .any(|allowed| allowed == &origin)
-        {
+            .filter_map(|allowed| parse_origin(allowed))
+            .any(|allowed| allowed == key);
+        if allowed {
             Ok(())
         } else {
-            Err(BrowserError::OriginNotAllowed(origin))
+            Err(BrowserError::OriginNotAllowed(format!(
+                "{}://{}:{}",
+                key.scheme, key.host, key.port
+            )))
         }
     }
 }
@@ -904,7 +942,12 @@ impl ChromeBackend {
             .strip_prefix("http://127.0.0.1:")
             .and_then(|port| port.parse::<u16>().ok())
             .is_some();
-        if observation.blocked.is_some() || !local || !self.allowed_origins.contains(origin) {
+        let origin_allowed = self
+            .allowed_origins
+            .iter()
+            .filter_map(|allowed| parse_origin(allowed))
+            .any(|allowed| parse_origin(origin).is_some_and(|actual| actual == allowed));
+        if observation.blocked.is_some() || !local || !origin_allowed {
             return Err(BrowserError::Blocked("visual_fixture_only".into()));
         }
         let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
