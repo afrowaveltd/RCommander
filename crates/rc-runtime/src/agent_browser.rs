@@ -865,6 +865,25 @@ impl<B: BrowserBackend> BrowserSession<B> {
     }
 }
 
+impl BrowserSession<crate::browser_chrome::ChromeBackend> {
+    /// Explicit local capture only. Never capture during handoff or on a blocked page.
+    pub fn capture_visual(&mut self) -> Result<crate::visual::VisualObservation, BrowserError> {
+        if self.state != SessionState::Active || !self.queue.is_empty() {
+            return Err(BrowserError::NotActive);
+        }
+        if self.steps_executed >= self.config.max_steps {
+            return Err(BrowserError::StepLimit);
+        }
+        if let Some(reason) = &self.observation.blocked {
+            return Err(BrowserError::Blocked(reason.clone()));
+        }
+        self.steps_executed += 1;
+        self.last_action = Some("capture_visual".into());
+        self.observation = self.backend.observe()?;
+        self.backend.capture_visual(&self.observation)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

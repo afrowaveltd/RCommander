@@ -12,7 +12,9 @@ use crate::agent_browser::{
     BrowserAction, BrowserBackend, BrowserError, BrowserObservation, BrowserSession,
     BrowserSessionConfig, Element, ViewMode,
 };
+use crate::visual::{AccessibilityNode, ViewportScreenshot, VisualObservation};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
@@ -312,6 +314,56 @@ impl Cdp {
             .unwrap_or(Value::Null))
     }
 
+    fn viewport(&mut self, url: &str) -> Result<(i32, i32), BrowserError> {
+        // This contract is deliberately limited to the isolated, fixed-size test page.
+        let state = self.evaluate(
+            r#"(() => {
+                if (window.innerWidth !== 1280 || window.innerHeight !== 720 ||
+                    devicePixelRatio !== 1 || visualViewport.scale !== 1 ||
+                    document.querySelector('iframe,frame,object,embed,input[type=password],[autocomplete]') ||
+                    Array.from(document.querySelectorAll('input,textarea')).some(e => e.value))
+                    return null;
+                return [location.href, Math.round(scrollX), Math.round(scrollY)];
+            })()"#,
+        )?;
+        let blocked = || BrowserError::Blocked("sensitive_or_changed_viewport".into());
+        if state[0].as_str() != Some(url) {
+            return Err(blocked());
+        }
+        let x = state[1].as_i64().ok_or_else(blocked)?;
+        let y = state[2].as_i64().ok_or_else(blocked)?;
+        Ok((
+            i32::try_from(x).map_err(|_| blocked())?,
+            i32::try_from(y).map_err(|_| blocked())?,
+        ))
+    }
+
+    fn capture_frame(
+        &mut self,
+        url: &str,
+        revision: u64,
+    ) -> Result<(FrameKey, String), BrowserError> {
+        let scroll = self.viewport(url)?;
+        let result = self.command(
+            "Page.captureScreenshot",
+            json!({"format":"png","fromSurface":true,"captureBeyondViewport":false}),
+        )?;
+        let png = result["data"]
+            .as_str()
+            .filter(|data| data.len() <= 6 * 1024 * 1024 && data.starts_with("iVBORw0KGgo"))
+            .ok_or_else(|| BrowserError::Blocked("invalid_viewport_png".into()))?;
+        if self.viewport(url)? != scroll {
+            return Err(BrowserError::Blocked("viewport_changed".into()));
+        }
+        let key = FrameKey {
+            revision,
+            url: url.into(),
+            scroll,
+            digest: Sha256::digest(png.as_bytes()).into(),
+        };
+        Ok((key, png.to_owned()))
+    }
+
     fn wait_ready(&mut self) -> Result<(), BrowserError> {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -438,8 +490,17 @@ fn extract_untrusted_instructions(text: &str) -> Vec<String> {
         .collect()
 }
 
+#[derive(PartialEq, Eq)]
+struct FrameKey {
+    revision: u64,
+    url: String,
+    scroll: (i32, i32),
+    digest: [u8; 32],
+}
+
 /// Real headless Chrome backend with an isolated temporary profile.
 pub struct ChromeBackend {
+    frame: Option<FrameKey>,
     child: Option<Child>,
     profile_dir: PathBuf,
     cdp: Option<Cdp>,
@@ -462,6 +523,7 @@ impl ChromeBackend {
         std::fs::create_dir_all(&profile_dir)
             .map_err(|_| BrowserError::BackendUnavailable("profile dir".into()))?;
         Ok(Self {
+            frame: None,
             child: None,
             profile_dir,
             cdp: None,
@@ -602,6 +664,10 @@ impl ChromeBackend {
                 .to_string()
         };
         cdp.session_id = attached;
+        cdp.command(
+            "Emulation.setDeviceMetricsOverride",
+            json!({"width":1280, "height":720, "deviceScaleFactor":1, "mobile":false}),
+        )?;
         self.target_id = created;
         let _ = cdp.command("Page.enable", json!({}));
         let _ = cdp.command("Runtime.enable", json!({}));
@@ -701,6 +767,9 @@ impl BrowserBackend for ChromeBackend {
                 let page_count = self.page_count;
                 return self.navigate(url, revision, page_count);
             }
+            BrowserAction::Click { target } if target.starts_with("point:") => {
+                self.click_point(&target[6..])?;
+            }
             BrowserAction::Click { target } => {
                 let id = target
                     .strip_prefix("el:")
@@ -789,7 +858,89 @@ impl BrowserBackend for ChromeBackend {
 }
 
 impl ChromeBackend {
+    pub(crate) fn capture_visual(
+        &mut self,
+        observation: &BrowserObservation,
+    ) -> Result<VisualObservation, BrowserError> {
+        self.frame = None;
+        let origin = &observation.origin;
+        let local = origin
+            .strip_prefix("http://127.0.0.1:")
+            .and_then(|port| port.parse::<u16>().ok())
+            .is_some();
+        if observation.blocked.is_some() || !local || !self.allowed_origins.contains(origin) {
+            return Err(BrowserError::Blocked("visual_fixture_only".into()));
+        }
+        let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+        let mut visual = crate::visual::visual_from_observation(observation);
+        let (key, png) = cdp.capture_frame(&observation.url, self.revision)?;
+        let tree = cdp.command("Accessibility.getFullAXTree", json!({"depth": 12}))?;
+        let nodes = tree["nodes"]
+            .as_array()
+            .ok_or_else(|| BrowserError::Blocked("missing_ax_tree".into()))?;
+        for node in nodes.iter().take(512) {
+            if node["ignored"] == true {
+                continue;
+            }
+            let Some(role) = node["role"]["value"].as_str() else {
+                continue;
+            };
+            let Some(label) = node["name"]["value"].as_str() else {
+                continue;
+            };
+            visual.accessibility.push(AccessibilityNode {
+                id: node["nodeId"].as_str().unwrap_or("").into(),
+                role: role.chars().take(64).collect(),
+                label: label.chars().take(160).collect(),
+                bounds_css: None,
+            });
+        }
+        if cdp.viewport(&observation.url)? != key.scroll {
+            return Err(BrowserError::Blocked("viewport_changed".into()));
+        }
+        visual.screenshot = Some(ViewportScreenshot {
+            png_base64: png,
+            width_px: 1280,
+            height_px: 720,
+            device_pixel_ratio_milli: 1000,
+            zoom_milli: 1000,
+            scroll_x_px: key.scroll.0,
+            scroll_y_px: key.scroll.1,
+            revision: key.revision,
+        });
+        self.frame = Some(key);
+        Ok(visual)
+    }
+
+    fn click_point(&mut self, point: &str) -> Result<(), BrowserError> {
+        let missing = || BrowserError::Blocked("invalid_visual_point".into());
+        let Some(key) = self.frame.take() else {
+            return Err(BrowserError::Blocked("capture_required".into()));
+        };
+        let (x, y) = point.split_once(',').ok_or_else(missing)?;
+        let x = x.parse::<i32>().map_err(|_| missing())?;
+        let y = y.parse::<i32>().map_err(|_| missing())?;
+        let x = x.checked_sub(key.scroll.0).ok_or_else(missing)?;
+        let y = y.checked_sub(key.scroll.1).ok_or_else(missing)?;
+        if !(0..1280).contains(&x) || !(0..720).contains(&y) {
+            return Err(missing());
+        }
+        let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+        let (latest, _) = cdp.capture_frame(&key.url, self.revision)?;
+        if key != latest {
+            return Err(BrowserError::Blocked("visual_frame_changed".into()));
+        }
+        for kind in ["mousePressed", "mouseReleased"] {
+            cdp.command(
+                "Input.dispatchMouseEvent",
+                json!({"type":kind, "x":x, "y":y, "button":"left", "clickCount":1}),
+            )?;
+        }
+        Ok(())
+    }
+
     fn observation_current(&mut self) -> Result<BrowserObservation, BrowserError> {
+        self.frame = None;
         let revision = self.revision;
         let page_count = self.page_count;
         let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
@@ -853,6 +1004,8 @@ mod tests {
                             .and_then(|line| line.split_whitespace().nth(1))
                             .unwrap_or("/");
                         let (status, body) = match path {
+                            "/visual" => (200, r#"<html><body style="height:3000px"><button style="position:fixed;inset:30% 30%;width:40%;height:40%" onclick="this.textContent='Selected'">Select me</button></body></html>"#.to_string()),
+                            "/private" => (200, r#"<html><body><input type="password"></body></html>"#.to_string()),
                             "/blocked" => (403, "<html><head><title>Access denied</title></head><body>Blocked by site</body></html>".to_string()),
                             "/storage" => (200, r#"<html><head><title>Storage</title></head><body><script>const c = Number(localStorage.getItem('rc_count') || 0) + 1; localStorage.setItem('rc_count', String(c)); document.addEventListener('DOMContentLoaded', () => { document.body.innerText = 'storage count ' + c; });</script><p>loading storage</p></body></html>"#.to_string()),
                             "/redirect" => (302, "<html><head><title>Redirect</title></head><body>moving</body></html>".to_string()),
@@ -923,6 +1076,54 @@ mod tests {
             std::thread::sleep(Duration::from_millis(120));
         }
         panic!("navigation to {url} did not settle: {last}");
+    }
+
+    #[test]
+    fn visual_session_fences_frames_and_clicks_the_scrolled_viewport() {
+        use crate::visual::{ModelPoint, VisualAction};
+
+        if chrome_program().is_none() {
+            return;
+        }
+        let _guard = CHROME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (base, stop, handle) = fixture_server();
+        let mut session = start_chrome_session(config(&base, "alice"), 0).unwrap();
+        navigate_and_observe(&mut session, &format!("{base}/visual"));
+        session
+            .queue_action(BrowserAction::Scroll { delta: 3 })
+            .unwrap();
+        assert!(matches!(session.step(30), StepOutcome::Executed(_)));
+        let frame = session.capture_visual().unwrap();
+        let shot = frame.screenshot.as_ref().unwrap();
+        assert_eq!((shot.width_px, shot.height_px), (1280, 720));
+        assert!(shot.png_base64.starts_with("iVBORw0KGgo"));
+        assert!(!format!("{shot:?}").contains("iVBORw0KGgo"));
+        assert!(shot.scroll_y_px > 0);
+        assert!(frame.accessibility.iter().any(|n| n.label == "Select me"));
+        let click = VisualAction::ClickModelPoint(ModelPoint { x: 500, y: 500 })
+            .to_browser_action(Some(shot), session.revision())
+            .unwrap()
+            .unwrap();
+        session.queue_action(click.clone()).unwrap();
+        let StepOutcome::Executed(after) = session.step(40) else {
+            panic!("visual click did not complete");
+        };
+        assert!(after.text.contains("Selected"));
+        session.queue_action(click).unwrap();
+        assert!(!matches!(session.step(50), StepOutcome::Executed(_)));
+        assert_eq!(session.owner_takeover(60), 0);
+        assert_eq!(session.capture_visual(), Err(BrowserError::NotActive));
+        session.owner_return(70).unwrap();
+        navigate_and_observe(&mut session, &format!("{base}/private"));
+        assert!(matches!(
+            session.capture_visual(),
+            Err(BrowserError::Blocked(_))
+        ));
+        session.stop();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
     }
 
     #[test]
