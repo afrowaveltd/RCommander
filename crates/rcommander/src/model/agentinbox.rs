@@ -5,7 +5,7 @@
 //! current profile owner.
 
 use super::{CommandOutcome, Model};
-use rc_core::workload::{InboxRequestRecord, InboxRequestStatus, Journal};
+use rc_core::workload::{InboxAnswerKind, InboxRequestRecord, InboxRequestStatus, Journal};
 use rc_runtime::agent_inbox::{AgentInbox, InboxResolution};
 use std::sync::Arc;
 
@@ -108,6 +108,13 @@ impl Model {
             Err(_) => (task_revision, scope_digest.to_string()),
         };
         let inbox = self.agent_inbox_service();
+        let browser_grant_id = self
+            .agent_inbox_requests()
+            .into_iter()
+            .find(|request| request.workload_id == workload_id && request.id == request_id)
+            .and_then(|request| {
+                super::browser_board::browser_restoration_grant_id(&request.permission_scope)
+            });
         let result = inbox.answer_natural(
             &owner,
             workload_id,
@@ -117,7 +124,28 @@ impl Model {
             &current_scope,
         );
         match result {
-            Ok(InboxResolution::Answered(_)) => {
+            Ok(InboxResolution::Answered(answer)) => {
+                if answer.kind == InboxAnswerKind::Approve
+                    && let Some(grant_id) = browser_grant_id
+                {
+                    match self.restore_browser_grant_internal(&grant_id) {
+                        Ok(()) => {
+                            let message =
+                                self.tf("agent.browser.restored", &[("grant", &grant_id)]);
+                            self.report(message);
+                        }
+                        Err(key) => {
+                            let message = self.t(key);
+                            self.report_error(message);
+                        }
+                    }
+                }
+                if let Some(entry) = self.browser_board.entry.as_mut()
+                    && entry.workload_id == workload_id
+                    && entry.request_id.as_deref() == Some(request_id)
+                {
+                    entry.request_id = None;
+                }
                 let text = self.t("inbox.answered");
                 self.report(text);
                 // Resume the waiting task with the new reply in its context.

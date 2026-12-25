@@ -232,6 +232,17 @@ impl GatewayState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
+
+    fn clear(&self) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+        *self
+            .last
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
 }
 
 /// Local loopback HTTP proxy whose every exchange is authorized through
@@ -340,6 +351,11 @@ impl BrowserEgressGateway {
     /// Drain every unconsumed stop notice for one browser observation.
     pub fn take_pending_denials(&self) -> Vec<BrowserNetworkDenial> {
         self.state.take_all_pending()
+    }
+
+    /// Discard pending and historical stop notices after access is restored.
+    pub fn clear_denial_history(&self) {
+        self.state.clear();
     }
 
     pub fn active_connections(&self) -> usize {

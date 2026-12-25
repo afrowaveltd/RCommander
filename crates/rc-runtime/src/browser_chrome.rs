@@ -602,10 +602,10 @@ impl ChromeBackend {
             .and_then(|gateway| gateway.last_denial())
     }
 
-    /// Discard the pending stop notice after the owner restored access.
+    /// Discard pending and historical stop notices after the owner restored access.
     pub fn clear_pending_network_denial(&self) {
         if let Some(gateway) = &self.gateway {
-            let _ = gateway.take_pending_denial();
+            gateway.clear_denial_history();
         }
     }
 
@@ -1122,6 +1122,84 @@ pub fn start_chrome_session(
 ) -> Result<BrowserSession<ChromeBackend>, BrowserError> {
     let backend = ChromeBackend::new()?;
     BrowserSession::start(backend, config, now_ms)
+}
+
+/// Backend selection for one managed browser session. Production uses the real
+/// isolated Chrome backend; deterministic tests can use the offline fixture
+/// through the same session contract and Task Board model.
+pub enum BrowserBackendKind {
+    Chrome(Box<ChromeBackend>),
+    Fixture(crate::agent_browser::OfflineFixtureBackend),
+}
+
+impl BrowserBackendKind {
+    /// Latest network stop notice from the real backend, when one exists.
+    pub fn last_network_denial(&self) -> Option<crate::browser_egress::BrowserNetworkDenial> {
+        match self {
+            Self::Chrome(backend) => backend.last_network_denial(),
+            Self::Fixture(_) => None,
+        }
+    }
+
+    /// Discard a pending stop notice after the owner restored access.
+    pub fn clear_pending_network_denial(&self) {
+        if let Self::Chrome(backend) = self {
+            backend.clear_pending_network_denial();
+        }
+    }
+}
+
+impl BrowserBackend for BrowserBackendKind {
+    fn open(&mut self, config: &BrowserSessionConfig) -> Result<BrowserObservation, BrowserError> {
+        match self {
+            Self::Chrome(backend) => backend.open(config),
+            Self::Fixture(backend) => backend.open(config),
+        }
+    }
+
+    fn navigate(
+        &mut self,
+        url: &str,
+        revision: u64,
+        page_count: u32,
+    ) -> Result<BrowserObservation, BrowserError> {
+        match self {
+            Self::Chrome(backend) => backend.navigate(url, revision, page_count),
+            Self::Fixture(backend) => backend.navigate(url, revision, page_count),
+        }
+    }
+
+    fn observe(&mut self) -> Result<BrowserObservation, BrowserError> {
+        match self {
+            Self::Chrome(backend) => backend.observe(),
+            Self::Fixture(backend) => backend.observe(),
+        }
+    }
+
+    fn act(
+        &mut self,
+        action: &BrowserAction,
+        revision: u64,
+    ) -> Result<BrowserObservation, BrowserError> {
+        match self {
+            Self::Chrome(backend) => backend.act(action, revision),
+            Self::Fixture(backend) => backend.act(action, revision),
+        }
+    }
+
+    fn suspend(&mut self) -> Result<(), BrowserError> {
+        match self {
+            Self::Chrome(backend) => backend.suspend(),
+            Self::Fixture(backend) => backend.suspend(),
+        }
+    }
+
+    fn close(&mut self) -> Result<(), BrowserError> {
+        match self {
+            Self::Chrome(backend) => backend.close(),
+            Self::Fixture(backend) => backend.close(),
+        }
+    }
 }
 
 /// Hidden or visible mode requested for the session (presentation only).

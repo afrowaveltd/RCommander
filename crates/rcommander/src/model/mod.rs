@@ -21,6 +21,7 @@ pub mod agentflow;
 pub mod agentinbox;
 pub mod bootstrap_backend;
 pub mod bootstrap_runtime;
+pub mod browser_board;
 pub mod capabilities;
 pub mod chat;
 pub mod chat_recovery;
@@ -679,6 +680,8 @@ pub struct Model {
     pub workload_approvals: workloadrun::WorkloadApprovals,
     /// Cached desktop Agent Task Board and live workflow draft/selection state.
     pub agent_ui: agentflow::AgentUiState,
+    /// Desktop Task Board Agent Browser activity, permission and session state.
+    pub browser_board: browser_board::BrowserBoardState,
     /// Set once the application begins an orderly shutdown; no new agent rounds start.
     pub agent_shutting_down: bool,
     /// Background scheduler worker; UI actions never block on provider transport.
@@ -1078,6 +1081,7 @@ impl Model {
             workload_runs: rc_runtime::workload_exec::RunRegistry::new(),
             workload_approvals: workloadrun::WorkloadApprovals::default(),
             agent_ui: agentflow::AgentUiState::default(),
+            browser_board: browser_board::BrowserBoardState::default(),
             agent_shutting_down: false,
             agent_job: None,
             proposal_job: None,

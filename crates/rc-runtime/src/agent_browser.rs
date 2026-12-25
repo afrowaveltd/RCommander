@@ -655,6 +655,12 @@ impl<B: BrowserBackend> BrowserSession<B> {
         self.observation.revision
     }
 
+    /// Update the session clock without running an action, so the Task Board can
+    /// show live elapsed time while the agent is waiting or paused.
+    pub fn refresh_clock(&mut self, now_ms: u64) {
+        self.now_ms = now_ms;
+    }
+
     pub fn config(&self) -> &BrowserSessionConfig {
         &self.config
     }

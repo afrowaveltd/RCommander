@@ -251,6 +251,8 @@ pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
 fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     draw_agent_board(ui, model, palette);
     ui.separator();
+    draw_agent_browser_board(ui, model, palette);
+    ui.separator();
     let (snapshot, failures) = rows(model);
     ui.horizontal(|ui| {
         ui.label(RichText::new(model.t("workload.title")).strong());
@@ -656,6 +658,236 @@ fn format_duration_ms(ms: u64) -> String {
         format!("{ms} ms")
     } else {
         format!("{:.1} s", ms as f64 / 1_000.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BrowserBoardAction {
+    Grant(String, Vec<String>),
+    Revoke(String),
+    Open {
+        workload: String,
+        task: String,
+        project: String,
+        agent: String,
+        grant: String,
+    },
+    Pause,
+    Resume,
+    Takeover,
+    Return,
+    Stop,
+    RequestRestore,
+    Answer(String, String),
+}
+
+fn browser_board_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn browser_state_key(state: rc_runtime::agent_browser::SessionState) -> &'static str {
+    use rc_runtime::agent_browser::SessionState;
+    match state {
+        SessionState::Active => "agent.browser.state.active",
+        SessionState::Paused => "agent.browser.state.paused",
+        SessionState::Takeover => "agent.browser.state.takeover",
+        SessionState::Closed => "agent.browser.state.closed",
+    }
+}
+
+/// Agent Browser activity and permission controls in the Task Board.
+fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+    let now = browser_board_now_ms();
+    let view = model.browser_board_view(now);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("agent.browser.title")).strong());
+        if !view.chrome_available {
+            ui.label(
+                RichText::new(model.t("agent.browser.chrome_missing"))
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+        if let Some(grant) = &view.active_grant_id {
+            if view.active_grant_revoked {
+                ui.label(
+                    RichText::new(model.tf("agent.browser.revoked_badge", &[("grant", grant)]))
+                        .small()
+                        .color(palette.warning),
+                );
+            } else {
+                ui.label(
+                    RichText::new(model.tf("agent.browser.active_grant", &[("grant", grant)]))
+                        .small()
+                        .color(palette.accent),
+                );
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let grant_label = model.t("agent.browser.grant_id");
+        let origins_label = model.t("agent.browser.origins");
+        let origins_hint = model.t("agent.browser.origins_hint");
+        ui.label(grant_label);
+        ui.add(
+            egui::TextEdit::singleline(&mut model.browser_board.draft_grant_id)
+                .desired_width(110.0),
+        );
+        ui.label(origins_label);
+        ui.add(
+            egui::TextEdit::singleline(&mut model.browser_board.draft_origins)
+                .hint_text(origins_hint)
+                .desired_width(240.0),
+        );
+    });
+    let mut action: Option<BrowserBoardAction> = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("agent.browser.grant")).clicked() {
+            let origins: Vec<String> = model
+                .browser_board
+                .draft_origins
+                .split(',')
+                .map(|origin| origin.trim().to_string())
+                .filter(|origin| !origin.is_empty())
+                .collect();
+            action = Some(BrowserBoardAction::Grant(
+                model.browser_board.draft_grant_id.trim().to_string(),
+                origins,
+            ));
+        }
+        if let Some(grant) = &view.active_grant_id
+            && ui.button(model.t("agent.browser.revoke")).clicked()
+        {
+            action = Some(BrowserBoardAction::Revoke(grant.clone()));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let project_label = model.t("agent.board.project");
+        let task_label = model.t("agent.board.task");
+        let agent_label = model.t("agent.board.agent");
+        let workload_label = model.t("agent.browser.workload");
+        let start_label = model.t("agent.browser.start");
+        ui.label(project_label);
+        ui.add(
+            egui::TextEdit::singleline(&mut model.browser_board.draft_project).desired_width(90.0),
+        );
+        ui.label(task_label);
+        ui.add(
+            egui::TextEdit::singleline(&mut model.browser_board.draft_task).desired_width(100.0),
+        );
+        ui.label(agent_label);
+        ui.add(
+            egui::TextEdit::singleline(&mut model.browser_board.draft_agent).desired_width(100.0),
+        );
+        ui.label(workload_label);
+        ui.add(
+            egui::TextEdit::singleline(&mut model.browser_board.draft_workload)
+                .desired_width(120.0),
+        );
+        if ui.button(start_label).clicked() {
+            action = Some(BrowserBoardAction::Open {
+                workload: model.browser_board.draft_workload.trim().to_string(),
+                task: model.browser_board.draft_task.trim().to_string(),
+                project: model.browser_board.draft_project.trim().to_string(),
+                agent: model.browser_board.draft_agent.trim().to_string(),
+                grant: model.browser_board.draft_grant_id.trim().to_string(),
+            });
+        }
+    });
+    if let Some(activity) = &view.activity {
+        let origin = activity.current_origin.as_deref().unwrap_or("—");
+        let last = activity.last_action.as_deref().unwrap_or("—");
+        ui.label(
+            RichText::new(format!(
+                "{} | {} | {} | {} | {} | {} | {} | {} | {}",
+                activity.agent,
+                activity.project,
+                activity.task,
+                model.t(browser_state_key(activity.state)),
+                origin,
+                activity.page_count,
+                format_duration_ms(activity.elapsed_ms),
+                last,
+                activity.queued_actions
+            ))
+            .small(),
+        );
+        if let Some(denial) = &view.denial {
+            ui.label(
+                RichText::new(denial.explanation())
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(model.t("agent.browser.pause")).clicked() {
+                action = Some(BrowserBoardAction::Pause);
+            }
+            if ui.button(model.t("agent.browser.resume")).clicked() {
+                action = Some(BrowserBoardAction::Resume);
+            }
+            if ui.button(model.t("agent.browser.takeover")).clicked() {
+                action = Some(BrowserBoardAction::Takeover);
+            }
+            if ui.button(model.t("agent.browser.return")).clicked() {
+                action = Some(BrowserBoardAction::Return);
+            }
+            if ui.button(model.t("agent.browser.stop")).clicked() {
+                action = Some(BrowserBoardAction::Stop);
+            }
+            if view
+                .denial
+                .as_ref()
+                .is_some_and(|denial| denial.can_request_restore())
+                && ui
+                    .button(model.t("agent.browser.request_restore"))
+                    .clicked()
+            {
+                action = Some(BrowserBoardAction::RequestRestore);
+            }
+            if let Some((workload, request)) = &view.pending_request
+                && ui.button(model.t("agent.browser.answer_pending")).clicked()
+            {
+                action = Some(BrowserBoardAction::Answer(
+                    workload.clone(),
+                    request.clone(),
+                ));
+            }
+        });
+    } else {
+        ui.label(
+            RichText::new(model.t("agent.browser.no_session"))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    if let Some(action) = action {
+        let outcome = match action {
+            BrowserBoardAction::Grant(id, origins) => model.agent_browser_grant(&id, &origins),
+            BrowserBoardAction::Revoke(id) => model.agent_browser_revoke(&id),
+            BrowserBoardAction::Open {
+                workload,
+                task,
+                project,
+                agent,
+                grant,
+            } => model.agent_browser_open(&workload, &task, &project, &agent, &grant),
+            BrowserBoardAction::Pause => model.agent_browser_pause(),
+            BrowserBoardAction::Resume => model.agent_browser_resume(),
+            BrowserBoardAction::Takeover => model.agent_browser_takeover(browser_board_now_ms()),
+            BrowserBoardAction::Return => model.agent_browser_return(browser_board_now_ms()),
+            BrowserBoardAction::Stop => model.agent_browser_stop(),
+            BrowserBoardAction::RequestRestore => model.agent_browser_request_restoration(),
+            BrowserBoardAction::Answer(workload, request) => {
+                model.open_agent_inbox_request(&workload, &request)
+            }
+        };
+        if let crate::model::CommandOutcome::Failed(message) = outcome {
+            model.report_error(message);
+        }
     }
 }
 
