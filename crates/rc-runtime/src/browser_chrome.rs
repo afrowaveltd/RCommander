@@ -507,6 +507,8 @@ pub struct ChromeBackend {
     revision: u64,
     page_count: u32,
     allowed_origins: Vec<String>,
+    headless: bool,
+    proxy: Option<String>,
     max_pages: u32,
     target_id: String,
     closed: bool,
@@ -530,6 +532,8 @@ impl ChromeBackend {
             revision: 0,
             page_count: 0,
             allowed_origins: Vec::new(),
+            headless: true,
+            proxy: None,
             max_pages: 8,
             target_id: String::new(),
             closed: false,
@@ -540,28 +544,60 @@ impl ChromeBackend {
         &self.profile_dir
     }
 
+    /// Select visible (headed) or hidden Chrome and an optional explicit proxy.
+    /// The proxy is only accepted as a single http(s)/socks5 URL; credentials are
+    /// never placed in the command line (use the OS/browser proxy configuration).
+    pub fn with_mode(mut self, headless: bool, proxy: Option<&str>) -> Result<Self, BrowserError> {
+        if let Some(proxy) = proxy {
+            let proxy = proxy.trim();
+            if proxy.is_empty()
+                || proxy.len() > 256
+                || proxy.contains('@')
+                || proxy.chars().any(|c| c.is_whitespace() || c.is_control())
+                || !(proxy.starts_with("http://")
+                    || proxy.starts_with("https://")
+                    || proxy.starts_with("socks5://"))
+            {
+                return Err(BrowserError::Blocked("invalid_proxy".into()));
+            }
+            self.proxy = Some(proxy.to_string());
+        } else {
+            self.proxy = None;
+        }
+        self.headless = headless;
+        Ok(self)
+    }
+
     fn launch(&mut self) -> Result<(), BrowserError> {
         let program = chrome_program()
             .ok_or_else(|| BrowserError::BackendUnavailable("chrome not installed".into()))?;
         let mut command = Command::new(&program);
+        let mut args: Vec<String> = Vec::new();
+        if self.headless {
+            args.push("--headless=new".into());
+        }
+        if let Some(proxy) = &self.proxy {
+            args.push(format!("--proxy-server={proxy}"));
+        }
+        args.extend([
+            "--remote-debugging-port=0".to_string(),
+            "--remote-debugging-address=127.0.0.1".to_string(),
+            "--no-first-run".to_string(),
+            "--no-default-browser-check".to_string(),
+            "--disable-background-networking".to_string(),
+            "--disable-component-update".to_string(),
+            "--disable-sync".to_string(),
+            "--disable-extensions".to_string(),
+            "--disable-default-apps".to_string(),
+            "--disable-dev-shm-usage".to_string(),
+            "--disable-gpu".to_string(),
+            "--disable-features=Translate,MediaRouter,OptimizationHints".to_string(),
+            "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost"
+                .to_string(),
+            "--window-size=1200,800".to_string(),
+        ]);
         command
-            .args([
-                "--headless=new",
-                "--remote-debugging-port=0",
-                "--remote-debugging-address=127.0.0.1",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-background-networking",
-                "--disable-component-update",
-                "--disable-sync",
-                "--disable-extensions",
-                "--disable-default-apps",
-                "--disable-dev-shm-usage",
-                "--disable-gpu",
-                "--disable-features=Translate,MediaRouter,OptimizationHints",
-                "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost",
-                "--window-size=1200,800",
-            ])
+            .args(&args)
             .arg(format!("--user-data-dir={}", self.profile_dir.display()))
             .arg("about:blank")
             .stdin(Stdio::null())
@@ -1295,5 +1331,30 @@ mod tests {
                     .count()
             })
             .unwrap_or(0)
+    }
+
+    #[test]
+    fn mode_and_proxy_options_are_validated_without_enabling_public_dns() {
+        let backend = ChromeBackend::new()
+            .unwrap()
+            .with_mode(false, Some("socks5://127.0.0.1:9050"))
+            .unwrap();
+        assert!(!backend.headless);
+        assert_eq!(backend.proxy.as_deref(), Some("socks5://127.0.0.1:9050"));
+        let backend = backend.with_mode(true, None).unwrap();
+        assert!(backend.headless && backend.proxy.is_none());
+        for bad in [
+            "",
+            "not-a-url",
+            "http://host\n--evil",
+            "http://user:secret@host:8080",
+            "ftp://host",
+        ] {
+            assert!(matches!(
+                ChromeBackend::new().unwrap().with_mode(true, Some(bad)),
+                Err(BrowserError::Blocked(_))
+            ));
+        }
+        let _ = backend.profile_dir();
     }
 }
