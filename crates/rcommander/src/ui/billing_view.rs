@@ -12,45 +12,43 @@
 //! The refresh control is the only action, and it never blocks: it asks the application to start a
 //! bounded read on a worker thread, and the reading appears when it arrives.
 
-use crate::model::Model;
+use crate::model::{Model, PanelSurface, Side};
 use crate::theme::Palette;
+use crate::ui::panel_bar;
 use egui::RichText;
 use rc_runtime::billing_view::{BillingRow, BudgetRow, GroupRow, LimitRow, Nature, Reading};
 
 /// Draw the view in its own window; returns true when the window should close.
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
     let mut open = true;
+    let mut restored = false;
     egui::Window::new(model.t("billing.title"))
         .open(&mut open)
         .resizable(true)
         .default_size([720.0, 480.0])
         .show(ctx, |ui| {
-            body(ui, model, palette);
+            restored = body(ui, model, palette, None);
         });
-    !open
+    !open || restored
 }
 
 /// Draw the view inside a panel.
-pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, side: Side) {
     egui::Frame::new()
         .fill(palette.background)
         .stroke(egui::Stroke::new(1.0, palette.panel_border))
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
-            body(ui, model, palette);
+            let _ = body(ui, model, palette, Some(side));
         });
 }
 
-/// The shared drawing.
-fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(model.t("billing.title")).strong());
-        ui.label(
-            RichText::new(model.t("billing.subtitle"))
-                .small()
-                .color(palette.hidden),
-        );
-    });
+/// The shared drawing. Returns true when a detached window asked to be restored into a panel.
+fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<Side>) -> bool {
+    let bar = panel_bar::surface_header(ui, model, palette, place, PanelSurface::Billing);
+    if panel_bar::apply(model, place, PanelSurface::Billing, bar) {
+        return place.is_none();
+    }
     ui.horizontal_wrapped(|ui| {
         // The one action: a bounded read on a worker thread, never on this one.
         let busy = model.balance_read_running();
@@ -95,7 +93,7 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     let rows = model.billing_rows();
     if rows.is_empty() {
         ui.label(RichText::new(model.t("billing.empty")).color(palette.hidden));
-        return;
+        return false;
     }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -104,6 +102,7 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                 draw_row(ui, model, palette, row);
             }
         });
+    false
 }
 
 /// Draw one row.

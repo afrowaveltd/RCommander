@@ -1,7 +1,10 @@
 # Konfigurace
 
 *Konfigurace → Možnosti* upravuje hlavní nastavení. Změny se projevují živě a do
-`settings.toml` se zapíší po potvrzení.
+`settings.toml` se zapíší po potvrzení. Levý sloupec dialogu seskupuje stránky podle
+účelu — **Vzhled**, **Soubory a nástroje**, **Síť a účty**, **Klíčenka a zabezpečení**,
+**Agent a rozšíření**, **Systém** — a dole vždy ukazuje stav klíčenky; kliknutím se
+otevře stránka *Klíčenka*.
 
 | Sekce | Co ovládá |
 | --- | --- |
@@ -11,10 +14,18 @@
 | Písma | tři role textu — základní, nadpisy a nepoměrné — každá s vlastní rodinou a velikostí |
 | Editor | vestavěný editor nebo externí příkaz, písmo, šířka tabulátoru, konce řádků, zalamování |
 | Archivy | výchozí formát archivu, úroveň komprese, přípony archivů |
-| FTP | pasivní režim, MLSD, kódování, časové limity, uložená připojení |
+| Proxy | režim síťové proxy (systém, prostředí, ruční, přímé), ruční adresa a výjimky, tlačítko testu |
+| FTP | pasivní režim, MLSD, kódování, časové limity, tlačítko správy uložených připojení a odkaz na klíčenku |
+| GitHub | připojení GitHub jen pro čtení a jeho token, uložený výhradně v klíčence |
+| Modely | připojení AI modelů, odchozí síť, vyhledávání a ukládání klíčů API do klíčenky |
+| **Klíčenka** | stav klíčenky, tlačítka vytvoření/odemčení/zamčení, co chrání, a přímá tlačítka na účet Hugging Face, klíče API, připojení GitHub a nastavení FTP/SFTP |
+| Zabezpečení | oprávnění agenta, které operace se vždy ptají, trvale povolené operace, tlačítko Zastavit všechno a auditní log; odkaz na stránku Klíčenka |
+| Prompty | katalog promptů a editor |
+| Pluginy | nainstalované pluginy, co smějí dělat a odkud jsou |
+| MCP servery | MCP servery, jejich důvěra a co publikují |
 | Agent | zapnutí MCP serveru, přenos, port, token, politika potvrzování, MCP klienti |
-| Zabezpečení | úložiště údajů (stav, vytvoření, odemčení, uzamčení), oprávnění agenta, které operace se vždy ptají, trvale povolené operace, tlačítko Zastavit všechno a auditní log |
 | Zkratky | celá klávesová mapa, upravitelná řádek po řádku |
+| Nebezpečné | tovární nastavení |
 
 ## Co nabízí nabídka Konfigurace
 
@@ -24,11 +35,19 @@ nemusí pamatovat, na které stránce je které nastavení:
 | Položka | Otevře |
 | --- | --- |
 | *Možnosti* | dialog na první stránce |
-| *Barvy*, *Písma*, *Zabezpečení*, *Tovární nastavení…* | dialog na dané stránce |
+| *Síťová proxy…*, *Připojení GitHub…*, *Modely a směrování…*, *MCP servery…*, *Klíčenka…*, *Zkratky…*, *Nastavení agenta…*, *Nastavení editoru…*, *Nastavení archivů…* | dialog přesně na dané stránce |
+| *Barvy*, *Písma*, *Zabezpečení*, *Pluginy*, *Tovární nastavení…* | dialog na dané stránce |
 | *Úložiště údajů…* | formulář úložiště pro `secrets.enc`: vytvoření hlavního hesla nebo odemčení existujícího úložiště |
 | *Tmavé ↔ normální*, *Další téma* | přepne barevné téma |
 | **Git →** | konfiguraci, Git panel, větve, remote, kopírování ven, stage, commit, klonování |
-| **Agent →** | výběr modelu, okno chatu, *Chat v druhém panelu*, *Zobrazit soubory* (jen když panel chat zobrazuje) a panel MCP klienta |
+| **Síť →** | připojení a odpojení FTP/SFTP, stránky síťové proxy |
+| **Agent →** | výběr modelu, okno chatu, *Chat v druhém panelu*, *Zobrazit soubory* (jen když panel daný pohled zobrazuje), *Modely a směrování…*, *MCP servery…* a panel MCP klienta |
+
+Každý celopanelový pohled (chat, stav úloh, poskytovatelé, účtování a Knihovna
+modelů) má stejnou horní lištu: **Soubory** pohled skryjí a vrátí výpis panelu,
+**Přesunout** ho prohodí s druhým panelem a **Odpojit** otevře samostatné okno,
+kde **Obnovit** pohled vrátí do volného panelu. Lišta tak vždy nabízí cestu zpět
+ke dvěma souborovým panelům.
 
 Zbytek je tam, kde se pracuje: souborové operace v *Soubory*, označování v
 *Označit* a nástroje nad celým adresářem v *Příkazy*.

@@ -836,6 +836,24 @@ impl RCommanderApp {
                             if action == "cm_ChatFiles" && !self.model.any_panel_shows_chat() {
                                 continue;
                             }
+                            if action == "cm_WorkloadFiles"
+                                && !self.model.any_panel_shows_workload()
+                            {
+                                continue;
+                            }
+                            if action == "cm_LibraryFiles" && !self.model.any_panel_shows_library()
+                            {
+                                continue;
+                            }
+                            if action == "cm_ProvidersFiles"
+                                && !self.model.any_panel_shows_providers()
+                            {
+                                continue;
+                            }
+                            if action == "cm_BillingFiles" && !self.model.any_panel_shows_billing()
+                            {
+                                continue;
+                            }
                             if action == "cm_RecoverWorkspace"
                                 && !self.model.workspace_recovery_supported()
                             {
@@ -1119,44 +1137,46 @@ impl RCommanderApp {
                         return;
                     }
                     if self.model.panel_shows_chat(*side) {
-                        let pane = crate::ui::chat_window::pane(
+                        let _ = crate::ui::chat_window::pane(
                             ui,
                             &mut self.model,
                             &mut self.chat_ui,
                             &palette,
                             *side,
                         );
-                        if pane.show_files {
-                            self.pending_command = Some("cm_ChatFiles".to_string());
-                        }
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
                     if self.model.panel_shows_billing(*side) {
                         // The Capacity & Billing view is a surface over the panel: the listing stays
                         // loaded behind it, exactly as for the chat and the two other views.
-                        crate::ui::billing_view::embedded(ui, &mut self.model, &palette);
+                        crate::ui::billing_view::embedded(ui, &mut self.model, &palette, *side);
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
                     if self.model.panel_shows_library(*side) {
                         // The Model Library is a surface over the panel: the listing stays loaded behind
                         // it, so returning to the files lands where the owner was.
-                        crate::ui::model_library_view::embedded(ui, &mut self.model, &palette);
+                        crate::ui::model_library_view::embedded(
+                            ui,
+                            &mut self.model,
+                            &palette,
+                            *side,
+                        );
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
                     if self.model.panel_shows_providers(*side) {
                         // The provider view is a surface over the panel: the listing, selection and
                         // history stay loaded while it is shown.
-                        crate::ui::provider_view::embedded(ui, &mut self.model, &palette);
+                        crate::ui::provider_view::embedded(ui, &mut self.model, &palette, *side);
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
                     if self.model.panel_shows_workload(*side) {
                         // The panel keeps its listing, selection and history while the status
                         // view is shown, so returning to the files lands where the user was.
-                        crate::ui::workload_view::embedded(ui, &mut self.model, &palette);
+                        crate::ui::workload_view::embedded(ui, &mut self.model, &palette, *side);
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }

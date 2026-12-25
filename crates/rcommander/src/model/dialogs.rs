@@ -498,6 +498,8 @@ pub enum OptionsTab {
     Proxy,
     /// Owner-scoped read-only GitHub connection and wallet reference.
     GitHub,
+    /// The credential wallet: create, unlock, lock and what uses it.
+    Wallet,
     /// Capability policy, stored pre-approvals and the audit trail (Phase 16.0d).
     Security,
     /// The prompt catalogue and its editor (Phase 16.17b).
@@ -514,7 +516,52 @@ pub enum OptionsTab {
 }
 
 impl OptionsTab {
-    pub fn all() -> [OptionsTab; 17] {
+    /// The pages grouped the way the settings sidebar shows them: network, accounts and the wallet
+    /// sit together under one heading, the dangerous reset page stays at the very end.
+    pub const GROUPS: &'static [(&'static str, &'static [OptionsTab])] = &[
+        (
+            "settings.group.appearance",
+            &[
+                OptionsTab::Display,
+                OptionsTab::Language,
+                OptionsTab::Colors,
+                OptionsTab::Fonts,
+            ],
+        ),
+        (
+            "settings.group.files",
+            &[OptionsTab::Editor, OptionsTab::Packer],
+        ),
+        (
+            "settings.group.network",
+            &[
+                OptionsTab::Proxy,
+                OptionsTab::Ftp,
+                OptionsTab::GitHub,
+                OptionsTab::Models,
+            ],
+        ),
+        (
+            "settings.group.secrets",
+            &[OptionsTab::Wallet, OptionsTab::Security],
+        ),
+        (
+            "settings.group.agent",
+            &[
+                OptionsTab::Agent,
+                OptionsTab::Prompts,
+                OptionsTab::Plugins,
+                OptionsTab::Mcp,
+            ],
+        ),
+        (
+            "settings.group.system",
+            &[OptionsTab::Shortcuts, OptionsTab::Dangerous],
+        ),
+    ];
+
+    /// Every page, in sidebar order.
+    pub fn all() -> [OptionsTab; 18] {
         [
             OptionsTab::Display,
             OptionsTab::Language,
@@ -522,14 +569,15 @@ impl OptionsTab {
             OptionsTab::Fonts,
             OptionsTab::Editor,
             OptionsTab::Packer,
-            OptionsTab::Ftp,
-            OptionsTab::Agent,
             OptionsTab::Proxy,
+            OptionsTab::Ftp,
             OptionsTab::GitHub,
+            OptionsTab::Models,
+            OptionsTab::Wallet,
             OptionsTab::Security,
+            OptionsTab::Agent,
             OptionsTab::Prompts,
             OptionsTab::Plugins,
-            OptionsTab::Models,
             OptionsTab::Mcp,
             OptionsTab::Shortcuts,
             OptionsTab::Dangerous,
@@ -548,6 +596,7 @@ impl OptionsTab {
             OptionsTab::Agent => "dialog.config.agent",
             OptionsTab::Proxy => "dialog.config.proxy",
             OptionsTab::GitHub => "dialog.config.github",
+            OptionsTab::Wallet => "dialog.config.wallet",
             OptionsTab::Security => "dialog.config.security",
             OptionsTab::Prompts => "dialog.config.prompts",
             OptionsTab::Plugins => "dialog.config.plugins",
@@ -2744,11 +2793,47 @@ mod tests {
             o.draft.shortcuts.get("f9").map(|s| s.as_str()),
             Some("cm_Test")
         );
-        assert_eq!(OptionsTab::all().len(), 17, "a new page must be counted");
+        assert_eq!(OptionsTab::all().len(), 18, "a new page must be counted");
+        assert!(
+            OptionsTab::all().contains(&OptionsTab::Wallet),
+            "the wallet page is reachable"
+        );
         assert!(
             OptionsTab::all().contains(&OptionsTab::Security),
             "the security page is reachable"
         );
+        // Every page appears in exactly one sidebar group, and the groups cover all() in order.
+        let grouped: Vec<OptionsTab> = OptionsTab::GROUPS
+            .iter()
+            .flat_map(|(_, tabs)| tabs.iter().copied())
+            .collect();
+        assert_eq!(grouped, OptionsTab::all().to_vec());
+        for (key, _) in OptionsTab::GROUPS {
+            assert!(key.starts_with("settings.group."));
+        }
+        let network = OptionsTab::GROUPS
+            .iter()
+            .find(|(key, _)| *key == "settings.group.network")
+            .map(|(_, tabs)| *tabs)
+            .expect("network and accounts are grouped together");
+        for page in [
+            OptionsTab::Proxy,
+            OptionsTab::GitHub,
+            OptionsTab::Models,
+            OptionsTab::Ftp,
+        ] {
+            assert!(
+                network.contains(&page),
+                "{page:?} belongs to network and accounts"
+            );
+        }
+        let secrets = OptionsTab::GROUPS
+            .iter()
+            .find(|(key, _)| *key == "settings.group.secrets")
+            .map(|(_, tabs)| *tabs)
+            .expect("the wallet has its own group next to security");
+        assert!(secrets.contains(&OptionsTab::Wallet));
+        assert!(secrets.contains(&OptionsTab::Security));
         assert!(
             OptionsTab::all().contains(&OptionsTab::Plugins),
             "the plugin manager is reachable"

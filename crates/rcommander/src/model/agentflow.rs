@@ -1126,7 +1126,7 @@ mod tests {
         let ctx = egui::Context::default();
         let render = |model: &mut Model| {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                crate::ui::workload_view::embedded(ui, model, &palette);
+                crate::ui::workload_view::embedded(ui, model, &palette, crate::model::Side::Left);
             });
             output.textures_delta.clear();
         };

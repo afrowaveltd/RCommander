@@ -92,10 +92,13 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_WorkloadFiles", "agent.pane.files"),
             ("cm_LibraryPane", "library.pane.menu"),
             ("cm_LibraryWindow", "library.window.menu"),
+            ("cm_LibraryFiles", "library.pane.files"),
             ("cm_ProvidersPane", "providers.pane.menu"),
             ("cm_ProvidersWindow", "providers.window.menu"),
+            ("cm_ProvidersFiles", "providers.pane.files"),
             ("cm_BillingPane", "billing.pane.menu"),
             ("cm_BillingWindow", "billing.window.menu"),
+            ("cm_BillingFiles", "billing.pane.files"),
             ("cm_NewWorkload", "workload.proposal.menu"),
             ("cm_ThemeToggle", "toolbar.theme_toggle"),
             ("cm_ThemeNext", "cmd.themenext"),
@@ -115,13 +118,18 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_ChatFiles", "agent.pane.files"),
             ("cm_LibraryPane", "library.pane.menu"),
             ("cm_LibraryWindow", "library.window.menu"),
+            ("cm_LibraryFiles", "library.pane.files"),
             ("cm_ProvidersPane", "providers.pane.menu"),
             ("cm_ProvidersWindow", "providers.window.menu"),
+            ("cm_ProvidersFiles", "providers.pane.files"),
             ("cm_BillingPane", "billing.pane.menu"),
             ("cm_BillingWindow", "billing.window.menu"),
+            ("cm_BillingFiles", "billing.pane.files"),
             ("cm_NewWorkload", "workload.proposal.menu"),
             ("cm_WorkloadPane", "workload.pane.menu"),
             ("cm_WorkloadWindow", "workload.window.menu"),
+            ("cm_RoutingSettings", "dialog.config.models"),
+            ("cm_McpSettings", "dialog.config.mcp"),
             ("cm_AiModel", "cmd.aimodel"),
             ("cm_QuickAiSetup", "ai.quick.title"),
             ("cm_AiDiagnostics", "ai.diag.title"),
@@ -149,6 +157,7 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
             ("cm_GitStage", "cmd.gitstage"),
             ("cm_GitUnstage", "cmd.gitunstage"),
             ("cm_GitCommit", "cmd.gitcommit"),
+            ("cm_GitConfig", "cmd.gitconfig"),
         ],
     ),
     (
@@ -156,12 +165,23 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("cm_FtpConnect", "ftp.connect"),
             ("cm_FtpDisconnect", "ftp.disconnect"),
+            ("cm_ProxySettings", "cmd.menu.proxy"),
         ],
     ),
     (
         "menu.configuration",
         &[
             ("cm_Config", "cmd.config"),
+            // Every account, network and wallet page has its own way in, matching the page title.
+            ("cm_ProxySettings", "cmd.menu.proxy"),
+            ("cm_GitHubSettings", "cmd.menu.github"),
+            ("cm_RoutingSettings", "dialog.config.models"),
+            ("cm_McpSettings", "dialog.config.mcp"),
+            ("cm_WalletPage", "dialog.config.wallet"),
+            ("cm_Shortcuts", "cmd.menu.shortcuts"),
+            ("cm_AgentSettings", "cmd.menu.agent"),
+            ("cm_EditorSettings", "cmd.menu.editor"),
+            ("cm_PackerSettings", "cmd.menu.packer"),
             ("cm_ConfigQuickAiSetup", "ai.quick.title"),
             ("cm_ConfigAiDiagnostics", "ai.diag.title"),
             ("cm_Language", "dialog.config.language"),
@@ -268,6 +288,25 @@ mod tests {
             ("menu.agent", "cm_ChatFiles"),
             ("menu.show", "cm_ThemeToggle"),
             ("menu.configuration", "cm_ThemeToggle"),
+            ("menu.configuration", "cm_ProxySettings"),
+            ("menu.configuration", "cm_GitHubSettings"),
+            ("menu.configuration", "cm_RoutingSettings"),
+            ("menu.configuration", "cm_McpSettings"),
+            ("menu.configuration", "cm_WalletPage"),
+            ("menu.configuration", "cm_Shortcuts"),
+            ("menu.configuration", "cm_AgentSettings"),
+            ("menu.configuration", "cm_EditorSettings"),
+            ("menu.configuration", "cm_PackerSettings"),
+            ("menu.net", "cm_ProxySettings"),
+            ("menu.agent", "cm_RoutingSettings"),
+            ("menu.agent", "cm_McpSettings"),
+            ("menu.git", "cm_GitConfig"),
+            ("menu.show", "cm_LibraryFiles"),
+            ("menu.show", "cm_ProvidersFiles"),
+            ("menu.show", "cm_BillingFiles"),
+            ("menu.agent", "cm_LibraryFiles"),
+            ("menu.agent", "cm_ProvidersFiles"),
+            ("menu.agent", "cm_BillingFiles"),
             ("menu.commands", "cm_GoBack"),
             ("menu.commands", "cm_GoForward"),
             ("menu.commands", "cm_GoToParent"),
@@ -282,6 +321,39 @@ mod tests {
                     *name == group && actions.iter().any(|(action, _)| *action == command)
                 }),
                 "{group}: {command} is missing"
+            );
+        }
+    }
+
+    #[test]
+    fn settings_menu_commands_open_the_page_they_name() {
+        use crate::model::dialogs::OptionsTab;
+        use crate::model::{CommandOutcome, Dialog, Model};
+        use rc_core::config::Settings;
+        use rc_core::location::Location;
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = Model::for_test(
+            Settings::default(),
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().join("config"));
+        for (command, tab) in [
+            ("cm_ProxySettings", OptionsTab::Proxy),
+            ("cm_GitHubSettings", OptionsTab::GitHub),
+            ("cm_RoutingSettings", OptionsTab::Models),
+            ("cm_McpSettings", OptionsTab::Mcp),
+            ("cm_WalletPage", OptionsTab::Wallet),
+            ("cm_Shortcuts", OptionsTab::Shortcuts),
+            ("cm_AgentSettings", OptionsTab::Agent),
+            ("cm_EditorSettings", OptionsTab::Editor),
+            ("cm_PackerSettings", OptionsTab::Packer),
+        ] {
+            model.dialogs.clear();
+            assert_eq!(model.execute(command), CommandOutcome::Ok, "{command}");
+            assert!(
+                matches!(model.top_dialog(), Some(Dialog::Options(state)) if state.tab == tab),
+                "{command} opens {tab:?}"
             );
         }
     }

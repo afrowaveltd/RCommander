@@ -15,48 +15,47 @@
 //! module's own, so this file decides only how to draw them; the reviewed command dialog lives where
 //! every other reviewed consequential action lives.
 
-use crate::model::Model;
+use crate::model::{Model, PanelSurface, Side};
 use crate::theme::Palette;
+use crate::ui::panel_bar;
 use egui::RichText;
 use rc_runtime::provider_view::{CapabilityLine, ProviderRow, State};
 
 /// Draw the provider view in its own window; returns true when the window should close.
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
     let mut open = true;
+    let mut restored = false;
     egui::Window::new(model.t("providers.title"))
         .open(&mut open)
         .resizable(true)
         .default_size([720.0, 460.0])
         .show(ctx, |ui| {
-            body(ui, model, palette);
+            restored = body(ui, model, palette, None);
         });
-    !open
+    !open || restored
 }
 
 /// Draw the provider view inside a panel.
 ///
 /// The panel keeps its listing, selection and history while this is shown, so hiding the view returns
 /// the owner to exactly the directory they were looking at.
-pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, side: Side) {
     egui::Frame::new()
         .fill(palette.background)
         .stroke(egui::Stroke::new(1.0, palette.panel_border))
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
-            body(ui, model, palette);
+            let _ = body(ui, model, palette, Some(side));
         });
 }
 
-/// The shared drawing, used by all three hosts.
-fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(model.t("providers.title")).strong());
-        ui.label(
-            RichText::new(model.t("providers.subtitle"))
-                .small()
-                .color(palette.hidden),
-        );
-    });
+/// The shared drawing, used by all three hosts. Returns true when a detached window asked to be
+/// restored into a panel.
+fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<Side>) -> bool {
+    let bar = panel_bar::surface_header(ui, model, palette, place, PanelSurface::Providers);
+    if panel_bar::apply(model, place, PanelSurface::Providers, bar) {
+        return place.is_none();
+    }
     ui.separator();
     if !model.secrets_unlocked() {
         let mut open_wallet = false;
@@ -85,7 +84,7 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     let rows = model.provider_rows();
     if rows.is_empty() {
         ui.label(RichText::new(model.t("providers.empty")).color(palette.hidden));
-        return;
+        return false;
     }
     let mut action: Option<ProviderViewAction> = None;
     egui::ScrollArea::vertical()
@@ -98,6 +97,7 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     if let Some(action) = action {
         apply(model, action);
     }
+    false
 }
 
 /// Perform the action the view collected.

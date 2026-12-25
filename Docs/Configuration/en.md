@@ -1,7 +1,10 @@
 # Configuration
 
 *Configuration → Options* edits the main settings. Changes are previewed live and
-written to `settings.toml` when you accept them.
+written to `settings.toml` when you accept them. The dialog's left sidebar groups
+the pages by task — **Appearance**, **Files and tools**, **Network and accounts**,
+**Wallet and security**, **Agent and extensions**, **System** — and always shows the
+wallet state at the bottom; clicking it opens the *Credential wallet* page.
 
 | Section | What it controls |
 | --- | --- |
@@ -11,10 +14,18 @@ written to `settings.toml` when you accept them.
 | Fonts | the three text roles — body, headings and monospace — with their own family and size |
 | Editor | internal editor or an external command, font, tab width, line endings, word wrap |
 | Packer | default archive format, compression level, archive extensions |
-| FTP | passive mode, MLSD, encoding, timeouts, saved connections |
+| Proxy | network proxy mode (system, environment, manual, direct), manual endpoint and bypass, test button |
+| FTP | passive mode, MLSD, encoding, timeouts, plus a button to manage saved connections and a link to the wallet |
+| GitHub | read-only GitHub connection and its token, stored only in the wallet |
+| Models | AI model connections, egress, discovery and API key storage in the wallet |
+| **Credential wallet** | the wallet state, create/unlock/lock buttons, what it protects, and direct buttons to the Hugging Face account, API keys, GitHub connection and FTP/SFTP settings |
+| Security | the agent's privilege profile, which operations always ask, stored pre-approvals, the live session stop button and the audit log; a link to the wallet page |
+| Prompts | the prompt catalogue and editor |
+| Plugins | installed plugins, what they may do and where they came from |
+| MCP servers | MCP servers, their trust level and what they publish |
 | Agent | MCP server on/off, transport, port, token, confirmation policy, MCP clients |
-| Security | the credential wallet (state, create, unlock, lock), the agent's privilege profile, which operations always ask, stored pre-approvals, the live session stop button and the audit log |
 | Shortcuts | the whole keyboard map, editable row by row |
+| Dangerous | factory resets |
 
 ## What the Configuration menu offers
 
@@ -24,11 +35,19 @@ remember which page holds which setting:
 | Entry | Opens |
 | --- | --- |
 | *Options* | the dialog on its first page |
-| *Colors*, *Fonts*, *Security*, *Factory resets…* | the dialog on that page |
+| *Network proxy…*, *GitHub connection…*, *Models and routing…*, *MCP servers…*, *Credential wallet…*, *Shortcuts…*, *Agent settings…*, *Editor settings…*, *Archive settings…* | the dialog on exactly that page |
+| *Colors*, *Fonts*, *Security*, *Plugins*, *Factory resets…* | the dialog on that page |
 | *Credential store…* | the wallet form for `secrets.enc`: create the passphrase or unlock an existing store |
 | *Dark ↔ normal*, *Next theme* | switches the colour theme |
 | **Git →** | configuration, the Git panel, branches, remote, copy out, stage, commit, clone |
-| **Agent →** | the model picker, the chat window, *Chat in the other panel*, *Show files* (only while a panel is showing the chat) and the MCP client panel |
+| **Net →** | FTP/SFTP connect and disconnect, network proxy page |
+| **Agent →** | the model picker, the chat window, *Chat in the other panel*, *Show files* (only while a panel is showing that view), *Models and routing…*, *MCP servers…* and the MCP client panel |
+
+Every full-panel view (chat, workload status, providers, billing and the Model
+Library) carries the same top bar: **Files** hides the view and restores the
+panel's listing, **Move** swaps it with the other panel, and **Detach** opens it in
+its own window, where **Restore** puts it back into a free panel. The bar always
+offers a way back to the two file panels.
 
 Everything else lives where the work happens: file operations in *Files*, marking
 in *Mark*, and the tools that act on a whole directory in *Commands*.

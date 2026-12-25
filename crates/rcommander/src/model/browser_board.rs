@@ -847,7 +847,7 @@ mod tests {
         let palette = crate::theme::Palette::for_model(&model);
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            workload_view::embedded(ui, &mut model, &palette);
+            workload_view::embedded(ui, &mut model, &palette, crate::model::Side::Left);
         });
         output.textures_delta.clear();
         assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);

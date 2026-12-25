@@ -17,8 +17,9 @@
 //!   already-recorded service states; a start happens only when the owner presses the reviewed start and
 //!   answers its dialog, and inference is never requested from here.
 
-use crate::model::Model;
+use crate::model::{Model, PanelSurface, Side};
 use crate::theme::Palette;
+use crate::ui::panel_bar;
 use egui::RichText;
 use rc_runtime::model_library::{
     Action, Availability, Filter, Library, LocalityFact, Repair, Row, Section, Sort,
@@ -27,46 +28,52 @@ use rc_runtime::model_library::{
 /// Draw the Model Library in its own window; returns true when the window should close.
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
     let mut open = true;
+    let mut restored = false;
     egui::Window::new(model.t("library.title"))
         .open(&mut open)
         .resizable(true)
         .default_size([820.0, 560.0])
         .show(ctx, |ui| {
-            body(ui, model, palette, true);
+            restored = body(ui, model, palette, None);
         });
-    !open
+    !open || restored
 }
 
 /// Draw the Model Library inside a panel.
 ///
 /// The panel keeps its listing, selection and history while this is shown, so hiding the view returns the
 /// owner to exactly the directory they were looking at.
-pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
+pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, side: Side) {
     egui::Frame::new()
         .fill(palette.background)
         .stroke(egui::Stroke::new(1.0, palette.panel_border))
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
-            body(ui, model, palette, false);
+            let _ = body(ui, model, palette, Some(side));
         });
 }
 
-/// The shared drawing, used by all three hosts.
-fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, detached: bool) {
+/// The shared drawing, used by all three hosts. Returns true when a detached window asked to be
+/// restored into a panel.
+fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<Side>) -> bool {
+    let bar = panel_bar::surface_header(ui, model, palette, place, PanelSurface::Library);
+    if panel_bar::apply(model, place, PanelSurface::Library, bar) {
+        return place.is_none();
+    }
     let library = model.model_library();
     let mut pending: Option<Pending> = None;
-    header(ui, model, palette, &library, detached, &mut pending);
+    header(ui, model, palette, &library, &mut pending);
     ui.separator();
     if library.rows.is_empty() {
         empty(ui, model, palette);
-        return;
+        return false;
     }
     controls(ui, model, palette);
     ui.add_space(4.0);
     let rows = model.library_rows(&library);
     if rows.is_empty() {
         ui.label(RichText::new(model.t("library.empty_filter")).color(palette.hidden));
-        return;
+        return false;
     }
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -84,6 +91,7 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, detached: bool)
     if let Some(pending) = pending {
         apply(model, pending);
     }
+    false
 }
 
 /// What a click asked for, applied after the rows are drawn so the model is not borrowed twice.
@@ -103,19 +111,8 @@ fn header(
     model: &mut Model,
     palette: &Palette,
     library: &Library,
-    detached: bool,
     pending: &mut Option<Pending>,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(model.t("library.title")).strong());
-        if !detached {
-            ui.label(
-                RichText::new(model.t("library.subtitle"))
-                    .small()
-                    .color(palette.hidden),
-            );
-        }
-    });
     // The summary line: what the library holds, in the owner's words, with the counts that matter.
     let counts = library.counts;
     let summary = model.tf(

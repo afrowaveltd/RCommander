@@ -132,8 +132,6 @@ fn fill(template: &str, id: u64) -> String {
 pub struct ChatActions {
     /// The window's close button was pressed.
     pub close: bool,
-    /// "Show files" was pressed in a panel pane.
-    pub show_files: bool,
 }
 
 /// Render the chat window; returns true when the user closed it.
@@ -149,6 +147,7 @@ pub fn show(
 ) -> bool {
     let title = model.t("ai.chat.title");
     let mut chrome = ui_state.chrome;
+    let mut restored = false;
     let chrome_labels = crate::ui::workspace_window::ChromeLabels::new(model);
     let action = crate::ui::workspace_window::show(
         ctx,
@@ -161,11 +160,16 @@ pub fn show(
         palette,
         &chrome_labels,
         |ui| {
-            body(ui, model, ui_state, palette, None);
+            if crate::ui::panel_bar::restore_button(ui, model) {
+                let _ = model.restore_panel_surface(crate::model::PanelSurface::Chat);
+                restored = true;
+            } else {
+                let _ = body(ui, model, ui_state, palette, None);
+            }
         },
     );
     ui_state.chrome = chrome;
-    matches!(action, crate::ui::workspace_window::ChromeAction::Close)
+    matches!(action, crate::ui::workspace_window::ChromeAction::Close) || restored
 }
 
 /// Run the same chat body in a native eframe viewport.
@@ -176,6 +180,7 @@ pub(crate) fn show_detached(
     palette: &Palette,
     origin: crate::model::chatpane::ChatPlacement,
 ) {
+    let mut restored = false;
     let returned = ctx.show_viewport_immediate(
         egui::ViewportId::from_hash_of("rcommander-native-chat"),
         egui::ViewportBuilder::default()
@@ -190,16 +195,29 @@ pub(crate) fn show_detached(
             }
             egui::CentralPanel::default()
                 .show(ui, |ui| {
-                    let returned = ui.button(model.t("ai.chat.reattach")).clicked();
-                    if !returned {
-                        body(ui, model, ui_state, palette, origin.panel());
+                    let bar = crate::ui::panel_bar::surface_header(
+                        ui,
+                        model,
+                        palette,
+                        None,
+                        crate::model::PanelSurface::Chat,
+                    );
+                    if crate::ui::panel_bar::apply(
+                        model,
+                        None,
+                        crate::model::PanelSurface::Chat,
+                        bar,
+                    ) {
+                        restored = true;
+                        return true;
                     }
-                    returned
+                    let inner = body(ui, model, ui_state, palette, origin.panel());
+                    inner.close
                 })
                 .inner
         },
     );
-    if returned {
+    if returned || restored {
         model.return_detached_chat();
         ctx.request_repaint();
     }
@@ -222,21 +240,17 @@ pub fn pane(
         .stroke(egui::Stroke::new(1.0, palette.panel_border))
         .inner_margin(egui::Margin::same(4))
         .show(ui, |ui| {
-            let label_files = model.t("agent.pane.files");
-            let label_title = model.t("ai.chat.title");
-            let active = model.focus == side;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&label_title).strong().color(if active {
-                    palette.accent
-                } else {
-                    palette.hidden
-                }));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button(&label_files).clicked() {
-                        actions.show_files = true;
-                    }
-                });
-            });
+            let bar = crate::ui::panel_bar::surface_header(
+                ui,
+                model,
+                palette,
+                Some(side),
+                crate::model::PanelSurface::Chat,
+            );
+            if crate::ui::panel_bar::apply(model, Some(side), crate::model::PanelSurface::Chat, bar)
+            {
+                return;
+            }
             ui.separator();
             let inner = body(ui, model, ui_state, palette, Some(side));
             actions.close |= inner.close;
@@ -285,7 +299,6 @@ fn body(
     let mut preview_transfer = false;
     let mut transfer_browser = false;
     let mut stop = false;
-    let mut detach = false;
     let mut clear = false;
     let mut analysis_action = None;
     let mut paste_clipboard = false;
@@ -300,9 +313,6 @@ fn body(
     };
 
     row(ui, rtl, |ui| {
-        if !ui.ctx().embed_viewports() && model.detached_chat_origin.is_none() {
-            detach = ui.small_button(model.t("ai.chat.detach")).clicked();
-        }
         if ui.small_button(&label_clear).clicked() {
             clear = true;
         }
@@ -670,10 +680,6 @@ fn body(
         at_bottom: scroll.content_size.y - scroll.inner_rect.height() - offset <= 2.0,
     });
 
-    if detach {
-        model.detach_chat(placement);
-        ui.ctx().request_repaint();
-    }
     if clear {
         model.chat_clear();
         ui_state.analysis_details_open = false;

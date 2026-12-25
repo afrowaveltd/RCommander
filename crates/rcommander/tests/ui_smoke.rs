@@ -1229,6 +1229,190 @@ fn a_locked_provider_key_status_offers_the_wallet_form() {
 }
 
 #[test]
+fn settings_are_grouped_and_the_wallet_page_links_to_its_consumers() {
+    use rcommander::model::dialogs::OptionsTab;
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(OptionsTab::Display);
+    harness.run();
+    for group in [
+        "settings.group.appearance",
+        "settings.group.files",
+        "settings.group.network",
+        "settings.group.secrets",
+        "settings.group.agent",
+        "settings.group.system",
+    ] {
+        harness.root().get_by_label(group);
+    }
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("wallet.sidebar.title")
+            .count()
+            > 0,
+        "the wallet state is visible from every settings page"
+    );
+    harness.root().get_by_label("dialog.config.proxy").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Proxy
+    ));
+    harness.root().get_by_label("dialog.config.wallet").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Wallet
+    ));
+    // The wallet page leads straight to the account pages whose secrets it protects.
+    harness
+        .root()
+        .get_by_label("wallet.page.link.models")
+        .click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Models
+    ));
+    harness.root().get_by_label("dialog.config.wallet").click();
+    harness.run();
+    harness
+        .root()
+        .get_by_label("wallet.page.link.github")
+        .click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::GitHub
+    ));
+    if let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    {
+        state.tab = OptionsTab::Security;
+    }
+    harness.run();
+    harness.root().get_by_label("agent.security.wallet_link");
+    harness
+        .root()
+        .get_by_label("agent.security.wallet_open")
+        .click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Wallet
+    ));
+    // The FTP settings page sends the owner straight to the saved-connection dialog, stacked
+    // above Options so cancelling returns to the same page.
+    if let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    {
+        state.tab = OptionsTab::Ftp;
+    }
+    harness.run();
+    harness.root().get_by_label("ftp.saved_manage").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::FtpConnect(_))
+    ));
+    harness.root().get_by_label("dialog.config.cancel").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Ftp
+    ));
+}
+
+#[test]
+fn every_full_panel_view_offers_the_same_surface_bar() {
+    use rcommander::model::{PanelSurface, Side};
+    for surface in PanelSurface::ALL {
+        let (left, right) = fixture();
+        let config = tempfile::tempdir().unwrap();
+        let mut app = app(left.path(), right.path());
+        app.model.config_dir_override = Some(config.path().to_path_buf());
+        let mut harness = harness(app);
+        harness
+            .state_mut()
+            .model
+            .set_panel_surface(Side::Right, Some(surface));
+        harness.run();
+        for label in [
+            "surface.action.files",
+            "surface.action.move",
+            "surface.action.detach",
+        ] {
+            assert!(
+                harness.root().query_all_by_label(label).count() > 0,
+                "{surface:?} lacks {label}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_surface_bar_hides_moves_detaches_and_restores_a_full_panel_view() {
+    use rcommander::model::{PanelSurface, Side};
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .set_panel_surface(Side::Right, Some(PanelSurface::Workload));
+    harness.run();
+
+    // Move puts the view in the other panel and follows it with focus.
+    harness.root().get_by_label("surface.action.move").click();
+    harness.run();
+    assert_eq!(
+        harness.state().model.panel_surface(Side::Left),
+        Some(PanelSurface::Workload)
+    );
+    assert_eq!(harness.state().model.panel_surface(Side::Right), None);
+
+    // Detach opens the existing window and gives the panel back its files.
+    harness.root().get_by_label("surface.action.detach").click();
+    harness.run();
+    assert_eq!(harness.state().model.panel_surface(Side::Left), None);
+    assert!(harness.state().model.show_workload_window);
+    harness.root().get_by_label("workload.subtitle");
+
+    // Restore docks the window into the free panel and closes the window.
+    harness
+        .root()
+        .get_by_label("surface.action.restore")
+        .click();
+    harness.run();
+    assert!(!harness.state().model.show_workload_window);
+    assert_eq!(
+        harness.state().model.panel_surface(Side::Left),
+        Some(PanelSurface::Workload)
+    );
+
+    // Files hides the view and the listing is there again.
+    harness.root().get_by_label("surface.action.files").click();
+    harness.run();
+    assert_eq!(harness.state().model.panel_surface(Side::Left), None);
+    assert!(
+        harness
+            .root()
+            .query_all_by_label_contains("alpha.txt")
+            .count()
+            > 0
+    );
+}
+
+#[test]
 fn the_wallet_form_opens_from_options_and_returns_to_the_same_page() {
     use rcommander::model::dialogs::OptionsTab;
     let (left, right) = fixture();
@@ -1239,9 +1423,9 @@ fn the_wallet_form_opens_from_options_and_returns_to_the_same_page() {
     harness
         .state_mut()
         .model
-        .open_options_on(OptionsTab::Security);
+        .open_options_on(OptionsTab::Wallet);
     harness.run();
-    // No wallet exists yet: the Security page offers to create one.
+    // No wallet exists yet: the Wallet page offers to create one.
     harness.root().get_by_label("wallet.action.create").click();
     harness.run();
     harness.run();
@@ -1272,9 +1456,9 @@ fn the_wallet_form_opens_from_options_and_returns_to_the_same_page() {
     assert!(
         matches!(
             harness.state().dialog(),
-            Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Security
+            Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Wallet
         ),
-        "unlocking returns to the Security page that opened the form"
+        "unlocking returns to the Wallet page that opened the form"
     );
     // Locking again is offered on the same page and puts the unlock button back.
     harness.root().get_by_label("wallet.action.lock").click();
@@ -3051,10 +3235,10 @@ fn the_chat_can_live_in_a_panel_while_the_other_panel_shows_files() {
             > 0,
         "the file list is still visible"
     );
-    // "Show files" puts the listing back and keeps the conversation.
+    // The shared surface bar's Files button puts the listing back and keeps the conversation.
     harness
         .root()
-        .get_by_label("agent.pane.files")
+        .get_by_label("surface.action.files")
         .click_accesskit();
     harness.run();
     assert!(

@@ -151,7 +151,8 @@ fn detaching_the_chat_reveals_the_panel_and_keeps_the_composer() {
     model.chat().input = "Unsent draft".into();
     model.chat().push(Speaker::User, "Previous question");
     ui.run();
-    ui.get_by_label("Open chat in a separate window").click();
+    // The detach control lives in the shared surface bar, not in the composer row.
+    ui.get_by_label("Detach").click();
     ui.run();
 
     let model = &mut ui.state_mut().0;

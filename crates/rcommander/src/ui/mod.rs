@@ -20,6 +20,7 @@ pub mod hf_storage_view;
 pub mod install_view;
 pub mod markdown_view;
 pub mod model_library_view;
+pub mod panel_bar;
 pub mod panel_view;
 pub mod provider_view;
 pub mod remove_view;

@@ -491,6 +491,8 @@ pub enum DialogAction {
     OpenOptions(OptionsTab),
     /// Open the wallet form above the dialog that asked for a credential.
     OpenWallet(Option<&'static str>),
+    /// Open the FTP/SFTP connect dialog above the settings page that asked for it.
+    OpenFtpConnect,
     EndMcpSession(String),
     ConfirmMcpSessionEnd,
     ConfirmDeveloperScope,
@@ -523,7 +525,11 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             .id(egui::Id::unique(id))
             .default_pos(viewport.center() - default_size * 0.5)
             .default_size(default_size)
-            .min_size(egui::vec2(360.0, 260.0).min(maximum))
+            .min_size(if matches!(&dialog, Dialog::Options(_)) {
+                egui::vec2(600.0, 300.0).min(maximum)
+            } else {
+                egui::vec2(360.0, 260.0).min(maximum)
+            })
             .max_size(maximum)
             .constrain_to(viewport)
             .resizable(true);
@@ -634,6 +640,10 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
         }
         DialogAction::OpenWallet(reason) => {
             model.open_wallet_dialog(reason);
+            DialogAction::None
+        }
+        DialogAction::OpenFtpConnect => {
+            model.open_dialog(Dialog::FtpConnect(FtpConnectState::default()));
             DialogAction::None
         }
         DialogAction::EndMcpSession(server) => {
@@ -4077,10 +4087,11 @@ fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
     }
 }
 
-fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> DialogAction {
+/// The credential wallet page: create/unlock/lock plus direct ways to the places whose secrets it
+/// protects, so the wallet is in one place in Settings without hiding the accounts that use it.
+fn wallet_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> DialogAction {
     let palette = crate::theme::Palette::for_model(model);
     let mut action = DialogAction::None;
-    // ---- the credential wallet -----------------------------------------
     ui.label(
         egui::RichText::new(model.t("wallet.section.title"))
             .strong()
@@ -4094,27 +4105,27 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
         )
         .wrap(),
     );
+    ui.add_space(4.0);
+    let unlocked = model.secrets_unlocked();
+    let state_key = if unlocked {
+        "wallet.state.unlocked"
+    } else if model.wallet_locked() {
+        "wallet.state.locked"
+    } else {
+        "wallet.state.not_initialized"
+    };
+    let text = if unlocked {
+        model.tf(state_key, &[("count", &model.secrets_count().to_string())])
+    } else {
+        model.t(state_key).to_string()
+    };
     ui.horizontal_wrapped(|ui| {
-        let state_key = if model.secrets_unlocked() {
-            "wallet.state.unlocked"
-        } else if model.wallet_locked() {
-            "wallet.state.locked"
+        ui.label(egui::RichText::new(text).strong().color(if unlocked {
+            palette.accent
         } else {
-            "wallet.state.not_initialized"
-        };
-        let text = if model.secrets_unlocked() {
-            model.tf(state_key, &[("count", &model.secrets_count().to_string())])
-        } else {
-            model.t(state_key)
-        };
-        ui.label(
-            egui::RichText::new(text).color(if model.secrets_unlocked() {
-                palette.accent
-            } else {
-                palette.warning
-            }),
-        );
-        if model.secrets_unlocked() {
+            palette.warning
+        }));
+        if unlocked {
             if ui.button(model.t("wallet.action.lock")).clicked() {
                 model.lock_secrets();
             }
@@ -4123,6 +4134,74 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
             if ui.button(label).clicked() {
                 action = DialogAction::OpenWallet(None);
             }
+        }
+    });
+    if !unlocked {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(model.t("wallet.page.needed"))
+                    .small()
+                    .color(palette.warning),
+            )
+            .wrap(),
+        );
+    }
+    ui.separator();
+    ui.label(
+        egui::RichText::new(model.t("wallet.page.used_by"))
+            .strong()
+            .color(palette.accent),
+    );
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(model.t("wallet.page.used_by.help"))
+                .small()
+                .color(palette.hidden),
+        )
+        .wrap(),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("wallet.page.link.models")).clicked() {
+            state.tab = OptionsTab::Models;
+        }
+        if ui.button(model.t("wallet.page.link.github")).clicked() {
+            state.tab = OptionsTab::GitHub;
+        }
+        if ui.button(model.t("wallet.page.link.ftp")).clicked() {
+            state.tab = OptionsTab::Ftp;
+        }
+        if ui
+            .button(model.t("wallet.page.link.hf"))
+            .on_hover_text(model.t("hf.browser.open.hint"))
+            .clicked()
+        {
+            model.open_hf_browser();
+        }
+    });
+    ui.separator();
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(model.t("wallet.page.where"))
+                .small()
+                .color(palette.hidden),
+        )
+        .wrap(),
+    );
+    action
+}
+
+fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> DialogAction {
+    let palette = crate::theme::Palette::for_model(model);
+    let action = DialogAction::None;
+    // ---- the wallet page owns the wallet controls; this is the link to it ---
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(model.t("agent.security.wallet_link"))
+                .small()
+                .color(palette.hidden),
+        );
+        if ui.button(model.t("agent.security.wallet_open")).clicked() {
+            state.tab = OptionsTab::Wallet;
         }
     });
     ui.separator();
@@ -4979,201 +5058,283 @@ fn options(
     keys: SettingsKeys,
 ) -> DialogAction {
     let palette = crate::theme::Palette::for_model(model);
-    ui.horizontal_wrapped(|ui| {
-        for tab in OptionsTab::all() {
-            if ui
-                .selectable_label(state.tab == tab, model.t(tab.key()))
-                .clicked()
-            {
-                state.tab = tab;
-            }
-        }
-    });
-    ui.separator();
     let mut end_mcp_session = None;
     let mut page_action = DialogAction::None;
-    settings_body(ui, state.tab.key(), |ui| match state.tab {
-        OptionsTab::Display => {
-            ui.checkbox(
-                &mut state.draft.display.show_hidden,
-                model.t("settings.show_hidden"),
-            );
-            ui.checkbox(
-                &mut state.draft.display.dirs_first,
-                model.t("settings.dirs_first"),
-            );
-            ui.checkbox(
-                &mut state.draft.display.natural_sort,
-                model.t("settings.natural_sort"),
-            );
-            ui.add(
-                egui::Slider::new(&mut state.draft.display.font_size, 8.0..=28.0)
-                    .text(model.t("settings.font_size")),
-            );
-            ui.separator();
-            ui.label(
-                egui::RichText::new(model.t("sounds.title"))
-                    .strong()
-                    .color(palette.accent),
-            );
-            ui.label(
-                egui::RichText::new(model.t("sounds.help"))
-                    .small()
-                    .color(palette.hidden),
-            );
-            ui.checkbox(&mut state.draft.sounds.enabled, model.t("sounds.enabled"));
-            ui.add_enabled_ui(state.draft.sounds.enabled, |ui| {
-                ui.checkbox(&mut state.draft.sounds.on_error, model.t("sounds.error"));
-                ui.checkbox(
-                    &mut state.draft.sounds.on_disconnect,
-                    model.t("sounds.disconnect"),
-                );
-                ui.checkbox(
-                    &mut state.draft.sounds.on_agent_done,
-                    model.t("sounds.agent_done"),
-                );
-            });
-            if state.draft.sounds.enabled && ui.button(model.t("sounds.test")).clicked() {
-                // The test button is the only honest way to answer "will I hear it?": it plays
-                // exactly what an error would play.
-                crate::system_open::play_sound(rc_core::desktop::Sound::Problem);
-            }
-            ui.add(
-                egui::Slider::new(&mut state.draft.display.row_height, 14.0..=40.0)
-                    .text(model.t("settings.row_height")),
-            );
-        }
-        OptionsTab::Language => {
-            let mut codes: Vec<String> = vec!["en".to_string()];
-            if let Ok(locales) = rc_i18n::Translator::load_dir(&crate::paths::locales_dir()) {
-                for locale in &locales {
-                    let code = locale.code().to_string();
-                    if !codes.contains(&code) {
-                        codes.push(code);
-                    }
+    let mut ok = false;
+    let mut cancel = false;
+    let nav_width = (ui.available_width() * 0.24).clamp(168.0, 210.0);
+    ui.horizontal_top(|ui| {
+        ui.allocate_ui_with_layout(
+            egui::vec2(nav_width, ui.available_height()),
+            egui::Layout::top_down(egui::Align::Min),
+            |ui| {
+                ui.set_width(nav_width);
+                let nav_height = (ui.available_height() - 128.0).max(80.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("settings_nav")
+                    .auto_shrink([false, false])
+                    .max_height(nav_height)
+                    .show(ui, |ui| {
+                        for (group_key, tabs) in OptionsTab::GROUPS {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(model.t(group_key))
+                                    .small()
+                                    .strong()
+                                    .color(palette.hidden),
+                            );
+                            for &tab in *tabs {
+                                if ui
+                                    .selectable_label(state.tab == tab, model.t(tab.key()))
+                                    .clicked()
+                                {
+                                    state.tab = tab;
+                                }
+                            }
+                        }
+                    });
+                ui.separator();
+                // The wallet is always one glance and, when locked, one click away from any page.
+                let unlocked = model.secrets_unlocked();
+                let wallet_state = if unlocked {
+                    model.tf(
+                        "wallet.sidebar.unlocked",
+                        &[("count", &model.secrets_count().to_string())],
+                    )
+                } else if model.wallet_locked() {
+                    model.t("wallet.sidebar.locked").to_string()
+                } else {
+                    model.t("wallet.sidebar.not_initialized").to_string()
+                };
+                let title = model.t("wallet.sidebar.title");
+                if ui
+                    .selectable_label(
+                        state.tab == OptionsTab::Wallet,
+                        format!("{title}: {wallet_state}"),
+                    )
+                    .on_hover_text(model.t("wallet.page.where"))
+                    .clicked()
+                {
+                    state.tab = OptionsTab::Wallet;
                 }
-            }
-            codes.sort();
-            egui::ComboBox::from_label(model.t("dialog.config.language"))
-                .selected_text(state.language_choice.clone())
-                .show_ui(ui, |ui| {
-                    for code in &codes {
-                        ui.selectable_value(&mut state.language_choice, code.clone(), code);
+            },
+        );
+        ui.separator();
+        ui.vertical(|ui| {
+            ui.set_min_width(ui.available_width());
+            settings_body(ui, state.tab.key(), |ui| match state.tab {
+                OptionsTab::Display => {
+                    ui.checkbox(
+                        &mut state.draft.display.show_hidden,
+                        model.t("settings.show_hidden"),
+                    );
+                    ui.checkbox(
+                        &mut state.draft.display.dirs_first,
+                        model.t("settings.dirs_first"),
+                    );
+                    ui.checkbox(
+                        &mut state.draft.display.natural_sort,
+                        model.t("settings.natural_sort"),
+                    );
+                    ui.add(
+                        egui::Slider::new(&mut state.draft.display.font_size, 8.0..=28.0)
+                            .text(model.t("settings.font_size")),
+                    );
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(model.t("sounds.title"))
+                            .strong()
+                            .color(palette.accent),
+                    );
+                    ui.label(
+                        egui::RichText::new(model.t("sounds.help"))
+                            .small()
+                            .color(palette.hidden),
+                    );
+                    ui.checkbox(&mut state.draft.sounds.enabled, model.t("sounds.enabled"));
+                    ui.add_enabled_ui(state.draft.sounds.enabled, |ui| {
+                        ui.checkbox(&mut state.draft.sounds.on_error, model.t("sounds.error"));
+                        ui.checkbox(
+                            &mut state.draft.sounds.on_disconnect,
+                            model.t("sounds.disconnect"),
+                        );
+                        ui.checkbox(
+                            &mut state.draft.sounds.on_agent_done,
+                            model.t("sounds.agent_done"),
+                        );
+                    });
+                    if state.draft.sounds.enabled && ui.button(model.t("sounds.test")).clicked() {
+                        // The test button is the only honest way to answer "will I hear it?": it plays
+                        // exactly what an error would play.
+                        crate::system_open::play_sound(rc_core::desktop::Sound::Problem);
                     }
-                });
-        }
-        OptionsTab::Colors => {
-            colors_page(ui, model, state);
-        }
-        OptionsTab::Fonts => {
-            fonts_page(ui, model, state);
-        }
-        OptionsTab::Editor => {
-            ui.add(
-                egui::Slider::new(&mut state.draft.editor.font_size, 8.0..=28.0)
-                    .text(model.t("settings.font_size")),
-            );
-            ui.checkbox(&mut state.draft.editor.word_wrap, model.t("viewer.wrap"));
-            ui.add(
-                egui::Slider::new(&mut state.draft.editor.tab_width, 1..=8)
-                    .text(model.t("settings.tab_width")),
-            );
-        }
-        OptionsTab::Packer => {
-            egui::ComboBox::from_label(model.t("archive.format"))
-                .selected_text(state.draft.packer.default_type.clone())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut state.draft.packer.default_type,
-                        "zip".to_string(),
-                        "zip",
+                    ui.add(
+                        egui::Slider::new(&mut state.draft.display.row_height, 14.0..=40.0)
+                            .text(model.t("settings.row_height")),
                     );
-                    ui.selectable_value(
-                        &mut state.draft.packer.default_type,
-                        "tar.gz".to_string(),
-                        "tar.gz",
-                    );
-                });
-            ui.add(
-                egui::Slider::new(&mut state.draft.packer.level, 0..=9)
-                    .text(model.t("archive.level")),
-            );
-        }
-        OptionsTab::Ftp => {
-            ui.checkbox(&mut state.draft.ftp.passive_mode, model.t("ftp.passive"));
-            ui.checkbox(&mut state.draft.ftp.use_mlsd, model.t("ftp.use_mlsd"));
-            ui.add(
-                egui::DragValue::new(&mut state.draft.ftp.timeout_seconds)
-                    .range(5..=600)
-                    .prefix(format!("{} ", model.t("ftp.timeout"))),
-            );
-        }
-        OptionsTab::Agent => {
-            ui.checkbox(
-                &mut state.draft.agent.server_enabled,
-                model.t("agent.server_enabled"),
-            );
-            ui.checkbox(
-                &mut state.draft.agent.require_confirmation,
-                model.t("agent.ask"),
-            );
-            ui.horizontal(|ui| {
-                ui.label(model.t("agent.transport"));
-                ui.radio_value(
-                    &mut state.draft.agent.server_transport,
-                    "stdio".to_string(),
-                    "stdio",
-                );
-                ui.radio_value(
-                    &mut state.draft.agent.server_transport,
-                    "http".to_string(),
-                    "http",
-                );
-            });
-            ui.add(
-                egui::DragValue::new(&mut state.draft.agent.server_port)
-                    .range(0..=65535)
-                    .prefix(format!("{} ", model.t("ftp.port"))),
-            );
-        }
-        OptionsTab::Proxy => {
-            proxy_page(ui, model, state);
-        }
-        OptionsTab::GitHub => {
-            page_action = github_page(ui, model, state);
-        }
-        OptionsTab::Security => {
-            page_action = security_page(ui, model, state);
-        }
-        OptionsTab::Prompts => {
-            prompts_page(ui, model);
-        }
-        OptionsTab::Plugins => {
-            plugins_page(ui, model);
-        }
-        OptionsTab::Models => {
-            page_action = models_page(ui, model, state);
-        }
-        OptionsTab::Mcp => {
-            end_mcp_session = mcp_page(ui, model, state);
-        }
-        OptionsTab::Dangerous => {
-            dangerous_page(ui, model, state);
-        }
-        OptionsTab::Shortcuts => {
-            ui.label(model.t("dialog.config.shortcuts"));
-            egui::ScrollArea::vertical()
-                .max_height(220.0)
-                .id_salt("shortcut_scroll")
-                .show(ui, |ui| {
-                    for (shortcut, command) in state.shortcuts_edit.iter_mut() {
-                        ui.horizontal(|ui| {
-                            ui.add(egui::TextEdit::singleline(shortcut).desired_width(140.0));
-                            ui.add(egui::TextEdit::singleline(command).desired_width(220.0));
+                }
+                OptionsTab::Language => {
+                    let mut codes: Vec<String> = vec!["en".to_string()];
+                    if let Ok(locales) = rc_i18n::Translator::load_dir(&crate::paths::locales_dir())
+                    {
+                        for locale in &locales {
+                            let code = locale.code().to_string();
+                            if !codes.contains(&code) {
+                                codes.push(code);
+                            }
+                        }
+                    }
+                    codes.sort();
+                    egui::ComboBox::from_label(model.t("dialog.config.language"))
+                        .selected_text(state.language_choice.clone())
+                        .show_ui(ui, |ui| {
+                            for code in &codes {
+                                ui.selectable_value(&mut state.language_choice, code.clone(), code);
+                            }
                         });
-                    }
-                });
-        }
+                }
+                OptionsTab::Colors => {
+                    colors_page(ui, model, state);
+                }
+                OptionsTab::Fonts => {
+                    fonts_page(ui, model, state);
+                }
+                OptionsTab::Editor => {
+                    ui.add(
+                        egui::Slider::new(&mut state.draft.editor.font_size, 8.0..=28.0)
+                            .text(model.t("settings.font_size")),
+                    );
+                    ui.checkbox(&mut state.draft.editor.word_wrap, model.t("viewer.wrap"));
+                    ui.add(
+                        egui::Slider::new(&mut state.draft.editor.tab_width, 1..=8)
+                            .text(model.t("settings.tab_width")),
+                    );
+                }
+                OptionsTab::Packer => {
+                    egui::ComboBox::from_label(model.t("archive.format"))
+                        .selected_text(state.draft.packer.default_type.clone())
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(
+                                &mut state.draft.packer.default_type,
+                                "zip".to_string(),
+                                "zip",
+                            );
+                            ui.selectable_value(
+                                &mut state.draft.packer.default_type,
+                                "tar.gz".to_string(),
+                                "tar.gz",
+                            );
+                        });
+                    ui.add(
+                        egui::Slider::new(&mut state.draft.packer.level, 0..=9)
+                            .text(model.t("archive.level")),
+                    );
+                }
+                OptionsTab::Ftp => {
+                    ui.checkbox(&mut state.draft.ftp.passive_mode, model.t("ftp.passive"));
+                    ui.checkbox(&mut state.draft.ftp.use_mlsd, model.t("ftp.use_mlsd"));
+                    ui.add(
+                        egui::DragValue::new(&mut state.draft.ftp.timeout_seconds)
+                            .range(5..=600)
+                            .prefix(format!("{} ", model.t("ftp.timeout"))),
+                    );
+                    ui.separator();
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(model.t("settings.ftp.saved_help"))
+                                .small()
+                                .color(palette.hidden),
+                        )
+                        .wrap(),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button(model.t("ftp.saved_manage")).clicked() {
+                            // Stacked above Options: cancelling the connection dialog returns here.
+                            page_action = DialogAction::OpenFtpConnect;
+                        }
+                        if ui.button(model.t("agent.security.wallet_open")).clicked() {
+                            state.tab = OptionsTab::Wallet;
+                        }
+                    });
+                }
+                OptionsTab::Agent => {
+                    ui.checkbox(
+                        &mut state.draft.agent.server_enabled,
+                        model.t("agent.server_enabled"),
+                    );
+                    ui.checkbox(
+                        &mut state.draft.agent.require_confirmation,
+                        model.t("agent.ask"),
+                    );
+                    ui.horizontal(|ui| {
+                        ui.label(model.t("agent.transport"));
+                        ui.radio_value(
+                            &mut state.draft.agent.server_transport,
+                            "stdio".to_string(),
+                            "stdio",
+                        );
+                        ui.radio_value(
+                            &mut state.draft.agent.server_transport,
+                            "http".to_string(),
+                            "http",
+                        );
+                    });
+                    ui.add(
+                        egui::DragValue::new(&mut state.draft.agent.server_port)
+                            .range(0..=65535)
+                            .prefix(format!("{} ", model.t("ftp.port"))),
+                    );
+                }
+                OptionsTab::Proxy => {
+                    proxy_page(ui, model, state);
+                }
+                OptionsTab::GitHub => {
+                    page_action = github_page(ui, model, state);
+                }
+                OptionsTab::Wallet => {
+                    page_action = wallet_page(ui, model, state);
+                }
+                OptionsTab::Security => {
+                    page_action = security_page(ui, model, state);
+                }
+                OptionsTab::Prompts => {
+                    prompts_page(ui, model);
+                }
+                OptionsTab::Plugins => {
+                    plugins_page(ui, model);
+                }
+                OptionsTab::Models => {
+                    page_action = models_page(ui, model, state);
+                }
+                OptionsTab::Mcp => {
+                    end_mcp_session = mcp_page(ui, model, state);
+                }
+                OptionsTab::Dangerous => {
+                    dangerous_page(ui, model, state);
+                }
+                OptionsTab::Shortcuts => {
+                    ui.label(model.t("dialog.config.shortcuts"));
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .id_salt("shortcut_scroll")
+                        .show(ui, |ui| {
+                            for (shortcut, command) in state.shortcuts_edit.iter_mut() {
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(shortcut).desired_width(140.0),
+                                    );
+                                    ui.add(
+                                        egui::TextEdit::singleline(command).desired_width(220.0),
+                                    );
+                                });
+                            }
+                        });
+                }
+            });
+            let (button_ok, button_cancel) = settings_buttons(ui, model, keys);
+            ok = button_ok;
+            cancel = button_cancel;
+        });
     });
     if !matches!(page_action, DialogAction::None) {
         return page_action;
@@ -5181,7 +5342,6 @@ fn options(
     if let Some(server) = end_mcp_session {
         return DialogAction::EndMcpSession(server);
     }
-    let (ok, cancel) = settings_buttons(ui, model, keys);
     if cancel {
         return DialogAction::Close;
     }

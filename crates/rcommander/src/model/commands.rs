@@ -562,6 +562,17 @@ impl Model {
                 CommandOutcome::Ok
             }
             "cm_plugins" => self.open_options_on(OptionsTab::Plugins),
+            "cm_proxysettings" | "cm_proxyoptions" | "cm_proxy" => {
+                self.open_options_on(OptionsTab::Proxy)
+            }
+            "cm_githubsettings" | "cm_githubconnection" => self.open_options_on(OptionsTab::GitHub),
+            "cm_routingsettings" | "cm_modelssettings" => self.open_options_on(OptionsTab::Models),
+            "cm_mcpsettings" | "cm_mcpservers" => self.open_options_on(OptionsTab::Mcp),
+            "cm_shortcuts" | "cm_shortcutsettings" => self.open_options_on(OptionsTab::Shortcuts),
+            "cm_walletpage" | "cm_walletsettings" => self.open_options_on(OptionsTab::Wallet),
+            "cm_agentsettings" => self.open_options_on(OptionsTab::Agent),
+            "cm_editorsettings" => self.open_options_on(OptionsTab::Editor),
+            "cm_packersettings" => self.open_options_on(OptionsTab::Packer),
             "cm_secrets" => {
                 self.open_dialog(Dialog::UnlockSecrets(UnlockSecretsState::new(
                     self.secrets_exist(),
