@@ -1,5 +1,24 @@
 # Implementation Status
 
+## 2026-12-25 — Exact model-library identity in bootstrap storage selection
+
+`DesktopBootstrapBackend::ensure_storage` no longer matches libraries by a
+`to_string_lossy().starts_with(mount)` prefix and no longer falls back to
+`config_dir/models` for an empty or root mount. Selection canonicalizes the chosen
+mount, requires the library's canonical root to be inside it by path components and
+on the same actual filesystem (`rc_core::drive::volume_identity`: Unix device number,
+Windows volume GUID/serial; stored as `volume_fingerprint` on attach/reattach),
+validates the profile UUID against the library descriptor through
+`LocalStorageConfig::resolve_target`, and keeps an approved/resumed library (or an
+exact library root or stored default) when several libraries share one volume.
+Missing mounts, changed volume identity, descriptor UUID mismatch, read-only roots
+and short space return typed errors; the missing EN/CS/AR bootstrap error strings
+were added in both locale trees. Tests: `model::bootstrap_backend` 5/0 (similar
+names `data`/`data2`, multi-library approved selection, foreign volume/UUID,
+empty/missing mount, unix symlink escape), rc-huggingface 36/0, rc-core drive 19/0,
+i18n_keys 5/0, focused strict Clippy and fmt clean. Windows `#[cfg(windows)]` test
+added; native Windows execution pending.
+
 ## 2026-12-25 — Bootstrap multi-part GGUF first-run support
 
 Multi-shard GGUF variants are now accepted by DesktopBootstrapBackend: all shards +

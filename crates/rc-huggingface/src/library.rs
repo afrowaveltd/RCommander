@@ -337,11 +337,12 @@ impl LocalStorageConfig {
         {
             return Err(LibraryError::DuplicateIdentity);
         }
+        let observed = volume_fingerprint.or_else(|| rc_core::drive::volume_identity(&canonical));
         self.libraries.push(NamedLibrary {
             name: name.to_string(),
             library_id: descriptor.library_id.clone(),
             root: canonical.clone(),
-            volume_fingerprint,
+            volume_fingerprint: observed,
         });
         if self.default_library.is_none() {
             self.default_library = Some(name.to_string());
@@ -379,11 +380,12 @@ impl LocalStorageConfig {
         {
             return Err(LibraryError::DuplicateIdentity);
         }
+        let observed = volume_fingerprint.or_else(|| rc_core::drive::volume_identity(&canonical));
         self.libraries.push(NamedLibrary {
             name: name.to_string(),
             library_id: descriptor.library_id.clone(),
             root: canonical,
-            volume_fingerprint,
+            volume_fingerprint: observed,
         });
         if self.default_library.is_none() {
             self.default_library = Some(name.to_string());

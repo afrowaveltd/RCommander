@@ -259,67 +259,193 @@ impl DesktopBootstrapBackend {
 
     /// Pick an existing library on the chosen mount or create an explicitly
     /// approved bootstrap library at `<mount>/rc-models`.
+    ///
+    /// Selection is based on the library's real identity: its canonical root
+    /// below the chosen mount, the descriptor UUID matching the profile record,
+    /// and the observed volume identity. A textual path prefix never counts, and
+    /// there is no fallback to the system disk when the chosen mount is missing.
     pub fn ensure_storage(&mut self, mount: &str, needed: u64) -> Result<StorageTarget, String> {
+        let mount_text = mount.trim();
+        if mount_text.is_empty() {
+            return Err("bootstrap.err.storage_missing".into());
+        }
+        let mount_path = PathBuf::from(mount_text);
+        let mount_canonical = std::fs::canonicalize(&mount_path)
+            .map_err(|_| "bootstrap.err.storage_missing".to_string())?;
+        if !mount_canonical.is_dir() {
+            return Err("bootstrap.err.storage_missing".into());
+        }
+        let observed_fingerprint = rc_core::drive::volume_identity(&mount_canonical);
         let path = self.storage_config_path();
         let mut config = LocalStorageConfig::load(&path).map_err(|e| e.to_string())?;
-        let mut chosen = config
+
+        // The approved library of a resumed run stays selected while it is still
+        // on the chosen mount, even if the profile's default changed meanwhile.
+        let approved_name = self.library.as_ref().and_then(|approved| {
+            let library = config
+                .libraries
+                .iter()
+                .find(|library| library.library_id == approved.library_id)?;
+            Self::library_matches_mount(
+                &library.root,
+                &mount_canonical,
+                observed_fingerprint.as_deref(),
+            )
+            .then(|| library.name.clone())
+        });
+        // An exact match of the mount path with a configured library root is the
+        // user's explicit choice of that library.
+        let exact_root_name = config
             .libraries
             .iter()
             .find(|library| {
-                library.root.to_string_lossy().starts_with(mount)
-                    && rc_core::drive::free_space(&library.root)
-                        .is_some_and(|space| space.available >= needed)
+                std::fs::canonicalize(&library.root).ok().as_deref()
+                    == Some(mount_canonical.as_path())
             })
-            .cloned();
-        if chosen.is_none() {
-            let mount_path = PathBuf::from(mount);
-            let root = if mount == "/" || mount.is_empty() {
-                self.config_dir.join("models")
-            } else {
-                mount_path.join("rc-models")
-            };
-            std::fs::create_dir_all(&root)
-                .map_err(|_| "bootstrap.err.storage_create".to_string())?;
-            let mut name = "bootstrap".to_string();
-            let mut suffix = 2;
-            while config.libraries.iter().any(|library| library.name == name) {
-                name = format!("bootstrap-{suffix}");
-                suffix += 1;
-            }
+            .map(|library| library.name.clone());
+        let default_name = config.default_library.clone().filter(|name| {
             config
-                .attach(&name, &root, None, true)
-                .map_err(|error| format!("bootstrap.err.storage_attach:{error}"))?;
-            if config.default_library.is_none() {
-                config.default_library = Some(name.clone());
-            }
-            config
-                .save(&path)
-                .map_err(|_| "bootstrap.err.storage_config".to_string())?;
-            chosen = config
                 .libraries
                 .iter()
-                .find(|library| library.name == name)
-                .cloned();
+                .find(|library| &library.name == name)
+                .is_some_and(|library| {
+                    Self::library_matches_mount(
+                        &library.root,
+                        &mount_canonical,
+                        observed_fingerprint.as_deref(),
+                    )
+                })
+        });
+        let on_mount: Vec<String> = config
+            .libraries
+            .iter()
+            .filter(|library| {
+                Self::library_matches_mount(
+                    &library.root,
+                    &mount_canonical,
+                    observed_fingerprint.as_deref(),
+                )
+            })
+            .map(|library| library.name.clone())
+            .collect();
+
+        let selected = approved_name
+            .or(exact_root_name)
+            .or(default_name)
+            .or_else(|| on_mount.first().cloned());
+
+        if let Some(name) = selected {
+            // An existing selection is validated exactly; if its identity or
+            // capacity fails we report that honestly instead of moving to a
+            // different library on the same volume.
+            let (resolved, available) = Self::resolve_selected_library(
+                &config,
+                &name,
+                observed_fingerprint.as_deref(),
+                needed,
+            )?;
+            return self.finish_storage_selection(resolved, available, mount_text);
         }
-        let library = chosen.ok_or_else(|| "bootstrap.err.storage_missing".to_string())?;
-        let available = rc_core::drive::free_space(&library.root)
-            .map(|space| space.available)
-            .unwrap_or(0);
-        if available < needed {
-            return Err("bootstrap.err.storage_short".into());
+        let root = mount_canonical.join("rc-models");
+        std::fs::create_dir_all(&root).map_err(|_| "bootstrap.err.storage_create".to_string())?;
+        let mut name = "bootstrap".to_string();
+        let mut suffix = 2;
+        while config.libraries.iter().any(|library| library.name == name) {
+            name = format!("bootstrap-{suffix}");
+            suffix += 1;
         }
-        let resolved = ResolvedStorage {
-            name: library.name.clone(),
-            library_id: library.library_id.clone(),
-            root: library.root.clone(),
-            staging_root: library.root.join(STAGING_DIR),
-        };
+        config
+            .attach(&name, &root, observed_fingerprint.clone(), true)
+            .map_err(|error| match error {
+                rc_huggingface::library::LibraryError::DuplicateIdentity
+                | rc_huggingface::library::LibraryError::InvalidIdentity
+                | rc_huggingface::library::LibraryError::IdentityMismatch => {
+                    "bootstrap.err.storage_identity".to_string()
+                }
+                _ => format!("bootstrap.err.storage_attach:{error}"),
+            })?;
+        config
+            .save(&path)
+            .map_err(|_| "bootstrap.err.storage_config".to_string())?;
+        let (resolved, available) = Self::resolve_selected_library(
+            &config,
+            &name,
+            observed_fingerprint.as_deref(),
+            needed,
+        )?;
+        self.finish_storage_selection(resolved, available, mount_text)
+    }
+
+    fn finish_storage_selection(
+        &mut self,
+        resolved: ResolvedStorage,
+        available: u64,
+        mount: &str,
+    ) -> Result<StorageTarget, String> {
         self.library = Some(resolved.clone());
         Ok(StorageTarget {
             mount: mount.to_string(),
             library_root: resolved.root.to_string_lossy().to_string(),
             available_bytes: available,
         })
+    }
+
+    /// A library belongs to the chosen mount only when its canonical root is
+    /// inside the mount by path components and, when the OS can identify the
+    /// backing filesystem, it really is on the mount's volume.
+    fn library_matches_mount(
+        root: &Path,
+        mount_canonical: &Path,
+        mount_fingerprint: Option<&str>,
+    ) -> bool {
+        let Ok(canonical) = std::fs::canonicalize(root) else {
+            return false;
+        };
+        if !canonical.starts_with(mount_canonical) {
+            return false;
+        }
+        match mount_fingerprint {
+            Some(expected) => {
+                rc_core::drive::volume_identity(&canonical).as_deref() == Some(expected)
+            }
+            None => true,
+        }
+    }
+
+    fn resolve_selected_library(
+        config: &LocalStorageConfig,
+        name: &str,
+        observed_fingerprint: Option<&str>,
+        needed: u64,
+    ) -> Result<(ResolvedStorage, u64), String> {
+        let library = config
+            .libraries
+            .iter()
+            .find(|library| library.name == name)
+            .ok_or_else(|| "bootstrap.err.storage_missing".to_string())?;
+        // The profile's UUID and the descriptor's UUID must parse and agree;
+        // resolve_target also verifies the descriptor, volume and read-only flag.
+        rc_huggingface::library::LibraryId::parse(&library.library_id.0)
+            .map_err(|_| "bootstrap.err.storage_identity".to_string())?;
+        let available = rc_core::drive::free_space(&library.root)
+            .map(|space| space.available)
+            .ok_or_else(|| "bootstrap.err.storage_missing".to_string())?;
+        let resolved = config
+            .resolve_target(Some(name), observed_fingerprint, Some(available), needed)
+            .map_err(|error| match error {
+                rc_huggingface::library::LibraryError::InsufficientSpace { .. } => {
+                    "bootstrap.err.storage_short".to_string()
+                }
+                rc_huggingface::library::LibraryError::VolumeUnavailable
+                | rc_huggingface::library::LibraryError::NoLibrary => {
+                    "bootstrap.err.storage_missing".to_string()
+                }
+                rc_huggingface::library::LibraryError::ReadOnly => {
+                    "bootstrap.err.storage_readonly".to_string()
+                }
+                _ => "bootstrap.err.storage_identity".to_string(),
+            })?;
+        Ok((resolved, available))
     }
 
     pub fn download_reviewed(
@@ -838,6 +964,220 @@ mod tests {
         let chosen = DesktopBootstrapBackend::choose_variant(&variants, &candidate()).unwrap();
         assert!(chosen.shards[0].path.ends_with("q4_k_m.gguf"));
         assert_eq!(chosen.total_bytes, 270);
+    }
+
+    #[test]
+    fn storage_selection_uses_exact_identity_and_keeps_the_approved_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mount = base.join("data");
+        let sibling = base.join("data2");
+        std::fs::create_dir_all(&mount).unwrap();
+        std::fs::create_dir_all(&sibling).unwrap();
+        let sibling_root = sibling.join("lib");
+        let right_root = mount.join("rc-models");
+        std::fs::create_dir_all(&sibling_root).unwrap();
+        std::fs::create_dir_all(&right_root).unwrap();
+        let cfg = base.join("cfg");
+        std::fs::create_dir_all(&cfg).unwrap();
+
+        let mut config = LocalStorageConfig::default();
+        config.attach("sibling", &sibling_root, None, true).unwrap();
+        config.attach("right", &right_root, None, true).unwrap();
+        config.default_library = Some("sibling".into());
+        let config_path = cfg.join("hf_storage.json");
+        config.save(&config_path).unwrap();
+        let right_id = config
+            .libraries
+            .iter()
+            .find(|library| library.name == "right")
+            .unwrap()
+            .library_id
+            .clone();
+
+        let mut backend = backend_at(&cfg);
+        let target = backend.ensure_storage(&mount.to_string_lossy(), 1).unwrap();
+        assert_eq!(
+            PathBuf::from(&target.library_root),
+            std::fs::canonicalize(&right_root).unwrap()
+        );
+        assert_eq!(backend.library.as_ref().unwrap().library_id, right_id);
+        assert_eq!(backend.library.as_ref().unwrap().name, "right");
+        // The user's stored default was not silently rewritten.
+        let stored = LocalStorageConfig::load(&config_path).unwrap();
+        assert_eq!(stored.default_library.as_deref(), Some("sibling"));
+
+        // Two libraries on the same mount: the stored default is chosen, then a
+        // resumed backend keeps its approved selection even if the default changes.
+        let first_root = mount.join("first");
+        let second_root = mount.join("second");
+        std::fs::create_dir_all(&first_root).unwrap();
+        std::fs::create_dir_all(&second_root).unwrap();
+        let mut config = LocalStorageConfig::default();
+        config.attach("first", &first_root, None, true).unwrap();
+        config.attach("second", &second_root, None, true).unwrap();
+        config.default_library = Some("second".into());
+        config.save(&config_path).unwrap();
+        let mut resumed = backend_at(&cfg);
+        let chosen = resumed.ensure_storage(&mount.to_string_lossy(), 1).unwrap();
+        assert_eq!(resumed.library.as_ref().unwrap().name, "second");
+        assert_eq!(
+            PathBuf::from(&chosen.library_root),
+            std::fs::canonicalize(&second_root).unwrap()
+        );
+        let mut changed = LocalStorageConfig::load(&config_path).unwrap();
+        changed.default_library = Some("first".into());
+        changed.save(&config_path).unwrap();
+        let again = resumed.ensure_storage(&mount.to_string_lossy(), 1).unwrap();
+        assert_eq!(resumed.library.as_ref().unwrap().name, "second");
+        assert_eq!(
+            PathBuf::from(&again.library_root),
+            std::fs::canonicalize(&second_root).unwrap()
+        );
+        // A fresh run follows the stored default.
+        let mut fresh = backend_at(&cfg);
+        fresh.ensure_storage(&mount.to_string_lossy(), 1).unwrap();
+        assert_eq!(fresh.library.as_ref().unwrap().name, "first");
+        // Passing an exact library root selects that library explicitly.
+        let mut changed = LocalStorageConfig::load(&config_path).unwrap();
+        changed.default_library = Some("second".into());
+        changed.save(&config_path).unwrap();
+        let mut exact = backend_at(&cfg);
+        exact
+            .ensure_storage(&first_root.to_string_lossy(), 1)
+            .unwrap();
+        assert_eq!(exact.library.as_ref().unwrap().name, "first");
+    }
+
+    #[test]
+    fn storage_identity_failures_never_fall_back_to_the_system_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let cfg = base.join("cfg");
+        let mount = base.join("volume");
+        std::fs::create_dir_all(&mount).unwrap();
+        let mut backend = backend_at(&cfg);
+        assert_eq!(
+            backend.ensure_storage("", 1).unwrap_err(),
+            "bootstrap.err.storage_missing"
+        );
+        assert_eq!(
+            backend
+                .ensure_storage(&base.join("missing").to_string_lossy(), 1)
+                .unwrap_err(),
+            "bootstrap.err.storage_missing"
+        );
+        assert!(!cfg.join("models").exists());
+        assert!(!cfg.join("hf_storage.json").exists());
+
+        let root = mount.join("lib");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut config = LocalStorageConfig::default();
+        let id = config
+            .attach("lib", &root, Some("foreign-volume".into()), true)
+            .unwrap();
+        config.save(&cfg.join("hf_storage.json")).unwrap();
+        // A recorded volume identity that changed fails closed.
+        let mut backend = backend_at(&cfg);
+        assert_eq!(
+            backend
+                .ensure_storage(&mount.to_string_lossy(), 1)
+                .unwrap_err(),
+            "bootstrap.err.storage_identity"
+        );
+        // Free-space shortage is reported as its own typed failure.
+        let config = LocalStorageConfig {
+            libraries: vec![rc_huggingface::library::NamedLibrary {
+                name: "lib".into(),
+                library_id: id.clone(),
+                root: std::fs::canonicalize(&root).unwrap(),
+                volume_fingerprint: rc_core::drive::volume_identity(&root),
+            }],
+            default_library: Some("lib".into()),
+        };
+        config.save(&cfg.join("hf_storage.json")).unwrap();
+        let mut backend = backend_at(&cfg);
+        assert_eq!(
+            backend
+                .ensure_storage(&mount.to_string_lossy(), u64::MAX)
+                .unwrap_err(),
+            "bootstrap.err.storage_short"
+        );
+        // A descriptor whose UUID differs from the profile record is refused.
+        let mut descriptor = read_descriptor(&root).unwrap();
+        descriptor.library_id = rc_huggingface::library::LibraryId::generate();
+        write_descriptor(&root, &descriptor).unwrap();
+        let mut backend = backend_at(&cfg);
+        assert_eq!(
+            backend
+                .ensure_storage(&mount.to_string_lossy(), 1)
+                .unwrap_err(),
+            "bootstrap.err.storage_identity"
+        );
+        assert!(!cfg.join("models").exists());
+        assert_eq!(
+            read_descriptor(&root).unwrap().library_id,
+            descriptor.library_id
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_library_outside_the_mount_is_never_selected_or_created_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let mount = base.join("volume");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&mount).unwrap();
+        let outside_lib = outside.join("lib");
+        std::fs::create_dir_all(&outside_lib).unwrap();
+        let link = mount.join("link");
+        std::os::unix::fs::symlink(&outside_lib, &link).unwrap();
+        let cfg = base.join("cfg");
+        let mut config = LocalStorageConfig::default();
+        let outside_id = config.attach("outside", &link, None, true).unwrap();
+        config.default_library = Some("outside".into());
+        config.save(&cfg.join("hf_storage.json")).unwrap();
+        let mut backend = backend_at(&cfg);
+        let target = backend.ensure_storage(&mount.to_string_lossy(), 1).unwrap();
+        assert_ne!(backend.library.as_ref().unwrap().library_id, outside_id);
+        assert_eq!(
+            PathBuf::from(&target.library_root),
+            std::fs::canonicalize(mount.join("rc-models")).unwrap()
+        );
+        // The outside library descriptor and files are untouched.
+        assert_eq!(
+            read_descriptor(&outside_lib).unwrap().library_id,
+            outside_id
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_similar_drive_paths_are_not_component_prefixes() {
+        assert!(Path::new("C:\\Models\\rc-models").starts_with(Path::new("C:\\Models")));
+        assert!(!Path::new("C:\\Models2\\rc-models").starts_with(Path::new("C:\\Models")));
+        assert!(!Path::new("C:\\Models").starts_with(Path::new("C:\\Mode")));
+        assert_eq!(
+            rc_core::drive::volume_identity(Path::new("C:\\")),
+            rc_core::drive::volume_identity(Path::new("C:\\Windows"))
+        );
+    }
+
+    fn backend_at(cfg: &Path) -> DesktopBootstrapBackend {
+        let repo = Arc::new(rc_network::egress::EgressBroker::new(
+            Arc::new(rc_core::policy::Policy::restrictive()),
+            Arc::new(rc_network::dns::SystemResolver),
+        ));
+        DesktopBootstrapBackend::new(
+            "alice".into(),
+            cfg.to_path_buf(),
+            repo,
+            ProxySettings::default(),
+            None,
+            None,
+            StreamControl::default(),
+        )
     }
 
     #[test]

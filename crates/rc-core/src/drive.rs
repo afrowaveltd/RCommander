@@ -448,6 +448,107 @@ pub fn volume_of(path: &Path) -> Option<Volume> {
     best_match(&volumes(), path)
 }
 
+/// Stable identity of the filesystem volume that actually contains `path`.
+///
+/// This is the observed evidence stored as a library's `volume_fingerprint`.
+/// Unix uses the filesystem device number, which distinguishes nested mounts
+/// (for example `/mnt/data` and a sub-volume mounted below it). Windows uses
+/// the volume GUID of the mount containing the path, falling back to the
+/// volume serial number. The identity is only comparable on the same machine.
+pub fn volume_identity(path: &Path) -> Option<String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = std::fs::metadata(path).ok()?;
+        Some(format!("unix-dev:{}", metadata.dev()))
+    }
+    #[cfg(windows)]
+    {
+        win_volume_identity(path)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// True when both existing paths are on the same filesystem volume.
+///
+/// Returns false when either path cannot be identified, so callers fail closed
+/// instead of accepting a neighbouring path by its textual prefix.
+pub fn same_volume(first: &Path, second: &Path) -> bool {
+    match (volume_identity(first), volume_identity(second)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn win_volume_identity(path: &Path) -> Option<String> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetVolumePathNameW(
+            lpsz_file_name: *const u16,
+            lpsz_volume_path_name: *mut u16,
+            cch_buffer_length: u32,
+        ) -> i32;
+        fn GetVolumeNameForVolumeMountPointW(
+            lpsz_volume_mount_point: *const u16,
+            lpsz_volume_name: *mut u16,
+            cch_buffer_length: u32,
+        ) -> i32;
+        fn GetVolumeInformationW(
+            lp_root_path_name: *const u16,
+            lp_volume_name_buffer: *mut u16,
+            n_volume_name_size: u32,
+            lp_volume_serial_number: *mut u32,
+            lp_maximum_component_length: *mut u32,
+            lp_file_system_flags: *mut u32,
+            lp_file_system_name_buffer: *mut u16,
+            n_file_system_name_size: u32,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut mount = [0u16; 1024];
+    // SAFETY: `wide` is NUL-terminated and `mount` is a valid writable buffer.
+    let ok = unsafe { GetVolumePathNameW(wide.as_ptr(), mount.as_mut_ptr(), mount.len() as u32) };
+    if ok == 0 {
+        return None;
+    }
+    let mut name = [0u16; 1024];
+    // SAFETY: `mount` is NUL-terminated by the API and `name` is valid for its length.
+    let named = unsafe {
+        GetVolumeNameForVolumeMountPointW(mount.as_ptr(), name.as_mut_ptr(), name.len() as u32)
+    };
+    if named != 0 {
+        let len = name.iter().position(|ch| *ch == 0).unwrap_or(name.len());
+        if len > 0 {
+            let volume = String::from_utf16_lossy(&name[..len]);
+            return Some(format!("win-volume:{volume}"));
+        }
+    }
+    let mut serial: u32 = 0;
+    // SAFETY: `mount` is NUL-terminated; all optional buffers are null.
+    let ok = unsafe {
+        GetVolumeInformationW(
+            mount.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            &mut serial,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    Some(format!("win-serial:{serial:08x}"))
+}
+
 /// The volume whose root contains `path`, choosing the longest applicable root.
 ///
 /// A nested mount is a different volume from the one it sits inside, so `/mnt/DATA` must win over

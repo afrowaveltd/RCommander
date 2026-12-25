@@ -105,8 +105,11 @@ impl Model {
             return Err("hf.storage.err.input".into());
         }
         let mut config = self.hf_storage_load()?;
+        let fingerprint = std::fs::canonicalize(Path::new(path))
+            .ok()
+            .and_then(|canonical| rc_core::drive::volume_identity(&canonical));
         let id = config
-            .attach(name, Path::new(path), None, create)
+            .attach(name, Path::new(path), fingerprint, create)
             .map_err(|error| library_error_key(&error).to_string())?;
         self.save_hf_storage(&config)?;
         self.hf_storage.message = Some(
@@ -244,7 +247,7 @@ impl Model {
                 .parent()
                 .filter(|parent| parent.is_dir())
                 .map(Path::to_path_buf)
-                .or_else(|| rc_core::drive::home_dir())
+                .or_else(rc_core::drive::home_dir)
                 .unwrap_or_else(|| self.config_dir())
         };
         self.hf_storage.picker_dir = dir.to_string_lossy().into_owned();

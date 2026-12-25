@@ -1,3 +1,13 @@
+## 2026-12-25 — Exact model-library identity in bootstrap storage selection
+
+Removed prefix/fallback storage selection in `ensure_storage`; canonical root inside
+mount by components + observed volume identity + descriptor UUID validation through
+`resolve_target`; approved/default/exact library kept across resumes; typed failures.
+Added missing EN/CS/AR bootstrap error strings both trees. bootstrap_backend 5/0,
+rc-huggingface 36/0, drive 19/0, i18n_keys 5/0, focused clippy/fmt clean. Next:
+restart hydration of multi-part manifest/projector and rollback, then Bootstrap
+profile scoping.
+
 ## 2026-12-25 — Bootstrap multi-part GGUF support
 
 Resolve/bootstrap now accepts multi-shard GGUF (and projector), downloads all files in
