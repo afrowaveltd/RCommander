@@ -282,6 +282,10 @@ pub fn install_verified_package(
         std::fs::write(staging.join(RUNTIME_MANIFEST_FILE), manifest_bytes)
             .map_err(|_| invalid("runtime manifest could not be written"))?;
         let installed_verified = verify_runtime_package(&staging, &verified.package)?;
+        // On non-Unix the verification result has no executable-bit check to feed, but
+        // the verification itself is still the point of this call.
+        #[cfg(not(unix))]
+        let _ = &installed_verified;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

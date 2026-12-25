@@ -1161,6 +1161,134 @@ fn the_credential_dialog_offers_to_create_a_passphrase() {
 }
 
 #[test]
+fn the_locked_hf_account_panel_opens_the_wallet_form_directly() {
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .unlock_secrets("correct horse battery")
+        .unwrap();
+    harness
+        .state_mut()
+        .model
+        .hf_remember_token("hf_fixture_token")
+        .unwrap();
+    harness.state_mut().model.lock_secrets();
+    harness.state_mut().model.open_hf_browser();
+    harness.run();
+    harness
+        .root()
+        .get_by_label("hf.account.state.wallet_locked")
+        .click();
+    harness.run();
+    harness.root().get_by_label("wallet.action.unlock").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::UnlockSecrets(state))
+            if !state.is_create() && state.reason == Some("wallet.reason.hf_token")
+    ));
+}
+
+#[test]
+fn a_locked_provider_key_status_offers_the_wallet_form() {
+    use rcommander::model::dialogs::OptionsTab;
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    app.model.settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+        connections: vec![rc_core::providers::ProviderConnection {
+            id: "work".into(),
+            kind: rc_core::providers::ProviderKind::DeepSeek,
+            base_url: "https://api.deepseek.com".into(),
+            ..rc_core::providers::ProviderConnection::default()
+        }],
+        ..rc_core::model_catalog::ModelCatalog::default()
+    };
+    app.model.unlock_secrets("correct horse battery").unwrap();
+    app.model.lock_secrets();
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(OptionsTab::Models);
+    harness.run();
+    harness.root().get_by_label("ai.strata.key.locked");
+    harness.root().get_by_label("wallet.action.unlock").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::UnlockSecrets(state))
+            if !state.is_create() && state.reason == Some("wallet.reason.provider_key")
+    ));
+}
+
+#[test]
+fn the_wallet_form_opens_from_options_and_returns_to_the_same_page() {
+    use rcommander::model::dialogs::OptionsTab;
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    harness
+        .state_mut()
+        .model
+        .open_options_on(OptionsTab::Security);
+    harness.run();
+    // No wallet exists yet: the Security page offers to create one.
+    harness.root().get_by_label("wallet.action.create").click();
+    harness.run();
+    harness.run();
+    assert!(
+        matches!(
+            harness.state().dialog(),
+            Some(rcommander::model::Dialog::UnlockSecrets(_))
+        ),
+        "the wallet form opens directly from the page"
+    );
+    assert_eq!(
+        harness.state().model.dialogs.len(),
+        2,
+        "the wallet form sits above the still-open Options dialog"
+    );
+    if let Some(rcommander::model::Dialog::UnlockSecrets(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    {
+        assert!(state.is_create());
+        state.passphrase = "correct horse battery".to_string();
+        state.confirm = "correct horse battery".to_string();
+    }
+    harness.run();
+    harness.root().get_by_label("dialog.config.ok").click();
+    harness.run();
+    harness.run();
+    assert!(harness.state().model.secrets_unlocked());
+    assert!(
+        matches!(
+            harness.state().dialog(),
+            Some(rcommander::model::Dialog::Options(state)) if state.tab == OptionsTab::Security
+        ),
+        "unlocking returns to the Security page that opened the form"
+    );
+    // Locking again is offered on the same page and puts the unlock button back.
+    harness.root().get_by_label("wallet.action.lock").click();
+    harness.run();
+    assert!(!harness.state().model.secrets_unlocked());
+    harness.root().get_by_label("wallet.action.unlock").click();
+    harness.run();
+    assert!(matches!(
+        harness.state().dialog(),
+        Some(rcommander::model::Dialog::UnlockSecrets(state)) if !state.is_create()
+    ));
+}
+
+#[test]
 fn enter_in_the_passphrase_fields_unlocks_the_store() {
     let (left, right) = fixture();
     let config = tempfile::tempdir().unwrap();

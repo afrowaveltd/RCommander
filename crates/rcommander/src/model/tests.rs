@@ -2646,6 +2646,87 @@ fn a_password_remembered_while_locked_is_written_after_unlocking() {
 }
 
 #[test]
+fn wallet_helpers_follow_the_create_locked_and_unlocked_states() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = Model::for_test(
+        Settings::default(),
+        Location::local("/tmp"),
+        Location::local("/tmp"),
+    );
+    model.secrets_path_override = Some(dir.path().join("secrets.enc"));
+    assert!(model.wallet_uninitialized());
+    assert!(!model.wallet_locked());
+    assert_eq!(model.wallet_action_key(), "wallet.action.create");
+    assert!(model.open_wallet_dialog(Some("wallet.reason.password")));
+    match model.top_dialog() {
+        Some(crate::model::Dialog::UnlockSecrets(state)) => {
+            assert!(state.is_create(), "no store file exists yet");
+            assert_eq!(state.reason, Some("wallet.reason.password"));
+        }
+        other => panic!("wallet form expected, got {other:?}"),
+    }
+    // A second request never stacks a duplicate form.
+    assert!(model.open_wallet_dialog(None));
+    assert_eq!(
+        model
+            .dialogs
+            .iter()
+            .filter(|dialog| matches!(dialog, crate::model::Dialog::UnlockSecrets(_)))
+            .count(),
+        1
+    );
+    model.close_top_dialog();
+    model.unlock_secrets("passphrase-123").unwrap();
+    assert!(
+        !model.open_wallet_dialog(None),
+        "an unlocked wallet opens nothing"
+    );
+    model.lock_secrets();
+    assert!(model.wallet_locked());
+    assert!(!model.wallet_uninitialized());
+    assert_eq!(model.wallet_action_key(), "wallet.action.unlock");
+    assert!(model.open_wallet_dialog(Some("wallet.reason.github")));
+    match model.top_dialog() {
+        Some(crate::model::Dialog::UnlockSecrets(state)) => {
+            assert!(
+                !state.is_create(),
+                "an existing store is unlocked, never recreated"
+            );
+            assert!(state.existing);
+            assert_eq!(state.reason, Some("wallet.reason.github"));
+        }
+        other => panic!("wallet form expected, got {other:?}"),
+    }
+}
+
+#[test]
+fn remembering_a_password_without_a_wallet_offers_the_wallet_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut model = Model::for_test(
+        Settings::default(),
+        Location::local("/tmp"),
+        Location::local("/tmp"),
+    );
+    model.secrets_path_override = Some(dir.path().join("secrets.enc"));
+    let connection = connection("host.example", "bob", "queued-secret");
+    assert!(model.remember_password_after_connect(&connection).is_ok());
+    assert_eq!(model.pending_secrets.len(), 1);
+    match model.top_dialog() {
+        Some(crate::model::Dialog::UnlockSecrets(state)) => {
+            assert!(state.is_create());
+            assert_eq!(state.reason, Some("wallet.reason.password"));
+        }
+        other => panic!("wallet form expected, got {other:?}"),
+    }
+    model.unlock_secrets("passphrase-123").unwrap();
+    assert!(model.pending_secrets.is_empty());
+    assert_eq!(
+        model.stored_password(&connection).as_deref(),
+        Some("queued-secret")
+    );
+}
+
+#[test]
 fn the_unlock_dialog_validates_both_fields() {
     let mut create = UnlockSecretsState::new(false);
     assert!(create.validate().is_err(), "an empty passphrase is refused");

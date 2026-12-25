@@ -493,6 +493,9 @@ impl Model {
                             self.hf_browser.account_error = None;
                             self.hf_browser.account_connected = true;
                             self.hf_browser.status = Some("hf.status.connected".into());
+                            if locked {
+                                self.open_wallet_dialog(Some("wallet.reason.hf_token"));
+                            }
                         }
                         Err(key) => {
                             self.hf_browser.account_error = Some(key);
@@ -1557,6 +1560,31 @@ mod tests {
         assert_eq!(app.hf_browser.account_state, HfAccountState::Anonymous);
         assert!(!app.hf_has_account());
         assert!(app.hf_browser.account_error.is_none());
+    }
+
+    #[test]
+    fn a_verified_token_with_a_locked_wallet_offers_the_wallet_form() {
+        let server = WhoAmIServer::spawn(|token| match token {
+            "hf_valid" => (200, whoami_json("alice", true)),
+            _ => (401, "{}".into()),
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = model(dir.path());
+        app.hf_fixture = Some(server.fixture());
+        app.hf_connect_token("hf_valid").unwrap();
+        wait_verify(&mut app);
+        assert_eq!(app.hf_browser.account_state, HfAccountState::WalletLocked);
+        match app.top_dialog() {
+            Some(crate::model::Dialog::UnlockSecrets(state)) => {
+                assert!(
+                    state.is_create(),
+                    "no store file exists, so the form creates one"
+                );
+                assert_eq!(state.reason, Some("wallet.reason.hf_token"));
+            }
+            other => panic!("the wallet form should open for a pending token: {other:?}"),
+        }
+        assert_eq!(app.wallet_action_key(), "wallet.action.create");
     }
 
     #[test]

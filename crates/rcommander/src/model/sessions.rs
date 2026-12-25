@@ -471,7 +471,7 @@ impl Model {
                         self.report(message);
                         if job.remember_password
                             && let CommandOutcome::Failed(error) =
-                                self.remember_password(&job.connection)
+                                self.remember_password_after_connect(&job.connection)
                         {
                             self.report_error(error);
                         }

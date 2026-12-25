@@ -13,7 +13,7 @@ written to `settings.toml` when you accept them.
 | Packer | default archive format, compression level, archive extensions |
 | FTP | passive mode, MLSD, encoding, timeouts, saved connections |
 | Agent | MCP server on/off, transport, port, token, confirmation policy, MCP clients |
-| Security | the agent's privilege profile, which operations always ask, stored pre-approvals, the live session stop button and the audit log |
+| Security | the credential wallet (state, create, unlock, lock), the agent's privilege profile, which operations always ask, stored pre-approvals, the live session stop button and the audit log |
 | Shortcuts | the whole keyboard map, editable row by row |
 
 ## What the Configuration menu offers
@@ -25,7 +25,7 @@ remember which page holds which setting:
 | --- | --- |
 | *Options* | the dialog on its first page |
 | *Colors*, *Fonts*, *Security*, *Factory resets…* | the dialog on that page |
-| *Saved credentials* | the passphrase prompt for `secrets.enc` |
+| *Credential store…* | the wallet form for `secrets.enc`: create the passphrase or unlock an existing store |
 | *Dark ↔ normal*, *Next theme* | switches the colour theme |
 | **Git →** | configuration, the Git panel, branches, remote, copy out, stage, commit, clone |
 | **Agent →** | the model picker, the chat window, *Chat in the other panel*, *Show files* (only while a panel is showing the chat) and the MCP client panel |
@@ -139,6 +139,12 @@ page lists every permanent answer with a *Take it back* button.
 
 ### The pages
 
+- **Credential wallet** — whether the encrypted store is unlocked (with the
+  number of secrets), locked, or not created yet, with one button to unlock,
+  create or lock it. A feature that needs a secret (a Hugging Face token, an API
+  key, a GitHub token, a saved connection password) opens the same form directly
+  when the wallet is locked or missing, explains why, and returns to the window
+  or page that asked afterwards.
 - **Who the agent is** — the privilege profile (`sandbox`, `user`, `privileged`)
   with one honest sentence each.
 - **Always ask before** — operations that open the dialog even when a grant

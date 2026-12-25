@@ -13,7 +13,7 @@
 | Archivy | výchozí formát archivu, úroveň komprese, přípony archivů |
 | FTP | pasivní režim, MLSD, kódování, časové limity, uložená připojení |
 | Agent | zapnutí MCP serveru, přenos, port, token, politika potvrzování, MCP klienti |
-| Zabezpečení | oprávnění agenta, které operace se vždy ptají, trvale povolené operace, tlačítko Zastavit všechno a auditní log |
+| Zabezpečení | úložiště údajů (stav, vytvoření, odemčení, uzamčení), oprávnění agenta, které operace se vždy ptají, trvale povolené operace, tlačítko Zastavit všechno a auditní log |
 | Zkratky | celá klávesová mapa, upravitelná řádek po řádku |
 
 ## Co nabízí nabídka Konfigurace
@@ -25,7 +25,7 @@ nemusí pamatovat, na které stránce je které nastavení:
 | --- | --- |
 | *Možnosti* | dialog na první stránce |
 | *Barvy*, *Písma*, *Zabezpečení*, *Tovární nastavení…* | dialog na dané stránce |
-| *Uložené přístupy* | dotaz na hlavní heslo k `secrets.enc` |
+| *Úložiště údajů…* | formulář úložiště pro `secrets.enc`: vytvoření hlavního hesla nebo odemčení existujícího úložiště |
 | *Tmavé ↔ normální*, *Další téma* | přepne barevné téma |
 | **Git →** | konfiguraci, Git panel, větve, remote, kopírování ven, stage, commit, klonování |
 | **Agent →** | výběr modelu, okno chatu, *Chat v druhém panelu*, *Zobrazit soubory* (jen když panel chat zobrazuje) a panel MCP klienta |
@@ -139,6 +139,12 @@ povolení s tlačítkem *Vzít zpět*.
 
 ### Stránky
 
+- **Úložiště údajů (klíčenka)** — jestli je šifrované úložiště odemčené (s počtem
+  tajemství), uzamčené, nebo ještě nevytvořené, a jedno tlačítko pro odemčení,
+  vytvoření či uzamčení. Funkce, která potřebuje tajemství (token Hugging Face,
+  klíč API, token GitHubu, uložené heslo připojení), otevře stejný formulář přímo,
+  když je úložiště uzamčené nebo chybí, vysvětlí proč a po dokončení se vrátí do
+  okna či stránky, odkud přišla.
 - **Kdo agent je** — profil oprávnění (`sandbox`, `user`, `privileged`), každý
   s jednou poctivou větou.
 - **Vždy se zeptat před** — operace, které otevřou dialog i tehdy, když je

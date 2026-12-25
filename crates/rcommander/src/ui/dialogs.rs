@@ -489,6 +489,8 @@ pub enum DialogAction {
     Run,
     Command(String),
     OpenOptions(OptionsTab),
+    /// Open the wallet form above the dialog that asked for a credential.
+    OpenWallet(Option<&'static str>),
     EndMcpSession(String),
     ConfirmMcpSessionEnd,
     ConfirmDeveloperScope,
@@ -530,6 +532,11 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .resizable(true)
             .default_width(460.0);
+        if matches!(&dialog, Dialog::UnlockSecrets(_)) {
+            // The wallet form can be opened from a floating window (Hugging Face browser,
+            // Providers); it must never hide behind the surface that asked for it.
+            window = window.order(egui::Order::Foreground);
+        }
     }
     window.show(ctx, |ui| {
         action = match &mut dialog {
@@ -623,6 +630,10 @@ pub fn show(ctx: &Context, model: &mut Model) -> DialogAction {
         }
         DialogAction::OpenOptions(tab) => {
             model.open_options_on(tab);
+            DialogAction::None
+        }
+        DialogAction::OpenWallet(reason) => {
+            model.open_wallet_dialog(reason);
             DialogAction::None
         }
         DialogAction::EndMcpSession(server) => {
@@ -2668,9 +2679,15 @@ fn refresh_provider_key_statuses(model: &mut Model, state: &mut OptionsState) {
     state.provider_key_slots = slots;
 }
 
-fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> DialogAction {
     let palette = crate::theme::Palette::for_model(model);
     refresh_provider_key_statuses(model, state);
+    if model.secrets_unlocked() && state.routing_status == model.t("dialog.secrets.pending") {
+        // The form that was opened for this notice has finished the job.
+        state.routing_status.clear();
+    }
+    let mut open_wallet = false;
+    let mut wallet_reason: Option<&'static str> = None;
     ui.label(
         egui::RichText::new(model.catalogue_summary_for(&state.draft.agent.model_catalog))
             .small()
@@ -2839,17 +2856,34 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                     .get(&connection.id)
                     .copied()
                     .unwrap_or(super::super::model::ProviderKeyStatus::Missing);
-                let colour = match status {
-                    super::super::model::ProviderKeyStatus::Stored => palette.accent,
-                    super::super::model::ProviderKeyStatus::Missing => palette.hidden,
-                    super::super::model::ProviderKeyStatus::Locked
-                    | super::super::model::ProviderKeyStatus::Unavailable => palette.warning,
-                };
-                ui.label(
-                    egui::RichText::new(model.t(status.key()))
-                        .small()
-                        .color(colour),
-                );
+                match status {
+                    super::super::model::ProviderKeyStatus::Locked => {
+                        ui.label(
+                            egui::RichText::new(model.t(status.key()))
+                                .small()
+                                .color(palette.warning),
+                        );
+                        if ui
+                            .small_button(model.t(model.wallet_action_key()))
+                            .clicked()
+                        {
+                            open_wallet = true;
+                            wallet_reason = Some("wallet.reason.provider_key");
+                        }
+                    }
+                    other => {
+                        let colour = match other {
+                            super::super::model::ProviderKeyStatus::Stored => palette.accent,
+                            super::super::model::ProviderKeyStatus::Missing => palette.hidden,
+                            _ => palette.warning,
+                        };
+                        ui.label(
+                            egui::RichText::new(model.t(other.key()))
+                                .small()
+                                .color(colour),
+                        );
+                    }
+                }
             });
         }
         if connection.kind == ProviderKind::DeepSeek {
@@ -2885,10 +2919,16 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         };
     }
     if let Some((connection, key)) = remember_key {
-        state.routing_status = match model.remember_provider_key(&connection, &key) {
+        let result = model.remember_provider_key(&connection, &key);
+        let needs_wallet = result.is_ok() && !model.secrets_unlocked();
+        state.routing_status = match result {
             Ok(note) | Err(note) => note,
         };
         refresh_provider_key_statuses(model, state);
+        if needs_wallet {
+            open_wallet = true;
+            wallet_reason = Some("wallet.reason.provider_key");
+        }
     }
     if had_rebound {
         refresh_provider_key_statuses(model, state);
@@ -2966,6 +3006,11 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
     model_rows(ui, model, state, &palette);
     quota_rows(ui, model, state, &palette);
     route_rows(ui, model, state, &palette);
+    if open_wallet {
+        DialogAction::OpenWallet(wallet_reason)
+    } else {
+        DialogAction::None
+    }
 }
 
 /// Everything the page can change about the catalogue, applied after the widgets are drawn.
@@ -4032,8 +4077,55 @@ fn plugins_page(ui: &mut egui::Ui, model: &mut Model) {
     }
 }
 
-fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> DialogAction {
     let palette = crate::theme::Palette::for_model(model);
+    let mut action = DialogAction::None;
+    // ---- the credential wallet -----------------------------------------
+    ui.label(
+        egui::RichText::new(model.t("wallet.section.title"))
+            .strong()
+            .color(palette.accent),
+    );
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(model.t("wallet.section.help"))
+                .small()
+                .color(palette.hidden),
+        )
+        .wrap(),
+    );
+    ui.horizontal_wrapped(|ui| {
+        let state_key = if model.secrets_unlocked() {
+            "wallet.state.unlocked"
+        } else if model.wallet_locked() {
+            "wallet.state.locked"
+        } else {
+            "wallet.state.not_initialized"
+        };
+        let text = if model.secrets_unlocked() {
+            model.tf(state_key, &[("count", &model.secrets_count().to_string())])
+        } else {
+            model.t(state_key)
+        };
+        ui.label(
+            egui::RichText::new(text).color(if model.secrets_unlocked() {
+                palette.accent
+            } else {
+                palette.warning
+            }),
+        );
+        if model.secrets_unlocked() {
+            if ui.button(model.t("wallet.action.lock")).clicked() {
+                model.lock_secrets();
+            }
+        } else {
+            let label = model.t(model.wallet_action_key());
+            if ui.button(label).clicked() {
+                action = DialogAction::OpenWallet(None);
+            }
+        }
+    });
+    ui.separator();
     // ---- the profile ----------------------------------------------------
     ui.label(
         egui::RichText::new(model.t("agent.security.profile"))
@@ -4309,6 +4401,7 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
             .color(palette.hidden),
         );
     }
+    action
 }
 
 /// A short local date for the audit and pre-approval rows.
@@ -4416,8 +4509,9 @@ fn github_draft(state: &OptionsState) -> rc_research::ConnectionDraft {
     }
 }
 
-fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -> DialogAction {
     let palette = crate::theme::Palette::for_model(model);
+    let mut open_wallet = false;
     if state.github_view.is_none()
         && let Ok(view) = model.github_connection_view()
     {
@@ -4428,6 +4522,17 @@ fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             .research
             .clone_from(&model.settings.agent.research);
     }
+    // A wallet unlocked while this page stayed open above it can read a token that
+    // looked missing a moment ago.
+    if model.secrets_unlocked()
+        && state
+            .github_view
+            .as_ref()
+            .is_some_and(|view| view.token_account.is_some() && !view.token_configured)
+        && let Ok(Some(view)) = model.github_connection_view()
+    {
+        state.github_view = Some(view);
+    }
     ui.add(
         egui::Label::new(
             RichText::new(model.t("connections.github.hint"))
@@ -4436,6 +4541,26 @@ fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         )
         .wrap(),
     );
+    if !model.secrets_unlocked() {
+        ui.horizontal_wrapped(|ui| {
+            let state_key = if model.wallet_locked() {
+                "wallet.state.locked"
+            } else {
+                "wallet.state.not_initialized"
+            };
+            ui.label(
+                RichText::new(model.t(state_key))
+                    .small()
+                    .color(palette.warning),
+            );
+            if ui
+                .small_button(model.t(model.wallet_action_key()))
+                .clicked()
+            {
+                open_wallet = true;
+            }
+        });
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label(
             RichText::new(model.tf(
@@ -4445,7 +4570,15 @@ fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             .small(),
         );
         if let Some(view) = &state.github_view {
-            let status = model.t(view.status.key());
+            let status_key = if view.status == rc_research::ConnectionStatus::MissingToken
+                && model.wallet_locked()
+                && view.token_account.is_some()
+            {
+                "connections.github.status.wallet_locked"
+            } else {
+                view.status.key()
+            };
+            let status = model.t(status_key);
             ui.label(
                 RichText::new(model.tf(
                     "connections.github.status_line",
@@ -4523,7 +4656,10 @@ fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             let draft = github_draft(state);
             let token =
                 (!state.github_token.trim().is_empty()).then_some(state.github_token.as_str());
-            state.github_status = match model.github_connection_save(draft, token) {
+            let had_token = token.is_some();
+            let result = model.github_connection_save(draft, token);
+            let needs_wallet = result.is_ok() && had_token && !model.secrets_unlocked();
+            state.github_status = match result {
                 Ok(view) => {
                     state.github_token.clear();
                     state.github_view = Some(view);
@@ -4536,21 +4672,28 @@ fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
                 }
                 Err(error) => error,
             };
+            if needs_wallet {
+                open_wallet = true;
+            }
         }
         if ui.button(model.t("connections.github.check")).clicked() {
-            state
-                .draft
-                .agent
-                .research
-                .clone_from(&model.settings.agent.research);
-            model.settings.agent.research = state.draft.agent.research.clone();
-            state.github_status = match model.github_connection_check() {
-                Ok(view) => {
-                    state.github_view = Some(view);
-                    model.t("connections.github.checked").to_string()
-                }
-                Err(error) => error,
-            };
+            if model.secrets_unlocked() {
+                state
+                    .draft
+                    .agent
+                    .research
+                    .clone_from(&model.settings.agent.research);
+                model.settings.agent.research = state.draft.agent.research.clone();
+                state.github_status = match model.github_connection_check() {
+                    Ok(view) => {
+                        state.github_view = Some(view);
+                        model.t("connections.github.checked").to_string()
+                    }
+                    Err(error) => error,
+                };
+            } else {
+                open_wallet = true;
+            }
         }
         let can_revoke = state
             .github_view
@@ -4588,18 +4731,22 @@ fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             )
             .clicked()
         {
-            state.github_status = match model.github_connection_reconnect() {
-                Ok(view) => {
-                    state.github_view = Some(view);
-                    state
-                        .draft
-                        .agent
-                        .research
-                        .clone_from(&model.settings.agent.research);
-                    model.t("connections.github.reconnected").to_string()
-                }
-                Err(error) => error,
-            };
+            if model.secrets_unlocked() {
+                state.github_status = match model.github_connection_reconnect() {
+                    Ok(view) => {
+                        state.github_view = Some(view);
+                        state
+                            .draft
+                            .agent
+                            .research
+                            .clone_from(&model.settings.agent.research);
+                        model.t("connections.github.reconnected").to_string()
+                    }
+                    Err(error) => error,
+                };
+            } else {
+                open_wallet = true;
+            }
         }
     });
     if let Some(view) = &state.github_view {
@@ -4642,6 +4789,11 @@ fn github_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         ui.label(RichText::new(model.t("connections.github.attribution")).small());
         ui.hyperlink_to("GitHub", "https://github.com/");
     });
+    if open_wallet {
+        DialogAction::OpenWallet(Some("wallet.reason.github"))
+    } else {
+        DialogAction::None
+    }
 }
 
 fn proxy_page(ui: &mut egui::Ui, model: &Model, state: &mut OptionsState) {
@@ -4839,6 +4991,7 @@ fn options(
     });
     ui.separator();
     let mut end_mcp_session = None;
+    let mut page_action = DialogAction::None;
     settings_body(ui, state.tab.key(), |ui| match state.tab {
         OptionsTab::Display => {
             ui.checkbox(
@@ -4987,10 +5140,10 @@ fn options(
             proxy_page(ui, model, state);
         }
         OptionsTab::GitHub => {
-            github_page(ui, model, state);
+            page_action = github_page(ui, model, state);
         }
         OptionsTab::Security => {
-            security_page(ui, model, state);
+            page_action = security_page(ui, model, state);
         }
         OptionsTab::Prompts => {
             prompts_page(ui, model);
@@ -4999,7 +5152,7 @@ fn options(
             plugins_page(ui, model);
         }
         OptionsTab::Models => {
-            models_page(ui, model, state);
+            page_action = models_page(ui, model, state);
         }
         OptionsTab::Mcp => {
             end_mcp_session = mcp_page(ui, model, state);
@@ -5022,6 +5175,9 @@ fn options(
                 });
         }
     });
+    if !matches!(page_action, DialogAction::None) {
+        return page_action;
+    }
     if let Some(server) = end_mcp_session {
         return DialogAction::EndMcpSession(server);
     }
@@ -6213,11 +6369,30 @@ fn load_selection(
     action
 }
 
+fn secrets_validation_text(model: &Model, message: &str) -> String {
+    if message == "the passphrase must not be empty" {
+        model.t("dialog.secrets.error.empty").to_string()
+    } else if message == "the two passphrases differ" {
+        model.t("dialog.secrets.error.mismatch").to_string()
+    } else if message.starts_with("use at least") {
+        model.tf(
+            "dialog.secrets.error.min_length",
+            &[("count", &UnlockSecretsState::MIN_LENGTH.to_string())],
+        )
+    } else {
+        message.to_string()
+    }
+}
+
 fn unlock_secrets(
     ui: &mut egui::Ui,
     model: &mut Model,
     state: &mut UnlockSecretsState,
 ) -> DialogAction {
+    if let Some(reason) = state.reason {
+        ui.label(model.t(reason));
+        ui.add_space(4.0);
+    }
     ui.label(model.t(state.title()));
     if state.is_create() && state.existing {
         ui.label(egui::RichText::new(model.t("dialog.secrets.start_over_warning")).small());
@@ -6281,7 +6456,7 @@ fn unlock_secrets(
     }
     if submit {
         if let Err(message) = state.validate() {
-            state.error = Some(message);
+            state.error = Some(secrets_validation_text(model, &message));
             return DialogAction::None;
         }
         let passphrase = state.passphrase.clone();
@@ -6289,11 +6464,16 @@ fn unlock_secrets(
         if state.force_create && state.existing {
             model.reset_secret_store();
         }
-        match model.unlock_secrets(&passphrase) {
-            Ok(()) => {
-                model.close_dialogs();
-                return DialogAction::Close;
-            }
+        // An existing wallet is opened without ever creating or resetting it here;
+        // only the create mode writes a fresh file. The top dialog closes (not the
+        // whole stack) so the page that opened this form is still there afterwards.
+        let result = if state.existing && !state.force_create {
+            model.unlock_existing_secrets(&passphrase)
+        } else {
+            model.unlock_secrets(&passphrase)
+        };
+        match result {
+            Ok(()) => return DialogAction::Close,
             Err(message) => {
                 model.report_error(&message);
                 state.error = Some(message);

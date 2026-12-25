@@ -164,7 +164,9 @@ fn the_security_page_names_the_gateway_of_each_approved_target() {
         .approve_scope_for_session("craft", "pdfcraft/export@7d2e");
     let state = OptionsState::new(&model.settings.clone(), OptionsTab::Security);
     let mut harness = Harness::builder().with_size([900.0, 900.0]).build_ui_state(
-        |ui, (model, state): &mut (Model, OptionsState)| super::security_page(ui, model, state),
+        |ui, (model, state): &mut (Model, OptionsState)| {
+            super::security_page(ui, model, state);
+        },
         (model, state),
     );
     harness.run();

@@ -1841,6 +1841,47 @@ impl Model {
         self.secret_passphrase.is_some()
     }
 
+    /// True when a wallet file exists but this session has not unlocked it.
+    pub fn wallet_locked(&self) -> bool {
+        self.secrets_exist() && !self.secrets_unlocked()
+    }
+
+    /// True when no wallet file exists yet and this session has none.
+    pub fn wallet_uninitialized(&self) -> bool {
+        !self.secrets_exist() && !self.secrets_unlocked()
+    }
+
+    /// Label key for the one action that makes the wallet usable in its current
+    /// state: unlock an existing file, or create the first store.
+    pub fn wallet_action_key(&self) -> &'static str {
+        if self.secrets_exist() {
+            "wallet.action.unlock"
+        } else {
+            "wallet.action.create"
+        }
+    }
+
+    /// Show the wallet form above the current surface when the wallet cannot supply
+    /// secrets in this session. Returns true when a form is open (newly opened or
+    /// already on the dialog stack). The form's own submit performs the unlock or
+    /// creation; a dialog that opens it must therefore keep its own state underneath.
+    pub fn open_wallet_dialog(&mut self, reason: Option<&'static str>) -> bool {
+        if self.secrets_unlocked() {
+            return false;
+        }
+        if self
+            .dialogs
+            .iter()
+            .any(|dialog| matches!(dialog, Dialog::UnlockSecrets(_)))
+        {
+            return true;
+        }
+        let mut state = UnlockSecretsState::new(self.secrets_exist());
+        state.reason = reason;
+        self.open_dialog(Dialog::UnlockSecrets(state));
+        true
+    }
+
     /// Number of secrets the active store holds.
     pub fn secrets_count(&self) -> usize {
         self.secrets.accounts().len()
@@ -1973,6 +2014,27 @@ impl Model {
             self.report(self.t("dialog.secrets.pending"));
         }
         CommandOutcome::Ok
+    }
+
+    /// Remember the password of a connection after a successful login and, when the
+    /// wallet was locked or missing so the password only waits in memory, open the
+    /// wallet form that finishes saving it instead of leaving a dead-end notice.
+    pub fn remember_password_after_connect(
+        &mut self,
+        connection: &rc_core::config::SavedConnection,
+    ) -> CommandOutcome {
+        let outcome = self.remember_password(connection);
+        let account = connection.account_id();
+        if !matches!(outcome, CommandOutcome::Failed(_))
+            && !self.secrets_unlocked()
+            && self
+                .pending_secrets
+                .iter()
+                .any(|(slot, _)| slot == &account)
+        {
+            self.open_wallet_dialog(Some("wallet.reason.password"));
+        }
+        outcome
     }
 
     /// Move every password that an older settings file still contains into the

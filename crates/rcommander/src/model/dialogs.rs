@@ -2044,6 +2044,9 @@ pub struct UnlockSecretsState {
     /// Confirmation field, used when creating a new store.
     pub confirm: String,
     pub error: Option<String>,
+    /// Why the form was opened (a translation key shown above the fields), so a form
+    /// opened directly from a locked feature explains what it is for.
+    pub reason: Option<&'static str>,
 }
 
 impl UnlockSecretsState {
@@ -2054,6 +2057,7 @@ impl UnlockSecretsState {
             passphrase: String::new(),
             confirm: String::new(),
             error: None,
+            reason: None,
         }
     }
 

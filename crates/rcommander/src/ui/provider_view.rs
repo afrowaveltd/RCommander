@@ -58,6 +58,30 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         );
     });
     ui.separator();
+    if !model.secrets_unlocked() {
+        let mut open_wallet = false;
+        ui.horizontal_wrapped(|ui| {
+            let state_key = if model.wallet_locked() {
+                "wallet.state.locked"
+            } else {
+                "wallet.state.not_initialized"
+            };
+            ui.label(
+                RichText::new(model.t(state_key))
+                    .small()
+                    .color(palette.warning),
+            );
+            if ui
+                .small_button(model.t(model.wallet_action_key()))
+                .clicked()
+            {
+                open_wallet = true;
+            }
+        });
+        if open_wallet {
+            model.open_wallet_dialog(None);
+        }
+    }
     let rows = model.provider_rows();
     if rows.is_empty() {
         ui.label(RichText::new(model.t("providers.empty")).color(palette.hidden));

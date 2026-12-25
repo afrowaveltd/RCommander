@@ -161,10 +161,29 @@ impl Model {
             }
             None => (service.create(draft)?, true),
         };
-        if let Some(account) = candidate.token_account.as_deref()
+        if let Some(account) = candidate.token_account.as_deref().map(str::to_string)
             && let Some(token) = token.map(str::trim).filter(|token| !token.is_empty())
         {
-            service.store_token(account, token, &mut *self.secrets)?;
+            let previous = self.secrets.get(&account).ok().flatten();
+            service.store_token(&account, token, &mut *self.secrets)?;
+            if self.secrets_unlocked() {
+                if let Err(error) = self.persist_secrets() {
+                    // A failed write must not leave the new token visible as stored.
+                    match previous.as_deref() {
+                        Some(old) => {
+                            let _ = self.secrets.set(&account, old);
+                        }
+                        None => {
+                            let _ = self.secrets.delete(&account);
+                        }
+                    }
+                    return Err(error);
+                }
+            } else {
+                self.pending_secrets
+                    .retain(|(pending, _)| pending != &account);
+                self.pending_secrets.push((account, token.to_string()));
+            }
         }
         if is_new {
             let research = self
@@ -384,6 +403,68 @@ mod tests {
         assert_eq!(scope.revision, 1);
         assert_eq!(scope.token_account.as_deref(), Some("github/old-account"));
         assert_eq!(scope.repositories, vec!["acme/legacy"]);
+    }
+
+    #[test]
+    fn a_token_saved_to_an_unlocked_wallet_is_persisted_and_restored_after_restart() {
+        let (dir, mut model) = model_with_owner("alice");
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        model.unlock_secrets("github-passphrase").unwrap();
+        let view = model
+            .github_connection_save(draft(), Some("ghp_persisted"))
+            .unwrap();
+        assert!(view.token_configured);
+        assert_eq!(view.status, ConnectionStatus::Active);
+        assert!(
+            model.secrets_file().is_file(),
+            "saving the token writes the encrypted store"
+        );
+        // Restart with the same settings and wallet file: the wallet starts locked.
+        let settings = model.settings.clone();
+        let mut restarted = Model::for_test(
+            settings,
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        restarted.config_dir_override = Some(dir.path().to_path_buf());
+        restarted.github_connections = GitHubConnections::new("alice".into());
+        let locked_view = restarted.github_connection_view().unwrap().unwrap();
+        assert!(!locked_view.token_configured);
+        assert_eq!(locked_view.status, ConnectionStatus::MissingToken);
+        restarted
+            .unlock_existing_secrets("github-passphrase")
+            .unwrap();
+        let view = restarted.github_connection_view().unwrap().unwrap();
+        assert!(view.token_configured);
+        assert_eq!(view.status, ConnectionStatus::Active);
+    }
+
+    #[test]
+    fn a_token_saved_while_the_wallet_is_locked_waits_and_is_persisted_on_unlock() {
+        let (dir, mut model) = model_with_owner("alice");
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        let view = model
+            .github_connection_save(draft(), Some("ghp_queued"))
+            .unwrap();
+        assert!(
+            view.token_configured,
+            "the token is visible for this session"
+        );
+        assert!(!model.secrets_exist());
+        assert!(
+            model
+                .pending_secrets
+                .iter()
+                .any(|(slot, _)| slot == "github/work"),
+            "the token waits for the wallet"
+        );
+        model.unlock_secrets("github-passphrase").unwrap();
+        assert!(model.pending_secrets.is_empty());
+        assert_eq!(
+            model.secrets.get("github/work").unwrap().as_deref(),
+            Some("ghp_queued")
+        );
+        assert!(model.secrets_file().is_file());
     }
 
     #[test]

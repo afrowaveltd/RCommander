@@ -16,6 +16,7 @@ enum Action {
     Connect,
     VerifyStored,
     Logout,
+    Wallet,
     Mode(HfStorageMode),
     ToggleAccount,
     RefreshStorage,
@@ -28,10 +29,11 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
     let mode = model.hf_browser.mode;
     let busy = model.hf_browser.busy;
     let connected = model.hf_has_account();
+    let wallet_action_label = model.t(model.wallet_action_key());
     let account_state = model.hf_browser.account_state.clone();
     let account_verifying = model.hf_browser.account_verifying;
     let account_error = model.hf_browser.account_error.clone();
-    let wallet_locked_file = model.secrets_exist() && !model.secrets_unlocked();
+    let wallet_locked_file = model.wallet_locked();
     let page = model.hf_browser.page.clone();
     let info = model.hf_browser.info.clone();
     let card = model.hf_browser.card.clone();
@@ -138,6 +140,9 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                                         .small()
                                         .color(ui.visuals().warn_fg_color),
                                 );
+                                if ui.button(&wallet_action_label).clicked() {
+                                    actions.push(Action::Wallet);
+                                }
                             }
                             let token_hint = model.t("hf.account.token_hint").to_string();
                             let connect_label = if connected {
@@ -568,14 +573,24 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                 }
             }
             Action::VerifyStored => {
-                if let Err(key) = model.hf_verify_stored_token() {
-                    model.hf_browser.error = Some(key);
+                if model.secrets_unlocked() {
+                    if let Err(key) = model.hf_verify_stored_token() {
+                        model.hf_browser.error = Some(key);
+                    }
+                } else {
+                    model.open_wallet_dialog(Some("wallet.reason.hf_token"));
                 }
             }
             Action::Logout => {
                 if let Err(key) = model.hf_logout() {
+                    if key == "hf.error.wallet_locked" {
+                        model.open_wallet_dialog(Some("wallet.reason.hf_token"));
+                    }
                     model.hf_browser.error = Some(key);
                 }
+            }
+            Action::Wallet => {
+                model.open_wallet_dialog(Some("wallet.reason.hf_token"));
             }
             Action::Mode(next) => {
                 model.hf_browser.mode = next;
