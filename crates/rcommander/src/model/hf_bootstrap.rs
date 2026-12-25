@@ -294,7 +294,11 @@ impl Model {
                         self.hf_llama_catalogue_attach(&loaded_ui);
                     }
                 }
-                // Open the conversation surface for the first Bootstrap Agent.
+                // Route the opened conversation to the narrow Bootstrap Agent
+                // qualification: its system prompt is applied by the application,
+                // not chosen by the model. Out-of-scope requests remain refused.
+                self.chat().system =
+                    rc_runtime::bootstrap_agent::BOOTSTRAP_AGENT_SYSTEM_PROMPT.to_string();
                 self.show_chat_panel = true;
             }
             RunOutcome::NeedsRuntimeHelper { detail, .. } => {
