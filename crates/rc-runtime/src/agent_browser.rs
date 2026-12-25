@@ -30,6 +30,10 @@ pub struct BrowserSessionConfig {
     pub max_queue: usize,
     /// Allowed public origins; never private networks or local files.
     pub allowed_origins: Vec<String>,
+    /// Explicit opt-in for local test fixture servers on loopback. Production
+    /// sessions leave this false; loopback is not approved implicitly.
+    #[serde(default)]
+    pub allow_loopback_fixtures: bool,
 }
 
 impl BrowserSessionConfig {
@@ -44,6 +48,7 @@ impl BrowserSessionConfig {
             max_steps: 32,
             max_queue: 8,
             allowed_origins: vec![FIXTURE_ORIGIN.into()],
+            allow_loopback_fixtures: true,
         }
     }
 }

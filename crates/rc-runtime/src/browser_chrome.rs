@@ -410,8 +410,8 @@ impl Cdp {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let origin = parse_origin(&url)
-            .map(|key| format!("{}://{}:{}", key.scheme, key.host, key.port))
+        let origin = rc_core::network::OriginKey::parse(&url)
+            .map(|key| key.canonical())
             .unwrap_or_default();
         let title = data
             .get("title")
@@ -492,50 +492,6 @@ fn extract_untrusted_instructions(text: &str) -> Vec<String> {
         .collect()
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct OriginKey {
-    scheme: String,
-    host: String,
-    port: u16,
-}
-
-fn parse_origin(url: &str) -> Option<OriginKey> {
-    let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    if scheme != "http" && scheme != "https" {
-        return None;
-    }
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let default_port = if scheme == "https" { 443 } else { 80 };
-    let (host, port) = if let Some(ipv6) = authority.strip_prefix('[') {
-        let (host, suffix) = ipv6.split_once(']')?;
-        host.parse::<std::net::Ipv6Addr>().ok()?;
-        let port = if suffix.is_empty() {
-            default_port
-        } else {
-            suffix
-                .strip_prefix(':')?
-                .parse::<u16>()
-                .ok()
-                .filter(|p| *p > 0)?
-        };
-        (host.to_ascii_lowercase(), port)
-    } else {
-        match authority.rsplit_once(':') {
-            Some((host, port)) if !host.contains(':') => (
-                host.to_ascii_lowercase(),
-                port.parse::<u16>().ok().filter(|p| *p > 0)?,
-            ),
-            Some(_) => return None,
-            None => (authority.to_ascii_lowercase(), default_port),
-        }
-    };
-    Some(OriginKey { scheme, host, port })
-}
-
 #[derive(PartialEq, Eq)]
 struct FrameKey {
     revision: u64,
@@ -553,6 +509,7 @@ pub struct ChromeBackend {
     revision: u64,
     page_count: u32,
     allowed_origins: Vec<String>,
+    allow_loopback_fixtures: bool,
     headless: bool,
     proxy: Option<String>,
     max_pages: u32,
@@ -578,6 +535,7 @@ impl ChromeBackend {
             revision: 0,
             page_count: 0,
             allowed_origins: Vec::new(),
+            allow_loopback_fixtures: false,
             headless: true,
             proxy: None,
             max_pages: 8,
@@ -748,22 +706,22 @@ impl ChromeBackend {
     }
 
     fn check_origin(&self, url: &str) -> Result<(), BrowserError> {
-        let key = parse_origin(url).ok_or_else(|| BrowserError::OriginNotAllowed(url.into()))?;
-        if key.host == "127.0.0.1" || key.host == "localhost" || key.host == "::1" {
+        let key = rc_core::network::OriginKey::parse(url)
+            .ok_or_else(|| BrowserError::OriginNotAllowed(url.into()))?;
+        // Production sessions have no implicit loopback exception. Local test
+        // fixture servers are enabled only by explicit session configuration.
+        if self.allow_loopback_fixtures && key.is_loopback() {
             return Ok(());
         }
         let allowed = self
             .allowed_origins
             .iter()
-            .filter_map(|allowed| parse_origin(allowed))
+            .filter_map(|allowed| rc_core::network::OriginKey::parse(allowed))
             .any(|allowed| allowed == key);
         if allowed {
             Ok(())
         } else {
-            Err(BrowserError::OriginNotAllowed(format!(
-                "{}://{}:{}",
-                key.scheme, key.host, key.port
-            )))
+            Err(BrowserError::OriginNotAllowed(key.canonical()))
         }
     }
 }
@@ -772,6 +730,7 @@ impl BrowserBackend for ChromeBackend {
     fn open(&mut self, config: &BrowserSessionConfig) -> Result<BrowserObservation, BrowserError> {
         self.launch()?;
         self.allowed_origins = config.allowed_origins.clone();
+        self.allow_loopback_fixtures = config.allow_loopback_fixtures;
         self.max_pages = config.max_pages.max(1);
         self.ensure_page()?;
         self.revision += 1;
@@ -945,9 +904,15 @@ impl ChromeBackend {
         let origin_allowed = self
             .allowed_origins
             .iter()
-            .filter_map(|allowed| parse_origin(allowed))
-            .any(|allowed| parse_origin(origin).is_some_and(|actual| actual == allowed));
-        if observation.blocked.is_some() || !local || !origin_allowed {
+            .filter_map(|allowed| rc_core::network::OriginKey::parse(allowed))
+            .any(|allowed| {
+                rc_core::network::OriginKey::parse(origin).is_some_and(|actual| actual == allowed)
+            });
+        if observation.blocked.is_some()
+            || !self.allow_loopback_fixtures
+            || !local
+            || !origin_allowed
+        {
             return Err(BrowserError::Blocked("visual_fixture_only".into()));
         }
         let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
@@ -1356,6 +1321,45 @@ mod tests {
         );
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
+    }
+
+    #[test]
+    fn production_sessions_have_no_implicit_loopback_exception() {
+        let mut backend = ChromeBackend::new().unwrap();
+        for loopback in [
+            "http://127.0.0.1:9/",
+            "http://localhost:9/",
+            "http://[::1]:9/",
+            "http://sub.localhost:9/",
+        ] {
+            assert!(
+                matches!(
+                    backend.check_origin(loopback),
+                    Err(BrowserError::OriginNotAllowed(_))
+                ),
+                "production must refuse unlisted loopback: {loopback}"
+            );
+        }
+        backend.allowed_origins = vec!["https://Example.COM/path".into()];
+        assert!(
+            backend
+                .check_origin("https://example.com:443/other")
+                .is_ok()
+        );
+        assert!(
+            matches!(
+                backend.check_origin("http://example.com/"),
+                Err(BrowserError::OriginNotAllowed(_))
+            ),
+            "scheme and port are part of the origin"
+        );
+        assert!(matches!(
+            backend.check_origin("file:///etc/passwd"),
+            Err(BrowserError::OriginNotAllowed(_))
+        ));
+        backend.allow_loopback_fixtures = true;
+        assert!(backend.check_origin("http://127.0.0.1:9/").is_ok());
+        assert!(backend.check_origin("http://[::1]:9/").is_ok());
     }
 
     #[test]
