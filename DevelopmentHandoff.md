@@ -1,3 +1,20 @@
+## 2026-12-26 — Settings grouping, menu doors and the shared surface bar
+
+`f44894e2` on `main` (pushed). Full notes: `Docs/SettingsAndSurfaceBar-2026-12-25.md`.
+Options now has a task-grouped sidebar with a Credential wallet page (state/action +
+links to Models, GitHub, FTP, HF) and wallet state visible from every page; every
+settings page has a named command and Configuration menu entry; Security and FTP
+link to the wallet and FTP opens saved connections stacked above Options. Chat,
+workload, providers, billing and Model Library share one top bar: Files, Move
+(swaps panels), Detach (own window) and Restore (dock back into a free panel), backed
+by `model/panel_surfaces.rs`; menu files entries exist for all surfaces and hide
+while unused. Verified on this Windows host: panel surface model tests 5/5,
+responsiveness 14/14, i18n_keys 5/5, command_inventory 5/5, ui_smoke 133 passed / 1
+pre-existing Windows-only volume-selector failure / 1 ignored, Clippy and fmt clean,
+release build exit 0 and relaunched (commit `f44894e26e40`). Full lib had one
+pre-existing flaky loopback HTTP test fail; passes alone. Sidebar/surface bar await
+the owner's visual hand test.
+
 ## 2026-12-25 — Wallet forms open wherever a credential is needed
 
 `550ebdf6` on `main` (pushed). Full notes:

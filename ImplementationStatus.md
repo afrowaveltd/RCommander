@@ -1,5 +1,64 @@
 # Implementation Status
 
+## 2026-12-26 — Settings grouping, settings menu doors and the shared surface bar
+
+Commit `f44894e2` on `main` (pushed to `origin/main`). Full notes:
+[Docs/SettingsAndSurfaceBar-2026-12-25.md](Docs/SettingsAndSurfaceBar-2026-12-25.md).
+
+- **Settings sidebar.** The Options dialog replaces 18 flat tabs with a task-grouped
+  sidebar (Appearance, Files and tools, Network and accounts, Wallet and security,
+  Agent and extensions, System), driven by `OptionsTab::GROUPS` and asserted against
+  `OptionsTab::all()` (18 pages, Dangerous last). A new **Credential wallet** page
+  owns the wallet state/create/unlock/lock controls plus direct links to API keys
+  (Models), GitHub, FTP/SFTP settings and the Hugging Face browser; the Security page
+  links to it; the sidebar shows the wallet state on every page and opens that page
+  when clicked; the FTP page opens the saved-connection dialog stacked above Options
+  (cancel returns to the same page) and links to the wallet. Options minimum width
+  is 600 px for a readable sidebar.
+- **Menu doors.** Every settings page now has a directly mapped named command and
+  Configuration menu entry: `cm_ProxySettings`, `cm_GitHubSettings`,
+  `cm_RoutingSettings`, `cm_McpSettings`, `cm_WalletPage`, `cm_Shortcuts`,
+  `cm_AgentSettings`, `cm_EditorSettings`, `cm_PackerSettings` (plus Proxy in Net and
+  GitConfig in Git, Models/MCP pages in Agent). Show and Agent add files entries for
+  Library, Providers and Billing with distinct labels; every files entry is hidden
+  while its view is closed.
+- **Shared surface bar.** `ui/panel_bar.rs` draws one header for chat, workload,
+  providers, billing and Model Library: title + subtitle, **Files** (hide and keep
+  the listing), **Move** (swap panels, displaced surface swapped too), **Detach**
+  (existing window, panel returns to files) in a panel; **Restore** (dock into a free
+  panel; chat returns to its origin panel or docks a floating chat) in a window.
+  `model/panel_surfaces.rs` owns `panel_surface`, `set_panel_surface`,
+  `move_panel_surface`, `detach_panel_surface`, `restore_panel_surface`. Chat's old
+  composer Detach button and old header row were replaced by the bar; the floating
+  chat window keeps its own chrome title and gains Restore. Editor/viewer already had
+  workspace/left/right/floating + close document controls and are unchanged.
+- EN/CS/AR strings added to both locale trees; Configuration help (EN/CS) rewritten
+  for the groups, pages and menu entries.
+
+Verification on this Windows 11 host (Rust stable MSVC, vcpkg OpenSSL
+x64-windows-static-md, isolated config dirs for tests):
+
+- `model::panel_surfaces::tests` 5/5; `model::dialogs` options test 1/1;
+  `model::actions::tests::settings_menu_commands_open_the_page_they_name` 1/1;
+  `common_actions_are_discoverable_in_each_relevant_menu` 1/1;
+  `ui::dialogs::responsiveness_tests` 14/14; `i18n_keys` 5/5;
+  `command_inventory` 5/5; `model_library_view` 8/8.
+- `ui_smoke`: 133 passed, 1 ignored, 1 pre-existing Windows-only failure
+  (`the_panel_offers_a_volume_selector`, label "C: System" omits the path backslash).
+  New tests: `settings_are_grouped_and_the_wallet_page_links_to_its_consumers`,
+  `every_full_panel_view_offers_the_same_surface_bar`,
+  `the_surface_bar_hides_moves_detaches_and_restores_a_full_panel_view`.
+- Full `cargo test --locked -p rcommander --lib`: 1285 passed, 13 ignored; one
+  pre-existing flaky loopback HTTP test failed in this run
+  (`research_host::tests::the_application_dispatches_pull_request_checks_through_the_approved_scope`,
+  `os error 10053`; passed 1 of 3 isolated reruns; unrelated to this slice).
+- `cargo clippy --locked -p rcommander --all-targets -- -D warnings` exit 0;
+  `cargo fmt --all --check` exit 0; release build exit 0
+  (`rcommander 20261225-232054-0.1.0-alpha-local (commit f44894e26e40)`); the new
+  build was launched and its window is running for hand testing.
+- Not hand-clicked in the desktop session: the sidebar layout and surface bar were
+  verified by egui_kittest UI tests and the real app launch, not by manual clicking.
+
 ## 2026-12-25 — Wallet forms open wherever a credential is needed
 
 Commit `550ebdf6` on `main` (pushed to `origin/main`). Full notes:
