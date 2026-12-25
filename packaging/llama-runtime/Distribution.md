@@ -23,7 +23,7 @@ python3 scripts/package-llama-runtime.py \
   --source-revision <commit> \
   --out dist/llama-runtime \
   --catalog crates/rc-runtime/trusted-runtimes.json \
-  --bundle-root dist/bundled-runtimes
+  --bundle-root dist/runtimes/llama.cpp
 ```
 
 The script copies the executable, its shared libraries and the licence/notice
@@ -60,5 +60,7 @@ The catalog file must live outside the package directory.
 - Every install is user-space, verified before and after copying, and runs
   through the bounded maintenance helper with an approved single-use request.
 
-The repository ships an empty catalog until reproducible release artifacts are
-built and reviewed; no binary is fabricated or downloaded by this tree.
+The tracked catalog is empty. The [Windows first AI test workflow](../../.github/workflows/windows-first-ai.yml)
+stages two pinned archives and generates the catalog in the build workspace
+before compiling the test executable. See the [acceptance checklist](../../Docs/WindowsFirstAiPortable-2026-12-25.md).
+Ordinary builds do not download these archives.

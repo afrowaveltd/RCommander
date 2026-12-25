@@ -1,5 +1,30 @@
 # Implementation Status
 
+## 2026-12-25 — Windows First AI portable, proposal folder and AB.3
+
+- PR #98, source `7f2a868`, merged in `4915958`. [Portable test instructions](Docs/WindowsFirstAiPortable-2026-12-25.md).
+  [Windows build 51812982012](https://github.com/afrowaveltd/RCommander/actions/runs/51812982012)
+  packaged the two pinned llama.cpp b13710 runtimes and no model.
+  Windows bootstrap tests 20/20, runtime distribution 4/4 including verification
+  against the compiled catalogue. The CPU server passed --version.
+  [Quality gates 51812987978](https://github.com/afrowaveltd/RCommander/actions/runs/51812987978)
+  passed (Linux workspace 4380 passed, 51 ignored, Windows guard). Folder
+  review is asynchronous, bound to the proposal and owner. Confirmed choices
+  are checked against the exact canonical root, observed volume and existing
+  library UUID. An unselected volume retains automatic discovery.
+- PR #99, source `2d75d26`, merged in `e6c24c9`.
+  [Quality gates 51813240850](https://github.com/afrowaveltd/RCommander/actions/runs/51813240850)
+  passed (Linux workspace 4378 passed, 51 ignored, Windows guard).
+  Chrome visual observations are opt-in for explicitly allowed loopback fixtures
+  only. The test exercises a scrolled point click, frame consumption, takeover
+  and password form refusal. Fixed 1280×720, DPR and zoom 1, bounded AX nodes.
+  Keep public browsing, general masking, visual provider dispatch, live
+  MolmoWeb, desktop integration and evidence retention open.
+- The portable artifact is from #98 before combining both branches. Test
+  extraction, the clean desktop flow and real Vulkan inference separately.
+  OAuth still needs a registered public client ID and a scoped broker grant.
+  Phase 24 Chill Mode is a design item only.
+
 ## 2026-12-25 — Local workspace gates and resource measurements
 
 At revision `96d4208` (Linux x86_64, rustc/cargo 1.97.1, isolated config,

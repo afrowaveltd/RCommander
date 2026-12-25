@@ -70,9 +70,8 @@ and the headless real setup/chat/cancel/restart/rollback path by
 
 ## Remaining audit notes
 
-- The wizard does not yet embed the shared folder picker directly inside the
-  storage choice row; storage folders are chosen in Storage Management and the
-  chosen library is then selected by identity. Wiring the picker into the
-  proposal step is a follow-up.
+- Follow-up #98 added the shared folder picker to the proposal row. Verify
+  the new flow interactively on the target machine using the
+  [portable checklist](WindowsFirstAiPortable-2026-12-25.md).
 - Native Windows GUI acceptance remains blocked because the Windows VM
   (`192.168.1.27`) was unreachable (no route/ICMP, TCP/22 closed) in this pass.

@@ -44,6 +44,14 @@ responsiveness, prioritize HF.1–HF.4 in the existing Model Library. Reuse
 B/D authorization and durable work, E discovery and J media. See the
 [delivery contract and tests](Docs/HuggingFaceIntegration-2026-12-24.md) and phase 39.
 
+**2026-12-25 — First AI portable and AB.3 follow-up.** The proposal now
+supports exact folder review, distinct from automatic volume selection.
+See [Windows first AI acceptance](Docs/WindowsFirstAiPortable-2026-12-25.md)
+for the isolated portable test build. Keep interactive acceptance and GPU
+inference open. AB.3 now has opt-in local Chrome viewport, AX and one-shot
+point actions for loopback fixtures. Public egress, live model integration,
+desktop controls and AB.4 evidence retention remain separate gates.
+
 **2026-12-24 — Agent Browser (AB.1–AB.4), planned.** Extend STAB.5 /
 SELF.4 with [background browsing and MolmoWeb2](Docs/AgentBrowser-2026-12-24.md).
 Start offline with an inspectable session and owner takeover. Require AB.2
@@ -10904,6 +10912,35 @@ licensed; do not assume permission to distribute familiar fictional characters
 or impersonate real people. Character humour must not override accuracy,
 safety, respectful treatment or the user's ability to switch to neutral
 assistance, especially for serious or sensitive requests.
+
+### Chill Mode / Prostě pokec — optional conversation mode (planned, 2026-12-25)
+
+Extend Phase 24, chat, Inbox and the existing permission checks. Preserve the
+ordinary working mode and let the user switch in natural language or in the UI.
+A conversation can be valuable without producing a task or an artifact.
+
+- Treat speculation, jokes, quotations, future possibilities and discussion
+  as conversation. "What would a new OS need?" calls for discussion. It
+  creates no repository, README, background job, reminder or durable memory.
+- A request to remember one idea authorizes only the selected note, subject
+  to the user's memory policy. Show where it was saved and allow deletion.
+  "Add this to the plan" authorizes the scoped edit only. "Let's implement it"
+  can transition to work once the target and intent are unambiguous. Reuse
+  the existing task revision, scope, approvals and audit trail.
+- Interpret intent in the conversation runtime. The optional Personalities
+  plugin stays output-only. Neither a model's confidence nor familiar wording
+  grants additional authority. Clarify a consequential ambiguity once. Never
+  convert conditional assent or an embedded quotation into approval.
+- Adapt tone, depth, language, humour and forms of address within this chat.
+  Optional persistent preferences are visible, editable, resettable and
+  scoped by owner and agent. Preserve independent judgment and disagreement.
+  Keep private notes out of shared rooms and public output. Do not infer
+  sensitive attributes or use conversation history to train model weights.
+- Acceptance: EN/CS/AR tests with the same project idea in discussion,
+  quotation, sarcasm, note-only, edit-only, conditional and explicit work
+  forms. Assert exact tool calls, writes, task creation and authorizations.
+  Include cold restart, owner/agent switch and memory disabled. An ordinary
+  exchange must allow zero side effects beyond permitted chat history.
 
 ### Personalities plugin — meaning-preserving communication proxy (owner direction, 2026-11-28)
 
