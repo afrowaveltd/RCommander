@@ -71,49 +71,54 @@ fn main() {
         .collect();
     let left = locations.first().cloned();
     let right = locations.get(1).cloned();
-    let chat = args.iter().any(|a| a == "--chat");
-    let chat_pane = args.iter().any(|a| a == "--chat-pane");
-    let room = args.iter().any(|a| a == "--room");
-    let task_board = args.iter().any(|a| a == "--task-board");
-    let ai_setup = args.iter().any(|a| a == "--ai-setup");
-    let hf_storage = args.iter().any(|a| a == "--hf-storage");
-    if let Err(e) = run_gui(
-        left, right, chat, chat_pane, room, task_board, ai_setup, hf_storage,
-    ) {
+    let startup = Startup {
+        chat: args.iter().any(|a| a == "--chat"),
+        chat_pane: args.iter().any(|a| a == "--chat-pane"),
+        room: args.iter().any(|a| a == "--room"),
+        task_board: args.iter().any(|a| a == "--task-board"),
+        ai_setup: args.iter().any(|a| a == "--ai-setup"),
+        hf_storage: args.iter().any(|a| a == "--hf-storage"),
+    };
+    if let Err(e) = run_gui(left, right, startup) {
         eprintln!("rcommander: {e}");
         std::process::exit(1);
     }
 }
 
-fn run_gui(
-    left: Option<Location>,
-    right: Option<Location>,
+#[derive(Default, Clone, Copy)]
+struct Startup {
     chat: bool,
     chat_pane: bool,
     room: bool,
     task_board: bool,
     ai_setup: bool,
     hf_storage: bool,
+}
+
+fn run_gui(
+    left: Option<Location>,
+    right: Option<Location>,
+    startup: Startup,
 ) -> Result<(), String> {
     let mut app = RCommanderApp::boot(left, right);
-    if chat {
+    if startup.chat {
         app.model.show_chat_panel = true;
     }
-    if chat_pane {
+    if startup.chat_pane {
         app.model.open_chat_beside_files();
     }
-    if room {
+    if startup.room {
         app.open_room_window();
     }
-    if task_board {
+    if startup.task_board {
         app.model.show_workload_window = true;
     }
-    if ai_setup {
+    if startup.ai_setup {
         app.model.open_hf_browser();
         app.model.hf_bootstrap.visible = true;
         app.model.hf_bootstrap_inventory();
     }
-    if hf_storage {
+    if startup.hf_storage {
         app.model.open_hf_storage();
     }
     // Publish the approval endpoint so a `rcommander mcp` client can ask this window instead of
