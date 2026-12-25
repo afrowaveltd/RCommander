@@ -2,6 +2,7 @@
 //! filters/pagination, sanitized model card, variants and storage target.
 
 use crate::model::Model;
+use crate::model::hf_browser::HfAccountState;
 use crate::model::hf_storage::HfStorageMode;
 use crate::theme::Palette;
 use egui::RichText;
@@ -13,6 +14,7 @@ enum Action {
     Next,
     OpenRepo(String),
     Connect,
+    VerifyStored,
     Logout,
     Mode(HfStorageMode),
     ToggleAccount,
@@ -26,6 +28,10 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
     let mode = model.hf_browser.mode;
     let busy = model.hf_browser.busy;
     let connected = model.hf_has_account();
+    let account_state = model.hf_browser.account_state.clone();
+    let account_verifying = model.hf_browser.account_verifying;
+    let account_error = model.hf_browser.account_error.clone();
+    let wallet_locked_file = model.secrets_exist() && !model.secrets_unlocked();
     let page = model.hf_browser.page.clone();
     let info = model.hf_browser.info.clone();
     let card = model.hf_browser.card.clone();
@@ -60,11 +66,7 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                     actions.push(Action::Mode(HfStorageMode::Advanced));
                 }
                 ui.separator();
-                let account_label = if connected {
-                    model.t("hf.account.connected")
-                } else {
-                    model.t("hf.account.anonymous")
-                };
+                let account_label = model.t(account_state.key());
                 if ui.button(account_label).clicked() {
                     actions.push(Action::ToggleAccount);
                 }
@@ -92,51 +94,114 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                             .small()
                             .color(palette.hidden),
                     );
-                    if connected {
-                        if ui.button(model.t("hf.account.disconnect")).clicked() {
+                    ui.label(RichText::new(model.t(account_state.key())).strong().color(
+                        if matches!(account_state, HfAccountState::Verified { .. }) {
+                            palette.accent
+                        } else {
+                            ui.visuals().text_color()
+                        },
+                    ));
+                    if account_verifying {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(model.t("hf.account.verifying"))
+                                    .small()
+                                    .color(palette.hidden),
+                            );
+                        });
+                    }
+                    if let Some(username) = account_state.username() {
+                        ui.label(
+                            RichText::new(
+                                model.tf("hf.account.verified_as", &[("name", username)]),
+                            )
+                            .strong(),
+                        );
+                    }
+                    if let Some(key) = &account_error {
+                        ui.label(
+                            RichText::new(model.t(key))
+                                .small()
+                                .color(ui.visuals().error_fg_color),
+                        );
+                    }
+                    if matches!(account_state, HfAccountState::WalletLocked) {
+                        ui.label(
+                            RichText::new(model.t("hf.account.wallet_locked_hint"))
+                                .small()
+                                .color(ui.visuals().warn_fg_color),
+                        );
+                    }
+                    let token_hint = model.t("hf.account.token_hint").to_string();
+                    let connect_label = if connected {
+                        model.t("hf.account.replace")
+                    } else {
+                        model.t("hf.account.connect")
+                    };
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut model.hf_browser.token_input)
+                                .password(true)
+                                .desired_width(360.0)
+                                .hint_text(token_hint),
+                        );
+                        if ui
+                            .add_enabled(!account_verifying, egui::Button::new(connect_label))
+                            .clicked()
+                        {
+                            actions.push(Action::Connect);
+                        }
+                        if connected
+                            && !account_verifying
+                            && !matches!(account_state, HfAccountState::Verified { .. })
+                            && ui.button(model.t("hf.account.verify_button")).clicked()
+                        {
+                            actions.push(Action::VerifyStored);
+                        }
+                        if connected && ui.button(model.t("hf.account.disconnect")).clicked() {
                             actions.push(Action::Logout);
                         }
-                    } else {
-                        let hint = model.t("hf.account.token_hint").to_string();
-                        ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut model.hf_browser.token_input)
-                                    .password(true)
-                                    .desired_width(360.0)
-                                    .hint_text(hint),
-                            );
-                            if ui.button(model.t("hf.account.connect")).clicked() {
-                                actions.push(Action::Connect);
-                            }
-                        });
+                    });
+                    if wallet_locked_file && matches!(account_state, HfAccountState::WalletLocked) {
                         ui.label(
-                            RichText::new(model.t("hf.account.no_global_import"))
+                            RichText::new(model.t("hf.account.wallet_refuse_logout"))
                                 .small()
                                 .color(palette.hidden),
                         );
-                        if ui.button(model.t("hf.account.token_help_button")).clicked() {
-                            model.hf_browser.show_token_help = !model.hf_browser.show_token_help;
-                        }
-                        if model.hf_browser.show_token_help {
-                            ui.group(|ui| {
-                                ui.label(
-                                    RichText::new(model.t("hf.account.token_help_title")).strong(),
-                                );
-                                for line in [
-                                    "hf.account.token_help.step1",
-                                    "hf.account.token_help.step2",
-                                    "hf.account.token_help.step3",
-                                    "hf.account.token_help.step4",
-                                    "hf.account.token_help.step5",
-                                ] {
-                                    ui.label(model.t(line));
-                                }
-                                ui.hyperlink_to(
-                                    model.t("hf.account.token_help_link"),
-                                    "https://huggingface.co/settings/tokens",
-                                );
-                            });
-                        }
+                    }
+                    ui.label(
+                        RichText::new(model.t("hf.account.no_global_import"))
+                            .small()
+                            .color(palette.hidden),
+                    );
+                    if ui.button(model.t("hf.account.token_help_button")).clicked() {
+                        model.hf_browser.show_token_help = !model.hf_browser.show_token_help;
+                    }
+                    if model.hf_browser.show_token_help {
+                        ui.group(|ui| {
+                            ui.label(
+                                RichText::new(model.t("hf.account.token_help_title")).strong(),
+                            );
+                            for line in [
+                                "hf.account.token_help.step1",
+                                "hf.account.token_help.step2",
+                                "hf.account.token_help.step3",
+                                "hf.account.token_help.step4",
+                                "hf.account.token_help.step5",
+                            ] {
+                                ui.label(model.t(line));
+                            }
+                            ui.label(
+                                RichText::new(model.t("hf.account.token_help.minimal"))
+                                    .small()
+                                    .color(palette.hidden),
+                            );
+                            ui.hyperlink_to(
+                                model.t("hf.account.token_help_link"),
+                                "https://huggingface.co/settings/tokens",
+                            );
+                        });
                     }
                 });
             }
@@ -470,9 +535,13 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
             }
             Action::Connect => {
                 let token = model.hf_browser.token_input.clone();
-                match model.hf_remember_token(&token) {
-                    Ok(()) => {}
-                    Err(key) => model.hf_browser.error = Some(key),
+                if let Err(key) = model.hf_connect_token(&token) {
+                    model.hf_browser.error = Some(key);
+                }
+            }
+            Action::VerifyStored => {
+                if let Err(key) = model.hf_verify_stored_token() {
+                    model.hf_browser.error = Some(key);
                 }
             }
             Action::Logout => {

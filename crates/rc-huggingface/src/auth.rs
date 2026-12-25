@@ -584,7 +584,8 @@ impl std::fmt::Debug for OAuthToken {
 /// Public OAuth application id; a client secret is never embedded in a binary.
 pub const OAUTH_AUTHORIZE_URL: &str = "https://huggingface.co/oauth/authorize";
 pub const OAUTH_TOKEN_URL: &str = "https://huggingface.co/oauth/token";
-pub const DEVICE_CODE_URL: &str = "https://huggingface.co/oauth/device/code";
+/// RFC 8628 device authorization endpoint (official HF docs: /oauth/device).
+pub const DEVICE_CODE_URL: &str = "https://huggingface.co/oauth/device";
 
 pub fn begin_oauth(
     owner: &str,
@@ -629,7 +630,7 @@ pub trait OAuthTransport {
     ) -> Result<OAuthToken, AuthError>;
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeviceFlow {
     pub owner: String,
     pub device_code: String,
@@ -670,6 +671,77 @@ pub enum DevicePoll {
     SlowDown,
     Denied,
     Expired,
+}
+
+impl std::fmt::Debug for DeviceFlow {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeviceFlow")
+            .field("owner", &self.owner)
+            .field("device_code", &"[REDACTED]")
+            .field("user_code", &self.user_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("interval", &self.interval)
+            .field("expires_at", &self.expires_at)
+            .field("used", &self.used)
+            .finish()
+    }
+}
+
+impl DeviceFlow {
+    /// Parse the official device authorization response (`POST /oauth/device`):
+    /// `{device_code, user_code, verification_uri, expires_in, interval}`.
+    /// No client secret is involved for public OAuth apps.
+    pub fn from_official_response(owner: &str, body: &str, now: i64) -> Result<Self, AuthError> {
+        let value: serde_json::Value =
+            serde_json::from_str(body).map_err(|_| AuthError::Invalid)?;
+        let device_code = value
+            .get("device_code")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(AuthError::Invalid)?;
+        let user_code = value
+            .get("user_code")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(AuthError::Invalid)?;
+        let verification_uri = value
+            .get("verification_uri")
+            .and_then(serde_json::Value::as_str)
+            .ok_or(AuthError::Invalid)?;
+        if !verification_uri.starts_with("https://") {
+            return Err(AuthError::Invalid);
+        }
+        let interval = value
+            .get("interval")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(5)
+            .max(1);
+        let expires_in = value
+            .get("expires_in")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(900)
+            .max(1);
+        let mut flow = DeviceFlow::new(
+            owner,
+            device_code,
+            user_code,
+            verification_uri,
+            interval,
+            now,
+        )?;
+        flow.expires_at = now.saturating_add(expires_in.min(3600) as i64);
+        Ok(flow)
+    }
+
+    /// Map an RFC 8628 token endpoint error to the device poll state.
+    pub fn poll_result_from_error(error: &str) -> DevicePoll {
+        match error {
+            "authorization_pending" => DevicePoll::Pending,
+            "slow_down" => DevicePoll::SlowDown,
+            "access_denied" => DevicePoll::Denied,
+            "expired_token" => DevicePoll::Expired,
+            _ => DevicePoll::Denied,
+        }
+    }
 }
 
 impl AccountManager {
@@ -965,6 +1037,58 @@ mod tests {
                 }
             )
             .contains("hf_abcdef")
+        );
+    }
+
+    #[test]
+    fn device_flow_contract_matches_official_public_app_response_and_errors() {
+        assert_eq!(DEVICE_CODE_URL, "https://huggingface.co/oauth/device");
+        assert_eq!(OAUTH_TOKEN_URL, "https://huggingface.co/oauth/token");
+        assert_eq!(
+            OAUTH_AUTHORIZE_URL,
+            "https://huggingface.co/oauth/authorize"
+        );
+        let body = r#"{
+            "device_code":"dev-secret",
+            "user_code":"ABCD-EFGH",
+            "verification_uri":"https://huggingface.co/oauth/device",
+            "expires_in":600,
+            "interval":5
+        }"#;
+        let flow = DeviceFlow::from_official_response("alice", body, 1000).unwrap();
+        assert_eq!(flow.owner, "alice");
+        assert_eq!(flow.user_code, "ABCD-EFGH");
+        assert_eq!(flow.verification_uri, "https://huggingface.co/oauth/device");
+        assert_eq!(flow.interval, 5);
+        assert_eq!(flow.expires_at, 1600);
+        assert!(!format!("{flow:?}").contains("dev-secret"));
+        assert!(matches!(
+            DeviceFlow::from_official_response(
+                "alice",
+                r#"{"device_code":"d","user_code":"u","verification_uri":"http://insecure.test"}"#,
+                1000
+            ),
+            Err(AuthError::Invalid)
+        ));
+        assert!(matches!(
+            DeviceFlow::from_official_response("alice", "{}", 1000),
+            Err(AuthError::Invalid)
+        ));
+        assert_eq!(
+            DeviceFlow::poll_result_from_error("authorization_pending"),
+            DevicePoll::Pending
+        );
+        assert_eq!(
+            DeviceFlow::poll_result_from_error("slow_down"),
+            DevicePoll::SlowDown
+        );
+        assert_eq!(
+            DeviceFlow::poll_result_from_error("access_denied"),
+            DevicePoll::Denied
+        );
+        assert_eq!(
+            DeviceFlow::poll_result_from_error("expired_token"),
+            DevicePoll::Expired
         );
     }
 

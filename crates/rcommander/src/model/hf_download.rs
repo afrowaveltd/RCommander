@@ -428,6 +428,13 @@ impl Model {
         let license = info.license.clone();
         let license_acknowledged = self.hf_browser.terms_accepted;
         let needs_account = (info.gated || info.private) && !self.hf_has_account();
+        if needs_account {
+            self.hf_browser.account_state = if self.secrets_exist() && !self.secrets_unlocked() {
+                crate::model::hf_browser::HfAccountState::WalletLocked
+            } else {
+                crate::model::hf_browser::HfAccountState::TokenMissing
+            };
+        }
         let blocker = if needs_account {
             Some("hf.download.block.auth".to_string())
         } else if storage_blocker.is_some() {

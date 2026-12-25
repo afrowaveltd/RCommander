@@ -20,6 +20,6 @@ pub use auth::{
 };
 pub use hub::{
     FileEntry, HubClient, HubError, HubRef, HubRequest, HubResponse, HubTransport, ModelInfo,
-    ModelSummary, SearchPage, SearchQuery, authorize_header, is_trusted_hub_host,
+    ModelSummary, SearchPage, SearchQuery, WhoAmI, authorize_header, is_trusted_hub_host,
     parse_hub_reference, sanitize_markdown,
 };

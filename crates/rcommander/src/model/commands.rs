@@ -1902,6 +1902,7 @@ impl Model {
         self.secret_passphrase = Some(passphrase.to_string());
         self.invalidate_provider_key_statuses();
         let count = self.secrets.accounts().len().to_string();
+        self.hf_after_wallet_unlocked();
         self.report(self.tf("dialog.secrets.unlocked", &[("count", &count)]));
         Ok(())
     }
@@ -1916,6 +1917,7 @@ impl Model {
         }
         self.secrets = Box::new(rc_core::secrets::MemoryStore::new());
         self.invalidate_provider_key_statuses();
+        self.hf_after_wallet_locked();
         self.report(self.t("dialog.secrets.locked"));
     }
 

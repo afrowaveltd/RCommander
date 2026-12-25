@@ -320,9 +320,131 @@ fn scalar_text(value: &serde_json::Value) -> Option<String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WhoAmI {
+    pub name: String,
+    pub fullname: Option<String>,
+    pub account_type: String,
+    pub auth_type: Option<String>,
+    pub token_display_name: Option<String>,
+    pub role: Option<String>,
+    pub permissions: Vec<String>,
+    pub can_read_gated_repos: bool,
+}
+
+impl WhoAmI {
+    pub fn from_json(body: &str) -> Result<Self, HubError> {
+        let value: serde_json::Value =
+            serde_json::from_str(body).map_err(|_| HubError::InvalidResponse)?;
+        let name = value
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| !name.trim().is_empty())
+            .ok_or(HubError::InvalidResponse)?
+            .to_string();
+        let fullname = value
+            .get("fullname")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let account_type = value
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("user")
+            .to_string();
+        let auth = value.get("auth");
+        let auth_type = auth
+            .and_then(|auth| auth.get("type"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let access = auth.and_then(|auth| auth.get("accessToken"));
+        let token_display_name = access
+            .and_then(|access| access.get("displayName"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let role = access
+            .and_then(|access| access.get("role"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string);
+        let mut permissions: Vec<String> = Vec::new();
+        let fine = access.and_then(|access| access.get("fineGrained"));
+        let mut push_permission = |permission: &str| {
+            if !permission.is_empty()
+                && !permissions
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(permission))
+            {
+                permissions.push(permission.to_string());
+            }
+        };
+        if let Some(global) = fine
+            .and_then(|fine| fine.get("global"))
+            .and_then(serde_json::Value::as_array)
+        {
+            for permission in global.iter().filter_map(serde_json::Value::as_str) {
+                push_permission(permission);
+            }
+        }
+        if let Some(scoped) = fine
+            .and_then(|fine| fine.get("scoped"))
+            .and_then(serde_json::Value::as_array)
+        {
+            for scope in scoped {
+                for permission in scope
+                    .get("permissions")
+                    .and_then(serde_json::Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(serde_json::Value::as_str)
+                {
+                    push_permission(permission);
+                }
+            }
+        }
+        let can_read_gated_repos = fine
+            .and_then(|fine| fine.get("canReadGatedRepos"))
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        Ok(Self {
+            name,
+            fullname,
+            account_type,
+            auth_type,
+            token_display_name,
+            role,
+            permissions,
+            can_read_gated_repos,
+        })
+    }
+
+    /// Whether this token can read repository contents (public, gated or
+    /// private according to the account's own access).
+    pub fn can_read_repositories(&self) -> bool {
+        let role = self.role.as_deref().unwrap_or("").to_ascii_lowercase();
+        if matches!(
+            role.as_str(),
+            "finegrained" | "fine-grained" | "fine_grained"
+        ) {
+            return self.can_read_gated_repos
+                || self
+                    .permissions
+                    .iter()
+                    .any(|permission| permission.eq_ignore_ascii_case("repo.content.read"));
+        }
+        if matches!(role.as_str(), "read" | "write" | "admin" | "owner") {
+            return true;
+        }
+        // OAuth/session tokens and roles not listed by whoami-v2 are already
+        // authenticated; do not invent a denial without evidence.
+        true
+    }
+}
+
 pub struct HubClient<T: HubTransport> {
     transport: T,
     base: String,
+    /// Loopback fixture base; bearer auth is attached only to this exact base
+    /// in fixture mode, never in production (`None` uses the Hub host rule).
+    fixture_base: Option<String>,
 }
 
 impl<T: HubTransport> HubClient<T> {
@@ -330,13 +452,18 @@ impl<T: HubTransport> HubClient<T> {
         Self {
             transport,
             base: HUB_BASE.to_string(),
+            fixture_base: None,
         }
     }
 
     /// Point the client at a loopback fixture in tests. Production always uses
     /// `HUB_BASE`; callers must not pass untrusted hosts here.
     pub fn with_base(transport: T, base: String) -> Self {
-        Self { transport, base }
+        Self {
+            transport,
+            fixture_base: Some(base.clone()),
+            base,
+        }
     }
 
     pub fn transport_mut(&mut self) -> &mut T {
@@ -345,7 +472,16 @@ impl<T: HubTransport> HubClient<T> {
 
     fn get(&mut self, url: String, token: Option<&str>) -> Result<HubResponse, HubError> {
         let mut headers = Vec::new();
-        if let Some(header) = authorize_header(&url, token) {
+        let fixture_header = self
+            .fixture_base
+            .as_deref()
+            .filter(|base| url.starts_with(*base))
+            .and_then(|_| {
+                token
+                    .filter(|value| !value.trim().is_empty())
+                    .map(|value| ("Authorization".to_string(), format!("Bearer {value}")))
+            });
+        if let Some(header) = authorize_header(&url, token).or(fixture_header) {
             headers.push(header);
         }
         let response = self.transport.get(&HubRequest {
@@ -463,6 +599,19 @@ impl<T: HubTransport> HubClient<T> {
                 })
         });
         Ok(SearchPage { models, next })
+    }
+
+    /// Verify a token against the official whoami-v2 endpoint. The token is sent
+    /// only as the bearer header to the configured Hub base (production Hub or a
+    /// loopback fixture) through the injected transport.
+    pub fn whoami(&mut self, token: &str) -> Result<WhoAmI, HubError> {
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(HubError::Unauthorized);
+        }
+        let url = format!("{}/api/whoami-v2", self.base.trim_end_matches('/'));
+        let response = self.get(url, Some(token))?;
+        WhoAmI::from_json(&response.body)
     }
 
     pub fn model_info(
@@ -848,5 +997,91 @@ mod tests {
         assert!(!card.to_ascii_lowercase().contains("<script"));
         let request = &client.transport_mut().requests[0];
         assert!(request.url.ends_with("/org/m/raw/main/README.md"));
+    }
+
+    #[test]
+    fn whoami_verifies_official_payload_and_reports_missing_fine_grained_read() {
+        let body = r#"{
+            "type":"user",
+            "name":"alice",
+            "fullname":"Alice Example",
+            "auth":{"type":"access_token","accessToken":{
+                "displayName":"rc-read",
+                "role":"fineGrained",
+                "fineGrained":{
+                    "canReadGatedRepos":false,
+                    "global":[],
+                    "scoped":[{"entity":{"type":"user","name":"alice"},"permissions":["repo.content.read"]}]
+                }
+            }}
+        }"#;
+        let mut client = HubClient::new(Fixture {
+            responses: vec![ok(body, &[])].into(),
+            requests: vec![],
+        });
+        let who = client.whoami("hf_secret_token").unwrap();
+        assert_eq!(who.name, "alice");
+        assert_eq!(who.fullname.as_deref(), Some("Alice Example"));
+        assert_eq!(who.role.as_deref(), Some("fineGrained"));
+        assert_eq!(who.permissions, vec!["repo.content.read".to_string()]);
+        assert!(who.can_read_repositories());
+        let request = &client.transport_mut().requests[0];
+        assert!(request.url.ends_with("/api/whoami-v2"));
+        assert!(
+            request
+                .headers
+                .iter()
+                .any(|(name, value)| name == "Authorization" && value == "Bearer hf_secret_token")
+        );
+
+        let denied = r#"{"name":"alice","auth":{"accessToken":{"role":"fineGrained","fineGrained":{"canReadGatedRepos":false,"global":[],"scoped":[{"permissions":["inference.serverless.write"]}]}}}}"#;
+        let mut denied_client = HubClient::new(Fixture {
+            responses: vec![ok(denied, &[])].into(),
+            requests: vec![],
+        });
+        let who = denied_client.whoami("hf_secret").unwrap();
+        assert!(!who.can_read_repositories());
+        assert!(!who.can_read_gated_repos);
+        assert_eq!(
+            who.permissions,
+            vec!["inference.serverless.write".to_string()]
+        );
+
+        let gated = r#"{"name":"alice","auth":{"accessToken":{"role":"fineGrained","fineGrained":{"canReadGatedRepos":true,"global":[],"scoped":[]}}}}"#;
+        let mut gated_client = HubClient::new(Fixture {
+            responses: vec![ok(gated, &[])].into(),
+            requests: vec![],
+        });
+        assert!(
+            gated_client
+                .whoami("hf_secret")
+                .unwrap()
+                .can_read_repositories()
+        );
+
+        let classic = r#"{"name":"alice","auth":{"accessToken":{"role":"read"}}}"#;
+        let mut classic_client = HubClient::new(Fixture {
+            responses: vec![ok(classic, &[])].into(),
+            requests: vec![],
+        });
+        assert!(
+            classic_client
+                .whoami("hf_secret")
+                .unwrap()
+                .can_read_repositories()
+        );
+
+        let mut unauthenticated = HubClient::new(Fixture {
+            responses: vec![Err(HubError::Unauthorized)].into(),
+            requests: vec![],
+        });
+        assert!(matches!(
+            unauthenticated.whoami("hf_secret"),
+            Err(HubError::Unauthorized)
+        ));
+        assert!(matches!(
+            unauthenticated.whoami(" "),
+            Err(HubError::Unauthorized)
+        ));
     }
 }

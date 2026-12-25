@@ -1,3 +1,17 @@
+## 2026-12-25 — Verified HF token flow and OAuth contract check
+
+Token paste now verifies against official whoami-v2 via EgressBroker before
+storing, shows all account states and verified username, protects an existing
+working token from invalid replacements, fences stale/interrupted verification,
+integrates wallet lock/unlock and blocks logout until a locked wallet is
+unlocked. Token help updated (anonymous vs needed, official page, minimum
+permissions). Official device-code OAuth documented and auth contracts aligned
+(`/oauth/device`, response/error parsers, redacted device code); interactive
+OAuth login awaits a public client ID and broker POST grant. hf_browser 9/0,
+hf_download 5/0, rc-huggingface 38/0, i18n_keys 5/0, focused clippy clean.
+Details: `Docs/HuggingFaceAccountTokenFlow-2026-12-25.md`. Next: Priority 2
+standalone Bootstrap runtime, or native GUI/Windows verification.
+
 ## 2026-12-25 — Shared asynchronous directory picker
 
 New reusable `rc-core::dir_picker` state + `rcommander` worker-backed picker

@@ -1,5 +1,25 @@
 # Implementation Status
 
+## 2026-12-25 — Verified Hugging Face token flow, account states and OAuth contract check
+
+HF account handling now distinguishes anonymous access, missing token, stored
+but unverified token, waiting for wallet unlock, verified account with username,
+invalid/revoked token, insufficient permission and temporarily unavailable
+service. Pasted tokens are validated locally, verified on a worker thread
+through EgressBroker against the official `api/whoami-v2` endpoint, and stored
+in the owner-scoped wallet only after verification; invalid, under-permissioned
+or unreachable replacements keep the existing working token and verified state.
+Verification results are fenced by job/owner/epoch, wallet lock/unlock hooks
+integrate with pending secrets, and logout refuses while an encrypted wallet is
+locked. Token help now explains anonymous vs account use, the official token
+page and minimum read-only permissions. Official public-app device-code OAuth
+is available (no client secret; `/oauth/device` + `/oauth/token`); the existing
+auth contracts were corrected/parsed accordingly, but the interactive OAuth
+button awaits an owner-registered public client ID and POST-capable broker grant.
+EN/CS/AR strings added in both trees. Tests: hf_browser 9/0, hf_download 5/0,
+rc-huggingface 38/0, i18n_keys 5/0, focused Clippy clean. Details:
+`Docs/HuggingFaceAccountTokenFlow-2026-12-25.md`.
+
 ## 2026-12-25 — Shared asynchronous directory picker for HF storage
 
 Added reusable `rc-core::dir_picker` state (list-only worker read, canonical
