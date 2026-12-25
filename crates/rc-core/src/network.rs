@@ -148,9 +148,9 @@ pub struct ProxyUrl {
     pub port: u16,
 }
 
-impl TryFrom<&str> for ProxyUrl {
-    type Error = InvalidProxyEndpoint;
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl std::str::FromStr for ProxyUrl {
+    type Err = InvalidProxyEndpoint;
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
         let value = value.trim();
         let (scheme, authority) = value.split_once("://").ok_or(InvalidProxyEndpoint)?;
         let scheme = if scheme.eq_ignore_ascii_case("http") {
@@ -202,6 +202,13 @@ impl TryFrom<&str> for ProxyUrl {
             (host.to_ascii_lowercase(), port)
         };
         Ok(Self { scheme, host, port })
+    }
+}
+
+impl TryFrom<&str> for ProxyUrl {
+    type Error = InvalidProxyEndpoint;
+    fn try_from(value: &str) -> Result<Self, Self::Error> {
+        value.parse()
     }
 }
 
