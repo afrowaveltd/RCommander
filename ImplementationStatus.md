@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-25 — Local workspace gates and resource measurements
+
+At revision `96d4208` (Linux x86_64, rustc/cargo 1.97.1, isolated config,
+sequential runs): `cargo fmt --all --check` exit 0; strict Clippy workspace
+all-targets exit 0 (23 s, ~9.1 GiB peak used); `cargo test --locked --workspace`
+4377 passed / 0 failed / 51 ignored in 276 s (10.63 GiB peak used, swap flat
+3.72 GiB); `--all-targets` 4354 passed / 0 failed / 51 ignored in 25 s (8.48 GiB
+peak); release workspace build exit 0 in 215 s (10.27 GiB peak). Ignored tests
+are intentional opt-in/live/helper cases; manually run opt-in real tests passed
+(`real_model_opt_in`, both `first_ai_acceptance` tests). Native Windows VM
+192.168.1.27 unreachable (no route/ICMP, TCP/22 closed, no vmware-vmx), so
+native Windows acceptance remains open/blocked. Hosted CI on the latest commit
+is tracked separately. Details: `Docs/WorkspaceGates-2026-12-25.md`.
+
 ## 2026-12-25 — First AI Setup UX audit, native Xvfb GUI evidence and HF OAuth owner guide
 
 Added deterministic startup flags `--ai-setup` (opens HF browser with expanded

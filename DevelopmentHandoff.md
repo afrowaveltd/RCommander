@@ -1,3 +1,11 @@
+## 2026-12-25 — Local gates and resource measurements
+
+fmt/clippy/workspace/all-targets/release all exit 0 at 96d4208; workspace 4377
+passed/51 ignored, all-targets 4354 passed/51 ignored; peak used RAM 10.63 GiB,
+swap flat 3.72 GiB; no stacked builds. Windows VM unreachable (blocker). Docs:
+`Docs/WorkspaceGates-2026-12-25.md`. Next: wait latest hosted CI, push final
+evidence, then Windows when reachable / OAuth owner client ID / AB slices.
+
 ## 2026-12-25 — First AI Setup UX audit, GUI render evidence, HF OAuth guide
 
 Added `--ai-setup`/`--hf-storage` startup flags, scrollable HF window, expanded

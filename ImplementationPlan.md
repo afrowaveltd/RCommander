@@ -51,6 +51,27 @@ containment before live navigation. Reuse P2, Inbox and research evidence.
 Keep HF.1–HF.4 delivery independent and first in the current queue.
 
 
+**2026-12-25 — Verified runtime manager, First AI Setup grounding and acceptance (owner request).**
+Delivered this turn: trusted runtime catalog (independent manifest + digest
+pins, package manifest alone refused), packaging/bundling pipeline script,
+desktop runtime manager UI (probe status/devices, recommended package license/
+source, local package folder selection, install/update, rollback, confirmed
+inactive removal), Bootstrap Agent grounding layers and five-case practical
+qualification suite, isolated real first-AI acceptance with approved SmolLM2
+Q8_0 and trusted local runtime package, Xvfb GUI render evidence, and beginner
+inventory cleanup. Local gates green (fmt, strict Clippy all-targets, workspace
+4377 tests, all-targets 4354 tests, release build; peak ~10.6 GiB used). Open:
+native Windows VM acceptance (VM unreachable/no route), hosted CI result on the
+latest commit, OAuth device-flow button (needs owner-registered public client
+ID + narrow broker POST grant — steps in
+`Docs/HuggingFaceUxAcceptance-2026-12-25.md`), direct folder picker inside the
+proposal storage row, and AB.3/AB.4 visual/screenshot slices (AB.1/AB.2
+session/Chrome containment remain the baseline). Evidence:
+`Docs/RuntimeManagerTrustAndDistribution-2026-12-25.md`,
+`Docs/BootstrapGroundingAndQualification-2026-12-25.md`,
+`Docs/FirstAiAcceptance-2026-12-25.md`, `Docs/FirstAiSetupUxAudit-2026-12-25.md`,
+`Docs/HuggingFaceUxAcceptance-2026-12-25.md`, `Docs/WorkspaceGates-2026-12-25.md`.
+
 **2026-12-24 — RC Cube and adaptive graphics (planned).** Optional six-face
 working environments, each face an independent workspace with its own panels,
 tabs, history, selections and state; hidden faces keep running; rotation,
