@@ -27,12 +27,12 @@ use rc_runtime::bootstrap_run::{
 };
 use rc_runtime::llama_cpp::{
     GpuSelection, LlamaCppCapabilities, LlamaCppConfig, LlamaServer, probe_llama_cpp,
-    verify_runtime_package,
 };
 use rc_runtime::maintenance::{
     BoundedMaintenanceHelper, MAINTENANCE_VERSION, MaintenanceKind, MaintenanceRequest,
     approve_request,
 };
+use rc_runtime::runtime_distribution::{self, TrustedRuntimeCatalog};
 use rc_runtime::runtime_store::{self, RuntimeVersionInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -62,6 +62,11 @@ pub struct DesktopBootstrapBackend {
     runtime_package_source: Option<PathBuf>,
     helper_consumed_request: Option<String>,
     discover_system_runtime: bool,
+    trusted_runtime_catalog: TrustedRuntimeCatalog,
+    trusted_catalog_error: Option<String>,
+    bundled_runtime_root: Option<PathBuf>,
+    pending_runtime_source: Option<PathBuf>,
+    gpu_vendors_hint: Option<Vec<Option<String>>>,
 }
 
 pub fn host_machine_id() -> String {
@@ -174,6 +179,22 @@ impl DesktopBootstrapBackend {
         let runtime_package_source = std::env::var_os("RC_LLAMA_RUNTIME_PACKAGE")
             .map(PathBuf::from)
             .filter(|path| path.is_dir());
+        let mut trusted_runtime_catalog = TrustedRuntimeCatalog::embedded();
+        let mut trusted_catalog_error = None;
+        if let Some(path) = std::env::var_os("RC_RUNTIME_TRUST_CATALOG") {
+            match std::fs::read_to_string(&path)
+                .map_err(|error| error.to_string())
+                .and_then(|text| {
+                    TrustedRuntimeCatalog::parse(&text).map_err(|error| error.to_string())
+                }) {
+                Ok(catalog) => trusted_runtime_catalog = catalog,
+                Err(error) => {
+                    trusted_catalog_error = Some(format!(
+                        "bootstrap.err.runtime_untrusted:trusted catalog could not be read: {error}"
+                    ));
+                }
+            }
+        }
         Self {
             owner,
             config_dir,
@@ -198,6 +219,85 @@ impl DesktopBootstrapBackend {
             runtime_package_source,
             helper_consumed_request: None,
             discover_system_runtime: true,
+            trusted_runtime_catalog,
+            trusted_catalog_error,
+            bundled_runtime_root: runtime_distribution::default_bundled_runtime_root(),
+            pending_runtime_source: None,
+            gpu_vendors_hint: None,
+        }
+    }
+
+    /// Override the trusted runtime catalog (release packaging and tests must
+    /// supply entries from an independent catalog, never from a package).
+    pub fn set_trusted_runtime_catalog(&mut self, catalog: TrustedRuntimeCatalog) {
+        self.trusted_runtime_catalog = catalog;
+        self.trusted_catalog_error = None;
+    }
+
+    pub fn set_bundled_runtime_root(&mut self, root: Option<PathBuf>) {
+        self.bundled_runtime_root = root;
+    }
+
+    pub fn set_gpu_vendors_hint(&mut self, vendors: Vec<Option<String>>) {
+        self.gpu_vendors_hint = Some(vendors);
+    }
+
+    pub fn trusted_runtime_catalog(&self) -> &TrustedRuntimeCatalog {
+        &self.trusted_runtime_catalog
+    }
+
+    pub fn runtime_capabilities(&self) -> Option<&LlamaCppCapabilities> {
+        self.capabilities.as_ref()
+    }
+
+    /// Best trusted package for this host and the currently detected GPU vendors.
+    pub fn recommended_runtime_entry(
+        &self,
+    ) -> Option<rc_runtime::runtime_distribution::TrustedRuntimeEntry> {
+        let vendors = self.gpu_vendors_hint.clone().unwrap_or_else(|| {
+            rc_runtime::bootstrap::collect_inventory()
+                .gpus
+                .into_iter()
+                .map(|gpu| gpu.vendor)
+                .collect()
+        });
+        self.trusted_runtime_catalog
+            .recommended_for_host(std::env::consts::OS, std::env::consts::ARCH, &vendors)
+            .cloned()
+    }
+
+    /// Install/update from the offered source (configured package source or a
+    /// bundled trusted package). Fails honestly when no verified source exists.
+    pub fn install_offered_runtime(&mut self) -> Result<String, String> {
+        match self.runtime_install_request() {
+            RuntimeCheck::Missing {
+                install_request: Some(request),
+                ..
+            } => self.install_runtime(&request),
+            RuntimeCheck::Missing { detail, .. } => Err(detail),
+            RuntimeCheck::Ready { .. } => Err("bootstrap.err.runtime_already_ready".into()),
+        }
+    }
+
+    /// Remove an inactive runtime version from the user store.
+    pub fn remove_runtime_version(&mut self, version_id: &str) -> Result<(), String> {
+        runtime_store::remove_runtime_version(&self.runtime_store_root, version_id)
+            .map_err(|error| format!("bootstrap.err.runtime_store:{error}"))
+    }
+
+    /// Install a manually selected local runtime package after checking it
+    /// against the trusted catalog. It is refused without changing anything
+    /// when the package or its digest is not in the catalog.
+    pub fn install_local_runtime_package(&mut self, source: &Path) -> Result<String, String> {
+        self.runtime_package_source = Some(source.to_path_buf());
+        self.pending_runtime_source = None;
+        match self.runtime_install_request() {
+            RuntimeCheck::Missing {
+                install_request: Some(request),
+                ..
+            } => self.install_runtime(&request),
+            RuntimeCheck::Missing { detail, .. } => Err(detail),
+            RuntimeCheck::Ready { .. } => Err("bootstrap.err.runtime_already_ready".into()),
         }
     }
 
@@ -236,10 +336,15 @@ impl DesktopBootstrapBackend {
     }
 
     pub fn from_model(model: &mut Model, control: StreamControl) -> Self {
-        let program = model
-            .hf_llama_program_for_bootstrap()
-            .or_else(find_llama_program);
-        Self::new(
+        let discover_system = model.runtime_discovery_override.unwrap_or(true);
+        let program = if discover_system {
+            model
+                .hf_llama_program_for_bootstrap()
+                .or_else(find_llama_program)
+        } else {
+            None
+        };
+        let mut backend = Self::new(
             model.hf_owner(),
             model.config_dir(),
             model.egress_broker(),
@@ -247,7 +352,20 @@ impl DesktopBootstrapBackend {
             model.hf_token(),
             program,
             control,
-        )
+        );
+        if let Some(catalog) = &model.runtime_catalog_override {
+            backend.set_trusted_runtime_catalog(catalog.clone());
+        }
+        if let Some(source) = &model.runtime_package_source_override {
+            backend.set_runtime_package_source(source.clone());
+        }
+        if let Some(root) = &model.runtime_bundled_root_override {
+            backend.set_bundled_runtime_root(Some(root.clone()));
+        }
+        if let Some(discover) = model.runtime_discovery_override {
+            backend.set_system_runtime_discovery(discover);
+        }
+        backend
     }
 
     fn storage_config_path(&self) -> PathBuf {
@@ -1252,28 +1370,74 @@ impl DesktopBootstrapBackend {
         }
     }
 
-    fn runtime_install_request(&self) -> RuntimeCheck {
-        let Some(source) = self.runtime_package_source.clone() else {
+    fn bundled_runtime_source(&self) -> Option<PathBuf> {
+        let root = self.bundled_runtime_root.clone()?;
+        let sources = runtime_distribution::bundled_runtime_sources(&root);
+        if sources.is_empty() {
+            return None;
+        }
+        let vendors = self.gpu_vendors_hint.clone().unwrap_or_else(|| {
+            rc_runtime::bootstrap::collect_inventory()
+                .gpus
+                .into_iter()
+                .map(|gpu| gpu.vendor)
+                .collect()
+        });
+        let recommended = self
+            .trusted_runtime_catalog
+            .recommended_for_host(std::env::consts::OS, std::env::consts::ARCH, &vendors)
+            .map(|entry| entry.package.clone())?;
+        sources.into_iter().find(|source| {
+            self.trusted_runtime_catalog
+                .verify_source(source)
+                .is_ok_and(|package| package == recommended)
+        })
+    }
+
+    fn trusted_install_manifest(
+        &self,
+        source: &Path,
+    ) -> Result<rc_runtime::llama_cpp::RuntimePackage, String> {
+        let package = self
+            .trusted_runtime_catalog
+            .verify_source(source)
+            .map_err(|error| format!("bootstrap.err.runtime_untrusted:{error}"))?;
+        if !package.target_os.eq_ignore_ascii_case(std::env::consts::OS)
+            || !package
+                .target_arch
+                .eq_ignore_ascii_case(std::env::consts::ARCH)
+        {
+            return Err("bootstrap.err.runtime_platform".into());
+        }
+        Ok(package)
+    }
+
+    fn runtime_install_request(&mut self) -> RuntimeCheck {
+        if let Some(error) = &self.trusted_catalog_error {
+            return RuntimeCheck::Missing {
+                install_request: None,
+                detail: error.clone(),
+            };
+        }
+        let source = if let Some(source) = self.runtime_package_source.clone() {
+            source
+        } else if let Some(source) = self.bundled_runtime_source() {
+            source
+        } else {
             return RuntimeCheck::Missing {
                 install_request: None,
                 detail: "bootstrap.err.runtime_missing".into(),
             };
         };
-        let package = match runtime_store::read_package_manifest(&source) {
+        let package = match self.trusted_install_manifest(&source) {
             Ok(package) => package,
-            Err(error) => {
+            Err(detail) => {
                 return RuntimeCheck::Missing {
                     install_request: None,
-                    detail: format!("bootstrap.err.runtime_package:{error}"),
+                    detail,
                 };
             }
         };
-        if let Err(error) = verify_runtime_package(&source, &package) {
-            return RuntimeCheck::Missing {
-                install_request: None,
-                detail: format!("bootstrap.err.runtime_package:{error}"),
-            };
-        }
         let digest = match runtime_store::runtime_package_digest(&package) {
             Ok(digest) => digest,
             Err(error) => {
@@ -1299,6 +1463,7 @@ impl DesktopBootstrapBackend {
             current_state: "runtime-missing".into(),
             expires_at: now_seconds() + 900,
         };
+        self.pending_runtime_source = Some(source);
         RuntimeCheck::Missing {
             install_request: Some(request),
             detail: "bootstrap.err.runtime_missing".into(),
@@ -1340,11 +1505,11 @@ impl BootstrapRunBackend for DesktopBootstrapBackend {
         request: &rc_runtime::maintenance::MaintenanceRequest,
     ) -> Result<String, String> {
         let source = self
-            .runtime_package_source
+            .pending_runtime_source
             .clone()
+            .or_else(|| self.runtime_package_source.clone())
             .ok_or_else(|| "bootstrap.err.helper_unavailable".to_string())?;
-        let package = runtime_store::read_package_manifest(&source)
-            .map_err(|error| format!("bootstrap.err.runtime_package:{error}"))?;
+        let package = self.trusted_install_manifest(&source)?;
         let machine_id = host_machine_id();
         let now = now_seconds();
         let approval = approve_request(request, &self.owner, &machine_id, now)
@@ -1359,6 +1524,7 @@ impl BootstrapRunBackend for DesktopBootstrapBackend {
             .execute_runtime_install(request, &approval, &source, &package, now)
             .map_err(|error| format!("bootstrap.err.helper:{error}"))?;
         self.helper_consumed_request = helper.consumed_request_id().map(str::to_string);
+        self.pending_runtime_source = None;
         let program = installed.executable;
         self.program = Some(program.clone());
         self.capabilities = None;
@@ -2069,7 +2235,11 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn runtime_package_fixture(source: &Path, version: &str, device_line: &str) {
+    fn runtime_package_fixture(
+        source: &Path,
+        version: &str,
+        device_line: &str,
+    ) -> rc_runtime::llama_cpp::RuntimePackage {
         use std::os::unix::fs::PermissionsExt;
         std::fs::create_dir_all(source).unwrap();
         let script = format!(
@@ -2100,6 +2270,28 @@ mod tests {
             serde_json::to_vec_pretty(&package).unwrap(),
         )
         .unwrap();
+        package
+    }
+
+    #[cfg(unix)]
+    fn catalog_with(
+        packages: &[rc_runtime::llama_cpp::RuntimePackage],
+    ) -> rc_runtime::runtime_distribution::TrustedRuntimeCatalog {
+        rc_runtime::runtime_distribution::TrustedRuntimeCatalog {
+            version: rc_runtime::runtime_distribution::TRUSTED_CATALOG_VERSION,
+            entries: packages
+                .iter()
+                .map(
+                    |package| rc_runtime::runtime_distribution::TrustedRuntimeEntry {
+                        package: package.clone(),
+                        package_sha256: rc_runtime::runtime_store::runtime_package_digest(package)
+                            .unwrap(),
+                        source_url: "https://example.invalid/llama.cpp".into(),
+                        source_revision: "fixture".into(),
+                    },
+                )
+                .collect(),
+        }
     }
 
     #[cfg(unix)]
@@ -2110,10 +2302,13 @@ mod tests {
         std::fs::create_dir_all(&cfg).unwrap();
         let source_v1 = dir.path().join("pkg-v1");
         let source_v2 = dir.path().join("pkg-v2");
-        runtime_package_fixture(&source_v1, "3600", "  Vulkan0: Fixture GPU (2048 MiB)");
-        runtime_package_fixture(&source_v2, "3700", "  CUDA0: Fixture GPU (4096 MiB)");
+        let package_v1 =
+            runtime_package_fixture(&source_v1, "3600", "  Vulkan0: Fixture GPU (2048 MiB)");
+        let package_v2 =
+            runtime_package_fixture(&source_v2, "3700", "  CUDA0: Fixture GPU (4096 MiB)");
         let mut backend = backend_at(&cfg);
         backend.set_system_runtime_discovery(false);
+        backend.set_trusted_runtime_catalog(catalog_with(&[package_v1, package_v2]));
         backend.set_runtime_package_source(source_v1.clone());
 
         let check = backend.check_runtime(BootstrapRuntime::LlamaCpp);
@@ -2213,5 +2408,96 @@ mod tests {
             }
             other => panic!("rolled back runtime should be ready, got {other:?}"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn untrusted_packages_are_refused_and_bundled_trusted_packages_can_be_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("profile");
+        std::fs::create_dir_all(&cfg).unwrap();
+        let source_v1 = dir.path().join("pkg-v1");
+        let source_v2 = dir.path().join("pkg-v2");
+        let source_untrusted = dir.path().join("pkg-untrusted");
+        let package_v1 =
+            runtime_package_fixture(&source_v1, "3600", "  CUDA0: Fixture GPU (2048 MiB)");
+        let package_v2 =
+            runtime_package_fixture(&source_v2, "3700", "  CUDA0: Fixture GPU (2048 MiB)");
+        let _untrusted =
+            runtime_package_fixture(&source_untrusted, "3900", "  CUDA0: Fixture GPU (1 MiB)");
+        let bundled_root = dir.path().join("bundled");
+        let bundled_v1 = bundled_root.join("3600-cpu");
+        std::fs::create_dir_all(&bundled_v1).unwrap();
+        for name in ["llama-server", "LICENSE", "THIRD_PARTY_NOTICES.md"] {
+            std::fs::copy(source_v1.join(name), bundled_v1.join(name)).unwrap();
+        }
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            bundled_v1.join("llama-server"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::write(
+            bundled_v1.join(rc_runtime::runtime_store::RUNTIME_MANIFEST_FILE),
+            serde_json::to_vec_pretty(&package_v1).unwrap(),
+        )
+        .unwrap();
+
+        let mut backend = backend_at(&cfg);
+        backend.set_system_runtime_discovery(false);
+        backend.set_trusted_runtime_catalog(catalog_with(&[package_v1, package_v2]));
+        backend.set_bundled_runtime_root(Some(bundled_root));
+        backend.set_gpu_vendors_hint(vec![Some("NVIDIA".into())]);
+
+        // Bundled trusted package is offered automatically for the host.
+        let check = backend.check_runtime(BootstrapRuntime::LlamaCpp);
+        let RuntimeCheck::Missing {
+            install_request: Some(request),
+            ..
+        } = check
+        else {
+            panic!("expected bundled runtime request, got {check:?}");
+        };
+        let installed = backend.install_runtime(&request).unwrap();
+        assert!(Path::new(&installed).starts_with(backend.runtime_store_root()));
+        let versions = backend.runtime_versions().unwrap();
+        assert_eq!(versions.len(), 1);
+        assert!(versions[0].active);
+        assert_eq!(versions[0].runtime_version, "3600");
+        // Active version cannot be removed.
+        assert!(
+            backend
+                .remove_runtime_version(&versions[0].version_id)
+                .is_err()
+        );
+        assert_eq!(backend.runtime_versions().unwrap().len(), 1);
+
+        // Manual local package: untrusted is refused without touching the store.
+        let before = backend.runtime_versions().unwrap().len();
+        let refused = backend
+            .install_local_runtime_package(&source_untrusted)
+            .unwrap_err();
+        assert!(
+            refused.starts_with("bootstrap.err.runtime_untrusted"),
+            "{refused}"
+        );
+        assert_eq!(backend.runtime_versions().unwrap().len(), before);
+
+        // Trusted manual package is installed as an update and can be removed
+        // after rolling back.
+        backend.install_local_runtime_package(&source_v2).unwrap();
+        let versions = backend.runtime_versions().unwrap();
+        assert_eq!(versions.len(), 2);
+        let active = versions.iter().find(|v| v.active).unwrap().clone();
+        let previous = versions.iter().find(|v| v.previous).unwrap().clone();
+        assert_eq!(active.runtime_version, "3700");
+        assert_eq!(previous.runtime_version, "3600");
+        assert!(backend.remove_runtime_version(&active.version_id).is_err());
+        backend.rollback_runtime_version().unwrap();
+        backend.remove_runtime_version(&active.version_id).unwrap();
+        let versions = backend.runtime_versions().unwrap();
+        assert_eq!(versions.len(), 1);
+        assert!(versions[0].active);
+        assert_eq!(versions[0].runtime_version, "3600");
     }
 }

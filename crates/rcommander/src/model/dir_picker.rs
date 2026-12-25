@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver};
 pub enum DirPickerTarget {
     HfStorageAdd,
     HfStorageReattach,
+    RuntimePackage,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

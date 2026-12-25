@@ -1,3 +1,15 @@
+## 2026-12-25 — Desktop runtime manager and trusted distribution
+
+Independent trusted catalog pins full package manifest + digest (package
+manifest alone refused); host OS/arch/GPU recommendation; bundled runtime
+discovery; inactive version removal; local package install; runtime UI section
+with probe devices, license/source, folder picker selection, explicit install,
+rollback and confirmed removal; packaging script + Distribution doc verified on
+21-file real local package. Tests: runtime_distribution 3/0, runtime_store 5/0,
+bootstrap_backend 9/0, bootstrap_runtime 2/0, i18n_keys 5/0, focused Clippy
+clean. Docs: `Docs/RuntimeManagerTrustAndDistribution-2026-12-25.md`. Next:
+Priority 2 first-setup audit + Priority 3 separation/qualification.
+
 ## 2026-12-25 — User-space runtime store and bounded helper
 
 Added `rc_runtime::runtime_store` (verified staged install, version pointer,

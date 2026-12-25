@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-25 — Desktop runtime manager, trusted catalog and distribution pipeline
+
+Added independent trusted runtime catalog (`crates/rc-runtime/trusted-runtimes.json`,
+full manifest + digest pinning; package manifest alone is refused), host
+OS/arch/GPU backend recommendation, bundled runtime discovery next to the
+executable, inactive-version removal, local package install with trust check,
+and desktop runtime section with probe status/devices, recommended package
+license/source, folder-picker selection, explicit install, rollback and
+two-step removal. Added `scripts/package-llama-runtime.py` and
+`packaging/llama-runtime/Distribution.md`; a real 21-file local llama.cpp
+package verified against its emitted catalog entry. EN/CS/AR keys both trees.
+Tests: runtime_distribution 3/0, runtime_store 5/0, bootstrap_backend 9/0,
+bootstrap_runtime 2/0, i18n_keys 5/0, focused strict Clippy clean. Details:
+`Docs/RuntimeManagerTrustAndDistribution-2026-12-25.md`.
+
 ## 2026-12-25 — User-space llama.cpp runtime store, bounded helper and model suitability check
 
 Verified package installation into the profile user store

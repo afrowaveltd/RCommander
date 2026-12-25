@@ -25,10 +25,24 @@ enum BootstrapAction {
     CpuFallback,
     ChooseStorage(String),
     RollbackRun,
+    RuntimeRefresh,
+    RuntimeInstallOffered,
+    RuntimeBrowsePackage,
+    RuntimeInstallSelected,
+    RuntimeRollback,
+    RuntimeRemoveAsk(String),
+    RuntimeRemoveConfirm,
+    RuntimeRemoveCancel,
 }
 
 pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     let mut actions = Vec::new();
+    while let Some(outcome) = model.dir_picker_take_outcome() {
+        model.bootstrap_runtime_apply_picker_outcome(outcome);
+    }
+    if !model.runtime_manager.loaded {
+        model.bootstrap_runtime_refresh();
+    }
     ui.group(|ui| {
         ui.label(RichText::new(model.t("bootstrap.title")).strong());
         ui.label(
@@ -142,8 +156,204 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
             show_verification(ui, model, palette, &verification);
         }
         show_run(ui, model, palette, &mut actions);
+        show_runtime(ui, model, palette, &mut actions);
     });
     apply(model, actions);
+}
+
+fn show_runtime(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    actions: &mut Vec<BootstrapAction>,
+) {
+    let runtime = &model.runtime_manager;
+    ui.separator();
+    ui.collapsing(
+        RichText::new(model.t("bootstrap.runtime.title")).strong(),
+        |ui| {
+            ui.label(
+                RichText::new(model.t("bootstrap.runtime.explain"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            if ui.button(model.t("bootstrap.runtime.refresh")).clicked() {
+                actions.push(BootstrapAction::RuntimeRefresh);
+            }
+            if let Some(status) = &runtime.status {
+                if status.ready {
+                    ui.label(
+                        RichText::new(model.tf(
+                            "bootstrap.runtime.ready",
+                            &[
+                                ("version", status.version.as_deref().unwrap_or("?")),
+                                ("program", status.program.as_deref().unwrap_or("?")),
+                            ],
+                        ))
+                        .color(palette.accent),
+                    );
+                    if let Some(gpu) = &status.gpu_backend {
+                        ui.label(RichText::new(
+                            model.tf("bootstrap.runtime.ready_gpu", &[("gpu", gpu)]),
+                        ));
+                    }
+                    if status.cpu_fallback {
+                        ui.label(
+                            RichText::new(model.t("bootstrap.runtime.cpu_fallback"))
+                                .small()
+                                .color(palette.hidden),
+                        );
+                    }
+                    if !status.devices.is_empty() {
+                        ui.label(RichText::new(model.tf(
+                            "bootstrap.runtime.devices",
+                            &[("devices", &status.devices.join(", "))],
+                        )));
+                    }
+                } else {
+                    ui.label(
+                        RichText::new(model.tf(
+                            "bootstrap.runtime.missing",
+                            &[(
+                                "detail",
+                                &model.t(status.detail.as_deref().unwrap_or("bootstrap.unknown")),
+                            )],
+                        ))
+                        .color(ui.visuals().warn_fg_color),
+                    );
+                }
+            }
+            if let Some(recommended) = &runtime.recommended {
+                ui.label(model.tf(
+                    "bootstrap.runtime.recommended",
+                    &[
+                        ("version", &recommended.runtime_version),
+                        ("backend", &recommended.backend),
+                        ("license", &recommended.license),
+                    ],
+                ));
+                ui.label(
+                    RichText::new(model.tf(
+                        "bootstrap.runtime.target",
+                        &[
+                            ("os", &recommended.target_os),
+                            ("arch", &recommended.target_arch),
+                        ],
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+                ui.label(
+                    RichText::new(model.tf(
+                        "bootstrap.runtime.source",
+                        &[
+                            ("url", &recommended.source_url),
+                            ("revision", &recommended.source_revision),
+                        ],
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+            } else {
+                ui.label(
+                    RichText::new(model.t("bootstrap.runtime.recommended_missing"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(model.t("bootstrap.runtime.install_offered"))
+                    .clicked()
+                {
+                    actions.push(BootstrapAction::RuntimeInstallOffered);
+                }
+                if ui
+                    .button(model.t("bootstrap.runtime.choose_package"))
+                    .clicked()
+                {
+                    actions.push(BootstrapAction::RuntimeBrowsePackage);
+                }
+            });
+            ui.label(
+                RichText::new(model.t("bootstrap.runtime.package_trust_note"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            if let Some(path) = &runtime.package_input {
+                ui.label(model.tf("bootstrap.runtime.selected_package", &[("path", path)]));
+                if ui
+                    .button(model.t("bootstrap.runtime.install_selected"))
+                    .clicked()
+                {
+                    actions.push(BootstrapAction::RuntimeInstallSelected);
+                }
+            }
+            ui.label(RichText::new(model.t("bootstrap.runtime.versions")).strong());
+            if runtime.versions.is_empty() {
+                ui.label(
+                    RichText::new(model.t("bootstrap.runtime.no_versions"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+            let mut has_previous = false;
+            for version in &runtime.versions {
+                has_previous |= version.previous;
+                ui.horizontal_wrapped(|ui| {
+                    let state_key = if version.active {
+                        "bootstrap.runtime.version_active"
+                    } else if version.previous {
+                        "bootstrap.runtime.version_previous"
+                    } else {
+                        "bootstrap.runtime.version_inactive"
+                    };
+                    ui.label(model.tf(
+                        "bootstrap.runtime.version_line",
+                        &[
+                            ("version", &version.runtime_version),
+                            ("backend", &version.backend),
+                            ("state", &model.t(state_key)),
+                        ],
+                    ));
+                    if !version.active {
+                        if runtime.pending_remove.as_deref() == Some(version.version_id.as_str()) {
+                            ui.label(model.tf(
+                                "bootstrap.runtime.remove_confirm",
+                                &[("id", &version.version_id)],
+                            ));
+                            if ui.button(model.t("bootstrap.runtime.remove")).clicked() {
+                                actions.push(BootstrapAction::RuntimeRemoveConfirm);
+                            }
+                            if ui
+                                .button(model.t("bootstrap.runtime.remove_cancel"))
+                                .clicked()
+                            {
+                                actions.push(BootstrapAction::RuntimeRemoveCancel);
+                            }
+                        } else if ui.button(model.t("bootstrap.runtime.remove")).clicked() {
+                            actions.push(BootstrapAction::RuntimeRemoveAsk(
+                                version.version_id.clone(),
+                            ));
+                        }
+                    }
+                });
+            }
+            if has_previous && ui.button(model.t("bootstrap.runtime.rollback")).clicked() {
+                actions.push(BootstrapAction::RuntimeRollback);
+            }
+            if let Some(message) = &runtime.message {
+                ui.label(
+                    RichText::new(model.t(message))
+                        .small()
+                        .color(palette.accent),
+                );
+            }
+            if let Some(error) = &runtime.error {
+                ui.label(RichText::new(model.t(error)).color(ui.visuals().error_fg_color));
+            }
+        },
+    );
 }
 
 fn show_run(
@@ -786,6 +996,20 @@ fn apply(model: &mut Model, actions: Vec<BootstrapAction>) {
                     model.hf_bootstrap.error = Some(key);
                 }
             }
+            BootstrapAction::RuntimeRefresh => model.bootstrap_runtime_refresh(),
+            BootstrapAction::RuntimeInstallOffered => model.bootstrap_runtime_install_offered(),
+            BootstrapAction::RuntimeBrowsePackage => model.bootstrap_runtime_browse(),
+            BootstrapAction::RuntimeInstallSelected => model.bootstrap_runtime_install_selected(),
+            BootstrapAction::RuntimeRollback => model.bootstrap_runtime_rollback(),
+            BootstrapAction::RuntimeRemoveAsk(id) => {
+                model.runtime_manager.pending_remove = Some(id)
+            }
+            BootstrapAction::RuntimeRemoveConfirm => {
+                if let Some(id) = model.runtime_manager.pending_remove.take() {
+                    model.bootstrap_runtime_remove(&id);
+                }
+            }
+            BootstrapAction::RuntimeRemoveCancel => model.runtime_manager.pending_remove = None,
         }
     }
 }

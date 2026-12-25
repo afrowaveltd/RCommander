@@ -371,6 +371,37 @@ pub fn rollback_runtime(store_root: &Path) -> Result<InstalledRuntime, LlamaCppE
     Ok(runtime)
 }
 
+/// Remove an installed but inactive runtime version directory. The active
+/// version and the only installed version are refused; removing the previous
+/// version clears the rollback pointer.
+pub fn remove_runtime_version(store_root: &Path, id: &str) -> Result<(), LlamaCppError> {
+    check_store_root(store_root)?;
+    if !safe_version_id(id) {
+        return Err(invalid("unsafe runtime version id"));
+    }
+    let pointer = read_pointer(store_root)?;
+    if let Some(pointer) = &pointer
+        && pointer.current == id
+    {
+        return Err(invalid("cannot remove the active runtime version"));
+    }
+    let directory = versions_dir(store_root).join(id);
+    let metadata = std::fs::symlink_metadata(&directory)
+        .map_err(|_| invalid("runtime version is not installed"))?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return Err(invalid("runtime version directory is unsafe"));
+    }
+    std::fs::remove_dir_all(&directory)
+        .map_err(|_| invalid("runtime version could not be removed"))?;
+    if let Some(mut pointer) = pointer
+        && pointer.previous.as_deref() == Some(id)
+    {
+        pointer.previous = None;
+        write_pointer_exact(store_root, &pointer)?;
+    }
+    Ok(())
+}
+
 /// List installed version directories with active/previous markers.
 pub fn installed_versions(store_root: &Path) -> Result<Vec<RuntimeVersionInfo>, LlamaCppError> {
     let pointer = read_pointer(store_root)?;
@@ -592,5 +623,51 @@ mod tests {
         let id = version_id(&odd).unwrap();
         assert!(!id.contains('/') && !id.contains(".."));
         assert!(safe_version_id(&id));
+    }
+
+    #[test]
+    fn removal_refuses_active_versions_and_clears_the_previous_pointer() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let source_v1 = dir.path().join("v1");
+        let source_v2 = dir.path().join("v2");
+        let v1 = install_runtime_package(
+            &store,
+            &source_v1,
+            &write_source(&source_v1, "b3600", "cpu", b"lib-v1"),
+        )
+        .unwrap();
+        assert!(matches!(
+            remove_runtime_version(&store, &v1.version_id),
+            Err(LlamaCppError::PackageInvalid(_))
+        ));
+        assert!(v1.root.is_dir());
+        let v2 = install_runtime_package(
+            &store,
+            &source_v2,
+            &write_source(&source_v2, "b3700", "cpu", b"lib-v2"),
+        )
+        .unwrap();
+        assert!(matches!(
+            remove_runtime_version(&store, &v2.version_id),
+            Err(LlamaCppError::PackageInvalid(_))
+        ));
+        assert!(matches!(
+            remove_runtime_version(&store, "../escape"),
+            Err(LlamaCppError::PackageInvalid(_))
+        ));
+        remove_runtime_version(&store, &v1.version_id).unwrap();
+        assert!(!v1.root.exists());
+        let pointer = read_pointer(&store).unwrap().unwrap();
+        assert_eq!(pointer.current, v2.version_id);
+        assert!(pointer.previous.is_none());
+        assert_eq!(
+            current_runtime(&store).unwrap().unwrap().version_id,
+            v2.version_id
+        );
+        assert!(matches!(
+            remove_runtime_version(&store, &v1.version_id),
+            Err(LlamaCppError::PackageInvalid(_))
+        ));
     }
 }

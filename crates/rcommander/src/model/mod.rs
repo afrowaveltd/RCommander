@@ -20,6 +20,7 @@ pub mod desktop_sound {
 pub mod agentflow;
 pub mod agentinbox;
 pub mod bootstrap_backend;
+pub mod bootstrap_runtime;
 pub mod capabilities;
 pub mod chat;
 pub mod chat_recovery;
@@ -623,6 +624,12 @@ pub struct Model {
     pub hf_llama_program_override: Option<std::path::PathBuf>,
     #[cfg(test)]
     pub hf_bootstrap_inventory_override: Option<rc_runtime::bootstrap::SystemInventory>,
+    pub runtime_manager: bootstrap_runtime::RuntimeManagerUi,
+    /// Test/packaging seams for deterministic runtime management.
+    pub runtime_catalog_override: Option<rc_runtime::runtime_distribution::TrustedRuntimeCatalog>,
+    pub runtime_package_source_override: Option<std::path::PathBuf>,
+    pub runtime_bundled_root_override: Option<std::path::PathBuf>,
+    pub runtime_discovery_override: Option<bool>,
     /// The reviewed installation window is open (Phase 39.4).
     pub show_install_window: bool,
     /// The installation under review, while its window is open.
@@ -1051,6 +1058,11 @@ impl Model {
             hf_llama_program_override: None,
             #[cfg(test)]
             hf_bootstrap_inventory_override: None,
+            runtime_manager: bootstrap_runtime::RuntimeManagerUi::default(),
+            runtime_catalog_override: None,
+            runtime_package_source_override: None,
+            runtime_bundled_root_override: None,
+            runtime_discovery_override: None,
             show_install_window: false,
             install_draft: None,
             install_job: None,
