@@ -1,3 +1,22 @@
+## 2026-12-25 — Wallet forms open wherever a credential is needed
+
+`550ebdf6` on `main` (pushed). Full notes:
+`Docs/WalletUnlockFlow-2026-12-25.md`. One wallet entry point
+(`Model::open_wallet_dialog` + `wallet_action_key`) opens the unlock/create form
+with a reason from the Hugging Face account panel, provider key status, GitHub
+connection page and saved connection passwords; Options → Security now shows the
+wallet state with Lock/Unlock/Create and Providers shows a wallet banner. The
+form closes only itself so Options stays underneath and returns with its state;
+existing wallets are opened without recreation and validation errors are
+localized (EN/CS/AR, both locale trees). GitHub tokens now persist in an unlocked
+wallet and queue while locked; locked GitHub status says waiting for unlock.
+Windows-only `rc-runtime` unused-variable warning fixed for strict Clippy.
+Verified on this Windows host: wallet-focused lib 12/12, new ui_smoke 3/3,
+i18n_keys 5/5, rcommander all-targets Clippy exit 0, fmt exit 0, release build exit
+0 and new build relaunched (commit `550ebdf6de9a`). Full lib/ui_smoke have
+pre-existing Windows platform/timing failures noted in status; real huggingface.co
+verification (fixture only) remains for the owner's hand test.
+
 ## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
 
 `19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `5a0663b`, `c86cb29` and follow-up

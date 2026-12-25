@@ -1,5 +1,54 @@
 # Implementation Status
 
+## 2026-12-25 — Wallet forms open wherever a credential is needed
+
+Commit `550ebdf6` on `main` (pushed to `origin/main`). Full notes:
+[Docs/WalletUnlockFlow-2026-12-25.md](Docs/WalletUnlockFlow-2026-12-25.md).
+
+- One wallet entry point in the model: `wallet_locked`, `wallet_uninitialized`,
+  `wallet_action_key` and `open_wallet_dialog(reason)` open the existing
+  `Dialog::UnlockSecrets` with create/unlock wording, a localized reason and no
+  duplicate stacking. The form closes only itself, so an Options page underneath
+  returns with its state; an existing wallet is opened through
+  `unlock_existing_secrets` (never created/reset), validation errors are localized,
+  and the form renders in `Order::Foreground` above floating windows.
+- Direct Unlock/Create actions and automatic forms: Hugging Face account panel
+  (a verified token waiting in a locked/missing wallet opens the form; Verify and
+  Disconnect do too), Options → Models key status (locked key shows the button and
+  saving while locked opens the form; stale pending notice clears after unlock),
+  Options → GitHub (wallet banner, “Waiting for wallet unlock” instead of “Token
+  missing”, Save-with-token/Check/Reconnect open the form), saved connection
+  passwords via `remember_password_after_connect`, Options → Security wallet
+  section (state, Lock, Unlock/Create), Providers view wallet banner.
+- GitHub token fixes: `github_connection_save` now persists a token saved in an
+  unlocked wallet (previously only the in-memory store changed until restart),
+  queues a token while the wallet is locked/missing in `pending_secrets` so
+  unlocking writes it, and rolls the in-memory token back when persistence fails.
+- EN/CS/AR keys added in both locale trees; Configuration help (EN/CS) updated;
+  Windows-only unused-variable warning in `rc-runtime/src/runtime_store.rs` fixed
+  for strict Clippy.
+
+Verification on this Windows 11 host (Rust 1.99.1 MSVC, vcpkg OpenSSL
+x64-windows-static-md, isolated config for tests):
+
+- Focused `cargo test --locked -p rcommander --lib wallet`: 12 passed, 0 failed;
+  `remembering_a_password_without_a_wallet_offers_the_wallet_form` 1/1; new
+  `ui_smoke` wallet tests 3/3 (`the_wallet_form_opens_from_options_and_returns_to_the_same_page`,
+  `the_locked_hf_account_panel_opens_the_wallet_form_directly`,
+  `a_locked_provider_key_status_offers_the_wallet_form`); `i18n_keys` 5/5.
+- Full `cargo test --locked -p rcommander --lib`: 1279 passed, 13 ignored; one
+  timing-sensitive clipboard test failed under full parallel load and passed when
+  rerun alone; two `/proc`-path Windows transfer tests failed in an earlier full run
+  and passed alone (unrelated to this slice). Full `ui_smoke`: 130 passed, 1
+  ignored, 1 pre-existing Windows-only failure (`the_panel_offers_a_volume_selector`,
+  label “C: System” omits the path backslash).
+- `cargo clippy --locked -p rcommander --all-targets -- -D warnings` exit 0;
+  `cargo fmt --all --check` exit 0; release build exit 0
+  (`rcommander 20261225-223559-0.1.0-alpha-local (commit 550ebdf6de9a)`); the new
+  build was launched and its window is running for hand testing.
+- Not exercised live: real `huggingface.co` token verification (the loopback
+  `WhoAmI` fixture covered the auto-open path).
+
 ## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
 
 - Commits `19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `5a0663b`, `c86cb29`
