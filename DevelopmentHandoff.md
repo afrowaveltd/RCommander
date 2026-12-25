@@ -1,3 +1,17 @@
+## 2026-12-25 — Real isolated first-AI acceptance
+
+Opt-in `first_ai_acceptance` passed on Linux with approved SmolLM2 Q8_0 (hard
+link, no download) and real local trusted llama.cpp package: clean profile
+runtime install, existing library reuse, real resolve/register/load/verify,
+3/5 qualification (uncertainty + technical advice failed), restart between
+Load/Verify reload and completion, real chat reply 7 tokens/157 ms TTFT/244 ms,
+cancellation, unload reaping, rollback keeping the original model; detached
+disk and untrusted runtime refused with zero fallback/state change; platform
+mismatch unit test. Docs: `Docs/FirstAiAcceptance-2026-12-25.md`. Blocked:
+Windows VM 192.168.1.27 unreachable. Next: GUI screenshot acceptance, full
+workspace/all-targets/release gates, HF UX acceptance doc, remaining Priority 2
+audit items.
+
 ## 2026-12-25 — Bootstrap grounding and practical qualification
 
 App-verified fact/recommendation/limitation block appended to Bootstrap Agent

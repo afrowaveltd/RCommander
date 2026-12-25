@@ -2344,7 +2344,7 @@ mod tests {
             runtime_package_fixture(&source_v2, "3700", "  CUDA0: Fixture GPU (4096 MiB)");
         let mut backend = backend_at(&cfg);
         backend.set_system_runtime_discovery(false);
-        backend.set_trusted_runtime_catalog(catalog_with(&[package_v1, package_v2]));
+        backend.set_trusted_runtime_catalog(catalog_with(&[package_v1.clone(), package_v2]));
         backend.set_runtime_package_source(source_v1.clone());
 
         let check = backend.check_runtime(BootstrapRuntime::LlamaCpp);
@@ -2481,7 +2481,7 @@ mod tests {
 
         let mut backend = backend_at(&cfg);
         backend.set_system_runtime_discovery(false);
-        backend.set_trusted_runtime_catalog(catalog_with(&[package_v1, package_v2]));
+        backend.set_trusted_runtime_catalog(catalog_with(&[package_v1.clone(), package_v2]));
         backend.set_bundled_runtime_root(Some(bundled_root));
         backend.set_gpu_vendors_hint(vec![Some("NVIDIA".into())]);
 
@@ -2535,5 +2535,35 @@ mod tests {
         assert_eq!(versions.len(), 1);
         assert!(versions[0].active);
         assert_eq!(versions[0].runtime_version, "3600");
+
+        // A trusted catalog package built for another platform is refused with a
+        // platform error before any install is attempted.
+        let other_cfg = dir.path().join("profile-other");
+        std::fs::create_dir_all(&other_cfg).unwrap();
+        let mut foreign = package_v1.clone();
+        foreign.target_os = "plan9".into();
+        std::fs::write(
+            source_v1.join(rc_runtime::runtime_store::RUNTIME_MANIFEST_FILE),
+            serde_json::to_vec_pretty(&foreign).unwrap(),
+        )
+        .unwrap();
+        let mut foreign_backend = backend_at(&other_cfg);
+        foreign_backend.set_system_runtime_discovery(false);
+        foreign_backend.set_trusted_runtime_catalog(catalog_with(&[foreign]));
+        foreign_backend.set_runtime_package_source(source_v1.clone());
+        match foreign_backend.check_runtime(BootstrapRuntime::LlamaCpp) {
+            RuntimeCheck::Missing {
+                install_request: None,
+                detail,
+            } => assert_eq!(detail, "bootstrap.err.runtime_platform"),
+            other => panic!("expected platform refusal, got {other:?}"),
+        }
+        assert!(!other_cfg.join("runtimes").exists());
+        // Restore the original manifest for the remaining manual-update steps.
+        std::fs::write(
+            source_v1.join(rc_runtime::runtime_store::RUNTIME_MANIFEST_FILE),
+            serde_json::to_vec_pretty(&package_v1).unwrap(),
+        )
+        .unwrap();
     }
 }

@@ -1,5 +1,21 @@
 # Implementation Status
 
+## 2026-12-25 — Real isolated first-AI acceptance
+
+Added opt-in `first_ai_acceptance` integration test and ran it successfully on
+Linux x86_64 with the owner-approved existing SmolLM2-360M Q8_0 (reused by hard
+link, no download) and a real trusted package built from local llama.cpp: clean
+profile installed runtime from trusted local package, reused existing library,
+completed real Hub-resolve/register/load/verify, recorded 3/5 qualification
+(failed uncertainty/technical), reloaded after simulated restart between
+Load/Verify, produced a real conversation reply (7 tokens, 157 ms TTFT, 244 ms),
+cancelled a running generation, reaped the process on unload, and rolled back
+while keeping the existing model file. A second real test verified detached
+storage refusal without system-disk fallback and untrusted package refusal with
+zero state change; a unit test verified platform-mismatch refusal. Native
+Windows VM is unreachable (192.168.1.27 no route), so Windows verification stays
+open. Details: `Docs/FirstAiAcceptance-2026-12-25.md`.
+
 ## 2026-12-25 — Bootstrap Agent grounding and practical qualification suite
 
 Separated application-verified facts and deterministic recommendation/limitation
