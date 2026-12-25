@@ -3484,3 +3484,5 @@ authors = ["RCommander contributors"]
 "bootstrap.err.storage_missing" = "وحدة التخزين المختارة غير متاحة؛ لم يبدأ أي تنزيل."
 "bootstrap.err.storage_readonly" = "مكتبة النماذج على وحدة التخزين المختارة للقراءة فقط."
 "bootstrap.err.storage_short" = "لا توجد مساحة حرة كافية على وحدة التخزين المختارة للحجم الدقيق للنموذج."
+"bootstrap.err.manifest_invalid" = "تغيّرت قائمة ملفات النموذج المعتمدة أو أصبحت غير صالحة؛ لم يُنزَّل أو يُسجَّل أو يُحذف شيء."
+"bootstrap.err.binding_mismatch" = "لم يعد ربط النموذج المحلي مطابقًا للإعداد المعتمد؛ أعد التحميل أو التسجيل."

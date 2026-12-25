@@ -3537,3 +3537,5 @@ authors = ["RCommander contributors"]
 "bootstrap.err.storage_missing" = "Zvolený úložný svazek není dostupný; stažení nebylo zahájeno."
 "bootstrap.err.storage_readonly" = "Knihovna modelů na zvoleném svazku je jen pro čtení."
 "bootstrap.err.storage_short" = "Na zvoleném svazku není dost místa pro přesnou velikost modelu."
+"bootstrap.err.manifest_invalid" = "Schválený manifest modelu se změnil nebo je neplatný; nic nebylo staženo, zaregistrováno ani odstraněno."
+"bootstrap.err.binding_mismatch" = "Lokální vazba modelu už neodpovídá schválenému nastavení; načtěte nebo zaregistrujte model znovu."

@@ -1,3 +1,13 @@
+## 2026-12-25 — Restart-safe bootstrap hydration and manifest binding
+
+Journal persists approved manifest (shards/order/projector/receipt) and created vs
+kept files; hydrate restores exact variant, library identity, binding and model path
+and refuses mismatched journals; rollback after restart removes only run-created
+files; Verify reloads a vanished runtime at most once (no infinite loop). Added
+EN/CS/AR errors both trees. bootstrap_run 8/0, bootstrap_backend 7/0, i18n_keys 5/0,
+focused clippy/fmt clean. Next: conversation-scoped Bootstrap Agent profile and
+application-level specialization enforcement.
+
 ## 2026-12-25 — Exact model-library identity in bootstrap storage selection
 
 Removed prefix/fallback storage selection in `ensure_storage`; canonical root inside

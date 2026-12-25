@@ -1,5 +1,22 @@
 # Implementation Status
 
+## 2026-12-25 — Restart-safe bootstrap hydration, manifest binding and guarded reload
+
+The run journal now carries the approved `ApprovedManifest` (exact shard order,
+optional projector, sizes/digests, revision, variant, library id, receipt id) plus
+the relative files this run created and the pre-existing files it must keep.
+`DesktopBootstrapBackend::resolve_candidate` records it, `ensure_storage` pins the
+library id, download re-verifies the stored receipt against it, registration requires
+exactly that shard/projector list and existing file sizes, and load requires an
+active binding matching the manifest. `hydrate_from_run` restores the full variant,
+projector, library identity (canonical root + descriptor UUID + volume fingerprint),
+model path, binding and creation/keep record; a mismatched journal restores nothing
+and rollback leaves user files untouched. Restart between Load and Verify reloads a
+vanished runtime once (bounded; a backend that never reports loaded stops with
+`bootstrap.err.not_loaded` instead of looping). Added EN/CS/AR manifest/binding error
+strings in both locale trees. Tests: rc-runtime bootstrap_run 8/0, rcommander
+model::bootstrap_backend 7/0, i18n_keys 5/0, focused strict Clippy and fmt clean.
+
 ## 2026-12-25 — Exact model-library identity in bootstrap storage selection
 
 `DesktopBootstrapBackend::ensure_storage` no longer matches libraries by a

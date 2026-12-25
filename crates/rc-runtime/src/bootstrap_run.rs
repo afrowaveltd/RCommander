@@ -127,6 +127,110 @@ pub enum RuntimeCheck {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManifestFile {
+    pub path: String,
+    pub size: u64,
+    pub sha256: Option<String>,
+}
+
+/// The reviewed model manifest approved at resolve time. It lives in the run
+/// journal so a restart restores the exact shards, their order, the projector
+/// and the approved binding identity without resolving or downloading again.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovedManifest {
+    pub repo_id: String,
+    pub commit: String,
+    pub variant: String,
+    pub quantization: Option<String>,
+    #[serde(default)]
+    pub license: Option<String>,
+    pub files: Vec<ManifestFile>,
+    pub projector: Option<ManifestFile>,
+    pub total_bytes: u64,
+    #[serde(default)]
+    pub library_id: Option<String>,
+    #[serde(default)]
+    pub receipt_id: Option<String>,
+}
+
+impl ApprovedManifest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.repo_id.trim().is_empty()
+            || self.commit.trim().is_empty()
+            || self.variant.trim().is_empty()
+            || self.files.is_empty()
+        {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for file in self.files.iter().chain(self.projector.iter()) {
+            if !is_safe_relative(&file.path) || !seen.insert(file.path.to_ascii_lowercase()) {
+                return Err("bootstrap.err.manifest_invalid".into());
+            }
+            if file.sha256.as_deref().is_some_and(|digest| {
+                digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit())
+            }) {
+                return Err("bootstrap.err.manifest_invalid".into());
+            }
+        }
+        let expected: u64 = self
+            .files
+            .iter()
+            .chain(self.projector.iter())
+            .map(|file| file.size)
+            .sum();
+        if expected != self.total_bytes {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
+        Ok(())
+    }
+
+    pub fn first_file(&self) -> Option<&ManifestFile> {
+        self.files.first()
+    }
+}
+
+fn is_safe_relative(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.starts_with('\\')
+        && !path.contains('\\')
+        && !path.contains('\0')
+        && !path.chars().any(|ch| ch.is_control())
+        && std::path::Path::new(path)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+}
+
+pub fn manifest_matches_resolved(manifest: &ApprovedManifest, resolved: &ResolvedModel) -> bool {
+    manifest.validate().is_ok()
+        && manifest.repo_id == resolved.repo_id
+        && manifest.commit == resolved.commit
+        && manifest.total_bytes == resolved.size_bytes
+        && manifest
+            .files
+            .first()
+            .is_some_and(|file| file.path == resolved.file)
+}
+
+/// A later backend update may fill library identity or receipt id but must never
+/// change the reviewed shards, order, projector, revision or variant.
+pub fn manifest_keeps_approval(previous: &ApprovedManifest, next: &ApprovedManifest) -> bool {
+    next.validate().is_ok()
+        && next.repo_id == previous.repo_id
+        && next.commit == previous.commit
+        && next.variant == previous.variant
+        && next.quantization == previous.quantization
+        && next.files == previous.files
+        && next.projector == previous.projector
+        && next.total_bytes == previous.total_bytes
+        && previous
+            .library_id
+            .as_deref()
+            .is_none_or(|id| next.library_id.as_deref() == Some(id))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedModel {
     pub repo_id: String,
     pub file: String,
@@ -216,6 +320,24 @@ pub trait BootstrapRunBackend: Send {
     fn prompt(&mut self, loaded: &LoadedModel) -> Result<PromptProbe, String>;
     fn unload(&mut self, loaded: &LoadedModel);
     fn rollback(&mut self, run: &BootstrapRun) -> RollbackReport;
+
+    /// The approved manifest the backend resolved for this run, when it keeps one.
+    fn approved_manifest(&self) -> Option<ApprovedManifest> {
+        None
+    }
+
+    /// Relative paths published by the last download split into files created by
+    /// this run and files that already existed and must never be rolled back.
+    fn download_record(&self) -> (Vec<String>, Vec<String>) {
+        (Vec::new(), Vec::new())
+    }
+
+    /// Whether `loaded` still names a live runtime in this backend instance. A
+    /// backend after an application restart reports false so the run reloads
+    /// instead of prompting a vanished process.
+    fn is_loaded(&self, _loaded: &LoadedModel) -> bool {
+        true
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +386,12 @@ pub struct BootstrapRun {
     pub step: RunStep,
     pub runtime_program: Option<String>,
     pub resolved: Option<ResolvedModel>,
+    #[serde(default)]
+    pub manifest: Option<ApprovedManifest>,
+    #[serde(default)]
+    pub created_files: Vec<String>,
+    #[serde(default)]
+    pub kept_files: Vec<String>,
     pub storage: Option<StorageTarget>,
     pub downloaded: Option<DownloadedModel>,
     pub registered: Option<RegisteredModel>,
@@ -325,6 +453,9 @@ impl BootstrapRun {
             step: RunStep::Runtime,
             runtime_program: None,
             resolved: None,
+            manifest: None,
+            created_files: Vec::new(),
+            kept_files: Vec::new(),
             storage: None,
             downloaded: None,
             registered: None,
@@ -396,6 +527,7 @@ pub fn advance(
             }),
         };
     }
+    let mut reloads_after_restart = 0u32;
     loop {
         if control.is_cancelled() {
             run.note("cancelled", now_ms);
@@ -458,6 +590,20 @@ pub fn advance(
             }
             RunStep::Model => match backend.resolve_model(&run.proposal.candidate) {
                 Ok(resolved) => {
+                    if let Some(manifest) = backend.approved_manifest() {
+                        if !manifest_matches_resolved(&manifest, &resolved) {
+                            let detail = "bootstrap.err.manifest_invalid".to_string();
+                            run.failure = Some(detail.clone());
+                            return RunOutcome::NeedsAttention { detail };
+                        }
+                        run.manifest = Some(manifest);
+                    } else if let Some(manifest) = &run.manifest
+                        && !manifest_matches_resolved(manifest, &resolved)
+                    {
+                        let detail = "bootstrap.err.manifest_invalid".to_string();
+                        run.failure = Some(detail.clone());
+                        return RunOutcome::NeedsAttention { detail };
+                    }
                     run.resolved = Some(resolved);
                     run.step = RunStep::Storage;
                     run.note("model_resolved", now_ms);
@@ -490,6 +636,20 @@ pub fn advance(
                 match backend.storage_target(&mount, needed) {
                     Ok(target) => {
                         run.storage = Some(target);
+                        if let Some(manifest) = backend.approved_manifest() {
+                            let kept = match &run.manifest {
+                                Some(existing) => manifest_keeps_approval(existing, &manifest),
+                                None => run.resolved.as_ref().is_none_or(|resolved| {
+                                    manifest_matches_resolved(&manifest, resolved)
+                                }),
+                            };
+                            if !kept {
+                                let detail = "bootstrap.err.manifest_invalid".to_string();
+                                run.failure = Some(detail.clone());
+                                return RunOutcome::NeedsAttention { detail };
+                            }
+                            run.manifest = Some(manifest);
+                        }
                         run.step = RunStep::Download;
                         run.note("storage_checked", now_ms);
                     }
@@ -516,6 +676,31 @@ pub fn advance(
                 }
                 match result {
                     Ok(downloaded) => {
+                        let (created, preexisting) = backend.download_record();
+                        for path in created {
+                            if is_safe_relative(&path) && !run.created_files.contains(&path) {
+                                run.created_files.push(path);
+                            }
+                        }
+                        for path in preexisting {
+                            if is_safe_relative(&path) && !run.kept_files.contains(&path) {
+                                run.kept_files.push(path);
+                            }
+                        }
+                        if let Some(manifest) = backend.approved_manifest() {
+                            let kept = match &run.manifest {
+                                Some(existing) => manifest_keeps_approval(existing, &manifest),
+                                None => run.resolved.as_ref().is_none_or(|resolved| {
+                                    manifest_matches_resolved(&manifest, resolved)
+                                }),
+                            };
+                            if !kept {
+                                let detail = "bootstrap.err.manifest_invalid".to_string();
+                                run.failure = Some(detail.clone());
+                                return RunOutcome::NeedsAttention { detail };
+                            }
+                            run.manifest = Some(manifest);
+                        }
                         run.downloaded = Some(downloaded);
                         run.step = RunStep::Register;
                         run.note("download_verified", now_ms);
@@ -580,6 +765,25 @@ pub fn advance(
                 }
             }
             RunStep::Verify => {
+                if let Some(loaded) = run.loaded.clone()
+                    && !backend.is_loaded(&loaded)
+                {
+                    // The runtime from a previous process is gone after a
+                    // restart; reload it before prompting instead of asking
+                    // a vanished server. One reload is allowed; a backend
+                    // that still reports no live runtime stops honestly
+                    // instead of looping.
+                    reloads_after_restart += 1;
+                    if reloads_after_restart > 1 {
+                        let detail = "bootstrap.err.not_loaded".to_string();
+                        run.failure = Some(detail.clone());
+                        return RunOutcome::NeedsAttention { detail };
+                    }
+                    run.loaded = None;
+                    run.step = RunStep::Load;
+                    run.note("reload_after_restart", now_ms);
+                    continue;
+                }
                 let Some(loaded) = run.loaded.clone() else {
                     run.step = RunStep::Load;
                     continue;
@@ -770,6 +974,11 @@ mod tests {
         prompt_backend_override: Option<String>,
         active: Option<String>,
         unloaded: usize,
+        manifest: Option<ApprovedManifest>,
+        download_record: (Vec<String>, Vec<String>),
+        live: bool,
+        load_sets_live: bool,
+        load_calls: usize,
     }
 
     impl FixtureBackend {
@@ -792,6 +1001,11 @@ mod tests {
                 prompt_backend_override: None,
                 active: None,
                 unloaded: 0,
+                manifest: None,
+                download_record: (Vec::new(), Vec::new()),
+                live: true,
+                load_sets_live: true,
+                load_calls: 0,
             }
         }
     }
@@ -935,7 +1149,11 @@ mod tests {
             } else {
                 "CPU"
             };
+            self.load_calls += 1;
             self.active = Some(registered.binding_id.clone());
+            if self.load_sets_live {
+                self.live = true;
+            }
             Ok(LoadedModel {
                 handle: format!("handle-{}", registered.binding_id),
                 backend: backend.into(),
@@ -985,6 +1203,18 @@ mod tests {
             // A model that existed before the run is never touched.
             report.kept_files = vec!["pre-existing-library-model".into()];
             report
+        }
+
+        fn approved_manifest(&self) -> Option<ApprovedManifest> {
+            self.manifest.clone()
+        }
+
+        fn download_record(&self) -> (Vec<String>, Vec<String>) {
+            self.download_record.clone()
+        }
+
+        fn is_loaded(&self, _loaded: &LoadedModel) -> bool {
+            self.live
         }
     }
 
@@ -1417,5 +1647,145 @@ mod tests {
         assert!(partial.handoff.is_none());
         assert_eq!(backend.bindings.len(), before - 1);
         assert!(backend.files.is_empty());
+    }
+
+    fn fixture_manifest(run: &BootstrapRun, backend: &FixtureBackend) -> ApprovedManifest {
+        let candidate = &run.proposal.candidate;
+        ApprovedManifest {
+            repo_id: candidate.repo_id.clone(),
+            commit: "0123456789abcdef".into(),
+            variant: candidate.file.clone(),
+            quantization: Some(candidate.quantization.clone()),
+            license: Some(candidate.license.clone()),
+            files: vec![ManifestFile {
+                path: candidate.file.clone(),
+                size: backend.model_size,
+                sha256: None,
+            }],
+            projector: None,
+            total_bytes: backend.model_size,
+            library_id: None,
+            receipt_id: None,
+        }
+    }
+
+    #[test]
+    fn manifest_is_persisted_and_a_changed_manifest_is_refused() {
+        let mut run = fresh_run();
+        let mut backend = FixtureBackend::new();
+        backend.model_size = 270;
+        let manifest = fixture_manifest(&run, &backend);
+        backend.manifest = Some(manifest.clone());
+        backend.download_record = (
+            vec![run.proposal.candidate.file.clone()],
+            vec!["pre-existing-user-file.gguf".into()],
+        );
+        let tmp = tempfile::tempdir().unwrap();
+        let journal = tmp.path().join("run.json");
+        let control = StreamControl::default();
+        let outcome = advance(&mut run, &mut backend, &control, &mut |_, _| {}, Some(8), 1);
+        assert!(matches!(outcome, RunOutcome::Completed { .. }));
+        assert_eq!(run.manifest.as_ref().unwrap(), &manifest);
+        assert!(run.created_files.contains(&run.proposal.candidate.file));
+        assert!(
+            run.kept_files
+                .contains(&"pre-existing-user-file.gguf".to_string())
+        );
+        save_run(&journal, &run).unwrap();
+        let loaded = load_run(&journal).unwrap().unwrap();
+        assert_eq!(loaded.manifest.as_ref().unwrap(), &manifest);
+        assert_eq!(loaded.kept_files, run.kept_files);
+
+        let mut mismatched = fixture_manifest(&fresh_run(), &backend);
+        mismatched.files[0].path = "different.gguf".into();
+        let mut second = FixtureBackend::new();
+        second.model_size = 270;
+        second.manifest = Some(mismatched);
+        let mut mismatch_run = fresh_run();
+        mismatch_run.proposal.candidate.file = run.proposal.candidate.file.clone();
+        let outcome = advance(
+            &mut mismatch_run,
+            &mut second,
+            &control,
+            &mut |_, _| {},
+            Some(8),
+            2,
+        );
+        assert!(matches!(
+            outcome,
+            RunOutcome::NeedsAttention { detail } if detail == "bootstrap.err.manifest_invalid"
+        ));
+    }
+
+    #[test]
+    fn restart_between_load_and_verify_reloads_before_prompting() {
+        let mut run = fresh_run();
+        let mut backend = FixtureBackend::new();
+        backend.model_size = 270;
+        let manifest = fixture_manifest(&run, &backend);
+        backend.manifest = Some(manifest.clone());
+        let control = StreamControl::default();
+        assert!(matches!(
+            advance(&mut run, &mut backend, &control, &mut |_, _| {}, Some(8), 1),
+            RunOutcome::Completed { .. }
+        ));
+        assert_eq!(backend.load_calls, 1);
+        // Rewind the journal to just after Load, as if the app restarted there.
+        run.step = RunStep::Verify;
+        run.handoff = None;
+        run.verification = None;
+        run.loaded = Some(LoadedModel {
+            handle: "handle-bootstrap".into(),
+            backend: "CPU".into(),
+            base_url: Some("http://127.0.0.1:1".into()),
+        });
+        assert!(run.registered.is_some());
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("run.json");
+        save_run(&path, &run).unwrap();
+        let mut resumed = load_run(&path).unwrap().unwrap();
+        let mut restarted = FixtureBackend::new();
+        restarted.model_size = 270;
+        restarted.manifest = Some(manifest);
+        restarted.live = false;
+        let outcome = advance(
+            &mut resumed,
+            &mut restarted,
+            &control,
+            &mut |_, _| {},
+            Some(8),
+            2,
+        );
+        assert!(matches!(outcome, RunOutcome::Completed { .. }));
+        assert_eq!(restarted.load_calls, 1);
+        assert!(resumed.events.contains(&"reload_after_restart".to_string()));
+
+        // A backend that never reports a live runtime stops after one reload
+        // attempt instead of looping forever.
+        let mut stuck = FixtureBackend::new();
+        stuck.live = false;
+        stuck.load_sets_live = false;
+        let mut looped = resumed.clone();
+        looped.step = RunStep::Verify;
+        looped.handoff = None;
+        looped.verification = None;
+        looped.loaded = Some(LoadedModel {
+            handle: "handle-bootstrap".into(),
+            backend: "CPU".into(),
+            base_url: None,
+        });
+        let outcome = advance(
+            &mut looped,
+            &mut stuck,
+            &control,
+            &mut |_, _| {},
+            Some(8),
+            3,
+        );
+        assert!(matches!(
+            outcome,
+            RunOutcome::NeedsAttention { detail } if detail == "bootstrap.err.not_loaded"
+        ));
+        assert_eq!(stuck.load_calls, 1);
     }
 }

@@ -12,17 +12,18 @@ use rc_huggingface::download::{
     DownloadProgress, NetworkScope, ReceiptFile, ReviewReceipt, download_receipt,
 };
 use rc_huggingface::gguf::{GgufVariant, RuntimeKind, detect_variants, inspect_gguf_file};
-use rc_huggingface::hub::HubClient;
+use rc_huggingface::hub::{FileEntry, HubClient};
 use rc_huggingface::library::{
-    LocalStorageConfig, ResolvedStorage, STAGING_DIR, read_descriptor, safe_join, write_descriptor,
+    LocalStorageConfig, ResolvedStorage, read_descriptor, safe_join, write_descriptor,
 };
 use rc_huggingface::register::{BINDING_STORE_VERSION, BindingStore, RuntimeBinding};
 use rc_llm::StreamControl;
 use rc_network::egress::EgressBroker;
 use rc_runtime::bootstrap::{BootstrapRuntime, ModelCandidate, SetupProposal};
 use rc_runtime::bootstrap_run::{
-    BootstrapRunBackend, DownloadedModel, EffectiveConfig, LoadedModel, PromptProbe,
-    RegisteredModel, ResolvedModel, RollbackReport, RuntimeCheck, StorageTarget,
+    ApprovedManifest, BootstrapRunBackend, DownloadedModel, EffectiveConfig, LoadedModel,
+    ManifestFile, PromptProbe, RegisteredModel, ResolvedModel, RollbackReport, RuntimeCheck,
+    StorageTarget, manifest_matches_resolved,
 };
 use rc_runtime::llama_cpp::{
     GpuSelection, LlamaCppCapabilities, LlamaCppConfig, LlamaServer, probe_llama_cpp,
@@ -43,6 +44,9 @@ pub struct DesktopBootstrapBackend {
     repo_id: String,
     commit: String,
     library: Option<ResolvedStorage>,
+    manifest: Option<ApprovedManifest>,
+    download_created: Vec<String>,
+    download_preexisting: Vec<String>,
     binding_id: Option<String>,
     created_files: Vec<(PathBuf, bool)>,
     server: Option<LlamaServer>,
@@ -62,6 +66,47 @@ fn now_seconds() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn manifest_entry(entry: &FileEntry) -> ManifestFile {
+    ManifestFile {
+        path: entry.path.clone(),
+        size: entry.size.max(entry.lfs_size.unwrap_or(0)),
+        sha256: entry.lfs_sha256.clone().or_else(|| {
+            entry
+                .oid
+                .clone()
+                .filter(|oid| oid.starts_with("sha256:"))
+                .map(|oid| oid[7..].to_string())
+        }),
+    }
+}
+
+fn entry_from_manifest(file: &ManifestFile) -> FileEntry {
+    FileEntry {
+        path: file.path.clone(),
+        size: file.size,
+        oid: None,
+        lfs_sha256: file.sha256.clone(),
+        lfs_size: Some(file.size),
+    }
+}
+
+fn variant_from_manifest(manifest: &ApprovedManifest) -> GgufVariant {
+    GgufVariant {
+        name: manifest.variant.clone(),
+        quantization: manifest.quantization.clone(),
+        shards: manifest.files.iter().map(entry_from_manifest).collect(),
+        projector: manifest.projector.as_ref().map(entry_from_manifest),
+        total_bytes: manifest.total_bytes,
+    }
+}
+
+fn push_unique_file(files: &mut Vec<(PathBuf, bool)>, path: PathBuf, is_new: bool) {
+    match files.iter_mut().find(|(existing, _)| existing == &path) {
+        Some((_, recorded)) => *recorded = *recorded && is_new,
+        None => files.push((path, is_new)),
+    }
 }
 
 fn find_llama_program() -> Option<PathBuf> {
@@ -127,6 +172,9 @@ impl DesktopBootstrapBackend {
             repo_id: String::new(),
             commit: String::new(),
             library: None,
+            manifest: None,
+            download_created: Vec::new(),
+            download_preexisting: Vec::new(),
             binding_id: None,
             created_files: Vec::new(),
             server: None,
@@ -219,41 +267,55 @@ impl DesktopBootstrapBackend {
             return Err("bootstrap.err.gated_login".into());
         }
         // Multi-part GGUF: all shards (and an optional multimodal projector) are
-        // reviewed and downloaded as one receipt; llama.cpp loads the whole split
-        // model from its first shard.
-        let shard = variant
-            .shards
+        // reviewed and downloaded as one manifest; llama.cpp loads the whole split
+        // model from its first shard. The detected shard order is preserved.
+        let files: Vec<ManifestFile> = variant.shards.iter().map(manifest_entry).collect();
+        if files.is_empty() {
+            return Err("bootstrap.err.model_variant_missing".into());
+        }
+        let projector = variant.projector.as_ref().map(manifest_entry);
+        let size: u64 = files
             .iter()
-            .min_by(|a, b| a.path.cmp(&b.path))
-            .ok_or_else(|| "bootstrap.err.model_variant_missing".to_string())?;
-        let size: u64 = variant
-            .shards
-            .iter()
-            .chain(variant.projector.iter())
-            .map(|entry| entry.size.max(entry.lfs_size.unwrap_or(0)))
+            .chain(projector.iter())
+            .map(|entry| entry.size)
             .sum();
         if size == 0 {
             return Err("bootstrap.err.model_size_unknown".into());
         }
-        let sha256 = shard.lfs_sha256.clone().or_else(|| {
-            shard
-                .oid
-                .clone()
-                .filter(|oid| oid.starts_with("sha256:"))
-                .map(|oid| oid[7..].to_string())
-        });
-        self.variant = Some(variant.clone());
+        let license = info.license.clone().unwrap_or_else(|| "unknown".into());
+        let manifest = ApprovedManifest {
+            repo_id: info.id.clone(),
+            commit: info.sha.clone(),
+            variant: variant.name.clone(),
+            quantization: variant.quantization.clone(),
+            license: Some(license.clone()),
+            files,
+            projector,
+            total_bytes: size,
+            library_id: None,
+            receipt_id: None,
+        };
+        manifest
+            .validate()
+            .map_err(|_| "bootstrap.err.manifest_invalid".to_string())?;
+        let primary = manifest
+            .files
+            .first()
+            .cloned()
+            .ok_or_else(|| "bootstrap.err.model_variant_missing".to_string())?;
+        self.variant = Some(variant);
+        self.manifest = Some(manifest);
         self.repo_id = info.id.clone();
         self.commit = info.sha.clone();
         self.library = None;
         Ok(ResolvedModel {
             repo_id: info.id,
-            file: shard.path.clone(),
+            file: primary.path,
             commit: info.sha,
             size_bytes: size,
-            license: info.license.unwrap_or_else(|| "unknown".into()),
+            license,
             gated: info.gated || info.private,
-            sha256,
+            sha256: primary.sha256,
         })
     }
 
@@ -382,6 +444,9 @@ impl DesktopBootstrapBackend {
         available: u64,
         mount: &str,
     ) -> Result<StorageTarget, String> {
+        if let Some(manifest) = &mut self.manifest {
+            manifest.library_id = Some(resolved.library_id.0.clone());
+        }
         self.library = Some(resolved.clone());
         Ok(StorageTarget {
             mount: mount.to_string(),
@@ -459,38 +524,60 @@ impl DesktopBootstrapBackend {
             .variant
             .clone()
             .ok_or_else(|| "bootstrap.err.not_resolved".to_string())?;
+        let manifest = self
+            .manifest
+            .clone()
+            .ok_or_else(|| "bootstrap.err.manifest_invalid".to_string())?;
+        if !manifest_matches_resolved(&manifest, resolved) || manifest.variant != variant.name {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
         let library = self
             .library
             .clone()
             .ok_or_else(|| "bootstrap.err.storage_missing".to_string())?;
-        let files: Vec<ReceiptFile> = variant
-            .shards
+        if manifest
+            .library_id
+            .as_deref()
+            .is_some_and(|id| id != library.library_id.0)
+        {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
+        let files: Vec<ReceiptFile> = manifest
+            .files
             .iter()
-            .chain(variant.projector.iter())
+            .chain(manifest.projector.iter())
             .map(|entry| ReceiptFile {
                 path: entry.path.clone(),
-                size: entry.size.max(entry.lfs_size.unwrap_or(0)),
-                sha256: entry.lfs_sha256.clone().or_else(|| {
-                    entry
-                        .oid
-                        .clone()
-                        .filter(|oid| oid.starts_with("sha256:"))
-                        .map(|oid| oid[7..].to_string())
-                }),
+                size: entry.size,
+                sha256: entry.sha256.clone(),
             })
             .collect();
         let required: u64 = files.iter().map(|file| file.size).sum();
-        let receipt_id = format!("bootstrap-{}", now_seconds());
+        if required != manifest.total_bytes {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
+        // Remember which destinations already existed before this run writes
+        // anything: only files this run creates are eligible for rollback.
+        let mut preexisting_destinations = Vec::new();
+        for file in &files {
+            let actual = safe_join(&library.root, &file.path)
+                .map_err(|_| "bootstrap.err.path".to_string())?;
+            preexisting_destinations.push((file.path.clone(), actual.exists()));
+        }
+        let receipt_id = format!("bootstrap-{}", rc_runtime::bootstrap_agent::now_millis());
         let receipt = ReviewReceipt {
             version: 1,
             receipt_id: receipt_id.clone(),
             owner: self.owner.clone(),
             operation: "bootstrap.first-ai-setup".into(),
-            repo_id: resolved.repo_id.clone(),
-            commit: resolved.commit.clone(),
-            variant: variant.name.clone(),
+            repo_id: manifest.repo_id.clone(),
+            commit: manifest.commit.clone(),
+            variant: manifest.variant.clone(),
             files,
-            license: Some(resolved.license.clone()),
+            license: manifest
+                .license
+                .clone()
+                .or_else(|| Some(resolved.license.clone())),
             license_acknowledged: true,
             library_id: library.library_id.clone(),
             destination_root: storage.library_root.clone(),
@@ -548,23 +635,69 @@ impl DesktopBootstrapBackend {
         if !result.verified || !result.published {
             return Err("bootstrap.err.download_unverified".into());
         }
-        let relative_paths: Vec<String> = variant
-            .shards
+        // The published receipt must still describe exactly the approved
+        // manifest and library; a mismatch is refused instead of registered.
+        let stored = ReviewReceipt::load(&library.root, &receipt.receipt_id)
+            .map_err(|error| format!("bootstrap.err.receipt:{error}"))?;
+        let expected_files: Vec<ReceiptFile> = manifest
+            .files
             .iter()
-            .chain(variant.projector.iter())
+            .chain(manifest.projector.iter())
+            .map(|entry| ReceiptFile {
+                path: entry.path.clone(),
+                size: entry.size,
+                sha256: entry.sha256.clone(),
+            })
+            .collect();
+        if stored.files != expected_files
+            || stored.repo_id != manifest.repo_id
+            || stored.commit != manifest.commit
+            || stored.variant != manifest.variant
+            || stored.library_id != library.library_id
+        {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
+        let relative_paths: Vec<String> = manifest
+            .files
+            .iter()
+            .chain(manifest.projector.iter())
             .map(|entry| entry.path.clone())
             .collect();
-        for relative in &relative_paths {
+        for (relative, existed_before) in &preexisting_destinations {
             let actual =
                 safe_join(&library.root, relative).map_err(|_| "bootstrap.err.path".to_string())?;
-            // A pre-existing verified file is kept; only files created by this run
-            // are eligible for rollback removal.
-            let is_new = !self.created_files.iter().any(|(path, _)| path == &actual);
-            self.created_files.push((actual, is_new));
+            if !actual.is_file() {
+                return Err("bootstrap.err.download_unverified".into());
+            }
+            if *existed_before {
+                if !self.download_preexisting.contains(relative) {
+                    self.download_preexisting.push(relative.clone());
+                }
+            } else if !self.download_created.contains(relative) {
+                self.download_created.push(relative.clone());
+            }
+            let is_new = !existed_before;
+            match self
+                .created_files
+                .iter_mut()
+                .find(|(path, _)| path == &actual)
+            {
+                Some((_, recorded_new)) => *recorded_new = *recorded_new || is_new,
+                None => self.created_files.push((actual, is_new)),
+            }
+        }
+        debug_assert_eq!(relative_paths.len(), preexisting_destinations.len());
+        if let Some(current) = &mut self.manifest {
+            current.receipt_id = Some(receipt.receipt_id.clone());
+            current.library_id = Some(library.library_id.0.clone());
         }
         Ok(DownloadedModel {
             library_root: library.root.to_string_lossy().to_string(),
-            relative_file: resolved.file.clone(),
+            relative_file: manifest
+                .files
+                .first()
+                .map(|file| file.path.clone())
+                .unwrap_or_else(|| resolved.file.clone()),
             size_bytes: required,
         })
     }
@@ -575,22 +708,52 @@ impl DesktopBootstrapBackend {
         config: &EffectiveConfig,
         now_ms: u64,
     ) -> Result<RegisteredModel, String> {
-        let variant = self
-            .variant
+        let manifest = self
+            .manifest
             .clone()
-            .ok_or_else(|| "bootstrap.err.not_resolved".to_string())?;
+            .ok_or_else(|| "bootstrap.err.manifest_invalid".to_string())?;
         let library = self
             .library
             .clone()
             .ok_or_else(|| "bootstrap.err.storage_missing".to_string())?;
         let root = PathBuf::from(&downloaded.library_root);
+        if std::fs::canonicalize(&root).ok() != std::fs::canonicalize(&library.root).ok()
+            || manifest.repo_id != self.repo_id
+            || manifest.commit != self.commit
+            || manifest
+                .library_id
+                .as_deref()
+                .is_some_and(|id| id != library.library_id.0)
+        {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
+        let relative_files: Vec<String> = manifest
+            .files
+            .iter()
+            .map(|file| file.path.clone())
+            .collect();
+        if relative_files.first().map(String::as_str) != Some(downloaded.relative_file.as_str()) {
+            return Err("bootstrap.err.manifest_invalid".into());
+        }
+        // Every approved shard and projector must still exist with its reviewed
+        // size before a binding points the runtime at it.
+        for file in manifest.files.iter().chain(manifest.projector.iter()) {
+            let path = safe_join(&library.root, &file.path)
+                .map_err(|_| "bootstrap.err.path".to_string())?;
+            let metadata =
+                std::fs::metadata(&path).map_err(|_| "bootstrap.err.model_missing".to_string())?;
+            if !metadata.is_file() || metadata.len() != file.size {
+                return Err("bootstrap.err.model_missing".into());
+            }
+        }
         let first = safe_join(&root, &downloaded.relative_file)
             .map_err(|_| "bootstrap.err.path".to_string())?;
         inspect_gguf_file(&first).map_err(|error| format!("bootstrap.err.gguf:{error:?}"))?;
+        let variant = manifest.variant.replace(['.', '/'], "-");
         let alias = format!(
             "bootstrap-{}",
-            variant
-                .name
+            manifest
+                .variant
                 .chars()
                 .map(|character| if character.is_ascii_alphanumeric() {
                     character
@@ -599,23 +762,19 @@ impl DesktopBootstrapBackend {
                 })
                 .collect::<String>()
         );
-        let binding_id = format!("hfb-bootstrap-{}", variant.name.replace(['.', '/'], "-"));
+        let binding_id = format!("hfb-bootstrap-{variant}");
         let binding = RuntimeBinding {
             version: BINDING_STORE_VERSION,
             id: binding_id.clone(),
             owner: self.owner.clone(),
-            repo_id: self.repo_id.clone(),
-            commit: self.commit.clone(),
-            variant: variant.name.clone(),
+            repo_id: manifest.repo_id.clone(),
+            commit: manifest.commit.clone(),
+            variant: manifest.variant.clone(),
             library_id: library.library_id.clone(),
             runtime: RuntimeKind::LlamaCpp,
             registered_model: alias.clone(),
-            relative_files: variant
-                .shards
-                .iter()
-                .map(|shard| shard.path.clone())
-                .collect(),
-            projector: variant.projector.as_ref().map(|entry| entry.path.clone()),
+            relative_files,
+            projector: manifest.projector.as_ref().map(|entry| entry.path.clone()),
             copy_required: false,
             created_at: (now_ms / 1000) as i64,
             last_test: None,
@@ -638,6 +797,15 @@ impl DesktopBootstrapBackend {
         config: &EffectiveConfig,
         program: &str,
     ) -> Result<LoadedModel, String> {
+        if let Some(manifest) = self.manifest.clone() {
+            let binding_ok = BindingStore::load(&self.bindings_path())
+                .ok()
+                .and_then(|store| store.active(&registered.binding_id).cloned())
+                .is_some_and(|binding| self.binding_matches_manifest(&binding, &manifest));
+            if !binding_ok {
+                return Err("bootstrap.err.binding_mismatch".into());
+            }
+        }
         let program_path = if program.trim().is_empty() {
             self.program
                 .clone()
@@ -728,53 +896,232 @@ impl DesktopBootstrapBackend {
         })
     }
 
-    /// Rebuild enough backend context from a persisted run to resume after an
-    /// application restart without repeating already completed steps.
-    pub fn hydrate_from_run(&mut self, run: &rc_runtime::bootstrap_run::BootstrapRun) {
-        if let Some(resolved) = &run.resolved {
-            self.repo_id = resolved.repo_id.clone();
-            self.commit = resolved.commit.clone();
-            if self.variant.is_none() {
-                self.variant = Some(GgufVariant {
-                    name: run.proposal.candidate.quantization.clone(),
-                    quantization: Some(run.proposal.candidate.quantization.clone()),
-                    shards: vec![],
-                    projector: None,
-                    total_bytes: resolved.size_bytes,
-                });
-            }
-        }
+    fn binding_matches_manifest(
+        &self,
+        binding: &RuntimeBinding,
+        manifest: &ApprovedManifest,
+    ) -> bool {
+        binding.active()
+            && binding.owner == self.owner
+            && binding.repo_id == manifest.repo_id
+            && binding.commit == manifest.commit
+            && binding.variant == manifest.variant
+            && binding.relative_files
+                == manifest
+                    .files
+                    .iter()
+                    .map(|file| file.path.clone())
+                    .collect::<Vec<_>>()
+            && binding.projector == manifest.projector.as_ref().map(|file| file.path.clone())
+            && manifest
+                .library_id
+                .as_deref()
+                .is_none_or(|id| binding.library_id.0 == id)
+            && self
+                .library
+                .as_ref()
+                .is_none_or(|library| binding.library_id == library.library_id)
+    }
+
+    fn restore_library_from_run(
+        &self,
+        run: &rc_runtime::bootstrap_run::BootstrapRun,
+        manifest: Option<&ApprovedManifest>,
+    ) -> Option<ResolvedStorage> {
+        let config = LocalStorageConfig::load(&self.storage_config_path()).ok()?;
+        let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(downloaded) = &run.downloaded {
-            let root = PathBuf::from(&downloaded.library_root);
-            if self.library.is_none()
-                && let Ok(config) = LocalStorageConfig::load(&self.storage_config_path())
-                && let Some(library) = config.libraries.iter().find(|library| library.root == root)
+            candidates.push(PathBuf::from(&downloaded.library_root));
+        }
+        if let Some(storage) = &run.storage {
+            candidates.push(PathBuf::from(&storage.library_root));
+        }
+        let from_id = candidates.is_empty();
+        if from_id
+            && let Some(id) = manifest.and_then(|manifest| manifest.library_id.as_deref())
+            && let Some(entry) = config
+                .libraries
+                .iter()
+                .find(|library| library.library_id.0 == id)
+        {
+            candidates.push(entry.root.clone());
+        }
+        for candidate in candidates {
+            let canonical = std::fs::canonicalize(&candidate).unwrap_or(candidate);
+            let Some(entry) = config.libraries.iter().find(|library| {
+                std::fs::canonicalize(&library.root).ok().as_ref() == Some(&canonical)
+                    || (std::fs::canonicalize(&library.root).is_err() && library.root == canonical)
+            }) else {
+                continue;
+            };
+            if rc_huggingface::library::LibraryId::parse(&entry.library_id.0).is_err() {
+                continue;
+            }
+            if manifest
+                .and_then(|manifest| manifest.library_id.as_deref())
+                .is_some_and(|id| id != entry.library_id.0)
             {
-                self.library = Some(ResolvedStorage {
-                    name: library.name.clone(),
-                    library_id: library.library_id.clone(),
-                    root: library.root.clone(),
-                    staging_root: library.root.join(STAGING_DIR),
-                });
+                continue;
             }
-            if let Ok(path) = safe_join(&root, &downloaded.relative_file) {
-                if self.model_path.is_none() {
-                    self.model_path = Some(path.clone());
-                }
-                if self.created_files.is_empty() {
-                    self.created_files.push((path, false));
-                }
+            let observed = rc_core::drive::volume_identity(&entry.root);
+            if let Ok(resolved) =
+                config.resolve_target(Some(&entry.name), observed.as_deref(), None, 0)
+            {
+                return Some(resolved);
             }
         }
-        if let Some(registered) = &run.registered
-            && self.binding_id.is_none()
-        {
-            self.binding_id = Some(registered.binding_id.clone());
-        }
-        if let Some(program) = &run.runtime_program
-            && self.program.is_none()
-        {
+        None
+    }
+
+    /// Rebuild backend context from a persisted run to resume after an
+    /// application restart without repeating already completed steps.
+    ///
+    /// The persisted manifest is the single source of truth for shard order,
+    /// projector, revision, library identity and the binding; an inconsistent
+    /// journal restores nothing rather than pointing at the wrong files.
+    pub fn hydrate_from_run(&mut self, run: &rc_runtime::bootstrap_run::BootstrapRun) {
+        if let Some(program) = &run.runtime_program {
             self.program = Some(PathBuf::from(program));
+        }
+        let manifest = match (&run.manifest, &run.resolved) {
+            (Some(manifest), Some(resolved)) => {
+                if manifest.validate().is_err() || !manifest_matches_resolved(manifest, resolved) {
+                    return;
+                }
+                Some(manifest.clone())
+            }
+            (Some(manifest), None) => {
+                if manifest.validate().is_err() {
+                    return;
+                }
+                Some(manifest.clone())
+            }
+            (None, resolved) => {
+                if let Some(resolved) = resolved {
+                    self.repo_id = resolved.repo_id.clone();
+                    self.commit = resolved.commit.clone();
+                }
+                None
+            }
+        };
+        if let Some(manifest) = &manifest {
+            self.repo_id = manifest.repo_id.clone();
+            self.commit = manifest.commit.clone();
+            self.variant = Some(variant_from_manifest(manifest));
+            self.manifest = Some(manifest.clone());
+        }
+        self.library = self.restore_library_from_run(run, manifest.as_ref());
+        let relative = run
+            .downloaded
+            .as_ref()
+            .map(|downloaded| downloaded.relative_file.clone())
+            .or_else(|| {
+                manifest
+                    .as_ref()
+                    .and_then(|manifest| manifest.files.first().map(|file| file.path.clone()))
+            });
+        if let (Some(library), Some(relative)) = (&self.library, relative)
+            && let Ok(path) = safe_join(&library.root, &relative)
+        {
+            self.model_path = Some(path);
+        }
+        if let Some(registered) = &run.registered {
+            let mut restored_binding = None;
+            if let Ok(store) = BindingStore::load(&self.bindings_path())
+                && let Some(binding) = store.active(&registered.binding_id)
+            {
+                let matches = match &manifest {
+                    Some(manifest) => self.binding_matches_manifest(binding, manifest),
+                    None => {
+                        binding.owner == self.owner
+                            && binding.repo_id == self.repo_id
+                            && binding.commit == self.commit
+                            && self
+                                .library
+                                .as_ref()
+                                .is_none_or(|library| binding.library_id == library.library_id)
+                    }
+                };
+                if matches {
+                    restored_binding = Some(binding.clone());
+                }
+            }
+            if let Some(binding) = restored_binding {
+                self.binding_id = Some(binding.id.clone());
+                if self.variant.is_none() {
+                    // Legacy journal without a manifest: rebuild the shard and
+                    // projector list from the approved binding.
+                    let shard = |path: &str| FileEntry {
+                        path: path.to_string(),
+                        size: 0,
+                        oid: None,
+                        lfs_sha256: None,
+                        lfs_size: None,
+                    };
+                    self.variant = Some(GgufVariant {
+                        name: binding.variant.clone(),
+                        quantization: None,
+                        shards: binding
+                            .relative_files
+                            .iter()
+                            .map(|path| shard(path))
+                            .collect(),
+                        projector: binding.projector.as_deref().map(shard),
+                        total_bytes: self
+                            .model_path
+                            .as_ref()
+                            .and_then(|path| std::fs::metadata(path).ok())
+                            .map(|metadata| metadata.len())
+                            .unwrap_or(0),
+                    });
+                }
+                if self.model_path.is_none()
+                    && let Some(library) = &self.library
+                    && let Some(first) = binding.relative_files.first()
+                {
+                    self.model_path = safe_join(&library.root, first).ok();
+                }
+            }
+        }
+        if self.created_files.is_empty()
+            && let Some(library) = &self.library
+        {
+            for relative in &run.created_files {
+                if let Ok(path) = safe_join(&library.root, relative) {
+                    push_unique_file(&mut self.created_files, path, true);
+                }
+            }
+            for relative in &run.kept_files {
+                if let Ok(path) = safe_join(&library.root, relative) {
+                    push_unique_file(&mut self.created_files, path, false);
+                }
+            }
+            if run.created_files.is_empty() && run.kept_files.is_empty() && run.downloaded.is_some()
+            {
+                // Legacy journal without a creation record: keep every file
+                // rather than risk deleting pre-existing user data.
+                let files: Vec<String> = manifest
+                    .as_ref()
+                    .map(|manifest| {
+                        manifest
+                            .files
+                            .iter()
+                            .chain(manifest.projector.iter())
+                            .map(|file| file.path.clone())
+                            .collect()
+                    })
+                    .unwrap_or_else(|| {
+                        run.downloaded
+                            .as_ref()
+                            .map(|downloaded| vec![downloaded.relative_file.clone()])
+                            .unwrap_or_default()
+                    });
+                for relative in files {
+                    if let Ok(path) = safe_join(&library.root, &relative) {
+                        push_unique_file(&mut self.created_files, path, false);
+                    }
+                }
+            }
         }
     }
 
@@ -808,10 +1155,19 @@ impl DesktopBootstrapBackend {
             && let Some(library) = self.library.clone()
             && let Ok(mut descriptor) = read_descriptor(&library.root)
         {
+            let variant = self
+                .manifest
+                .as_ref()
+                .map(|manifest| manifest.variant.clone())
+                .or_else(|| self.variant.as_ref().map(|variant| variant.name.clone()));
             let before = descriptor.models.len();
-            descriptor
-                .models
-                .retain(|model| !(model.repo_id == self.repo_id && model.commit == self.commit));
+            descriptor.models.retain(|model| {
+                !(model.repo_id == self.repo_id
+                    && model.commit == self.commit
+                    && variant
+                        .as_deref()
+                        .is_none_or(|variant| model.variant == variant))
+            });
             if descriptor.models.len() != before {
                 let _ = write_descriptor(&library.root, &descriptor);
             }
@@ -911,6 +1267,21 @@ impl BootstrapRunBackend for DesktopBootstrapBackend {
 
     fn rollback(&mut self, _run: &rc_runtime::bootstrap_run::BootstrapRun) -> RollbackReport {
         self.rollback_all()
+    }
+
+    fn approved_manifest(&self) -> Option<ApprovedManifest> {
+        self.manifest.clone()
+    }
+
+    fn download_record(&self) -> (Vec<String>, Vec<String>) {
+        (
+            self.download_created.clone(),
+            self.download_preexisting.clone(),
+        )
+    }
+
+    fn is_loaded(&self, loaded: &LoadedModel) -> bool {
+        self.server.is_some() && self.binding_id.as_deref() == Some(loaded.handle.as_str())
     }
 }
 
@@ -1164,6 +1535,277 @@ mod tests {
         );
     }
 
+    fn fixture_proposal() -> SetupProposal {
+        SetupProposal {
+            version: rc_runtime::bootstrap::BOOTSTRAP_PROPOSAL_VERSION,
+            candidate: candidate(),
+            runtime: BootstrapRuntime::LlamaCpp,
+            runtime_present: true,
+            backend: "cpu".into(),
+            threads: 4,
+            context_tokens: 2048,
+            estimated_need_bytes: Some(31),
+            download_bytes: 31,
+            copy_required: false,
+            extra_copy_bytes: 0,
+            storage: Some(rc_runtime::bootstrap::StorageChoice {
+                mount: "/unused".into(),
+                available_bytes: Some(1000),
+            }),
+            changes: vec![],
+            reasons: vec![],
+            warnings: vec![],
+            requires_approval: true,
+        }
+    }
+
+    fn multipart_run(
+        cfg: &Path,
+        library: &Path,
+        library_id: &rc_huggingface::library::LibraryId,
+        manifest: &ApprovedManifest,
+    ) -> rc_runtime::bootstrap_run::BootstrapRun {
+        let s1 = manifest.files[0].path.clone();
+        let s2 = manifest.files[1].path.clone();
+        let projector = manifest.projector.as_ref().map(|file| file.path.clone());
+        let binding_id = "hfb-bootstrap-Q4_K_M".to_string();
+        let mut run = rc_runtime::bootstrap_run::BootstrapRun::new(
+            "run-1",
+            "alice",
+            "machine-1",
+            fixture_proposal(),
+            Default::default(),
+            1,
+        );
+        run.resolved = Some(ResolvedModel {
+            repo_id: manifest.repo_id.clone(),
+            file: s1.clone(),
+            commit: manifest.commit.clone(),
+            size_bytes: manifest.total_bytes,
+            license: "apache-2.0".into(),
+            gated: false,
+            sha256: None,
+        });
+        run.manifest = Some(manifest.clone());
+        run.storage = Some(StorageTarget {
+            mount: "/unused".into(),
+            library_root: library.to_string_lossy().to_string(),
+            available_bytes: 1000,
+        });
+        run.downloaded = Some(DownloadedModel {
+            library_root: library.to_string_lossy().to_string(),
+            relative_file: s1.clone(),
+            size_bytes: manifest.total_bytes,
+        });
+        run.registered = Some(RegisteredModel {
+            binding_id: binding_id.clone(),
+            alias: "bootstrap-Q4-K-M".into(),
+        });
+        run.created_files = vec![s1];
+        run.kept_files = vec![s2];
+        if let Some(projector) = &projector {
+            run.kept_files.push(projector.clone());
+        }
+        run.step = rc_runtime::bootstrap_run::RunStep::Load;
+        let binding = RuntimeBinding {
+            version: BINDING_STORE_VERSION,
+            id: binding_id,
+            owner: "alice".into(),
+            repo_id: manifest.repo_id.clone(),
+            commit: manifest.commit.clone(),
+            variant: manifest.variant.clone(),
+            library_id: library_id.clone(),
+            runtime: RuntimeKind::LlamaCpp,
+            registered_model: "bootstrap-Q4-K-M".into(),
+            relative_files: manifest.files.iter().map(|f| f.path.clone()).collect(),
+            projector,
+            copy_required: false,
+            created_at: 1,
+            last_test: None,
+            last_benchmark: None,
+            removed_at: None,
+        };
+        let mut store = BindingStore::default();
+        store.upsert(binding).unwrap();
+        store.save(&cfg.join("model-bindings.json")).unwrap();
+        let mut descriptor = read_descriptor(library).unwrap();
+        descriptor
+            .models
+            .push(rc_huggingface::library::LibraryModel {
+                repo_id: manifest.repo_id.clone(),
+                repo_type: "model".into(),
+                commit: manifest.commit.clone(),
+                variant: manifest.variant.clone(),
+                quantization: manifest.quantization.clone(),
+                total_bytes: manifest.total_bytes,
+                files: vec![],
+                license: Some("apache-2.0".into()),
+                provenance: "fixture".into(),
+            });
+        write_descriptor(library, &descriptor).unwrap();
+        run
+    }
+
+    #[test]
+    fn hydrate_restores_exact_shards_projector_binding_and_safe_restart_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let lib_root = dir.path().join("lib");
+        std::fs::create_dir_all(&lib_root).unwrap();
+        let mut config = LocalStorageConfig::default();
+        let lib_id = config.attach("lib", &lib_root, None, true).unwrap();
+        config.save(&cfg.join("hf_storage.json")).unwrap();
+        let library = std::fs::canonicalize(&lib_root).unwrap();
+        let s1 = "model-Q4-00001.gguf";
+        let s2 = "model-Q4-00002.gguf";
+        let proj = "mmproj-f16.gguf";
+        std::fs::write(library.join(s1), b"GGUF-shard1").unwrap();
+        std::fs::write(library.join(s2), b"USER-SHARD2").unwrap();
+        std::fs::write(library.join(proj), b"USER-PROJ").unwrap();
+        let manifest = ApprovedManifest {
+            repo_id: "org/multi".into(),
+            commit: "abc123".into(),
+            variant: "Q4_K_M".into(),
+            quantization: Some("Q4_K_M".into()),
+            license: Some("apache-2.0".into()),
+            files: vec![
+                ManifestFile {
+                    path: s1.into(),
+                    size: 11,
+                    sha256: None,
+                },
+                ManifestFile {
+                    path: s2.into(),
+                    size: 11,
+                    sha256: None,
+                },
+            ],
+            projector: Some(ManifestFile {
+                path: proj.into(),
+                size: 9,
+                sha256: None,
+            }),
+            total_bytes: 31,
+            library_id: Some(lib_id.0.clone()),
+            receipt_id: Some("bootstrap-1".into()),
+        };
+        manifest.validate().unwrap();
+        let run = multipart_run(&cfg, &library, &lib_id, &manifest);
+        let mut backend = backend_at(&cfg);
+        backend.hydrate_from_run(&run);
+        assert_eq!(backend.manifest.as_ref(), Some(&manifest));
+        let variant = backend.variant.as_ref().unwrap();
+        assert_eq!(variant.name, "Q4_K_M");
+        let paths: Vec<&str> = variant.shards.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(paths, vec![s1, s2]);
+        assert_eq!(
+            variant.projector.as_ref().map(|f| f.path.as_str()),
+            Some(proj)
+        );
+        assert_eq!(variant.total_bytes, 31);
+        assert_eq!(
+            backend.library.as_ref().map(|l| l.library_id.clone()),
+            Some(lib_id.clone())
+        );
+        assert_eq!(backend.model_path.as_ref().unwrap(), &library.join(s1));
+        assert_eq!(backend.binding_id.as_deref(), Some("hfb-bootstrap-Q4_K_M"));
+        assert!(backend.created_files.contains(&(library.join(s1), true)));
+        assert!(backend.created_files.contains(&(library.join(s2), false)));
+        assert!(backend.created_files.contains(&(library.join(proj), false)));
+
+        let report = backend.rollback_all();
+        assert_eq!(
+            report.removed_binding.as_deref(),
+            Some("hfb-bootstrap-Q4_K_M")
+        );
+        assert_eq!(report.removed_downloaded_files.len(), 1);
+        assert!(!library.join(s1).exists());
+        assert_eq!(std::fs::read(library.join(s2)).unwrap(), b"USER-SHARD2");
+        assert_eq!(std::fs::read(library.join(proj)).unwrap(), b"USER-PROJ");
+        assert_eq!(report.kept_files.len(), 2);
+        assert!(read_descriptor(&library).unwrap().models.is_empty());
+        let store = BindingStore::load(&cfg.join("model-bindings.json")).unwrap();
+        assert!(store.active("hfb-bootstrap-Q4_K_M").is_none());
+    }
+
+    #[test]
+    fn hydrate_refuses_mismatched_manifest_or_binding_and_keeps_user_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let lib_root = dir.path().join("lib");
+        std::fs::create_dir_all(&lib_root).unwrap();
+        let mut config = LocalStorageConfig::default();
+        let lib_id = config.attach("lib", &lib_root, None, true).unwrap();
+        config.save(&cfg.join("hf_storage.json")).unwrap();
+        let library = std::fs::canonicalize(&lib_root).unwrap();
+        std::fs::write(library.join("a-00001.gguf"), b"GGUF-shard1").unwrap();
+        std::fs::write(library.join("a-00002.gguf"), b"USER-SHARD2").unwrap();
+        let manifest = ApprovedManifest {
+            repo_id: "org/multi".into(),
+            commit: "abc123".into(),
+            variant: "Q4_K_M".into(),
+            quantization: Some("Q4_K_M".into()),
+            license: Some("apache-2.0".into()),
+            files: vec![
+                ManifestFile {
+                    path: "a-00001.gguf".into(),
+                    size: 11,
+                    sha256: None,
+                },
+                ManifestFile {
+                    path: "a-00002.gguf".into(),
+                    size: 11,
+                    sha256: None,
+                },
+            ],
+            projector: None,
+            total_bytes: 22,
+            library_id: Some(lib_id.0.clone()),
+            receipt_id: None,
+        };
+        let run = multipart_run(&cfg, &library, &lib_id, &manifest);
+
+        // A journal whose manifest no longer matches the resolved revision
+        // restores nothing that could be launched or deleted.
+        let mut tampered = run.clone();
+        tampered.manifest.as_mut().unwrap().repo_id = "org/other".into();
+        let mut backend = backend_at(&cfg);
+        backend.hydrate_from_run(&tampered);
+        assert!(backend.variant.is_none());
+        assert!(backend.manifest.is_none());
+        assert!(backend.library.is_none());
+        assert!(backend.created_files.is_empty());
+        let report = backend.rollback_all();
+        assert!(report.removed_downloaded_files.is_empty());
+        assert!(library.join("a-00001.gguf").exists());
+        let store = BindingStore::load(&cfg.join("model-bindings.json")).unwrap();
+        assert!(store.active("hfb-bootstrap-Q4_K_M").is_some());
+
+        // A binding removed or changed after registration is not used for load.
+        let mut store = BindingStore::load(&cfg.join("model-bindings.json")).unwrap();
+        store.unregister("hfb-bootstrap-Q4_K_M", 9).unwrap();
+        store.save(&cfg.join("model-bindings.json")).unwrap();
+        let mut backend = backend_at(&cfg);
+        backend.hydrate_from_run(&run);
+        assert!(backend.binding_id.is_none());
+        let registered = run.registered.clone().unwrap();
+        assert_eq!(
+            backend
+                .load_registered(
+                    &registered,
+                    &EffectiveConfig {
+                        backend: "cpu".into(),
+                        threads: 4,
+                        context_tokens: 2048,
+                        storage_mount: None,
+                    },
+                    ""
+                )
+                .unwrap_err(),
+            "bootstrap.err.binding_mismatch"
+        );
+    }
+
     fn backend_at(cfg: &Path) -> DesktopBootstrapBackend {
         let repo = Arc::new(rc_network::egress::EgressBroker::new(
             Arc::new(rc_core::policy::Policy::restrictive()),
@@ -1207,7 +1849,7 @@ mod tests {
             name: library.name.clone(),
             library_id: library.library_id.clone(),
             root: root.clone(),
-            staging_root: root.join(STAGING_DIR),
+            staging_root: root.join(rc_huggingface::library::STAGING_DIR),
         });
         backend.repo_id = "org/model".into();
         backend.commit = "abc".into();

@@ -3542,3 +3542,5 @@ authors = ["RCommander contributors"]
 "bootstrap.err.storage_missing" = "The chosen storage volume is not available; no download was started."
 "bootstrap.err.storage_readonly" = "The model library on the chosen volume is read-only."
 "bootstrap.err.storage_short" = "There is not enough free space on the chosen volume for the exact model size."
+"bootstrap.err.manifest_invalid" = "The reviewed model manifest changed or is invalid; nothing was downloaded, registered or removed."
+"bootstrap.err.binding_mismatch" = "The local model binding no longer matches the approved setup; reload or register it again."
