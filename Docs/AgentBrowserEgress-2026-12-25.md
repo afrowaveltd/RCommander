@@ -138,7 +138,16 @@ Hosted CI installs current stable Rust (1.101.0 at this date); it reported
 toolchain installed locally, `cargo +1.101.0 fmt --all --check` and
 `cargo +1.101.0 clippy --locked --workspace --all-targets -- -D warnings` exit 0
 and `cargo +1.101.0 test --locked -p rc-core --lib network` passes 7/7.
-Hosted CI on the final push is tracked in the handoff.
+
+Hosted Quality gates run
+[51837860094](https://github.com/afrowaveltd/RCommander/actions/runs/51837860094)
+on `40ccb40` completed **success**: Linux workspace (formatting, authentication
+guard, model/tool contracts, workspace tests, Clippy and release build) and
+Windows authentication guard all success; opt-in SFTP/snapshots/Windows test
+build were skipped as expected. Linux UI regressions succeeded on `03de0fd`
+(run 51833573848); later CLI/docs/`FromStr` changes are covered by the
+workspace and UI smoke gates. The final docs-only commit is validated by its
+own push run.
 
 ## Not done / open
 

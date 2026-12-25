@@ -22,8 +22,10 @@ focused rc-network egress 61/61, browser_ 14+1 opt-in, browser_board 4/4,
 model::agent 18/18, i18n_keys 5/5. `ProxyUrl: FromStr` added at `c86cb29` for
 current CI Clippy 1.101.0; workspace all-targets Clippy and fmt exit 0 locally
 with 1.101.0, rc-core network 7/7. Details:
-`Docs/AgentBrowserEgress-2026-12-25.md`. Next: hosted CI on the final commit,
-then AB.3 AgentScheduler/WaitService + MolmoWeb2 visual adapter, visible view
+`Docs/AgentBrowserEgress-2026-12-25.md`. Hosted Quality gates run 51837860094
+on `40ccb40` completed success (Linux workspace including fmt/workspace tests/
+Clippy/release and Windows authentication guard; opt-in jobs skipped). Next:
+AB.3 AgentScheduler/WaitService + MolmoWeb2 visual adapter, visible view
 and AB.4 evidence retention; Windows VM verification when reachable.
 
 ## 2026-12-25 — Windows First AI portable, proposal folder and AB.3

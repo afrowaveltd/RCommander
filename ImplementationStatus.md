@@ -40,8 +40,14 @@
   `c86cb29` (rc-core network 7/7). Focused: rc-network egress 61/61,
   rc-runtime browser_ 14 passed + 1 ignored (public smoke passed separately),
   model::browser_board 4/4, model::agent 18/18, i18n_keys 5/5. Details:
-  `Docs/AgentBrowserEgress-2026-12-25.md`. Hosted CI for the final commit was
-  still in progress at handoff; check the latest `main` push run.
+  `Docs/AgentBrowserEgress-2026-12-25.md`. Hosted Quality gates run
+  [51837860094](https://github.com/afrowaveltd/RCommander/actions/runs/51837860094)
+  on `40ccb40` completed success: Linux workspace (format, guard, contracts,
+  workspace tests, Clippy, release build) success and Windows authentication
+  guard success; opt-in jobs skipped as expected. Linux UI regressions last
+  succeeded on `03de0fd` (run 51833573848); the later CLI flag and `FromStr` fix
+  are covered by the workspace/UI smoke gate. The final docs update is validated
+  by its own push run.
 - Still open: MolmoWeb2 visual prompt/coordinate adapter and live model
   dispatch, AgentScheduler/WaitService capacity release, separate visible
   browser window/live mirroring, AB.4 evidence retention/indexing, multi-session
