@@ -1789,3 +1789,55 @@ fn an_unread_response_charges_its_reserved_ceiling_once() {
         "only the dispatched request connected"
     );
 }
+
+/// A raw relay reports its actual bytes, and an over-budget report settles at
+/// the reserved ceiling and returns a budget refusal.
+#[test]
+fn relay_finish_settles_actual_bytes_and_refuses_an_over_budget_report() {
+    let fixture = Fixture::serve("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello", 1);
+    let broker = EgressBroker::new(policy(), Arc::new(LookupPool::new(1, 4).unwrap()));
+    broker
+        .grant(
+            loopback_grant("fixture", fixture.port, &[WebOperation::Fetch])
+                .requests(4)
+                .total_bytes(64),
+        )
+        .unwrap();
+    let caller = session(&broker, &[WebOperation::Fetch]);
+
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(8),
+        )
+        .expect("authorized");
+    authorized
+        .finish_relay(Some(200), 5, 2)
+        .expect("within budget");
+    assert_eq!(grant_state(&broker), (1, 5, Some(64 - 5)));
+
+    let authorized = broker
+        .authorize(
+            &caller,
+            EgressRequest::parse(WebOperation::Fetch, &fixture.url())
+                .unwrap()
+                .with_response_limit(8),
+        )
+        .expect("authorized");
+    let error = authorized
+        .finish_relay(Some(200), 100, 0)
+        .expect_err("over-budget relay must be refused");
+    assert!(matches!(error, EgressError::Transport(_)), "{error:?}");
+    assert_eq!(
+        grant_state(&broker),
+        (2, 5 + 8, Some(64 - 5 - 8)),
+        "over-budget relay settles at the reserved ceiling"
+    );
+    assert_eq!(
+        fixture.connections(),
+        0,
+        "no dispatch was needed to test billing"
+    );
+}

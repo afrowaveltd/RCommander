@@ -3702,3 +3702,7 @@ authors = ["RCommander contributors"]
 "agent.browser.error.no_session" = "Neexistuje žádná aktivní relace agentního prohlížeče."
 "agent.browser.error.no_denial" = "Neexistuje žádná zastavená síťová operace prohlížeče k obnovení."
 "agent.browser.error.not_restorable" = "Tuto síťovou chybu prohlížeče nelze opravit obnovením oprávnění."
+
+"agent.browser.url" = "Adresa stránky"
+"agent.browser.url_hint" = "Adresa URL k načtení v agentním prohlížeči"
+"agent.browser.navigate" = "Otevřít adresu"

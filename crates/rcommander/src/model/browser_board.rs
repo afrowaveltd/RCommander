@@ -55,6 +55,7 @@ pub struct BrowserBoardState {
     pub draft_task: String,
     pub draft_project: String,
     pub draft_agent: String,
+    pub draft_url: String,
 }
 
 impl Default for BrowserBoardState {
@@ -68,6 +69,7 @@ impl Default for BrowserBoardState {
             draft_task: "browser-task".into(),
             draft_project: "project".into(),
             draft_agent: "agent-browser".into(),
+            draft_url: "https://example.com/".into(),
         }
     }
 }
@@ -81,6 +83,8 @@ pub struct BrowserBoardView {
     pub active_grant_revoked: bool,
     pub pending_request: Option<(String, String)>,
     pub chrome_available: bool,
+    pub title: Option<String>,
+    pub text_excerpt: Option<String>,
 }
 
 fn now_seconds() -> i64 {
@@ -168,7 +172,7 @@ impl Model {
     pub fn browser_board_view(&mut self, now_ms: u64) -> BrowserBoardView {
         let chrome_available = chrome_program().is_some();
         let broker = self.egress_broker();
-        let (activity, denial, active_grant_id, pending_request) =
+        let (activity, denial, active_grant_id, pending_request, title, text_excerpt) =
             if let Some(entry) = self.browser_board.entry.as_mut() {
                 entry.session.refresh_clock(now_ms);
                 if let Some(latest) = entry.session.backend().last_network_denial()
@@ -177,10 +181,12 @@ impl Model {
                     entry.last_denial = Some(latest);
                 }
                 let activity = entry.session.activity();
+                let observation = entry.session.observation().clone();
                 let denial = entry
                     .last_denial
                     .clone()
                     .or_else(|| activity.network_denial.clone());
+                let excerpt: String = observation.text.chars().take(240).collect();
                 (
                     Some(activity),
                     denial,
@@ -189,9 +195,11 @@ impl Model {
                         .request_id
                         .as_ref()
                         .map(|request| (entry.workload_id.clone(), request.clone())),
+                    (!observation.title.is_empty()).then_some(observation.title),
+                    (!excerpt.trim().is_empty()).then_some(excerpt),
                 )
             } else {
-                (None, None, None, None)
+                (None, None, None, None, None, None)
             };
         let active_grant_revoked = active_grant_id.as_ref().is_some_and(|id| {
             broker
@@ -206,6 +214,8 @@ impl Model {
             active_grant_revoked,
             pending_request,
             chrome_available,
+            title,
+            text_excerpt,
         }
     }
 
@@ -526,6 +536,18 @@ impl Model {
             self.report(message);
         }
         Some(outcome)
+    }
+
+    /// Queue one navigation and execute it immediately, reporting the result in
+    /// the Task Board. Used by the owner's own Open URL control.
+    pub fn agent_browser_navigate(&mut self, url: &str, now_ms: u64) -> CommandOutcome {
+        match self.agent_browser_queue_navigate(url) {
+            CommandOutcome::Ok => {
+                let _ = self.agent_browser_step(now_ms);
+                CommandOutcome::Ok
+            }
+            other => other,
+        }
     }
 
     pub fn agent_browser_pause(&mut self) -> CommandOutcome {
@@ -972,6 +994,13 @@ mod tests {
             "allowed script must load through the gateway: {}",
             first.text
         );
+        let view = model.browser_board_view(1_050);
+        assert_eq!(view.title.as_deref(), Some("Desktop Browser Page"));
+        assert!(
+            view.text_excerpt
+                .as_deref()
+                .is_some_and(|excerpt| excerpt.contains("desktop page loaded"))
+        );
         assert!(
             server
                 .log
@@ -1045,17 +1074,17 @@ mod tests {
             .unwrap();
         assert!(!summary.revoked);
         assert_eq!(
-            model.agent_browser_queue_navigate(&format!("{}/after", server.base)),
+            model.agent_browser_navigate(&format!("{}/after", server.base), 1_400),
             CommandOutcome::Ok
         );
-        let Some(StepOutcome::Executed(restored)) = model.agent_browser_step(1_400) else {
-            panic!(
-                "restored page did not load: {:?}",
-                model.browser_board_view(1_400)
-            );
-        };
-        assert_eq!(restored.title, "Desktop Browser After");
-        assert!(restored.text.contains("desktop page restored"));
+        let restored = model.browser_board_view(1_410);
+        assert_eq!(restored.title.as_deref(), Some("Desktop Browser After"));
+        assert!(
+            restored
+                .text_excerpt
+                .as_deref()
+                .is_some_and(|excerpt| excerpt.contains("desktop page restored"))
+        );
         assert!(
             server
                 .log

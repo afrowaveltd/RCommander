@@ -251,8 +251,6 @@ pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
 fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     draw_agent_board(ui, model, palette);
     ui.separator();
-    draw_agent_browser_board(ui, model, palette);
-    ui.separator();
     let (snapshot, failures) = rows(model);
     ui.horizontal(|ui| {
         ui.label(RichText::new(model.t("workload.title")).strong());
@@ -265,31 +263,33 @@ fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     ui.separator();
     if snapshot.is_empty() && failures.is_empty() {
         ui.label(RichText::new(model.t("workload.empty")).color(palette.hidden));
-        return;
+    } else {
+        let mut action: Option<WorkloadViewAction> = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for row in &snapshot {
+                    draw_row(ui, model, palette, row, &mut action);
+                }
+                for (id, reason) in &failures {
+                    // An unreadable record is still the owner's work, so it is shown rather than
+                    // silently dropped from the list.
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(id).strong().color(palette.warning));
+                        ui.label(
+                            RichText::new(model.tf("workload.unreadable", &[("reason", reason)]))
+                                .small()
+                                .color(palette.warning),
+                        );
+                    });
+                }
+            });
+        if let Some(action) = action {
+            apply(model, action);
+        }
     }
-    let mut action: Option<WorkloadViewAction> = None;
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for row in &snapshot {
-                draw_row(ui, model, palette, row, &mut action);
-            }
-            for (id, reason) in &failures {
-                // An unreadable record is still the owner's work, so it is shown rather than
-                // silently dropped from the list.
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new(id).strong().color(palette.warning));
-                    ui.label(
-                        RichText::new(model.tf("workload.unreadable", &[("reason", reason)]))
-                            .small()
-                            .color(palette.warning),
-                    );
-                });
-            }
-        });
-    if let Some(action) = action {
-        apply(model, action);
-    }
+    ui.separator();
+    draw_agent_browser_board(ui, model, palette);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -679,6 +679,7 @@ enum BrowserBoardAction {
     Stop,
     RequestRestore,
     Answer(String, String),
+    Navigate(String),
 }
 
 fn browser_board_now_ms() -> u64 {
@@ -797,6 +798,22 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
             });
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        let url_label = model.t("agent.browser.url");
+        let url_hint = model.t("agent.browser.url_hint");
+        let navigate_label = model.t("agent.browser.navigate");
+        ui.label(url_label);
+        ui.add(
+            egui::TextEdit::singleline(&mut model.browser_board.draft_url)
+                .hint_text(url_hint)
+                .desired_width(320.0),
+        );
+        if ui.button(navigate_label).clicked() {
+            action = Some(BrowserBoardAction::Navigate(
+                model.browser_board.draft_url.trim().to_string(),
+            ));
+        }
+    });
     if let Some(activity) = &view.activity {
         let origin = activity.current_origin.as_deref().unwrap_or("—");
         let last = activity.last_action.as_deref().unwrap_or("—");
@@ -820,6 +837,17 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
                 RichText::new(denial.explanation())
                     .small()
                     .color(palette.warning),
+            );
+        }
+        if view.title.is_some() || view.text_excerpt.is_some() {
+            ui.label(
+                RichText::new(format!(
+                    "{} — {}",
+                    view.title.as_deref().unwrap_or(""),
+                    view.text_excerpt.as_deref().unwrap_or("")
+                ))
+                .small()
+                .color(palette.hidden),
             );
         }
         ui.horizontal_wrapped(|ui| {
@@ -883,6 +911,9 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
             BrowserBoardAction::RequestRestore => model.agent_browser_request_restoration(),
             BrowserBoardAction::Answer(workload, request) => {
                 model.open_agent_inbox_request(&workload, &request)
+            }
+            BrowserBoardAction::Navigate(url) => {
+                model.agent_browser_navigate(&url, browser_board_now_ms())
             }
         };
         if let crate::model::CommandOutcome::Failed(message) = outcome {

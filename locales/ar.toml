@@ -3649,3 +3649,7 @@ authors = ["RCommander contributors"]
 "agent.browser.error.no_session" = "لا توجد جلسة متصفح نشطة للوكيل."
 "agent.browser.error.no_denial" = "لا توجد عملية شبكة متصفح متوقفة لاستعادتها."
 "agent.browser.error.not_restorable" = "لا يمكن إصلاح فشل شبكة المتصفح هذا باستعادة الإذن."
+
+"agent.browser.url" = "عنوان الصفحة"
+"agent.browser.url_hint" = "عنوان URL للتحميل في متصفح الوكيل"
+"agent.browser.navigate" = "فتح العنوان"

@@ -3707,3 +3707,7 @@ authors = ["RCommander contributors"]
 "agent.browser.error.no_session" = "There is no active agent browser session."
 "agent.browser.error.no_denial" = "There is no stopped browser network operation to restore."
 "agent.browser.error.not_restorable" = "This browser network failure cannot be fixed by restoring permission."
+
+"agent.browser.url" = "Page URL"
+"agent.browser.url_hint" = "URL to load in the agent browser"
+"agent.browser.navigate" = "Open URL"
