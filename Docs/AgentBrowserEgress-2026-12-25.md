@@ -86,6 +86,11 @@ Scope: AB.2 network boundary enforcement and the AB.3 network-path/Task Board sl
   - answering the Inbox restoration request with approval restores the exact
     reviewed grant and clears the stop notice; rejection leaves it stopped;
   - EN/CS/AR strings in both locale trees; `i18n_keys` 5/5.
+  - `rcommander --task-board` opens the Workloads window directly for desktop
+    acceptance; an Xvfb :113 1280×800 run was inspected and shows the Agent
+    browser controls (permission name, allowed origins, allow/revoke, project/
+    task/agent/workload binding, start session, page URL/open and no-session
+    notice).
 - Tests: `model::browser_board` 4/4 including
   `desktop_task_board_real_chrome_loads_page_revokes_and_restores_through_inbox`:
   real desktop model and real Chrome load a local fixture page and script,

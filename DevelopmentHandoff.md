@@ -1,8 +1,8 @@
 ## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
 
-`19a6cf2`, `af22f4e`, `877e436`, `03de0fd` on `main`. Added dedicated
-`ProxyUrl`/`OriginKey` tests and removed implicit loopback from production
-Chrome sessions (explicit `allow_loopback_fixtures` only). New
+`19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `4ab9efb`, `5a0663b` on `main`.
+Added dedicated `ProxyUrl`/`OriginKey` tests and removed implicit loopback from
+production Chrome sessions (explicit `allow_loopback_fixtures` only). New
 `rc_runtime::browser_egress` gateway enforces every Chrome HTTP/CONNECT/
 WebSocket exchange via EgressBroker, preserves direct/system/environment/manual
 proxy routes, pins upstream CONNECT targets, bills real relayed bytes with
@@ -13,7 +13,9 @@ URL, pause/resume/takeover/return/stop, activity with origin/pages/elapsed/
 title/text excerpt and restoration request; EN/CS/AR strings in both trees.
 Real Chrome fixture tests cover the full owner scenario and manual/environment
 proxy routes; opt-in public HTTPS smoke passed (example.com on Chrome
-159.0.8154.112). Local gates at `03de0fd`: fmt/clippy exit 0; workspace 4401
+159.0.8154.112). `--task-board` opens the Workloads window directly; an Xvfb
+1280×800 screenshot inspection confirmed the Agent browser controls render.
+Local gates at `03de0fd`: fmt/clippy exit 0; workspace 4401
 passed/52 ignored, all-targets 4378 passed/52 ignored, release build exit 0;
 focused rc-network egress 61/61, browser_ 14+1 opt-in, browser_board 4/4,
 model::agent 18/18, i18n_keys 5/5. Details:

@@ -2,7 +2,8 @@
 
 ## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
 
-- Commits `19a6cf2`, `af22f4e`, `877e436`, `03de0fd` on `main`. `ProxyUrl` and
+- Commits `19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `4ab9efb`, `5a0663b` on
+  `main`. `ProxyUrl` and
   `OriginKey` have dedicated unit tests (IPv6, default ports, invalid
   addresses/credentials, normalization; 4 rc-core tests). Production Chrome
   sessions refuse loopback unless `allow_loopback_fixtures` is explicitly true
@@ -26,7 +27,9 @@
   restoring the exact grant. EN/CS/AR keys added in both locale trees. A real
   desktop-model + Chrome test completes the full owner scenario with local
   fixtures; opt-in public HTTPS smoke to example.com passed on Chrome
-  159.0.8154.112 on Linux.
+  159.0.8154.112 on Linux. `--task-board` opens the Workloads window for desktop
+  acceptance; an Xvfb 1280×800 screenshot inspection confirmed the Agent browser
+  controls are visible.
 - Local gates at `03de0fd` (isolated config): fmt exit 0; strict workspace
   all-targets clippy exit 0; `cargo test --locked --workspace` 4401 passed /
   0 failed / 52 ignored; `--all-targets` 4378 passed / 0 failed / 52 ignored;
