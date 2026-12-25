@@ -1,5 +1,25 @@
 # Implementation Status
 
+## 2026-12-25 — Conversation-scoped Bootstrap Agent profile and enforcement
+
+The saved Bootstrap Agent profile now records its owner, exact conversation id and
+validated profile, written via a temporary file and atomic rename with typed
+write/rename/invalid errors and no chat mutation on failure. Opening the agent
+conversation verifies the active local binding, preserves any existing chat as a
+rolling recovery record plus a named `before-bootstrap-*` snapshot before creating
+a fresh scoped conversation, and defers opening while a chat answer is running.
+Restart restores the profile only into its recorded conversation after checking
+qualification, exact narrow system prompt, allowed tasks, owner, conversation id
+and an active owner-scoped llama.cpp binding with matching alias; corrupt,
+foreign-owner, removed-binding or other-chat cases leave ordinary chats untouched
+and clear only the specialization they had applied. Sending is enforced in the
+application: binding required, restricted features refused, out-of-scope prompts
+refused deterministically with no model request, and allowed requests forced to a
+local routed pin for the approved catalogue entry. EN/CS/AR strings added in both
+locale trees. Tests: `model::hf_bootstrap` 6/0, `i18n_keys` 5/0, `rc-runtime
+bootstrap_run` 8/0, focused strict Clippy clean. Details:
+`Docs/BootstrapAgentProfile-2026-12-25.md`. Native Windows verification pending.
+
 ## 2026-12-25 — Restart-safe bootstrap hydration, manifest binding and guarded reload
 
 The run journal now carries the approved `ApprovedManifest` (exact shard order,

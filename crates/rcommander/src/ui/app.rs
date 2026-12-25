@@ -196,6 +196,9 @@ impl RCommanderApp {
         // One rolling recovery point per conversation (CHAT.2). A record from the previous run is
         // restored for review, never re-sent: a remote turn goes back through its ordinary review.
         model.attach_chat_recovery();
+        // A saved Bootstrap Agent profile reopens only its own conversation (and
+        // leaves any other active conversation untouched).
+        let _ = model.hf_bootstrap_apply_saved_profile();
         // A manifest that does not parse is reported on the status line and skipped; the rest of
         // the application does not depend on any plugin being there.
         let summary = model.load_plugins();

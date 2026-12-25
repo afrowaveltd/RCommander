@@ -12,7 +12,7 @@ pub(crate) mod directory;
 mod edits;
 pub(crate) mod generation;
 mod progressive;
-mod recovery_persist;
+pub(crate) mod recovery_persist;
 mod remote;
 mod selection;
 mod workspace;
@@ -267,6 +267,12 @@ pub struct ChatSession {
     pub context_free: bool,
     /// The system prompt sent before the conversation.
     pub system: String,
+    /// Application-enforced Bootstrap Agent qualification for this conversation.
+    ///
+    /// Set only when the profile was approved for this exact conversation; the
+    /// send path checks the active binding and restricts scope, tools, remote
+    /// routing and out-of-scope requests before a request can be built.
+    pub specialization: Option<rc_runtime::bootstrap_agent::BootstrapAgentProfile>,
     /// A running answer.
     job: Option<ChatJob>,
     /// Model the transcript belongs to, so a model switch is visible.
@@ -774,7 +780,17 @@ impl ChatSession {
         self.analysis_provisional.clear();
         self.synthesis_line = None;
         self.model.clear();
+        self.specialization = None;
         self.privacy.make_public();
+    }
+
+    /// Whether the conversation holds unfinished interactive work of any kind.
+    pub(crate) fn has_pending_conversation_work(&self) -> bool {
+        self.pending_consent.is_some()
+            || self.pending_remote.is_some()
+            || self.workspace_offer.is_some()
+            || self.context_choice.is_some()
+            || self.progressive.is_some()
     }
 
     /// Append a line that is still being written, and return its index.
@@ -2816,6 +2832,89 @@ impl Model {
         self.chat_document_cancel();
     }
 
+    /// Application gate for a Bootstrap Agent conversation.
+    ///
+    /// Verifies the approved binding is still active, refuses features outside
+    /// the qualification (sources, workspace, remote, documents, continuation),
+    /// refuses out-of-scope prompts without any model call, and forces the
+    /// request onto the approved on-device binding.
+    fn bootstrap_send_pin(
+        &mut self,
+        input: &str,
+        turn: &mut TurnSelection,
+        continuing: bool,
+    ) -> Result<Option<Pin>, CommandOutcome> {
+        let Some(profile) = self.chat_session.specialization.clone() else {
+            return Ok(None);
+        };
+        if !self.bootstrap_binding_active(&profile) || self.chat_session.conversation_id.is_empty()
+        {
+            self.clear_bootstrap_specialization();
+            let message = self.t("bootstrap.err.binding_missing");
+            self.report_error(&message);
+            return Err(CommandOutcome::Failed(message));
+        }
+        let restricted = continuing
+            || turn.review.is_some()
+            || self.chat_session.remote_model_selected
+            || self.chat_session.project_pin.is_some()
+            || self.chat_session.project_remote.is_some()
+            || self.chat_session.read_original
+            || self.chat_session.has_clipboard_draft()
+            || self.has_workspace()
+            || self.chat_session.progressive.is_some()
+            || !self.chat_session.sources.is_empty()
+            || self.chat_session.workspace_offer.is_some()
+            || self.chat_session.document.is_some();
+        if restricted {
+            let message = self.t("bootstrap.error.scope_limited");
+            self.report_error(&message);
+            return Err(CommandOutcome::Failed(message));
+        }
+        if rc_runtime::bootstrap_agent::classify_request(input)
+            == rc_runtime::bootstrap_agent::BootstrapIntent::OutOfScope
+        {
+            let prompt = input.to_string();
+            self.chat_session.replace_draft(String::new());
+            self.chat_session.push(Speaker::User, prompt);
+            self.chat_session.push(
+                Speaker::System,
+                rc_runtime::bootstrap_agent::OUT_OF_SCOPE_REPLY.to_string(),
+            );
+            self.persist_chat_recovery(std::time::Instant::now(), true);
+            return Err(CommandOutcome::Ok);
+        }
+        let resolved =
+            match rc_core::providers::resolve(&self.effective_catalogue(), &profile.binding_id) {
+                Ok(resolved)
+                    if resolved.local && resolved.provider_model == profile.model_alias =>
+                {
+                    resolved
+                }
+                _ => {
+                    let message = self.t("bootstrap.error.model_not_ready");
+                    self.report_error(&message);
+                    return Err(CommandOutcome::Failed(message));
+                }
+            };
+        turn.local_only = true;
+        turn.review = None;
+        Ok(Some(Pin::Routed {
+            id: profile.binding_id.clone(),
+            binding: GenerationBinding::routed(&resolved),
+            fallback: false,
+        }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bootstrap_gate_allows_local_pin_for_test(&mut self, input: &str) -> bool {
+        let mut turn = TurnSelection::default();
+        matches!(
+            self.bootstrap_send_pin(input, &mut turn, false),
+            Ok(Some(Pin::Routed { .. }))
+        ) && turn.local_only
+    }
+
     fn chat_send_request(
         &mut self,
         placement: Option<Side>,
@@ -2823,7 +2922,7 @@ impl Model {
         continuation: Option<(ProgressiveSession, AnalysisOperation)>,
         selection_reviewed: bool,
         approved_remote: Option<std::sync::Arc<remote::RemoteRun>>,
-        turn: TurnSelection,
+        mut turn: TurnSelection,
     ) -> CommandOutcome {
         if self.chat_is_running() || self.verification_gate.is_busy() {
             let message = self.t(if self.chat_workspace_is_stopping() {
@@ -2834,6 +2933,11 @@ impl Model {
             self.report_error(&message);
             return CommandOutcome::Failed(message);
         }
+        let bootstrap_pin = match self.bootstrap_send_pin(&input, &mut turn, continuation.is_some())
+        {
+            Ok(pin) => pin,
+            Err(outcome) => return outcome,
+        };
         self.chat_session.missing_tool = None;
         let approved_transfer = self.chat_session.approved_transfer.take();
         self.transfer_turn_fenced = approved_transfer.is_some();
@@ -2915,6 +3019,9 @@ impl Model {
                 .and_then(|pass| pass.pin.clone())
                 .or_else(|| turn.pin.clone())
         };
+        if let Some(forced) = bootstrap_pin {
+            pin = Some(forced);
+        }
         if let Some(project_pin) = project_pin.clone() {
             if (!project_remote_send
                 && (remote.is_some() || self.chat_session.remote_model_selected))

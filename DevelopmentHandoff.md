@@ -1,3 +1,16 @@
+## 2026-12-25 — Conversation-scoped Bootstrap Agent profile and enforcement
+
+Profile saved with owner, conversation id and validated narrow contract via atomic
+temp+rename; failures reported and never mutate the chat. Opening preserves an
+existing conversation (rolling record + named snapshot) and defers if a chat answer
+is running. Restart restores only the recorded conversation when profile, owner,
+binding and alias still match; corrupt/foreign/removed cases leave other chats
+untouched. Send path enforces binding, refuses out-of-scope prompts without a model
+call, denies restricted features and forces the approved local routed pin. Added
+EN/CS/AR keys both trees. hf_bootstrap 6/0, i18n_keys 5/0, bootstrap_run 8/0,
+focused clippy clean. Next: native Windows run, then Priority 1 HF folder picker and
+token flow.
+
 ## 2026-12-25 — Restart-safe bootstrap hydration and manifest binding
 
 Journal persists approved manifest (shards/order/projector/receipt) and created vs

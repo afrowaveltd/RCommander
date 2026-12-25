@@ -33,6 +33,17 @@ pub(crate) enum RestoreOutcome {
     Partial,
 }
 
+/// A fresh, file-name-safe conversation id.
+pub(crate) fn fresh_conversation_id() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    let counter = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("chat-{nanos}-{}-{counter}", std::process::id())
+}
+
 fn privacy_code(evidence: PrivateEvidence) -> &'static str {
     match evidence {
         PrivateEvidence::LocalFile => "local_file",
@@ -108,13 +119,7 @@ impl ChatSession {
         if !self.conversation_id.is_empty() {
             return;
         }
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_nanos())
-            .unwrap_or_default();
-        let counter = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.conversation_id = format!("chat-{nanos}-{}-{counter}", std::process::id());
+        self.conversation_id = fresh_conversation_id();
     }
 
     /// Start a new record identity after an old one became unreadable.
@@ -433,6 +438,7 @@ impl ChatSession {
         self.read_original = false;
         self.sources = Default::default();
         self.original_encoding.clear();
+        self.specialization = None;
     }
 }
 
@@ -618,6 +624,54 @@ impl Model {
         self.chat_session.push(Speaker::System, note);
     }
 
+    /// Reopen a saved conversation by its id, only into a completely empty chat.
+    ///
+    /// Used by the saved Bootstrap Agent profile to restore its own conversation
+    /// after a restart without ever replacing the owner's current conversation.
+    pub(crate) fn chat_restore_persisted_conversation(&mut self, conversation: &str) -> bool {
+        if conversation.is_empty()
+            || self.chat_is_running()
+            || !self.chat_session.lines.is_empty()
+            || !self.chat_session.input.trim().is_empty()
+            || self.chat_session.has_clipboard_draft()
+            || self.chat_session.progressive.is_some()
+            || self.has_workspace()
+            || self.chat_session.project_pin.is_some()
+            || self.chat_session.document.is_some()
+        {
+            return false;
+        }
+        let Some(store) = self.chat_recovery_store.as_ref() else {
+            return false;
+        };
+        let Ok(Some(state)) = store.load(conversation) else {
+            return false;
+        };
+        if state.conversation != conversation
+            || (state.lines.is_empty() && state.draft.trim().is_empty())
+        {
+            return false;
+        }
+        let unfinished_turn = state.turn.is_some();
+        let tool = state.tool.clone();
+        let workspace = state.workspace.clone();
+        self.chat_session.clear_conversation();
+        self.chat_session.reset_transient_for_restore();
+        self.chat_session.restore_recovery(state);
+        if let Some(workspace) = workspace {
+            self.push_recovered_workspace_note(&workspace);
+        }
+        if unfinished_turn && let Some(tool) = tool {
+            self.push_recovered_tool_note(&tool);
+        }
+        self.chat_recovery_hash = recovery_hash(
+            &self
+                .chat_session
+                .recovery_state_with(self.chat_recovery.as_ref()),
+        );
+        true
+    }
+
     /// Whether this profile has a recovery store to keep named snapshots in.
     pub fn chat_recovery_available(&self) -> bool {
         self.chat_recovery_store.is_some()
@@ -728,6 +782,9 @@ impl Model {
         // Make the restored point the rolling record too, so an immediate crash reopens what the
         // owner just chose rather than an older draft. A failure is reported, not hidden.
         self.persist_chat_recovery(Instant::now(), true);
+        // A restored Bootstrap Agent conversation keeps its scoped profile; any
+        // other conversation is left ordinary even if a profile file exists.
+        let _ = self.hf_bootstrap_apply_saved_profile();
         Ok(())
     }
 
