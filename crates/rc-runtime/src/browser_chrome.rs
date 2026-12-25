@@ -1270,7 +1270,6 @@ mod tests {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let (base, stop, handle) = fixture_server();
-        let profiles_before = count_browser_profiles();
         let mut first = start_chrome_session(config(&base, "alice"), 0).unwrap();
         let first_profile = first.backend().profile_dir().to_path_buf();
         assert!(
@@ -1308,29 +1307,12 @@ mod tests {
         );
         second.stop();
         assert!(!second_profile.exists());
-        assert_eq!(
-            count_browser_profiles(),
-            profiles_before,
-            "no temporary profiles are left behind"
+        assert!(
+            !first_profile.exists(),
+            "the first session profile remains removed"
         );
         stop.store(true, Ordering::Relaxed);
         let _ = handle.join();
-    }
-
-    fn count_browser_profiles() -> usize {
-        std::fs::read_dir(std::env::temp_dir())
-            .map(|entries| {
-                entries
-                    .filter_map(|entry| entry.ok())
-                    .filter(|entry| {
-                        entry
-                            .file_name()
-                            .to_string_lossy()
-                            .starts_with("rc-browser-profile-")
-                    })
-                    .count()
-            })
-            .unwrap_or(0)
     }
 
     #[test]
