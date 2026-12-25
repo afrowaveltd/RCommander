@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MODEL_VISUAL_COORDINATE_SPACE: u32 = 1000;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ViewportScreenshot {
     /// PNG bytes encoded as base64; never logged or persisted with page text.
     pub png_base64: String,
@@ -22,6 +22,16 @@ pub struct ViewportScreenshot {
     pub scroll_x_px: i32,
     pub scroll_y_px: i32,
     pub revision: u64,
+}
+
+impl std::fmt::Debug for ViewportScreenshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewportScreenshot")
+            .field("revision", &self.revision)
+            .field("width_px", &self.width_px)
+            .field("height_px", &self.height_px)
+            .finish_non_exhaustive()
+    }
 }
 
 impl ViewportScreenshot {
@@ -178,8 +188,12 @@ impl VisualAction {
                 Ok(Some(BrowserAction::Click {
                     target: format!(
                         "point:{},{}",
-                        page.x_css + page.scroll_x_px,
-                        page.y_css + page.scroll_y_px
+                        page.x_css
+                            .checked_add(page.scroll_x_px)
+                            .ok_or(VisualError::PointOutOfBounds)?,
+                        page.y_css
+                            .checked_add(page.scroll_y_px)
+                            .ok_or(VisualError::PointOutOfBounds)?
                     ),
                 }))
             }
