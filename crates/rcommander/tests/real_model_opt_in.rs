@@ -27,15 +27,19 @@ use rcommander::model::hf_transport::{
     ensure_hub_grant,
 };
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn required_env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set for the opt-in test"))
 }
 
 fn broker() -> Arc<EgressBroker> {
+    // The owner approved this one download for the opt-in test; the bounded
+    // Hub/download grants still decide every destination and byte budget.
+    let mut policy = Policy::restrictive();
+    policy.approve_for_session(rc_core::policy::Operation::Network);
     Arc::new(EgressBroker::new(
-        Arc::new(Policy::restrictive()),
+        Arc::new(policy),
         Arc::new(SystemResolver),
     ))
 }
@@ -67,11 +71,16 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
         program.display()
     );
 
-    // Isolated test profile and storage: every artefact lives in this temp dir.
-    let profile = tempfile::tempdir().unwrap();
-    let library_root = profile.path().join("models");
+    // Isolated test profile and storage. Set RC_REAL_MODEL_DIR to a dedicated
+    // directory outside the Git tree to keep the model for repeat runs.
+    let temporary = tempfile::tempdir().unwrap();
+    let profile = std::env::var("RC_REAL_MODEL_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| temporary.path().to_path_buf());
+    std::fs::create_dir_all(&profile).unwrap();
+    let library_root = profile.join("models");
     std::fs::create_dir_all(&library_root).unwrap();
-    let storage_path = profile.path().join("hf_storage.json");
+    let storage_path = profile.join("hf_storage.json");
     let mut storage = LocalStorageConfig::default();
     storage.attach("opt-in", &library_root, None, true).unwrap();
     storage.save(&storage_path).unwrap();
@@ -105,7 +114,10 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
             "revision must match the reviewed commit"
         );
     }
-    let (variants, incomplete) = detect_variants(&info.files);
+    let files_listed = hub
+        .list_files(&info.id, &info.sha, token.as_deref())
+        .expect("Hub file listing");
+    let (variants, incomplete) = detect_variants(&files_listed);
     assert!(
         incomplete.is_empty(),
         "review must not have incomplete shards"
@@ -197,14 +209,37 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
         },
     )
     .expect("verified download");
-    assert!(result.verified && result.published);
+    assert!(
+        result.verified && result.published,
+        "download state {:?} detail {:?}",
+        result.state,
+        result.detail
+    );
     assert!(progress_events > 0);
     let model_path = library_root.join(&shard.path);
+    let digest = verify_file_sha256(&model_path);
+    if let Some(expected) = std::env::var("RC_REAL_MODEL_SHA256")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+    {
+        assert_eq!(
+            digest,
+            expected.to_ascii_lowercase(),
+            "file SHA-256 must match owner-approved digest"
+        );
+    }
+    if let Some(local) = shard.lfs_sha256.clone() {
+        assert_eq!(
+            digest,
+            local.to_ascii_lowercase(),
+            "file SHA-256 must match Hub metadata"
+        );
+    }
     let meta = inspect_gguf_file(&model_path).expect("real GGUF header");
     assert!(meta.tensor_count > 0, "a real model has tensors");
 
     // Register into an isolated binding store.
-    let store_path = profile.path().join("model-bindings.json");
+    let store_path = profile.join("model-bindings.json");
     let binding = RuntimeBinding {
         version: BINDING_STORE_VERSION,
         id: "hfb-optin".into(),
@@ -235,10 +270,23 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
     config.threads = Some(2);
     config.startup_timeout = Duration::from_secs(180);
     config.request_timeout = Duration::from_secs(180);
-    let log = profile.path().join("cpu.log");
+    let log = profile.join("cpu.log");
     let mut cpu = LlamaServer::launch(&config, &capabilities, &log, &StreamControl::default())
         .expect("CPU server launch");
     assert!(cpu.health());
+    let pid = cpu.pid().expect("running server has a pid");
+    let rss_after_load_kib = process_rss_kib(pid);
+    assert!(
+        rss_after_load_kib.unwrap_or(0) > 10_000,
+        "loaded model must use real memory: {rss_after_load_kib:?}"
+    );
+    let startup_log = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        startup_log.contains("n_ctx = 2048")
+            || startup_log.contains("n_ctx=2048")
+            || startup_log.contains("n_ctx_slot = 2048"),
+        "runtime log must show configured context window"
+    );
     let mut streamed = String::new();
     let reply = cpu
         .chat_stream("Say hello.", 24, &StreamControl::default(), &mut |chunk| {
@@ -250,8 +298,21 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
         reply.answer_tokens.unwrap_or(0) > 0,
         "runtime must report token usage"
     );
-    let started = Instant::now();
-    let _ = started;
+    let tps = reply
+        .answer_tokens
+        .zip((reply.total_ms > 0).then_some(reply.total_ms))
+        .map(|(tokens, ms)| tokens as f64 * 1000.0 / ms as f64);
+    eprintln!(
+        "REAL_CPU: model={} tokens={:?} prompt_tokens={:?} first_token_ms={:?} total_ms={} tps={:?} rss_kib={:?} streamed_chars={}",
+        model_path.display(),
+        reply.answer_tokens,
+        reply.prompt_tokens,
+        reply.first_token_ms,
+        reply.total_ms,
+        tps,
+        process_rss_kib(pid),
+        streamed.len()
+    );
     let cancelled = {
         let control = StreamControl::default();
         control.cancel();
@@ -271,6 +332,7 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
         !cpu_health(cpu_port),
         "unload must release the loopback port"
     );
+    assert!(!pid_alive(pid), "unload must reap the llama-server process");
     // Reload after unload.
     let mut reloaded = LlamaServer::launch(&config, &capabilities, &log, &StreamControl::default())
         .expect("reload after unload");
@@ -279,6 +341,14 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
         .chat_stream("Hello again.", 16, &StreamControl::default(), &mut |_| {})
         .unwrap();
     assert!(!reply.text.trim().is_empty());
+    eprintln!(
+        "REAL_CPU_RELOAD: tokens={:?} first_token_ms={:?} total_ms={} devices={} cpu_fallback={}",
+        reply.answer_tokens,
+        reply.first_token_ms,
+        reply.total_ms,
+        capabilities.devices.len(),
+        capabilities.cpu_fallback
+    );
 
     // Optional real GPU verification: claim only after a real completion.
     if std::env::var("RC_REAL_GPU").ok().as_deref() == Some("1") {
@@ -290,7 +360,7 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
             let mut gpu = LlamaServer::launch(
                 &gpu_config,
                 &capabilities,
-                &profile.path().join("gpu.log"),
+                &profile.join("gpu.log"),
                 &StreamControl::default(),
             )
             .expect("GPU launch");
@@ -312,7 +382,40 @@ fn real_small_gguf_cpu_stream_cancel_reload_and_optional_gpu() {
         assert!(capabilities.cpu_fallback);
     }
     reloaded.unload().unwrap();
-    drop(profile);
+    // keep the directory when RC_REAL_MODEL_DIR was supplied
+}
+
+fn verify_file_sha256(path: &std::path::Path) -> String {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).expect("model file to hash");
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer).expect("read model bytes");
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn process_rss_kib(pid: u32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    status.lines().find_map(|line| {
+        line.strip_prefix("VmRSS:")
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|v| v.parse().ok())
+    })
+}
+
+fn pid_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
 
 fn cpu_health(port: u16) -> bool {

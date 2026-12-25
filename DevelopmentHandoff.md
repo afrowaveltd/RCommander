@@ -1,3 +1,7 @@
+## 2026-12-24 — Real model inference verified
+
+SmolLM2-360M-Instruct Q8_0 downloaded with owner consent through production HF/EgressBroker, digest matched, kept at ~/.cache/rc-model-tests/smollm2-360m-q8. Real CPU: 24 tokens, 33 prompt, first 126 ms, total 477 ms (~50.3 tok/s), RSS ~502 MiB, n_ctx 2048, cancel/cleanup/reload verified; no GPU device, CPU fallback only. Fixed Xet CDN origin us.aws.cdn.hf.co and real list_files in bootstrap backend. Details: Docs/RealModelVerification-2026-12-24.md.
+
 ## 2026-12-24 — Desktop bootstrap backend + opt-in model test + visual helpers
 
 Desktop BootstrapRunBackend wired to runtime probe, Hub/EgressBroker, libraries, receipt download, bindings, llama load/prompt and rollback; bootstrap panel run/cancel/resume/CPU fallback/storage choice/rollback + journal + chat open. Ignored opt-in real GGUF test prepared. `rc-runtime::visual` MolmoWeb foundations 3/0. Chrome capture/proxy/TaskBoard and RC Cube implementation remain next.

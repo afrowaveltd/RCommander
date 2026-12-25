@@ -26,6 +26,7 @@ pub const TRUSTED_DOWNLOAD_ORIGINS: &[&str] = &[
     "https://cas-bridge.xethub.hf.co",
     "https://cas-server.xethub.hf.co",
     "https://transfer.xethub.hf.co",
+    "https://us.aws.cdn.hf.co",
 ];
 
 /// Register the bounded owner grant for Hugging Face Hub public metadata/reads.

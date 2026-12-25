@@ -828,6 +828,11 @@ impl LlamaServer {
         Err(LlamaCppError::PortUnavailable)
     }
 
+    /// Process id of the supervised child while it exists (diagnostics/tests).
+    pub fn pid(&self) -> Option<u32> {
+        self.child.as_ref().map(Child::id)
+    }
+
     /// Observed child state; detects a crash without relying on network health.
     pub fn process_state(&mut self) -> ProcessState {
         match self.child.as_mut() {

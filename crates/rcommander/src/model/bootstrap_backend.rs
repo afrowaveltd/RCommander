@@ -202,7 +202,10 @@ impl DesktopBootstrapBackend {
         let info = client
             .model_info(&candidate.repo_id, "main", self.token.as_deref())
             .map_err(|error| format!("bootstrap.err.hub_resolve:{error}"))?;
-        let (variants, _incomplete) = detect_variants(&info.files);
+        let files = client
+            .list_files(&info.id, &info.sha, self.token.as_deref())
+            .map_err(|error| format!("bootstrap.err.hub_files:{error}"))?;
+        let (variants, _incomplete) = detect_variants(&files);
         let variant = Self::choose_variant(&variants, candidate)
             .ok_or_else(|| "bootstrap.err.model_variant_missing".to_string())?
             .clone();

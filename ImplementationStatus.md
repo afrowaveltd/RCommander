@@ -1,5 +1,9 @@
 # Implementation Status
 
+## 2026-12-24 — Real model inference verified (SmolLM2-360M-Instruct Q8_0, CPU)
+
+Owner-approved download of `smollm2-360m-instruct-q8_0.gguf` (apache-2.0, SHA-256 `48ab3034…7750201`) through production HF + EgressBroker succeeded and matched the approved digest; kept outside Git in `~/.cache/rc-model-tests/smollm2-360m-q8`. Real llama.cpp CPU run: 24 tokens, 33 prompt tokens, first token 126 ms, 477 ms total (~50.3 tok/s), VmRSS ~502 MiB, context `n_ctx_slot = 2048`, streaming 108 chars, cancel refused cleanly, unload reaped process and released port, reload answered (4 tokens, 124 ms first token). No GPU device (`devices=[]`, CPU-only build), so no GPU verification claimed. Fixed trusted Xet CDN origin `https://us.aws.cdn.hf.co`, real Hub `list_files` usage in desktop bootstrap backend, and added process pid accessor. Opt-in test passes (`--ignored`). Details: `Docs/RealModelVerification-2026-12-24.md`. P2 helper/sharding/chat routing, P3 visual browser wiring and P4 RC Cube remain open.
+
 ## 2026-12-24 — Desktop bootstrap backend, opt-in real model test, visual observations
 
 - Desktop `BootstrapRunBackend` implemented with real runtime discovery/probe, Hub metadata via EgressBroker, library selection/creation, receipt download through existing HF verification/publication, GGUF check, binding store, llama launch/prompt/unload and scoped rollback. Desktop panel starts/resumes/cancels/rolls back with progress and journal recovery; opens chat panel on completion. Runtime package installation through the helper, multi-file variants and Agent chat routing remain gaps.
