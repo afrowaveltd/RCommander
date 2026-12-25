@@ -14,6 +14,8 @@ are intentional opt-in/live/helper cases; manually run opt-in real tests passed
 native Windows acceptance remains open/blocked. Hosted CI on the latest commit
 is tracked separately. Details: `Docs/WorkspaceGates-2026-12-25.md`.
 
+Hosted CI result: **Quality gates run [51792555734](https://github.com/afrowaveltd/RCommander/actions/runs/51792555734) on `bd77e55` completed success**. Linux workspace job success 2026-12-25T13:30:04Z–13:47:34Z (~17.5 min); Windows authentication guard job success 13:30:04Z–13:58:59Z (~29 min); opt-in SFTP/snapshots jobs skipped as expected (workflow_dispatch inputs false), Windows test build skipped (dispatch only). Previous code revision `96d4208` Linux UI regressions run 51791215781 also success (11m06s). The final docs-only evidence update commit on top of `bd77e55` is validated by its own push run.
+
 ## 2026-12-25 — First AI Setup UX audit, native Xvfb GUI evidence and HF OAuth owner guide
 
 Added deterministic startup flags `--ai-setup` (opens HF browser with expanded
