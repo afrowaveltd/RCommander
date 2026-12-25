@@ -1,3 +1,14 @@
+## 2026-12-25 — Shared asynchronous directory picker
+
+New reusable `rc-core::dir_picker` state + `rcommander` worker-backed picker
+window: drives/volumes, typed/pasted path, left/right local panel shortcuts,
+persisted favorites, free space/write permission, localized typed errors, new
+folder, history/cache/stale-result fencing and keyboard navigation. Folder
+reads/volume probes run off the render loop; old inline HF picker removed.
+rc-core dir_picker 6/0, model::dir_picker 4/0, hf_storage 4/0, i18n_keys 5/0,
+focused clippy clean. Next: remaining Priority 1 token flow, or native GUI
+verification when the Windows VM is reachable.
+
 ## 2026-12-25 — Conversation-scoped Bootstrap Agent profile and enforcement
 
 Profile saved with owner, conversation id and validated narrow contract via atomic

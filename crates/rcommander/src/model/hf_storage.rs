@@ -1,5 +1,6 @@
 //! Desktop Hugging Face model storage management (HF.3 UI bridge).
 
+use crate::model::dir_picker::{DirPickerOutcome, DirPickerTarget};
 use crate::model::{CommandOutcome, Model};
 use rc_huggingface::library::{
     LibraryError, LocalStorageConfig, OnboardingSummary, ScannedFile, onboarding_summary,
@@ -39,10 +40,6 @@ pub struct HfStorageUi {
     pub views: Vec<HfLibraryView>,
     pub external: Option<HfLibraryView>,
     pub scanned: bool,
-    pub picker_open: bool,
-    pub picker_dir: String,
-    pub picker_target_reattach: bool,
-    pub picker_error: Option<String>,
 }
 
 /// Local profile file for named model libraries (absolute paths stay local).
@@ -233,52 +230,35 @@ impl Model {
         self.hf_storage_refresh();
     }
 
+    /// Open the shared directory picker for the chosen field.
     pub fn hf_storage_browse(&mut self, reattach: bool) {
         let current = if reattach {
             &self.hf_storage.reattach_path
         } else {
             &self.hf_storage.path_input
         };
-        let start = Path::new(current.trim());
-        let dir = if start.is_dir() {
-            start.to_path_buf()
+        let start = PathBuf::from(current.trim());
+        let target = if reattach {
+            DirPickerTarget::HfStorageReattach
         } else {
-            start
-                .parent()
-                .filter(|parent| parent.is_dir())
-                .map(Path::to_path_buf)
-                .or_else(rc_core::drive::home_dir)
-                .unwrap_or_else(|| self.config_dir())
+            DirPickerTarget::HfStorageAdd
         };
-        self.hf_storage.picker_dir = dir.to_string_lossy().into_owned();
-        self.hf_storage.picker_target_reattach = reattach;
-        self.hf_storage.picker_open = true;
-        self.hf_storage.picker_error = None;
+        self.dir_picker_open(&start, target);
     }
 
-    pub fn hf_storage_picker_enter(&mut self, name: &str) {
-        let next = Path::new(&self.hf_storage.picker_dir).join(name);
-        if next.is_dir() {
-            self.hf_storage.picker_dir = next.to_string_lossy().into_owned();
-            self.hf_storage.picker_error = None;
+    /// Apply a picker decision to the field it was opened for.
+    pub fn hf_storage_apply_picker_outcome(&mut self, outcome: DirPickerOutcome) -> bool {
+        match outcome {
+            DirPickerOutcome::Chosen { target, path } => {
+                let text = rc_core::dir_picker::display_path(&path);
+                match target {
+                    DirPickerTarget::HfStorageAdd => self.hf_storage.path_input = text,
+                    DirPickerTarget::HfStorageReattach => self.hf_storage.reattach_path = text,
+                }
+                true
+            }
+            DirPickerOutcome::Cancelled { .. } => false,
         }
-    }
-
-    pub fn hf_storage_picker_up(&mut self) {
-        let current = Path::new(&self.hf_storage.picker_dir);
-        if let Some(parent) = current.parent() {
-            self.hf_storage.picker_dir = parent.to_string_lossy().into_owned();
-        }
-    }
-
-    pub fn hf_storage_picker_choose(&mut self) {
-        let dir = self.hf_storage.picker_dir.clone();
-        if self.hf_storage.picker_target_reattach {
-            self.hf_storage.reattach_path = dir;
-        } else {
-            self.hf_storage.path_input = dir;
-        }
-        self.hf_storage.picker_open = false;
     }
 
     /// Refresh cached storage readings only on explicit open/action/rescan, never
@@ -441,6 +421,74 @@ mod tests {
         assert_eq!(
             app2.hf_storage_attach("plain", plain.to_str().unwrap(), false),
             Err("hf.storage.err.descriptor".into())
+        );
+    }
+
+    #[test]
+    fn shared_picker_applies_chosen_path_only_to_its_target_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("cfg");
+        let chosen = dir.path().join("model library");
+        std::fs::create_dir_all(&chosen).unwrap();
+        let mut app = model(&cfg, dir.path());
+        app.hf_storage.path_input = "/old/add".into();
+        app.hf_storage.reattach_path = "/old/reattach".into();
+
+        app.hf_storage_browse(false);
+        for _ in 0..200 {
+            app.dir_picker_poll();
+            if app
+                .directory_picker
+                .state
+                .as_ref()
+                .is_some_and(|state| !state.is_loading())
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.dir_picker_navigate(chosen.clone());
+        for _ in 0..200 {
+            app.dir_picker_poll();
+            if app
+                .directory_picker
+                .state
+                .as_ref()
+                .is_some_and(|state| !state.is_loading())
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.dir_picker_confirm();
+        let outcome = app.dir_picker_take_outcome().unwrap();
+        assert!(app.hf_storage_apply_picker_outcome(outcome));
+        assert_eq!(
+            app.hf_storage.path_input,
+            rc_core::dir_picker::display_path(&chosen)
+        );
+        assert_eq!(app.hf_storage.reattach_path, "/old/reattach");
+
+        app.hf_storage_browse(true);
+        for _ in 0..200 {
+            app.dir_picker_poll();
+            if app
+                .directory_picker
+                .state
+                .as_ref()
+                .is_some_and(|state| !state.is_loading())
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        app.dir_picker_cancel();
+        let outcome = app.dir_picker_take_outcome().unwrap();
+        assert!(!app.hf_storage_apply_picker_outcome(outcome));
+        assert_eq!(app.hf_storage.reattach_path, "/old/reattach");
+        assert_eq!(
+            app.hf_storage.path_input,
+            rc_core::dir_picker::display_path(&chosen)
         );
     }
 }

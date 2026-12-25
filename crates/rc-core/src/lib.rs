@@ -30,6 +30,7 @@ pub mod context;
 pub mod desktop;
 pub mod developer;
 pub mod diff;
+pub mod dir_picker;
 pub mod discovery;
 pub mod drive;
 pub mod dupes;

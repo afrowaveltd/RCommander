@@ -28,6 +28,7 @@ pub mod checkpoint;
 pub mod columns;
 pub mod commands;
 pub mod dialogs;
+pub mod dir_picker;
 pub mod egress;
 pub mod fonts;
 pub mod git;
@@ -608,6 +609,7 @@ pub struct Model {
     pub hf_bootstrap: hf_bootstrap::HfBootstrapUi,
     pub hf_storage: hf_storage::HfStorageUi,
     pub hf_storage_mode: Option<hf_storage::HfStorageMode>,
+    pub directory_picker: dir_picker::DirectoryPickerUi,
     /// Test-only local Hub/download endpoint override (loopback fixtures).
     #[cfg(test)]
     pub hf_fixture: Option<hf_download::HfFixture>,
@@ -1036,6 +1038,7 @@ impl Model {
             hf_bootstrap: hf_bootstrap::HfBootstrapUi::default(),
             hf_storage: hf_storage::HfStorageUi::default(),
             hf_storage_mode: None,
+            directory_picker: dir_picker::DirectoryPickerUi::default(),
             #[cfg(test)]
             hf_fixture: None,
             #[cfg(test)]

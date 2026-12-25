@@ -1748,6 +1748,9 @@ impl eframe::App for RCommanderApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        if self.model.dir_picker_poll() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(80));
+        }
         if self.model.poll_balance_read() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
@@ -1919,6 +1922,9 @@ impl eframe::App for RCommanderApp {
             && crate::ui::hf_browser_view::show(ctx, &mut self.model, &palette)
         {
             self.model.show_hf_browser = false;
+        }
+        if self.model.directory_picker.open {
+            crate::ui::dir_picker::show(ctx, &mut self.model, &palette);
         }
         if self.model.assignment_review_open() {
             // The reviewed automatic assignment (39.10). It is a window rather than a modal dialog

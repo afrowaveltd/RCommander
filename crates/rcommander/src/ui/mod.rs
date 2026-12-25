@@ -9,6 +9,7 @@ pub mod bootstrap_view;
 pub mod chat_window;
 mod data_preview;
 pub mod dialogs;
+pub mod dir_picker;
 pub mod editor_window;
 pub mod help_window;
 pub mod hf_browser_view;

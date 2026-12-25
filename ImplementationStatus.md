@@ -1,5 +1,23 @@
 # Implementation Status
 
+## 2026-12-25 — Shared asynchronous directory picker for HF storage
+
+Added reusable `rc-core::dir_picker` state (list-only worker read, canonical
+sortable folder entries kept as paths for spaces/Unicode/long names, free space,
+write-permission detection, typed errors, cache with TTL/invalidation, stale
+request fencing, back/forward history, favorites, safe new-folder creation and
+quoted/relative/`~` path input) plus `rcommander` background worker/channel
+bridge and a shared desktop window used by both HF storage add and reattach
+fields. The picker offers drives/volumes, editable/pasteable path, left/right
+local panel shortcuts, favorites persisted atomically, free space and
+writable/read-only status, localized errors, new folder creation and keyboard
+navigation; directory reads and volume enumeration never run in the render
+loop. Removed the old synchronous inline HF folder browser. EN/CS/AR strings
+added in both locale trees. Tests: rc-core dir_picker 6/0, rcommander
+model::dir_picker 4/0, hf_storage 4/0, i18n_keys 5/0, focused Clippy clean.
+Details: `Docs/DirectoryPicker-2026-12-25.md`. Native GUI/Windows visual check
+pending.
+
 ## 2026-12-25 — Conversation-scoped Bootstrap Agent profile and enforcement
 
 The saved Bootstrap Agent profile now records its owner, exact conversation id and
