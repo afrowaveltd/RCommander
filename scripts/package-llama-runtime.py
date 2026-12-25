@@ -185,7 +185,7 @@ def main() -> int:
             "size": (stage / name).stat().st_size,
             "sha256": sha256_file(stage / name),
         }
-        for name in file_names
+        for name in dict.fromkeys(file_names + notices)
     ]
     package = {
         "version": PACKAGE_VERSION,

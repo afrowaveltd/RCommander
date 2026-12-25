@@ -167,6 +167,25 @@ mod tests {
     use super::*;
     use crate::llama_cpp::{RuntimePackageSpec, build_runtime_package};
 
+    #[test]
+    fn portable_packages_match_the_compiled_catalog() {
+        let Some(root) = std::env::var_os("RC_TEST_RUNTIME_ROOT") else {
+            return;
+        };
+        let catalog = TrustedRuntimeCatalog::parse(EMBEDDED_CATALOG_JSON).unwrap();
+        let sources = bundled_runtime_sources(Path::new(&root));
+        assert_eq!(sources.len(), 2);
+        let mut backends = Vec::new();
+        for source in sources {
+            let package = catalog.verify_source(&source).unwrap();
+            assert_eq!(package.target_os, std::env::consts::OS);
+            assert_eq!(package.target_arch, std::env::consts::ARCH);
+            backends.push(package.backend);
+        }
+        backends.sort();
+        assert_eq!(backends, ["cpu", "vulkan"]);
+    }
+
     fn package_for(source: &Path, backend: &str, version: &str, payload: &[u8]) -> RuntimePackage {
         std::fs::create_dir_all(source).unwrap();
         std::fs::write(source.join("llama-server"), b"#!/bin/sh\nexit 0\n").unwrap();
