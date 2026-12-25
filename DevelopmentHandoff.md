@@ -1,6 +1,7 @@
 ## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
 
-`19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `4ab9efb`, `5a0663b` on `main`.
+`19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `5a0663b`, `c86cb29` and follow-up
+CLI/docs commits on `main`.
 Added dedicated `ProxyUrl`/`OriginKey` tests and removed implicit loopback from
 production Chrome sessions (explicit `allow_loopback_fixtures` only). New
 `rc_runtime::browser_egress` gateway enforces every Chrome HTTP/CONNECT/
@@ -18,7 +19,9 @@ proxy routes; opt-in public HTTPS smoke passed (example.com on Chrome
 Local gates at `03de0fd`: fmt/clippy exit 0; workspace 4401
 passed/52 ignored, all-targets 4378 passed/52 ignored, release build exit 0;
 focused rc-network egress 61/61, browser_ 14+1 opt-in, browser_board 4/4,
-model::agent 18/18, i18n_keys 5/5. Details:
+model::agent 18/18, i18n_keys 5/5. `ProxyUrl: FromStr` added at `c86cb29` for
+current CI Clippy 1.101.0; workspace all-targets Clippy and fmt exit 0 locally
+with 1.101.0, rc-core network 7/7. Details:
 `Docs/AgentBrowserEgress-2026-12-25.md`. Next: hosted CI on the final commit,
 then AB.3 AgentScheduler/WaitService + MolmoWeb2 visual adapter, visible view
 and AB.4 evidence retention; Windows VM verification when reachable.

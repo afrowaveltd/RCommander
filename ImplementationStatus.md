@@ -2,8 +2,8 @@
 
 ## 2026-12-25 — Agent Browser egress, revocation and Task Board integration
 
-- Commits `19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `4ab9efb`, `5a0663b` on
-  `main`. `ProxyUrl` and
+- Commits `19a6cf2`, `af22f4e`, `877e436`, `03de0fd`, `5a0663b`, `c86cb29`
+  and follow-up CLI/docs commits on `main`. `ProxyUrl` and
   `OriginKey` have dedicated unit tests (IPv6, default ports, invalid
   addresses/credentials, normalization; 4 rc-core tests). Production Chrome
   sessions refuse loopback unless `allow_loopback_fixtures` is explicitly true
@@ -33,7 +33,11 @@
 - Local gates at `03de0fd` (isolated config): fmt exit 0; strict workspace
   all-targets clippy exit 0; `cargo test --locked --workspace` 4401 passed /
   0 failed / 52 ignored; `--all-targets` 4378 passed / 0 failed / 52 ignored;
-  release workspace build exit 0. Focused: rc-network egress 61/61,
+  release workspace build exit 0. `ProxyUrl` now also implements `FromStr` so
+  current stable Clippy (1.101.0, the hosted CI toolchain) passes without the
+  `try_from_instead_of_from_str` warning; `cargo +1.101.0 clippy --locked
+  --workspace --all-targets -- -D warnings` and `fmt --all --check` exited 0 at
+  `c86cb29` (rc-core network 7/7). Focused: rc-network egress 61/61,
   rc-runtime browser_ 14 passed + 1 ignored (public smoke passed separately),
   model::browser_board 4/4, model::agent 18/18, i18n_keys 5/5. Details:
   `Docs/AgentBrowserEgress-2026-12-25.md`. Hosted CI for the final commit was

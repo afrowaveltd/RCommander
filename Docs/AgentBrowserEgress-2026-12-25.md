@@ -130,8 +130,15 @@ public HTTPS smoke (`--ignored`) was run separately on the same host/revision
 and passed. Focused runs on the same revision: `rc-network::egress` 61/61,
 `rc-runtime::browser_` 14 passed + 1 ignored (public smoke passed separately),
 `rcommander::model::browser_board` 4/4, `rcommander::model::agent` 18/18,
-`i18n_keys` 5/5, `ui_smoke` workload run-control regression passed. Hosted CI
-on the final commit is tracked separately in the handoff.
+`i18n_keys` 5/5, `ui_smoke` workload run-control regression passed.
+
+Hosted CI installs current stable Rust (1.101.0 at this date); it reported
+`clippy::try_from_instead_of_from_str` for `ProxyUrl`. `ProxyUrl` now implements
+`FromStr` (with `TryFrom<&str>` delegating to it) at `c86cb29`. With the CI
+toolchain installed locally, `cargo +1.101.0 fmt --all --check` and
+`cargo +1.101.0 clippy --locked --workspace --all-targets -- -D warnings` exit 0
+and `cargo +1.101.0 test --locked -p rc-core --lib network` passes 7/7.
+Hosted CI on the final push is tracked in the handoff.
 
 ## Not done / open
 
