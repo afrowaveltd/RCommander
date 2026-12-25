@@ -64,7 +64,50 @@ impl Default for HfBootstrapUi {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct PersistedBootstrapProfile {
+    owner: String,
+    profile: rc_runtime::bootstrap_agent::BootstrapAgentProfile,
+}
+
 impl Model {
+    pub fn hf_bootstrap_profile_path(&self) -> std::path::PathBuf {
+        self.config_dir().join("bootstrap-agent.json")
+    }
+
+    fn save_bootstrap_profile(&self, profile: &rc_runtime::bootstrap_agent::BootstrapAgentProfile) {
+        let wrapper = PersistedBootstrapProfile {
+            owner: self.hf_owner(),
+            profile: profile.clone(),
+        };
+        if let Ok(bytes) = serde_json::to_vec_pretty(&wrapper) {
+            let path = self.hf_bootstrap_profile_path();
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    /// Restore the saved Bootstrap Agent profile after a restart: the system prompt
+    /// and model alias are applied only when the saved owner matches this profile.
+    pub fn hf_bootstrap_apply_saved_profile(&mut self) -> bool {
+        let Ok(bytes) = std::fs::read(self.hf_bootstrap_profile_path()) else {
+            return false;
+        };
+        let Ok(saved) = serde_json::from_slice::<PersistedBootstrapProfile>(&bytes) else {
+            return false;
+        };
+        if saved.owner != self.hf_owner()
+            || saved.profile.qualification != "bootstrap.local-ai-setup"
+        {
+            return false;
+        }
+        self.chat().system = saved.profile.system_prompt;
+        self.chat().model = saved.profile.model_alias;
+        true
+    }
+
     pub fn hf_bootstrap_journal_path(&self) -> std::path::PathBuf {
         self.config_dir().join("bootstrap-run.json")
     }
@@ -297,8 +340,11 @@ impl Model {
                 // Route the opened conversation to the narrow Bootstrap Agent
                 // qualification: its system prompt is applied by the application,
                 // not chosen by the model. Out-of-scope requests remain refused.
-                self.chat().system =
-                    rc_runtime::bootstrap_agent::BOOTSTRAP_AGENT_SYSTEM_PROMPT.to_string();
+                let profile =
+                    rc_runtime::bootstrap_agent::BootstrapAgentProfile::from_handoff(&handoff);
+                self.save_bootstrap_profile(&profile);
+                self.chat().system = profile.system_prompt;
+                self.chat().model = profile.model_alias;
                 self.show_chat_panel = true;
             }
             RunOutcome::NeedsRuntimeHelper { detail, .. } => {
@@ -359,6 +405,7 @@ impl Model {
         {
             self.hf_bootstrap.run = Some(run);
         }
+        self.hf_bootstrap_apply_saved_profile();
         self.hf_bootstrap.wizard.set_inventory(inventory);
         self.hf_bootstrap.approved = false;
         self.hf_bootstrap.approved_proposal = None;
