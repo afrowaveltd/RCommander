@@ -15,7 +15,7 @@ const HELP: &str = "\
 RCommander — a cross-platform dual-pane file manager
 
 USAGE:
-    rcommander [--chat | --chat-pane] [--room] [--ai-setup] [--hf-storage] [LEFT_DIR] [RIGHT_DIR]
+    rcommander [--chat | --chat-pane] [--room] [--task-board] [--ai-setup] [--hf-storage] [LEFT_DIR] [RIGHT_DIR]
     rcommander mcp [--ask | --yes | --no-ask]
     rcommander --help | --version
 
@@ -23,6 +23,7 @@ OPTIONS:
     --chat            open the chat window on startup
     --chat-pane       open the chat beside the files on startup
     --room            open the group-chat room on startup
+    --task-board      open the Agent Task Board and Agent Browser controls on startup
     --ai-setup        open the First AI Setup / Hugging Face browser on startup
     --hf-storage      open the model storage manager on startup
     -h, --help        show this help
@@ -73,9 +74,12 @@ fn main() {
     let chat = args.iter().any(|a| a == "--chat");
     let chat_pane = args.iter().any(|a| a == "--chat-pane");
     let room = args.iter().any(|a| a == "--room");
+    let task_board = args.iter().any(|a| a == "--task-board");
     let ai_setup = args.iter().any(|a| a == "--ai-setup");
     let hf_storage = args.iter().any(|a| a == "--hf-storage");
-    if let Err(e) = run_gui(left, right, chat, chat_pane, room, ai_setup, hf_storage) {
+    if let Err(e) = run_gui(
+        left, right, chat, chat_pane, room, task_board, ai_setup, hf_storage,
+    ) {
         eprintln!("rcommander: {e}");
         std::process::exit(1);
     }
@@ -87,6 +91,7 @@ fn run_gui(
     chat: bool,
     chat_pane: bool,
     room: bool,
+    task_board: bool,
     ai_setup: bool,
     hf_storage: bool,
 ) -> Result<(), String> {
@@ -99,6 +104,9 @@ fn run_gui(
     }
     if room {
         app.open_room_window();
+    }
+    if task_board {
+        app.model.show_workload_window = true;
     }
     if ai_setup {
         app.model.open_hf_browser();
