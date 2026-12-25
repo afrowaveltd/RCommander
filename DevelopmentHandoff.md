@@ -1,3 +1,12 @@
+## 2026-12-25 — First AI Setup UX audit, GUI render evidence, HF OAuth guide
+
+Added `--ai-setup`/`--hf-storage` startup flags, scrollable HF window, expanded
+runtime section at top, filtered virtual/zero disks; real Xvfb screenshot
+verified 1100x700 window, real inventory, runtime UI and scroll; audit docs +
+exact OAuth owner client-ID/broker guide; bootstrap 5/0. Windows VM unreachable.
+Next: full workspace/all-targets/release gates with RAM/swap measurement,
+then remaining audit/polish and Windows when reachable.
+
 ## 2026-12-25 — Real isolated first-AI acceptance
 
 Opt-in `first_ai_acceptance` passed on Linux with approved SmolLM2 Q8_0 (hard

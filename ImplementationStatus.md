@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-25 — First AI Setup UX audit, native Xvfb GUI evidence and HF OAuth owner guide
+
+Added deterministic startup flags `--ai-setup` (opens HF browser with expanded
+First AI Setup) and `--hf-storage`; made the HF browser window scrollable so
+long inventory lists never hide controls; opened runtime management expanded at
+the top; filtered pseudo/virtual and zero-capacity mounts out of beginner
+inventory. Real Xvfb :109 run produced a 1100x700 RCommander window with real
+inventory (CPU/RAM/GPU/12 real disks), runtime status/recommended/buttons and
+scrollbar inspected via screenshot; `app_exit:124`. Added
+`Docs/FirstAiSetupUxAudit-2026-12-25.md` and
+`Docs/HuggingFaceUxAcceptance-2026-12-25.md` including exact owner steps for
+registering a public OAuth client ID and broker POST grant requirements. Tests:
+bootstrap tests 5/0, focused Clippy/fmt clean. Windows VM still unreachable
+(192.168.1.27 no route).
+
 ## 2026-12-25 — Real isolated first-AI acceptance
 
 Added opt-in `first_ai_acceptance` integration test and ran it successfully on

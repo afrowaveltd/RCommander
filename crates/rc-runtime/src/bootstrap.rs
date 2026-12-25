@@ -283,17 +283,42 @@ fn collect_disks() -> Vec<DiskInfo> {
                 rc_core::drive::VolumeKind::Fixed | rc_core::drive::VolumeKind::Removable
             )
         })
-        .map(|volume| {
+        .filter_map(|volume| {
+            let mount = volume.root.to_string_lossy().to_string();
             let space = volume.space();
-            DiskInfo {
-                mount: volume.root.to_string_lossy().to_string(),
+            if is_virtual_mount(&mount) || space.is_some_and(|space| space.total == 0) {
+                return None;
+            }
+            Some(DiskInfo {
+                mount,
                 label: volume.display_name(),
                 total: space.map(|space| space.total),
                 available: space.map(|space| space.available),
                 removable: volume.is_removable(),
-            }
+            })
         })
         .collect()
+}
+
+/// Pseudo filesystems and zero-capacity mounts are not useful storage choices
+/// for a beginner and clutter the inventory; real disks keep their readings.
+fn is_virtual_mount(mount: &str) -> bool {
+    const VIRTUAL: [&str; 10] = [
+        "/proc",
+        "/sys",
+        "/dev",
+        "/run/lock",
+        "/run/user",
+        "/run/snapd",
+        "/run/credentials",
+        "/run/systemd",
+        "/run/flatpak",
+        "/snap",
+    ];
+    let trimmed = mount.trim_end_matches('/');
+    VIRTUAL
+        .iter()
+        .any(|prefix| trimmed == *prefix || trimmed.starts_with(&format!("{prefix}/")))
 }
 
 fn collect_runtimes() -> Vec<RuntimePresence> {
@@ -1315,6 +1340,18 @@ mod tests {
         let summary = inventory_summary(&inventory(16 * GIB, 8 * GIB));
         assert!(summary.contains("Fixture CPU"));
         assert!(summary.contains("16.0 GiB"));
+    }
+
+    #[test]
+    fn virtual_pseudo_mounts_are_not_offered_as_beginner_storage() {
+        assert!(is_virtual_mount("/proc/sys/fs/binfmt_misc"));
+        assert!(is_virtual_mount("/sys/fs/cgroup"));
+        assert!(is_virtual_mount("/dev/hugepages"));
+        assert!(is_virtual_mount("/run/snapd/ns"));
+        assert!(is_virtual_mount("/run/user/1000"));
+        assert!(!is_virtual_mount("/mnt/VM_SSD_240GB"));
+        assert!(!is_virtual_mount("/boot/efi"));
+        assert!(!is_virtual_mount("/run/media/alice/disk"));
     }
 
     #[test]

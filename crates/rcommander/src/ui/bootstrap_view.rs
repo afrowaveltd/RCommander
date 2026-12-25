@@ -100,6 +100,7 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         if let Some(error) = &model.hf_bootstrap.error {
             ui.label(RichText::new(model.t(error)).color(ui.visuals().error_fg_color));
         }
+        show_runtime(ui, model, palette, &mut actions);
         if let Some(inventory) = model.hf_bootstrap.wizard.inventory.clone() {
             show_inventory(ui, model, palette, &inventory);
         }
@@ -157,7 +158,6 @@ pub fn show(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         }
         show_qualification(ui, model, palette);
         show_run(ui, model, palette, &mut actions);
-        show_runtime(ui, model, palette, &mut actions);
     });
     apply(model, actions);
 }
@@ -170,9 +170,9 @@ fn show_runtime(
 ) {
     let runtime = &model.runtime_manager;
     ui.separator();
-    ui.collapsing(
-        RichText::new(model.t("bootstrap.runtime.title")).strong(),
-        |ui| {
+    egui::CollapsingHeader::new(RichText::new(model.t("bootstrap.runtime.title")).strong())
+        .default_open(true)
+        .show(ui, |ui| {
             ui.label(
                 RichText::new(model.t("bootstrap.runtime.explain"))
                     .small()
@@ -353,8 +353,7 @@ fn show_runtime(
             if let Some(error) = &runtime.error {
                 ui.label(RichText::new(model.t(error)).color(ui.visuals().error_fg_color));
             }
-        },
-    );
+        });
 }
 
 fn show_qualification(ui: &mut egui::Ui, model: &Model, palette: &Palette) {
