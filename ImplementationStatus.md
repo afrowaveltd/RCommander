@@ -83,8 +83,12 @@ Jan, vLLM, SGLang, llama.cpp server, TabbyAPI or KoboldCpp verification yet (opt
 but was not pointed at real services). GUI exposes passive inspection only; active verification is
 CLI opt-in. No executable plugin workers, LocalMaxxer management plugin, full Setup Guide chapters,
 agent-facing provider tools, shared storage, automatic optimization, FamilyHouse cleanup, model
-qualification or community profiles in this milestone. Hosted CI results for this milestone are
-pending push; record them in the follow-up status commit after checking the run for the exact SHA.
+qualification or community profiles in this milestone. Hosted CI (2026-12-26): Linux UI
+regressions run `52006965815` **success** on the code commit `ace9c880`; Quality gates run
+`52008563124` **success** on `446dc03e` (our `ace9c880` code plus a concurrent docs commit from
+another collaborator on `main`). Quality gates run `52006965818` for `ace9c880` was cancelled by
+that concurrent push, not by a failure; Linux UI regressions did not re-run for the docs-only
+`446dc03e` commit.
 
 ## 2026-12-26 — Translation workload research
 

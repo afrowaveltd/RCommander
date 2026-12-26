@@ -9100,8 +9100,9 @@ identity; provide one passive inspection service used by CLI/GUI; add opt-in act
 and bounded reviewed-transport correction. Setup Guide chapters and agent-facing tools were
 explicitly left for later assignments.
 
-**Branch:** `main` (code + docs commit follows this entry; no release/tag/publish). No real
-provider, model download, paid inference or owner-profile write occurred.
+**Branch:** `main`, code+docs commit `ace9c880` (pushed), then fast-forwarded onto concurrent
+docs commit `446dc03e` from another collaborator; no release/tag/publish. No real provider, model
+download, paid inference or owner-profile write occurred.
 
 **Changed files (summary):**
 - New: `crates/rc-core/src/provider_evidence.rs`; `crates/rc-runtime/src/provider_inspection.rs`;
@@ -9146,6 +9147,11 @@ provider, model download, paid inference or owner-profile write occurred.
   `providers plugins --json` ok, missing-connection capabilities structured error exit 1; owner
   settings SHA-256 unchanged.
 - Fixture-tested only; not live-tested against real provider installations.
+
+**Hosted CI (reviewed):** Linux UI regressions run `52006965815` **success** on `ace9c880`
+(our code); Quality gates run `52008563124` **success** on `446dc03e` (`ace9c880` + concurrent
+docs commit). Quality gates run `52006965818` for `ace9c880` was cancelled by the concurrent push,
+not a failure.
 
 **Risks / unverified / next step:** no live provider compatibility verification yet; active
 verification is CLI-only; native providers do not automatically record ordinary-turn evidence
