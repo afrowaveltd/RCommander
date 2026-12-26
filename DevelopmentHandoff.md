@@ -1,3 +1,32 @@
+## 2026-12-26 — Next integration work · POL.0c.2 Setup Guide
+
+Use [the Setup Guide contract](Docs/SetupGuide-2026-12-26.md) and its
+SG.1–SG.6 acceptance matrix. This handoff is a plan. The last production
+slice and verification remain recorded under the LocalMaxxer integration.
+
+1. Recheck current main and preserve ongoing work. Start with an offline
+   failing fixture for a fresh profile and a returning owner. Map every
+   OptionsTab once. Implement the headless session, paired panels and
+   language-first launch. Ensure an immediate path back to both file panels.
+2. Prove the same setting through ordinary Options, Guide and authorized
+   agent actions using the AI font preview. Keep draft-only fields and
+   outstanding changes intact. Test skip, backtrack, stale baseline,
+   cross-domain conflicts, exit, resume and restart before adding installers.
+3. Reuse existing provider and bootstrap paths. Enforce resource checks before
+   every heavy load. Complete LocalMaxxer detection → use in chat, Ollama
+   installation, HF acquisition and local registration, then Strata repair.
+   Use separate, bounded helper and target bindings. Show offline remedies,
+   explicit one-repair remote consent, postchecks and return to local.
+4. Extend diagnostics, provider presets and chapter coverage with tests.
+   Complete per-turn public summaries, tool grouping and chat continuation.
+   Keep the remaining scheduler experiment, SOUL work, benchmark and routing
+   history, visual transport and coding demo visible in the backlog. Check
+   the actual implementation before claiming or repeating any of them.
+
+Do not interrupt an independently running Qwen or start a competing heavy
+engine during owner tests. Use isolated fixtures while busy. Track evidence
+by commit, OS and entry point, especially when GUI interaction is unavailable.
+
 ## 2026-12-26 — Settings grouping, menu doors and the shared surface bar
 
 ## 2026-12-26 — Browser visible option; scenario D/E evidence; Priority 3 status

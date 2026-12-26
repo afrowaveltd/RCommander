@@ -1,5 +1,21 @@
 # Implementation Status
 
+## 2026-12-26 — POL.0c.2 Setup Guide (planned, documentation only)
+
+[SG.1–SG.6 design and tests](Docs/SetupGuide-2026-12-26.md) connect the
+existing POL.0c.1/0d guide, UX.1/2 draft repair, UIX.1, STAB.11/16 and 39.6
+first-run contracts. New owner direction covers the language-first paired
+panels, optional installation, independent AI font choices, transitive
+configuration checks, step-local help and a temporary repair provider.
+
+Static review at `67b53b40` covered the 18 Options destinations, general
+font roles, current bottom reasoning control, startup flags, Quick AI Setup,
+diagnostics, HF bootstrap, routing, native LocalMaxxer and resource service.
+The unified tree, shared step operations, repair handoff and per-turn UI
+remain open. Existing slice evidence stands independently. Checked document
+references, stable IDs and additive changes only. No executable changes,
+build, live installation, GUI acceptance or new runtime test results here.
+
 ## 2026-12-26 — Desktop scheduler browser integration (review pending)
 
 - Reuse the scheduler browser across desktop rounds within a profile, broker and proxy

@@ -56,6 +56,14 @@ using fixtures from earlier configuration formats.
 | J — Community and creative workflows | 16.23–26 private collaboration/public text-only Commons; 31.2–5 remaining OCR/semantic/retention; 24.1–6 personas, media/document/gateway; 32.4 personal triggers | B–F store/roles/budgets; no dependency on I DB admin; H optional tests | private search and reviewed publication separated; optional scan → preserve original → PhotoCraft restoration → user-approved description → gallery export; no invented identities; schedule opt-in |
 | K — Polish and release | remaining 14.8/14.9 UI, 16.15 platform matrix, relevant docs/acceptance 17/18/21/25/32/36; 38 instruction curriculum/experiments after functional foundation; backlog only when scheduled | relevant delivered slices; UI polish parallel; Phase 38 after stable relevant capabilities | agreed feature scope, supported platform matrix, same-revision tests, packaging and independent review; no unverified parity |
 
+**2026-12-26 — [Setup Guide for installation, configuration and repair](Docs/SetupGuide-2026-12-26.md)
+(POL.0c.2, SG.1–SG.6, planned).** Start the common settings contract and
+language-first two-panel path in A/B alongside provider integration. Keep
+classic Options and offline file management. Use the same reviewed changes
+and verification for manual, guided and agent-assisted work. Add chapters
+as the underlying services become available. This extends POL.0c.1,
+POL.0d, UX.1–2 and 39.6 without moving existing completion gates.
+
 **2026-12-24 — Hugging Face (HF.1–HF.12), planned.** After P2 desktop
 responsiveness, prioritize HF.1–HF.4 in the existing Model Library. Reuse
 B/D authorization and durable work, E discovery and J media. See the
@@ -2213,6 +2221,25 @@ Implement help/parameter-choice/basic shell early with POL.0c; add individual
 setup chapters with their existing underlying services, not as blockers to
 STAB or the entire Ribbon.
 
+**POL.0c.2 — Two-panel Setup Guide and scoped assistance (owner direction,
+2026-12-26, planned).** [Delivery contract, current implementation map and
+acceptance matrix](Docs/SetupGuide-2026-12-26.md). First setup and the
+reusable installation/repair Guide share chapters with ordinary Settings.
+Start with language, then a reversible appearance preview and optional AI.
+Offer a searchable category tree on the left and one editable step plus
+contextual help on the right. Preserve both panels and unfinished work
+when skipping, backtracking, jumping, resuming or exiting. Simple, Advanced
+and Full vary visible detail independently of manual, assisted or delegated
+operation. Extend the same Guide catalogue to future capabilities.
+
+Require stable setting and action IDs, typed proposals, impact preview,
+transitive validation across all affected domains, conflict detection and
+verified recovery. Recheck changes from outside the Guide as well. A helper
+can explain or perform authorized actions through the same services. Provide
+a deterministic offline path, alternate local assistance and an explicitly
+authorized, limited remote repair with automatic return to local operation.
+No model is required to reach a working file manager. See SG.1–SG.6 for tests.
+
 **POL.0d — GUI/command line/agent parity, including configuration.**
 For every implemented user-facing operation, aim for a discoverable structured
 operation with typed arguments, results, side effects, scope, availability,
@@ -2757,6 +2784,13 @@ provider diagnostics and the existing assignment proposal where appropriate.
   repairs, draft versus saved state, missing/disabled models, wrong endpoint,
   authentication failures, no route, empty catalogue, stale results and
   UI responsiveness. Use actual rendered interaction and recording providers.
+
+**UX.2 follow-up (POL.0c.2, SG.2–SG.5, planned).** Extend draft diagnosis
+to dependencies outside Models and Routing, including settings hidden by
+the current level. Share field IDs, findings, repair proposals and postchecks
+across Options, Guide, CLI and agent tools. Keep a verified local baseline
+and invalidate stale results on backtracking or external edits. Separate
+the permitted effects already performed from changes still in the draft.
 
 #### UX.3 — Audit everyday request flows for unnecessary walls
 
@@ -3597,6 +3631,13 @@ with original RCommander components, not copied assets or a new chat engine.
   Maintain wrapping/reflow for prose, optional wrap or horizontal scrolling
   for code and wide tables, stable scroll position while streaming, Unicode
   and Arabic RTL, high contrast, DPI scaling and keyboard navigation.
+- **UIX.1 follow-up (SG.2 and SG.6, planned).** In Appearance → Fonts
+  add an independently selectable AI text family and size, optional chat
+  code/activity overrides, live sample, inherit and reset. Apply in embedded,
+  detached and Guide chat. Preserve file display preferences. Per STAB.11
+  and 16.34a.4 the transcript owns the collapsible prompt, provider-supplied
+  public summary just above its answer and the collapsible answer. Keep
+  bottom status separate. See [Setup Guide](Docs/SetupGuide-2026-12-26.md).
 - **UIX.2 — reusable framed content.** Use a common theme-aware component
   for code blocks, diffs, logs, command output and agent activity details,
   with a thin visible outline, subtly distinct background and compact header.
@@ -14018,6 +14059,17 @@ service, no eligible model, denied approval, cancelled download, insufficient di
 or memory, unsupported platform, failed readiness and failed inference; a failure
 at any step preserves earlier verified state; EN/CS/AR; no network side effect on a
 declined proposal; separate real-platform acceptance recorded honestly.
+
+**39.6 follow-up — installation, repair and return to local inference
+(POL.0c.2, SG.3–SG.4, planned).** Reuse the current First AI Setup and
+Quick AI Setup services. Support the Hub as an artifact source with a
+verified runtime, Ollama, Strata desktop/direct and native LocalMaxxer IPC.
+Detect existing installations before offering reviewed acquisition. Distinguish
+installation, model registration, loading, active chat and task qualification.
+Gate heavy loads against current resources. The optional step assistant may
+use a different provider to repair the target. Verify the target independently,
+end temporary assistance and preserve the original default. Test the
+[Strata repair and fallback paths](Docs/SetupGuide-2026-12-26.md#worked-repair).
 
 #### 39.7 Provider management adapters, actual readings first
 
