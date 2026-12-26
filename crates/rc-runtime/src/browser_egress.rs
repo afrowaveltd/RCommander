@@ -599,8 +599,17 @@ fn resolve_route(config: &BrowserEgressConfig, target: &Target) -> Result<Route,
         current = Environment::current().map_err(|error| format!("proxy environment: {error}"))?;
         &current
     };
-    proxy::resolve(&config.proxy, environment, target, target.is_loopback())
-        .map_err(|error| format!("proxy route: {error}"))
+    #[cfg(test)]
+    let route = proxy::resolve_with_report(
+        &config.proxy,
+        environment,
+        target,
+        target.is_loopback(),
+        &proxy::SystemProxyReport::none(),
+    );
+    #[cfg(not(test))]
+    let route = proxy::resolve(&config.proxy, environment, target, target.is_loopback());
+    route.map_err(|error| format!("proxy route: {error}"))
 }
 
 fn connect_any(
@@ -1904,12 +1913,20 @@ mod tests {
                             let mut buffer = [0u8; 256];
                             loop {
                                 match stream.read(&mut buffer) {
-                                    Ok(0) | Err(_) => break,
+                                    Ok(0) => break,
                                     Ok(read) => {
                                         if stream.write_all(&buffer[..read]).is_err() {
                                             break;
                                         }
                                     }
+                                    Err(error)
+                                        if matches!(
+                                            error.kind(),
+                                            std::io::ErrorKind::WouldBlock
+                                                | std::io::ErrorKind::TimedOut
+                                                | std::io::ErrorKind::Interrupted
+                                        ) => {}
+                                    Err(_) => break,
                                 }
                             }
                         });
@@ -2023,13 +2040,21 @@ mod tests {
                             let mut byte = [0u8; 1];
                             while head.len() < 16 * 1024 {
                                 match stream.read(&mut byte) {
-                                    Ok(0) | Err(_) => return,
+                                    Ok(0) => return,
                                     Ok(_) => {
                                         head.push(byte[0]);
                                         if head.ends_with(b"\r\n\r\n") {
                                             break;
                                         }
                                     }
+                                    Err(error)
+                                        if matches!(
+                                            error.kind(),
+                                            std::io::ErrorKind::WouldBlock
+                                                | std::io::ErrorKind::TimedOut
+                                                | std::io::ErrorKind::Interrupted
+                                        ) => {}
+                                    Err(_) => return,
                                 }
                             }
                             let text = String::from_utf8_lossy(&head);
@@ -2046,12 +2071,20 @@ mod tests {
                             let mut buffer = [0u8; 256];
                             loop {
                                 match stream.read(&mut buffer) {
-                                    Ok(0) | Err(_) => break,
+                                    Ok(0) => break,
                                     Ok(read) => {
                                         if stream.write_all(&buffer[..read]).is_err() {
                                             break;
                                         }
                                     }
+                                    Err(error)
+                                        if matches!(
+                                            error.kind(),
+                                            std::io::ErrorKind::WouldBlock
+                                                | std::io::ErrorKind::TimedOut
+                                                | std::io::ErrorKind::Interrupted
+                                        ) => {}
+                                    Err(_) => break,
                                 }
                             }
                         });

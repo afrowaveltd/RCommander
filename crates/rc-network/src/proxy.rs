@@ -175,6 +175,34 @@ pub fn resolve(
     })
 }
 
+/// Deterministic route resolution against a supplied platform report. Production callers
+/// use `resolve`; tests and diagnostics use this to isolate a host's PAC/WPAD settings.
+pub fn resolve_with_report(
+    settings: &ProxySettings,
+    environment: &Environment,
+    target: &Target,
+    protected_loopback: bool,
+    report: &SystemProxyReport,
+) -> Result<Route, ProxyError> {
+    resolve_with_system_route(settings, environment, target, protected_loopback, || {
+        system::route_from_report(report.clone(), target)
+    })
+}
+
+impl SystemProxyReport {
+    /// A report describing a host with no static or automatic proxy configuration.
+    pub fn none() -> Self {
+        Self {
+            supported: true,
+            auto: AutoProxy::None,
+            http: None,
+            https: None,
+            bypass: String::new(),
+            notes: Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 pub(crate) fn fixture_no_system_proxy() -> SystemProxyReport {
     SystemProxyReport {
@@ -571,6 +599,33 @@ mod tests {
                 "192.0.2.0/24"
             ),
             Err(ProxyError::InvalidBypass)
+        );
+    }
+    #[test]
+    fn supplied_report_resolution_keeps_automatic_proxy_fail_closed() {
+        let target = Target::parse("https://remote.invalid").unwrap();
+        let environment = Environment::default();
+        let mut report = SystemProxyReport::none();
+        report.auto = AutoProxy::PacConfigured;
+        assert_eq!(
+            resolve_with_report(
+                &ProxySettings::manual("proxy.invalid:8080", "").unwrap(),
+                &environment,
+                &target,
+                false,
+                &report,
+            ),
+            Err(ProxyError::SystemAutoProxyUnsupported)
+        );
+        assert_eq!(
+            resolve_with_report(
+                &ProxySettings::Direct,
+                &environment,
+                &target,
+                false,
+                &SystemProxyReport::none(),
+            ),
+            Ok(Route::Direct)
         );
     }
 }

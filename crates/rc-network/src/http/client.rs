@@ -202,23 +202,36 @@ impl Client {
             &current
         };
         #[cfg(test)]
-        if let Some(report) = &self.test_system_report {
-            return proxy::resolve_with_test_report(
+        {
+            if let Some(report) = &self.test_system_report {
+                return proxy::resolve_with_test_report(
+                    &self.proxy,
+                    environment,
+                    &self.scope.target,
+                    self.scope.target.is_loopback(),
+                    report.clone(),
+                )
+                .map_err(HttpError::proxy);
+            }
+            proxy::resolve_with_report(
                 &self.proxy,
                 environment,
                 &self.scope.target,
                 self.scope.target.is_loopback(),
-                report.clone(),
+                &proxy::SystemProxyReport::none(),
             )
-            .map_err(HttpError::proxy);
+            .map_err(HttpError::proxy)
         }
-        proxy::resolve(
-            &self.proxy,
-            environment,
-            &self.scope.target,
-            self.scope.target.is_loopback(),
-        )
-        .map_err(HttpError::proxy)
+        #[cfg(not(test))]
+        {
+            proxy::resolve(
+                &self.proxy,
+                environment,
+                &self.scope.target,
+                self.scope.target.is_loopback(),
+            )
+            .map_err(HttpError::proxy)
+        }
     }
 
     pub fn get(

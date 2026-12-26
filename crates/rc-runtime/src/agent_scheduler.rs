@@ -2867,41 +2867,44 @@ mod tests {
                 while !stop_flag.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ =
-                                stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
-                            let mut head = Vec::new();
-                            let mut byte = [0u8; 1];
-                            while head.len() < 16 * 1024 {
-                                match stream.read(&mut byte) {
-                                    Ok(0) | Err(_) => break,
-                                    Ok(_) => {
-                                        head.push(byte[0]);
-                                        if head.ends_with(b"\r\n\r\n") {
-                                            break;
+                            let flag = Arc::clone(&slow_flag);
+                            std::thread::spawn(move || {
+                                let _ = stream
+                                    .set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                                let mut head = Vec::new();
+                                let mut byte = [0u8; 1];
+                                while head.len() < 16 * 1024 {
+                                    match stream.read(&mut byte) {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(_) => {
+                                            head.push(byte[0]);
+                                            if head.ends_with(b"\r\n\r\n") {
+                                                break;
+                                            }
                                         }
                                     }
                                 }
-                            }
-                            let text = String::from_utf8_lossy(&head);
-                            let path = text
-                                .lines()
-                                .next()
-                                .and_then(|line| line.split_whitespace().nth(1))
-                                .unwrap_or("/");
-                            if path.starts_with("/slow") {
-                                slow_flag.store(true, Ordering::Release);
-                                std::thread::sleep(std::time::Duration::from_millis(1_500));
-                            }
-                            let body = if path.starts_with("/slow") {
-                                "<html><head><title>Slow Docs</title></head><body><p>slow page loaded</p></body></html>"
-                            } else {
-                                "<html><head><title>Fast</title></head><body>fast</body></html>"
-                            };
-                            let _ = write!(
-                                stream,
-                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                                body.len()
-                            );
+                                let text = String::from_utf8_lossy(&head);
+                                let path = text
+                                    .lines()
+                                    .next()
+                                    .and_then(|line| line.split_whitespace().nth(1))
+                                    .unwrap_or("/");
+                                if path.starts_with("/slow") {
+                                    flag.store(true, Ordering::Release);
+                                    std::thread::sleep(std::time::Duration::from_millis(1_500));
+                                }
+                                let body = if path.starts_with("/slow") {
+                                    "<html><head><title>Slow Docs</title></head><body><p>slow page loaded</p></body></html>"
+                                } else {
+                                    "<html><head><title>Fast</title></head><body>fast</body></html>"
+                                };
+                                let _ = write!(
+                                    stream,
+                                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                    body.len()
+                                );
+                            });
                         }
                         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(std::time::Duration::from_millis(5));

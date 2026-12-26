@@ -318,6 +318,27 @@ pub struct EffectiveConfiguration {
 ///
 /// The explanation is derived from the same [`proxy::resolve`] call the transport
 /// uses, so the settings page cannot describe a route the transport would not take.
+fn resolve_proxy(
+    settings: &ProxySettings,
+    environment: &Environment,
+    target: &Target,
+) -> Result<proxy::Route, proxy::ProxyError> {
+    #[cfg(test)]
+    {
+        proxy::resolve_with_report(
+            settings,
+            environment,
+            target,
+            target.is_loopback(),
+            &proxy::SystemProxyReport::none(),
+        )
+    }
+    #[cfg(not(test))]
+    {
+        proxy::resolve(settings, environment, target, target.is_loopback())
+    }
+}
+
 pub fn explain(
     settings: &ProxySettings,
     environment: &Environment,
@@ -358,7 +379,7 @@ pub fn explain(
             )),
         };
     };
-    match proxy::resolve(settings, environment, &target, target.is_loopback()) {
+    match resolve_proxy(settings, environment, &target) {
         Ok(Route::Direct) => EffectiveConfiguration {
             source: source_for(settings),
             endpoint: None,
@@ -685,21 +706,9 @@ impl Probe {
         // or environment probe, so resolve both and prefer a working hop.
         let _ = control;
         let target = self.target();
-        proxy::resolve(
-            &ProxySettings::System,
-            environment,
-            &target,
-            target.is_loopback(),
-        )
-        .or_else(|_| {
-            proxy::resolve(
-                &ProxySettings::Environment,
-                environment,
-                &target,
-                target.is_loopback(),
-            )
-        })
-        .map_err(|error| Box::new(diagnostic_for_proxy_error(error)))
+        resolve_proxy(&ProxySettings::System, environment, &target)
+            .or_else(|_| resolve_proxy(&ProxySettings::Environment, environment, &target))
+            .map_err(|error| Box::new(diagnostic_for_proxy_error(error)))
     }
 
     fn route_for(
@@ -708,7 +717,7 @@ impl Probe {
         environment: &Environment,
     ) -> Result<Route, Box<Diagnostic>> {
         let target = self.target();
-        proxy::resolve(settings, environment, &target, target.is_loopback())
+        resolve_proxy(settings, environment, &target)
             .map_err(|error| Box::new(diagnostic_for_proxy_error(error)))
     }
 
@@ -1150,7 +1159,9 @@ mod tests {
             "http://example.test/page",
         )
         .unwrap()
-        .with_timeout(Duration::from_secs(2));
+        // Windows can take about two seconds to report a refused loopback connection;
+        // the bounded probe timeout must be longer than that reporting delay.
+        .with_timeout(Duration::from_secs(5));
         let diagnostic = probe.run(&Environment::default(), &StreamControl::default());
         assert_eq!(diagnostic.code(), "net.connection");
         assert_eq!(diagnostic.corrective, Some(Corrective::EnterProxyAddress));

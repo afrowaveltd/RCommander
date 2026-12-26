@@ -1518,6 +1518,7 @@ pub fn chrome_mode_label(mode: ViewMode) -> &'static str {
     }
 }
 
+/// Chrome tests serialize so CI never runs several headless browsers at once.
 #[cfg(test)]
 pub(crate) static CHROME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -1539,8 +1540,6 @@ mod tests {
     use std::net::{IpAddr, SocketAddr, TcpListener};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
-
-    /// Chrome tests serialize so CI never runs several headless browsers at once.
 
     fn fixture_server() -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
         let (base, _log, stop, handle) = counting_fixture_server();
