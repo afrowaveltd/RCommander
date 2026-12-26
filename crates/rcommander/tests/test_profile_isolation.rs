@@ -43,11 +43,19 @@ fn assert_ambient_unchanged(before: &[(std::path::PathBuf, Option<Vec<u8>>)]) {
     }
     let ambient = rc_core::config::config_dir();
     if before.iter().all(|(_, bytes)| bytes.is_none()) {
-        assert!(
-            !ambient.exists(),
-            "a test created the ambient user profile directory {}",
-            ambient.display()
-        );
+        // CI supplies an existing empty fixture directory; accept that, but no test may
+        // create anything inside the ambient profile directory.
+        if let Ok(entries) = std::fs::read_dir(&ambient) {
+            let created: Vec<String> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect();
+            assert!(
+                created.is_empty(),
+                "a test created files in the ambient user profile directory {}: {created:?}",
+                ambient.display()
+            );
+        }
     }
 }
 
