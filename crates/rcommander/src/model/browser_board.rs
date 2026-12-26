@@ -494,6 +494,8 @@ impl Model {
                         reports.push(("agent.browser.worker_failed", error));
                         entry.stopping = true;
                     }
+                    BrowserWorkerEvent::Visual { .. } | BrowserWorkerEvent::VisualFailed { .. } => {
+                    }
                 }
             }
             let snapshot = entry.worker.snapshot();

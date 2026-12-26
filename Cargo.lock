@@ -3609,6 +3609,7 @@ dependencies = [
 name = "rc-runtime"
 version = "0.1.0"
 dependencies = [
+ "png",
  "rc-core",
  "rc-llm",
  "rc-network",

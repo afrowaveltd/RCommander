@@ -17,6 +17,9 @@ use crate::agent_browser::{
 };
 use crate::browser_chrome::BrowserBackendKind;
 use crate::browser_egress::BrowserNetworkDenial;
+use crate::visual::{
+    ModelObservationCaps, ObservationConsideration, ObservationMode, VisualObservation,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -521,17 +524,46 @@ pub enum BrowserWorkerEvent {
         session_id: String,
         error: String,
     },
+    Visual {
+        session_id: String,
+        seq: u64,
+        visual: Box<VisualObservation>,
+        mode: ObservationMode,
+        image_tokens: u64,
+    },
+    VisualFailed {
+        session_id: String,
+        seq: u64,
+        error: String,
+    },
 }
 
 enum BrowserWorkerCommand {
-    Action { action: BrowserAction, now_ms: u64 },
-    Step { now_ms: u64 },
+    Action {
+        action: BrowserAction,
+        now_ms: u64,
+    },
+    Step {
+        now_ms: u64,
+    },
     Pause,
     Resume,
-    Takeover { now_ms: u64 },
-    Return { now_ms: u64 },
+    Takeover {
+        now_ms: u64,
+    },
+    Return {
+        now_ms: u64,
+    },
     ClearDenial,
-    Refresh { now_ms: u64 },
+    Refresh {
+        now_ms: u64,
+    },
+    CaptureVisual {
+        caps: ModelObservationCaps,
+        mode: ObservationMode,
+        consideration: ObservationConsideration,
+        patch_px: u32,
+    },
     Stop,
 }
 
@@ -732,6 +764,49 @@ impl BrowserWorker {
                                 seq,
                             );
                         }
+                        BrowserWorkerCommand::CaptureVisual {
+                            caps,
+                            mode,
+                            consideration,
+                            patch_px,
+                        } => {
+                            seq = seq.saturating_add(1);
+                            match session.capture_observation(mode, caps, &consideration, patch_px)
+                            {
+                                Ok((visual, chosen, image_tokens)) => {
+                                    publish(
+                                        &thread_snapshot,
+                                        &thread_session_id,
+                                        &session,
+                                        BrowserWorkerPhase::Running,
+                                        None,
+                                        seq,
+                                    );
+                                    let _ = event_tx.send(BrowserWorkerEvent::Visual {
+                                        session_id: thread_session_id.clone(),
+                                        seq,
+                                        visual: Box::new(visual),
+                                        mode: chosen,
+                                        image_tokens,
+                                    });
+                                }
+                                Err(error) => {
+                                    publish(
+                                        &thread_snapshot,
+                                        &thread_session_id,
+                                        &session,
+                                        BrowserWorkerPhase::Running,
+                                        None,
+                                        seq,
+                                    );
+                                    let _ = event_tx.send(BrowserWorkerEvent::VisualFailed {
+                                        session_id: thread_session_id.clone(),
+                                        seq,
+                                        error: error.to_string(),
+                                    });
+                                }
+                            }
+                        }
                         BrowserWorkerCommand::Stop => {
                             session.stop();
                             publish(
@@ -828,6 +903,23 @@ impl BrowserWorker {
     pub fn refresh_clock(&self, now_ms: u64) -> Result<(), String> {
         self.commands
             .send(BrowserWorkerCommand::Refresh { now_ms })
+            .map_err(|_| "browser.worker.closed".to_string())
+    }
+
+    pub fn capture_visual(
+        &self,
+        caps: ModelObservationCaps,
+        mode: ObservationMode,
+        consideration: ObservationConsideration,
+        patch_px: u32,
+    ) -> Result<(), String> {
+        self.commands
+            .send(BrowserWorkerCommand::CaptureVisual {
+                caps,
+                mode,
+                consideration,
+                patch_px,
+            })
             .map_err(|_| "browser.worker.closed".to_string())
     }
 

@@ -83,11 +83,28 @@ pub struct BrowserObservation {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BrowserAction {
-    Navigate { url: String },
-    Click { target: String },
-    Type { target: String, text: String },
-    Scroll { delta: i32 },
+    Navigate {
+        url: String,
+    },
+    Click {
+        target: String,
+    },
+    Type {
+        target: String,
+        text: String,
+    },
+    Scroll {
+        delta: i32,
+    },
     Back,
+    /// Type into the currently focused editable element (visual/keyboard workflows).
+    TypeFocused {
+        text: String,
+    },
+    /// Press a key or chord such as Enter, Tab, Escape or Control+A.
+    PressKey {
+        key: String,
+    },
 }
 
 impl BrowserAction {
@@ -98,6 +115,8 @@ impl BrowserAction {
             Self::Type { target, .. } => format!("type {target}"),
             Self::Scroll { delta } => format!("scroll {delta}"),
             Self::Back => "back".into(),
+            Self::TypeFocused { .. } => "type_focused".into(),
+            Self::PressKey { key } => format!("press_key {key}"),
         }
     }
 }
@@ -141,6 +160,18 @@ pub trait BrowserBackend {
     ) -> Result<BrowserObservation, BrowserError>;
     fn suspend(&mut self) -> Result<(), BrowserError>;
     fn close(&mut self) -> Result<(), BrowserError>;
+
+    /// Optional visual observation. Backends that cannot capture images or an
+    /// accessibility tree return `visual_unsupported`; text-only sessions keep
+    /// working through DOM observations.
+    fn capture_visual(
+        &mut self,
+        observation: &BrowserObservation,
+        want_screenshot: bool,
+    ) -> Result<crate::visual::VisualObservation, BrowserError> {
+        let _ = (observation, want_screenshot);
+        Err(BrowserError::Blocked("visual_unsupported".into()))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -482,6 +513,18 @@ impl BrowserBackend for OfflineFixtureBackend {
                 self.page_count += 1;
                 self.observation()
             }
+            BrowserAction::TypeFocused { .. } => {
+                if self.current.is_none() {
+                    return Err(BrowserError::NotActive);
+                }
+                self.observation()
+            }
+            BrowserAction::PressKey { .. } => {
+                if self.current.is_none() {
+                    return Err(BrowserError::NotActive);
+                }
+                self.observation()
+            }
         }
     }
 
@@ -493,6 +536,27 @@ impl BrowserBackend for OfflineFixtureBackend {
         self.closed = true;
         self.current = None;
         Ok(())
+    }
+
+    fn capture_visual(
+        &mut self,
+        observation: &BrowserObservation,
+        _want_screenshot: bool,
+    ) -> Result<crate::visual::VisualObservation, BrowserError> {
+        let mut visual = crate::visual::visual_from_observation(observation);
+        visual.accessibility = observation
+            .elements
+            .iter()
+            .enumerate()
+            .map(|(index, element)| crate::visual::AccessibilityNode {
+                id: format!("ax:{index}"),
+                role: element.role.clone(),
+                label: element.label.clone(),
+                bounds_css: None,
+            })
+            .collect();
+        crate::visual::mask_visual_observation(&mut visual, false, 0);
+        Ok(visual)
     }
 }
 
@@ -895,6 +959,68 @@ impl<B: BrowserBackend> BrowserSession<B> {
 
     pub fn takeover_fence(&self) -> u64 {
         self.takeover_fence
+    }
+}
+
+impl<B: BrowserBackend> BrowserSession<B> {
+    /// Capture a masked visual observation according to verified model capabilities,
+    /// explicit mode, privacy and remaining context capacity. The returned token count is
+    /// an estimate for patch-based visual encoders, never a claim of provider billing.
+    pub fn capture_observation(
+        &mut self,
+        requested: crate::visual::ObservationMode,
+        caps: crate::visual::ModelObservationCaps,
+        consideration: &crate::visual::ObservationConsideration,
+        patch_px: u32,
+    ) -> Result<
+        (
+            crate::visual::VisualObservation,
+            crate::visual::ObservationMode,
+            u64,
+        ),
+        BrowserError,
+    > {
+        if self.state != SessionState::Active || !self.queue.is_empty() {
+            return Err(BrowserError::NotActive);
+        }
+        if self.steps_executed >= self.config.max_steps {
+            return Err(BrowserError::StepLimit);
+        }
+        if let Some(reason) = &self.observation.blocked {
+            return Err(BrowserError::Blocked(reason.clone()));
+        }
+        self.steps_executed += 1;
+        self.last_action = Some("capture_visual".into());
+        self.observation = self.backend.observe()?;
+        let chosen = crate::visual::choose_observation_mode_for(caps, requested, consideration);
+        let want_screenshot = chosen.wants_screenshot()
+            && consideration.screenshot_available
+            && consideration.privacy_allows_screenshot
+            && caps.vision;
+        let mut visual = self
+            .backend
+            .capture_visual(&self.observation, want_screenshot)?;
+        if !want_screenshot {
+            visual.screenshot = None;
+        }
+        if chosen == crate::visual::ObservationMode::DomOnly {
+            visual.accessibility.clear();
+        }
+        if chosen == crate::visual::ObservationMode::AccessibilityTree {
+            visual.dom_text.clear();
+            visual.elements.clear();
+        }
+        let screenshot_masked = visual.privacy.screenshot_masked;
+        let masked_regions = visual.privacy.masked_regions;
+        crate::visual::mask_visual_observation(&mut visual, screenshot_masked, masked_regions);
+        let image_tokens = visual
+            .screenshot
+            .as_ref()
+            .map(|shot| {
+                crate::visual::estimate_image_tokens(shot.width_px, shot.height_px, patch_px)
+            })
+            .unwrap_or(0);
+        Ok((visual, chosen, image_tokens))
     }
 }
 

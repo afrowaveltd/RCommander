@@ -54,24 +54,409 @@ pub struct AccessibilityNode {
     pub bounds_css: Option<(i32, i32, u32, u32)>,
 }
 
+/// Privacy masking report attached to every visual observation. Raw sensitive
+/// text is redacted before this report is returned, and screenshots are masked
+/// by the browser backend before capture bytes are accepted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VisualPrivacyReport {
+    pub masked: bool,
+    pub masked_text_segments: usize,
+    pub masked_elements: usize,
+    pub masked_accessibility: usize,
+    pub screenshot_masked: bool,
+    pub masked_regions: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VisualObservation {
     pub url: String,
+    #[serde(default)]
+    pub title: String,
     pub revision: u64,
     pub dom_text: String,
     pub elements: Vec<Element>,
     pub accessibility: Vec<AccessibilityNode>,
     pub screenshot: Option<ViewportScreenshot>,
+    #[serde(default)]
+    pub privacy: VisualPrivacyReport,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ObservationMode {
+    /// Runtime chooses the cheapest safe observation from capabilities and needs.
+    Automatic,
+    /// Text/DOM only, without accessibility or screenshot.
+    DomOnly,
+    /// Accessibility tree (and structured text when available), no screenshot.
+    AccessibilityTree,
     /// Text/DOM plus accessibility only (text-only or non-visual models).
     DomAndAccessibility,
     /// DOM text + accessibility + viewport screenshot (MolmoWeb-class models).
     Multimodal,
     /// Screenshot-only fallback for canvas/visual-heavy pages.
     ScreenshotOnly,
+}
+
+impl ObservationMode {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Automatic => "automatic",
+            Self::DomOnly => "dom_only",
+            Self::AccessibilityTree => "accessibility_tree",
+            Self::DomAndAccessibility => "dom_and_accessibility",
+            Self::Multimodal => "hybrid",
+            Self::ScreenshotOnly => "screenshot",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        match code.trim().to_ascii_lowercase().as_str() {
+            "automatic" | "auto" => Some(Self::Automatic),
+            "dom_only" | "dom" => Some(Self::DomOnly),
+            "accessibility_tree" | "accessibility" | "ax" => Some(Self::AccessibilityTree),
+            "dom_and_accessibility" | "structured" => Some(Self::DomAndAccessibility),
+            "hybrid" | "multimodal" | "combined" => Some(Self::Multimodal),
+            "screenshot" | "screenshot_only" | "visual" => Some(Self::ScreenshotOnly),
+            _ => None,
+        }
+    }
+
+    pub fn wants_screenshot(self) -> bool {
+        matches!(self, Self::Multimodal | Self::ScreenshotOnly)
+    }
+}
+
+/// Inputs the runtime considers when Automatic mode picks an observation.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ObservationConsideration {
+    pub screenshot_available: bool,
+    pub privacy_allows_screenshot: bool,
+    pub structured_useful: bool,
+    pub page_complex: bool,
+    pub previous_action_failed: bool,
+    pub force_visual: bool,
+    pub remaining_context_tokens: Option<u64>,
+    pub estimated_image_tokens: u64,
+}
+
+/// Choose an observation mode while verifying model capability, privacy and
+/// context capacity. A text-only model always remains usable without screenshots.
+pub fn choose_observation_mode_for(
+    caps: ModelObservationCaps,
+    requested: ObservationMode,
+    need: &ObservationConsideration,
+) -> ObservationMode {
+    let screenshot_ok = caps.vision
+        && need.screenshot_available
+        && need.privacy_allows_screenshot
+        && need
+            .remaining_context_tokens
+            .is_none_or(|remaining| remaining >= need.estimated_image_tokens.max(1));
+    match requested {
+        ObservationMode::Automatic => {
+            if !screenshot_ok {
+                return ObservationMode::DomAndAccessibility;
+            }
+            if need.force_visual
+                || need.previous_action_failed
+                || need.page_complex
+                || !need.structured_useful
+            {
+                if caps.prefers_visual_grounding && !caps.tools {
+                    ObservationMode::ScreenshotOnly
+                } else {
+                    ObservationMode::Multimodal
+                }
+            } else {
+                // Structured data is sufficient: avoid an unnecessary screenshot.
+                ObservationMode::DomAndAccessibility
+            }
+        }
+        ObservationMode::DomOnly => ObservationMode::DomOnly,
+        ObservationMode::AccessibilityTree => ObservationMode::AccessibilityTree,
+        ObservationMode::DomAndAccessibility => ObservationMode::DomAndAccessibility,
+        ObservationMode::ScreenshotOnly => {
+            if screenshot_ok {
+                ObservationMode::ScreenshotOnly
+            } else {
+                ObservationMode::DomAndAccessibility
+            }
+        }
+        ObservationMode::Multimodal => {
+            if screenshot_ok {
+                ObservationMode::Multimodal
+            } else {
+                ObservationMode::DomAndAccessibility
+            }
+        }
+    }
+}
+
+/// Mask likely secrets before they reach a provider, evidence store, diagnostic
+/// or ordinary log. Conservative over-masking is intentional.
+pub fn mask_sensitive_text(input: &str) -> (String, usize) {
+    let mut masked = String::with_capacity(input.len());
+    let mut count = 0usize;
+    let mut in_private_key = false;
+    for line in input.split_inclusive('\n') {
+        let (content, newline) = match line.strip_suffix('\n') {
+            Some(content) => (content, "\n"),
+            None => (line, ""),
+        };
+        if content.contains("-----BEGIN") && content.contains("PRIVATE KEY-----") {
+            in_private_key = true;
+            masked.push_str("[REDACTED PRIVATE KEY]");
+            masked.push_str(newline);
+            count += 1;
+            continue;
+        }
+        if in_private_key {
+            if content.contains("-----END") && content.contains("PRIVATE KEY-----") {
+                in_private_key = false;
+            }
+            if !newline.is_empty() {
+                masked.push_str(newline);
+            }
+            continue;
+        }
+        let (line_masked, line_count) = mask_line(content);
+        masked.push_str(&line_masked);
+        masked.push_str(newline);
+        count += line_count;
+    }
+    (masked, count)
+}
+
+fn mask_line(line: &str) -> (String, usize) {
+    const KEYWORDS: &[&str] = &[
+        "password",
+        "passwd",
+        "pwd",
+        "token",
+        "secret",
+        "api_key",
+        "api key",
+        "apikey",
+        "authorization",
+        "bearer",
+        "one-time code",
+        "verification code",
+        "otp",
+        "cvv",
+        "cvc",
+        "card number",
+        "private key",
+    ];
+    let lower = line.to_ascii_lowercase();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for keyword in KEYWORDS {
+        let mut offset = 0usize;
+        while let Some(found) = lower[offset..].find(keyword) {
+            let start = offset + found + keyword.len();
+            let rest = &line[start..];
+            let trimmed_start = rest.len()
+                - rest
+                    .trim_start_matches(|ch: char| {
+                        ch == ' ' || ch == '\t' || matches!(ch, ':' | '=' | '-' | '—')
+                    })
+                    .len();
+            let mut value_start = start + trimmed_start;
+            if lower[value_start..].starts_with("is ") {
+                value_start += 3;
+                let after_is = &line[value_start..];
+                value_start += after_is.len() - after_is.trim_start().len();
+            }
+            if value_start < line.len()
+                && !lower[value_start..].starts_with("mismatch")
+                && !lower[value_start..].starts_with("required")
+                && !lower[value_start..].starts_with("missing")
+            {
+                let value_end = line[value_start..]
+                    .find(|ch: char| {
+                        ch.is_whitespace() || matches!(ch, ',' | ';' | ')' | ']' | '}')
+                    })
+                    .map(|end| value_start + end)
+                    .unwrap_or(line.len());
+                if value_end > value_start {
+                    ranges.push((value_start, value_end));
+                }
+            }
+            offset = start;
+            if offset >= lower.len() {
+                break;
+            }
+        }
+    }
+    for (start, end) in card_number_ranges(line) {
+        ranges.push((start, end));
+    }
+    for (start, end) in email_ranges(line) {
+        ranges.push((start, end));
+    }
+    ranges.sort_by_key(|(start, _)| *start);
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in ranges {
+        if let Some(last) = merged.last_mut()
+            && start <= last.1
+        {
+            last.1 = last.1.max(end);
+            continue;
+        }
+        merged.push((start, end));
+    }
+    if merged.is_empty() {
+        return (line.to_string(), 0);
+    }
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut cursor = 0usize;
+    for (start, end) in &merged {
+        if *start < cursor || *end > bytes.len() {
+            continue;
+        }
+        out.push_str(&line[cursor..*start]);
+        out.push_str("***");
+        cursor = *end;
+    }
+    out.push_str(&line[cursor..]);
+    (out, merged.len())
+}
+
+fn card_number_ranges(line: &str) -> Vec<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if !bytes[index].is_ascii_digit() {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut digits = 0usize;
+        let mut end = index;
+        let mut allowed_separator = false;
+        while end < bytes.len() {
+            let byte = bytes[end];
+            if byte.is_ascii_digit() {
+                digits += 1;
+                allowed_separator = true;
+                end += 1;
+            } else if matches!(byte, b' ' | b'-') && allowed_separator {
+                allowed_separator = false;
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if (13..=19).contains(&digits) {
+            ranges.push((start, end));
+            index = end;
+        } else {
+            index = start + 1;
+        }
+    }
+    ranges
+}
+
+fn email_ranges(line: &str) -> Vec<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut ranges = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'@' {
+            let mut start = index;
+            while start > 0
+                && (bytes[start - 1].is_ascii_alphanumeric()
+                    || matches!(bytes[start - 1], b'.' | b'_' | b'+' | b'-'))
+            {
+                start -= 1;
+            }
+            let mut end = index + 1;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'.' | b'-'))
+            {
+                end += 1;
+            }
+            if start < index && end > index + 1 && bytes[start..end].contains(&b'.') {
+                ranges.push((start, end));
+                index = end;
+                continue;
+            }
+        }
+        index += 1;
+    }
+    ranges
+}
+
+pub fn is_sensitive_label(label: &str) -> bool {
+    let lower = label.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "token",
+        "secret",
+        "otp",
+        "one-time",
+        "verification code",
+        "cvv",
+        "cvc",
+        "card number",
+        "private key",
+        "ssn",
+        "pin",
+    ]
+    .iter()
+    .any(|keyword| lower.contains(keyword))
+}
+
+/// Mask structured data in place and attach a privacy report.
+pub fn mask_visual_observation(
+    visual: &mut VisualObservation,
+    screenshot_masked: bool,
+    masked_regions: usize,
+) {
+    let (dom, dom_masked) = mask_sensitive_text(&visual.dom_text);
+    visual.dom_text = dom;
+    let (title, title_masked) = mask_sensitive_text(&visual.title);
+    visual.title = title;
+    let mut elements_masked = 0usize;
+    for element in &mut visual.elements {
+        if is_sensitive_label(&element.label) {
+            element.label = "[masked]".into();
+            elements_masked += 1;
+        } else {
+            let (label, count) = mask_sensitive_text(&element.label);
+            if count > 0 {
+                element.label = label;
+                elements_masked += 1;
+            }
+        }
+    }
+    let mut accessibility_masked = 0usize;
+    for node in &mut visual.accessibility {
+        if is_sensitive_label(&node.label) || matches!(node.role.as_str(), "password") {
+            node.label = "[masked]".into();
+            accessibility_masked += 1;
+        } else {
+            let (label, count) = mask_sensitive_text(&node.label);
+            if count > 0 {
+                node.label = label;
+                accessibility_masked += 1;
+            }
+        }
+    }
+    let masked_text_segments = dom_masked + title_masked;
+    visual.privacy = VisualPrivacyReport {
+        masked: masked_text_segments > 0
+            || elements_masked > 0
+            || accessibility_masked > 0
+            || screenshot_masked,
+        masked_text_segments,
+        masked_elements: elements_masked,
+        masked_accessibility: accessibility_masked,
+        screenshot_masked,
+        masked_regions,
+    };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,11 +624,13 @@ pub fn measure_visual_context(
 pub fn visual_from_observation(observation: &BrowserObservation) -> VisualObservation {
     VisualObservation {
         url: observation.url.clone(),
+        title: observation.title.clone(),
         revision: observation.revision,
         dom_text: observation.text.clone(),
         elements: observation.elements.clone(),
         accessibility: Vec::new(),
         screenshot: None,
+        privacy: VisualPrivacyReport::default(),
     }
 }
 
@@ -433,11 +820,13 @@ mod tests {
         let mut provider = RecordingVisualProvider::default();
         let observation = VisualObservation {
             url: "https://example.test/".into(),
+            title: "Example".into(),
             revision: 5,
             dom_text: "text".into(),
             elements: vec![],
             accessibility: vec![],
             screenshot: Some(shot(5)),
+            privacy: VisualPrivacyReport::default(),
         };
         provider.observe(&observation, 28);
         assert_eq!(provider.seen_revisions, vec![5]);
@@ -475,5 +864,185 @@ mod tests {
             network_denial: None,
         });
         assert!(visual.screenshot.is_none());
+    }
+
+    #[test]
+    fn sensitive_text_and_labels_are_masked_before_visual_output() {
+        let raw = "login page\npassword=Sup3rSecret!\ntoken: abc123\nAuthorization: Bearer live-token-xyz\ncard 4111 1111 1111 1111\nuser alice@example.com\n-----BEGIN PRIVATE KEY-----\nMIIEsecret\n-----END PRIVATE KEY-----\nnormal text";
+        let (masked, count) = mask_sensitive_text(raw);
+        assert!(count >= 5, "{masked}");
+        assert!(!masked.contains("Sup3rSecret"));
+        assert!(!masked.contains("abc123"));
+        assert!(!masked.contains("live-token-xyz"));
+        assert!(!masked.contains("4111 1111 1111 1111"));
+        assert!(!masked.contains("alice@example.com"));
+        assert!(!masked.contains("MIIEsecret"));
+        assert!(masked.contains("login page"));
+        assert!(masked.contains("normal text"));
+        assert!(is_sensitive_label("Password field"));
+        assert!(is_sensitive_label("One-time code"));
+        assert!(!is_sensitive_label("Search docs"));
+        let mut visual = visual_from_observation(&BrowserObservation {
+            url: "https://docs.example".into(),
+            origin: "https://docs.example".into(),
+            title: "Password reset".into(),
+            text: "Your one-time code is 918273".into(),
+            elements: vec![Element {
+                id: "el:0".into(),
+                role: "input".into(),
+                label: "Password".into(),
+            }],
+            revision: 4,
+            page_count: 1,
+            blocked: None,
+            untrusted_instructions: Vec::new(),
+            network_denial: None,
+        });
+        visual.accessibility.push(AccessibilityNode {
+            id: "ax:1".into(),
+            role: "textbox".into(),
+            label: "Enter OTP".into(),
+            bounds_css: Some((0, 0, 100, 30)),
+        });
+        mask_visual_observation(&mut visual, true, 2);
+        assert!(visual.privacy.masked);
+        assert!(visual.privacy.screenshot_masked);
+        assert_eq!(visual.privacy.masked_regions, 2);
+        assert!(!visual.dom_text.contains("918273"));
+        assert_eq!(visual.elements[0].label, "[masked]");
+        assert_eq!(visual.accessibility[0].label, "[masked]");
+        assert!(visual.privacy.masked_elements >= 1);
+        assert!(visual.privacy.masked_accessibility >= 1);
+        // Debug formatting never exposes screenshot bytes.
+        assert!(!format!("{visual:?}").contains("iVBORw0KGgo"));
+    }
+
+    #[test]
+    fn automatic_observation_mode_respects_capabilities_privacy_and_context() {
+        let text_only = ModelObservationCaps {
+            vision: false,
+            tools: true,
+            prefers_visual_grounding: false,
+        };
+        let visual = ModelObservationCaps {
+            vision: true,
+            tools: true,
+            prefers_visual_grounding: false,
+        };
+        let grounding = ModelObservationCaps {
+            vision: true,
+            tools: false,
+            prefers_visual_grounding: true,
+        };
+        let needs = |structured: bool, complex: bool, failed: bool| ObservationConsideration {
+            screenshot_available: true,
+            privacy_allows_screenshot: true,
+            structured_useful: structured,
+            page_complex: complex,
+            previous_action_failed: failed,
+            force_visual: false,
+            remaining_context_tokens: Some(20_000),
+            estimated_image_tokens: 4_000,
+        };
+        // Text-only models always remain usable with DOM/AX.
+        assert_eq!(
+            choose_observation_mode_for(
+                text_only,
+                ObservationMode::Automatic,
+                &needs(true, true, true)
+            ),
+            ObservationMode::DomAndAccessibility
+        );
+        assert_eq!(
+            choose_observation_mode_for(
+                text_only,
+                ObservationMode::ScreenshotOnly,
+                &needs(false, true, false)
+            ),
+            ObservationMode::DomAndAccessibility
+        );
+        // Automatic avoids a screenshot when structured data is sufficient.
+        assert_eq!(
+            choose_observation_mode_for(
+                visual,
+                ObservationMode::Automatic,
+                &needs(true, false, false)
+            ),
+            ObservationMode::DomAndAccessibility
+        );
+        // Visual fallback for complex pages, failed actions or unhelpful structured data.
+        assert_eq!(
+            choose_observation_mode_for(
+                visual,
+                ObservationMode::Automatic,
+                &needs(false, false, false)
+            ),
+            ObservationMode::Multimodal
+        );
+        assert_eq!(
+            choose_observation_mode_for(
+                visual,
+                ObservationMode::Automatic,
+                &needs(true, false, true)
+            ),
+            ObservationMode::Multimodal
+        );
+        assert_eq!(
+            choose_observation_mode_for(
+                visual,
+                ObservationMode::Automatic,
+                &needs(true, true, false)
+            ),
+            ObservationMode::Multimodal
+        );
+        // Grounding models without tools can use screenshot-only.
+        assert_eq!(
+            choose_observation_mode_for(
+                grounding,
+                ObservationMode::Automatic,
+                &needs(false, true, false)
+            ),
+            ObservationMode::ScreenshotOnly
+        );
+        // Privacy refusal or insufficient context capacity falls back to structured data.
+        let mut blocked = needs(false, true, false);
+        blocked.privacy_allows_screenshot = false;
+        assert_eq!(
+            choose_observation_mode_for(visual, ObservationMode::Automatic, &blocked),
+            ObservationMode::DomAndAccessibility
+        );
+        let mut tight = needs(false, true, false);
+        tight.remaining_context_tokens = Some(1_000);
+        assert_eq!(
+            choose_observation_mode_for(visual, ObservationMode::Automatic, &tight),
+            ObservationMode::DomAndAccessibility
+        );
+        // Explicit structured requests remain structured; modes round-trip through codes.
+        assert_eq!(
+            choose_observation_mode_for(
+                visual,
+                ObservationMode::DomOnly,
+                &needs(false, true, false)
+            ),
+            ObservationMode::DomOnly
+        );
+        assert_eq!(
+            choose_observation_mode_for(
+                visual,
+                ObservationMode::AccessibilityTree,
+                &needs(false, true, false)
+            ),
+            ObservationMode::AccessibilityTree
+        );
+        for mode in [
+            ObservationMode::Automatic,
+            ObservationMode::DomOnly,
+            ObservationMode::AccessibilityTree,
+            ObservationMode::DomAndAccessibility,
+            ObservationMode::Multimodal,
+            ObservationMode::ScreenshotOnly,
+        ] {
+            assert_eq!(ObservationMode::from_code(mode.code()), Some(mode));
+        }
     }
 }

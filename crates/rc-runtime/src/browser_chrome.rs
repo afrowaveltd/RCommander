@@ -317,28 +317,52 @@ impl Cdp {
             .unwrap_or(Value::Null))
     }
 
-    fn viewport(&mut self, url: &str) -> Result<(i32, i32), BrowserError> {
-        // This contract is deliberately limited to the isolated, fixed-size test page.
-        let state = self.evaluate(
-            r#"(() => {
-                if (window.innerWidth !== 1280 || window.innerHeight !== 720 ||
-                    devicePixelRatio !== 1 || visualViewport.scale !== 1 ||
-                    document.querySelector('iframe,frame,object,embed,input[type=password],[autocomplete]') ||
-                    Array.from(document.querySelectorAll('input,textarea')).some(e => e.value))
-                    return null;
-                return [location.href, Math.round(scrollX), Math.round(scrollY)];
-            })()"#,
+    fn viewport_snapshot(&mut self, url: &str) -> Result<ViewportSnapshot, BrowserError> {
+        let raw = self.evaluate(
+            r#"JSON.stringify((() => {
+                if (document.querySelector('iframe,frame,object,embed'))
+                    return {blocked: true};
+                return {
+                    url: location.href,
+                    scrollX: Math.round(scrollX),
+                    scrollY: Math.round(scrollY),
+                    width: Math.round(window.innerWidth),
+                    height: Math.round(window.innerHeight),
+                    dpr: Math.round((devicePixelRatio || 1) * 1000),
+                    zoom: Math.round(((visualViewport && visualViewport.scale) || 1) * 1000),
+                };
+            })())"#,
         )?;
         let blocked = || BrowserError::Blocked("sensitive_or_changed_viewport".into());
-        if state[0].as_str() != Some(url) {
+        let text = raw.as_str().ok_or_else(blocked)?;
+        let state: Value = serde_json::from_str(text).map_err(|_| blocked())?;
+        if state.get("blocked").and_then(Value::as_bool) == Some(true)
+            || state.get("url").and_then(Value::as_str) != Some(url)
+        {
             return Err(blocked());
         }
-        let x = state[1].as_i64().ok_or_else(blocked)?;
-        let y = state[2].as_i64().ok_or_else(blocked)?;
-        Ok((
-            i32::try_from(x).map_err(|_| blocked())?,
-            i32::try_from(y).map_err(|_| blocked())?,
-        ))
+        let integer = |name: &str| state.get(name).and_then(Value::as_i64).ok_or_else(blocked);
+        let scroll_x = i32::try_from(integer("scrollX")?).map_err(|_| blocked())?;
+        let scroll_y = i32::try_from(integer("scrollY")?).map_err(|_| blocked())?;
+        let css_width = u32::try_from(integer("width")?).map_err(|_| blocked())?;
+        let css_height = u32::try_from(integer("height")?).map_err(|_| blocked())?;
+        let dpr_milli = u32::try_from(integer("dpr")?).map_err(|_| blocked())?;
+        let zoom_milli = u32::try_from(integer("zoom")?).map_err(|_| blocked())?;
+        if !(1..=16_384).contains(&css_width)
+            || !(1..=16_384).contains(&css_height)
+            || !(100..=8_000).contains(&dpr_milli)
+            || !(100..=8_000).contains(&zoom_milli)
+        {
+            return Err(blocked());
+        }
+        Ok(ViewportSnapshot {
+            url: url.to_string(),
+            scroll: (scroll_x, scroll_y),
+            css_width,
+            css_height,
+            dpr_milli,
+            zoom_milli,
+        })
     }
 
     fn capture_frame(
@@ -346,7 +370,7 @@ impl Cdp {
         url: &str,
         revision: u64,
     ) -> Result<(FrameKey, String), BrowserError> {
-        let scroll = self.viewport(url)?;
+        let snapshot = self.viewport_snapshot(url)?;
         let result = self.command(
             "Page.captureScreenshot",
             json!({"format":"png","fromSurface":true,"captureBeyondViewport":false}),
@@ -355,16 +379,100 @@ impl Cdp {
             .as_str()
             .filter(|data| data.len() <= 6 * 1024 * 1024 && data.starts_with("iVBORw0KGgo"))
             .ok_or_else(|| BrowserError::Blocked("invalid_viewport_png".into()))?;
-        if self.viewport(url)? != scroll {
+        if self.viewport_snapshot(url)? != snapshot {
             return Err(BrowserError::Blocked("viewport_changed".into()));
         }
         let key = FrameKey {
             revision,
             url: url.into(),
-            scroll,
+            scroll: snapshot.scroll,
+            css_width: snapshot.css_width,
+            css_height: snapshot.css_height,
+            dpr_milli: snapshot.dpr_milli,
+            zoom_milli: snapshot.zoom_milli,
             digest: Sha256::digest(png.as_bytes()).into(),
         };
         Ok((key, png.to_owned()))
+    }
+
+    fn press_key(&mut self, chord: &str) -> Result<(), BrowserError> {
+        let parts: Vec<&str> = chord
+            .split('+')
+            .map(str::trim)
+            .filter(|part| !part.is_empty())
+            .collect();
+        let Some((key_name, modifiers_parts)) = parts.split_last() else {
+            return Err(BrowserError::Blocked("unsupported_key".into()));
+        };
+        let mut modifiers = 0u32;
+        for modifier in modifiers_parts {
+            match modifier.to_ascii_lowercase().as_str() {
+                "alt" | "option" => modifiers |= 1,
+                "control" | "ctrl" => modifiers |= 2,
+                "meta" | "cmd" | "command" => modifiers |= 4,
+                "shift" => modifiers |= 8,
+                _ => return Err(BrowserError::Blocked("unsupported_key".into())),
+            }
+        }
+        let (key, code, vk) = match key_name.to_ascii_lowercase().as_str() {
+            "enter" | "return" => ("Enter", "Enter", 13),
+            "tab" => ("Tab", "Tab", 9),
+            "escape" | "esc" => ("Escape", "Escape", 27),
+            "backspace" => ("Backspace", "Backspace", 8),
+            "delete" => ("Delete", "Delete", 46),
+            "arrowdown" | "down" => ("ArrowDown", "ArrowDown", 40),
+            "arrowup" | "up" => ("ArrowUp", "ArrowUp", 38),
+            "arrowleft" | "left" => ("ArrowLeft", "ArrowLeft", 37),
+            "arrowright" | "right" => ("ArrowRight", "ArrowRight", 39),
+            "pagedown" => ("PageDown", "PageDown", 34),
+            "pageup" => ("PageUp", "PageUp", 33),
+            "home" => ("Home", "Home", 36),
+            "end" => ("End", "End", 35),
+            "space" => (" ", "Space", 32),
+            single if single.len() == 1 => {
+                let upper = single.to_ascii_uppercase();
+                let lower = single.to_ascii_lowercase();
+                let vk = upper.as_bytes()[0] as u32;
+                let key = if modifiers & 8 != 0 {
+                    upper.clone()
+                } else {
+                    lower.clone()
+                };
+                let code = format!("Key{}", upper);
+                // Keep owned strings alive by returning directly below for single keys.
+                for kind in ["keyDown", "keyUp"] {
+                    self.command(
+                        "Input.dispatchKeyEvent",
+                        json!({
+                            "type": kind,
+                            "key": key,
+                            "code": code,
+                            "text": if kind == "keyDown" { key.as_str() } else { "" },
+                            "windowsVirtualKeyCode": vk,
+                            "nativeVirtualKeyCode": vk,
+                            "modifiers": modifiers,
+                        }),
+                    )?;
+                }
+                return Ok(());
+            }
+            _ => return Err(BrowserError::Blocked("unsupported_key".into())),
+        };
+        for kind in ["keyDown", "keyUp"] {
+            self.command(
+                "Input.dispatchKeyEvent",
+                json!({
+                    "type": kind,
+                    "key": key,
+                    "code": code,
+                    "text": if kind == "keyDown" && key == "Enter" { "\r" } else { "" },
+                    "windowsVirtualKeyCode": vk,
+                    "nativeVirtualKeyCode": vk,
+                    "modifiers": modifiers,
+                }),
+            )?;
+        }
+        Ok(())
     }
 
     fn wait_ready(&mut self) -> Result<(), BrowserError> {
@@ -501,7 +609,21 @@ struct FrameKey {
     revision: u64,
     url: String,
     scroll: (i32, i32),
+    css_width: u32,
+    css_height: u32,
+    dpr_milli: u32,
+    zoom_milli: u32,
     digest: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ViewportSnapshot {
+    url: String,
+    scroll: (i32, i32),
+    css_width: u32,
+    css_height: u32,
+    dpr_milli: u32,
+    zoom_milli: u32,
 }
 
 /// Real headless Chrome backend with an isolated temporary profile.
@@ -930,6 +1052,23 @@ impl BrowserBackend for ChromeBackend {
                 std::thread::sleep(Duration::from_millis(250));
                 let _ = cdp.wait_ready();
             }
+            BrowserAction::TypeFocused { text } => {
+                let escaped = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+                let script = format!(
+                    "(() => {{ const n = document.activeElement; if (!n) return 'missing'; if (n.isContentEditable) {{ n.textContent = {escaped}; n.dispatchEvent(new InputEvent('input', {{bubbles:true, inputType:'insertText', data:{escaped}}})); return 'ok'; }} const tag = (n.tagName || '').toLowerCase(); if (tag !== 'input' && tag !== 'textarea') return 'missing'; const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(n), 'value')?.set; if (setter) setter.call(n, {escaped}); else n.value = {escaped}; n.dispatchEvent(new Event('input', {{bubbles:true}})); n.dispatchEvent(new Event('change', {{bubbles:true}})); return 'ok'; }})()"
+                );
+                let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+                let result = cdp.evaluate(&script)?;
+                if result.as_str() != Some("ok") {
+                    return Err(BrowserError::Blocked("no_focusable_element".into()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
+            BrowserAction::PressKey { key } => {
+                let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+                cdp.press_key(key)?;
+                std::thread::sleep(std::time::Duration::from_millis(40));
+            }
         }
         self.revision += 1;
         self.observation_current()
@@ -972,40 +1111,123 @@ impl BrowserBackend for ChromeBackend {
         let _ = std::fs::remove_dir_all(&self.profile_dir);
         Ok(())
     }
+
+    fn capture_visual(
+        &mut self,
+        observation: &BrowserObservation,
+        want_screenshot: bool,
+    ) -> Result<VisualObservation, BrowserError> {
+        self.capture_visual_mode(observation, want_screenshot)
+    }
 }
 
 impl ChromeBackend {
+    /// Compatibility wrapper used by the specialized session helper.
     pub(crate) fn capture_visual(
         &mut self,
         observation: &BrowserObservation,
     ) -> Result<VisualObservation, BrowserError> {
+        self.capture_visual_mode(observation, true)
+    }
+
+    pub(crate) fn capture_visual_mode(
+        &mut self,
+        observation: &BrowserObservation,
+        want_screenshot: bool,
+    ) -> Result<VisualObservation, BrowserError> {
         self.frame = None;
-        let origin = &observation.origin;
-        let local = origin
-            .strip_prefix("http://127.0.0.1:")
-            .and_then(|port| port.parse::<u16>().ok())
-            .is_some();
+        let Some(origin) = rc_core::network::OriginKey::parse(&observation.origin) else {
+            return Err(BrowserError::Blocked("visual_origin_not_allowed".into()));
+        };
         let origin_allowed = self
             .allowed_origins
             .iter()
             .filter_map(|allowed| rc_core::network::OriginKey::parse(allowed))
-            .any(|allowed| {
-                rc_core::network::OriginKey::parse(origin).is_some_and(|actual| actual == allowed)
-            });
-        if observation.blocked.is_some()
-            || !self.allow_loopback_fixtures
-            || !local
-            || !origin_allowed
-        {
-            return Err(BrowserError::Blocked("visual_fixture_only".into()));
+            .any(|allowed| allowed == origin);
+        if observation.blocked.is_some() {
+            return Err(BrowserError::Blocked(
+                observation
+                    .blocked
+                    .clone()
+                    .unwrap_or_else(|| "blocked_page".into()),
+            ));
         }
-        let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+        if origin.is_loopback() {
+            if !self.allow_loopback_fixtures || !origin_allowed {
+                return Err(BrowserError::Blocked("visual_fixture_only".into()));
+            }
+        } else if !origin_allowed || origin.scheme != rc_core::network::OriginScheme::Https {
+            return Err(BrowserError::Blocked("visual_origin_not_allowed".into()));
+        }
+        if self.cdp.is_none() {
+            return Err(BrowserError::SessionClosed);
+        }
         let mut visual = crate::visual::visual_from_observation(observation);
-        let (key, png) = cdp.capture_frame(&observation.url, self.revision)?;
-        let tree = cdp.command("Accessibility.getFullAXTree", json!({"depth": 12}))?;
-        let nodes = tree["nodes"]
-            .as_array()
-            .ok_or_else(|| BrowserError::Blocked("missing_ax_tree".into()))?;
+        visual.accessibility = self.visual_accessibility(observation);
+        let mut masked_regions = 0usize;
+        if want_screenshot {
+            let masked = self.inject_privacy_masks()?;
+            masked_regions = masked;
+            if masked > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+            }
+            let captured = {
+                let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+                cdp.capture_frame(&observation.url, self.revision)
+            };
+            let _ = self.remove_privacy_masks();
+            let (masked_key, png) = captured?;
+            // The masked frame itself is never retained/compared again: remove the
+            // temporary overlays, verify the viewport/layout did not change and compute
+            // the freshness digest from an unmasked local frame that is dropped at once.
+            let (key, _discarded_unmasked) = {
+                let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+                cdp.capture_frame(&observation.url, self.revision)?
+            };
+            if key.url != masked_key.url
+                || key.scroll != masked_key.scroll
+                || key.css_width != masked_key.css_width
+                || key.css_height != masked_key.css_height
+                || key.dpr_milli != masked_key.dpr_milli
+                || key.zoom_milli != masked_key.zoom_milli
+            {
+                return Err(BrowserError::Blocked("viewport_changed".into()));
+            }
+            let width_px =
+                ((u64::from(key.css_width) * u64::from(key.dpr_milli) + 500) / 1000).max(1) as u32;
+            let height_px =
+                ((u64::from(key.css_height) * u64::from(key.dpr_milli) + 500) / 1000).max(1) as u32;
+            visual.screenshot = Some(ViewportScreenshot {
+                png_base64: png,
+                width_px,
+                height_px,
+                device_pixel_ratio_milli: key.dpr_milli,
+                zoom_milli: key.zoom_milli,
+                scroll_x_px: key.scroll.0,
+                scroll_y_px: key.scroll.1,
+                revision: observation.revision,
+            });
+            self.frame = Some(key);
+            crate::visual::mask_visual_observation(&mut visual, true, masked_regions);
+        } else {
+            crate::visual::mask_visual_observation(&mut visual, false, masked_regions);
+        }
+        Ok(visual)
+    }
+
+    fn visual_accessibility(&mut self, observation: &BrowserObservation) -> Vec<AccessibilityNode> {
+        let _ = observation;
+        let Some(cdp) = self.cdp.as_mut() else {
+            return Vec::new();
+        };
+        let Ok(tree) = cdp.command("Accessibility.getFullAXTree", json!({"depth": 12})) else {
+            return Vec::new();
+        };
+        let Some(nodes) = tree["nodes"].as_array() else {
+            return Vec::new();
+        };
+        let mut visual_nodes = Vec::new();
+        let mut bounds_queries = 0usize;
         for node in nodes.iter().take(512) {
             if node["ignored"] == true {
                 continue;
@@ -1016,28 +1238,103 @@ impl ChromeBackend {
             let Some(label) = node["name"]["value"].as_str() else {
                 continue;
             };
-            visual.accessibility.push(AccessibilityNode {
+            let mut bounds_css = None;
+            if bounds_queries < 64
+                && let Some(backend_id) = node["backendDOMNodeId"].as_i64()
+                && backend_id >= 0
+            {
+                bounds_queries += 1;
+                if let Ok(model) =
+                    cdp.command("DOM.getBoxModel", json!({"backendNodeId": backend_id}))
+                    && let Some(content) = model["model"]["content"].as_array()
+                    && content.len() >= 8
+                {
+                    let values: Vec<f64> = content.iter().filter_map(Value::as_f64).collect();
+                    if values.len() >= 8 {
+                        let xs: Vec<f64> = values.iter().step_by(2).copied().collect();
+                        let ys: Vec<f64> = values.iter().skip(1).step_by(2).copied().collect();
+                        let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+                        let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+                        let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                        if min_x.is_finite() && min_y.is_finite() && max_x > min_x && max_y > min_y
+                        {
+                            bounds_css = Some((
+                                min_x.round() as i32,
+                                min_y.round() as i32,
+                                (max_x - min_x).max(1.0).round() as u32,
+                                (max_y - min_y).max(1.0).round() as u32,
+                            ));
+                        }
+                    }
+                }
+            }
+            visual_nodes.push(AccessibilityNode {
                 id: node["nodeId"].as_str().unwrap_or("").into(),
                 role: role.chars().take(64).collect(),
                 label: label.chars().take(160).collect(),
-                bounds_css: None,
+                bounds_css,
             });
         }
-        if cdp.viewport(&observation.url)? != key.scroll {
-            return Err(BrowserError::Blocked("viewport_changed".into()));
-        }
-        visual.screenshot = Some(ViewportScreenshot {
-            png_base64: png,
-            width_px: 1280,
-            height_px: 720,
-            device_pixel_ratio_milli: 1000,
-            zoom_milli: 1000,
-            scroll_x_px: key.scroll.0,
-            scroll_y_px: key.scroll.1,
-            revision: key.revision,
-        });
-        self.frame = Some(key);
-        Ok(visual)
+        visual_nodes
+    }
+
+    /// Inject opaque pixel masks over sensitive inputs/text before a screenshot. Returns
+    /// the number of masked regions. Frames embedded in the page are refused earlier by
+    /// the viewport contract so cross-origin content cannot leak unmasked pixels.
+    fn inject_privacy_masks(&mut self) -> Result<usize, BrowserError> {
+        let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+        let raw = cdp.evaluate(
+            r#"(() => {
+                const sensitive = /password|passwd|token|secret|otp|one-time|verification code|cvv|cvc|card number|private key|api[_-]?key|bearer/i;
+                const targets = new Set();
+                const add = (el) => { if (el && el.getBoundingClientRect) targets.add(el); };
+                document.querySelectorAll('input,textarea').forEach(el => {
+                    const type = (el.type || '').toLowerCase();
+                    const autocomplete = (el.getAttribute('autocomplete') || '').toLowerCase();
+                    const hint = [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), autocomplete, el.getAttribute('data-sensitive')].join(' ');
+                    if (type === 'password' || type === 'email' || type === 'tel' ||
+                        sensitive.test(hint) || autocomplete.includes('cc-') ||
+                        autocomplete === 'one-time-code' || (el.value || '').length > 0) add(el);
+                });
+                document.querySelectorAll('[data-sensitive],[autocomplete*="cc-"],[autocomplete="one-time-code"]').forEach(add);
+                let scanned = 0;
+                document.querySelectorAll('body *').forEach(el => {
+                    if (scanned++ > 4000) return;
+                    if (el.children.length === 0 && sensitive.test(el.textContent || '')) add(el);
+                });
+                let count = 0;
+                targets.forEach(el => {
+                    const r = el.getBoundingClientRect();
+                    if (r.width < 1 || r.height < 1) return;
+                    if (r.bottom < 0 || r.top > innerHeight || r.right < 0 || r.left > innerWidth) return;
+                    const mask = document.createElement('div');
+                    mask.setAttribute('data-rc-privacy-mask','1');
+                    const s = mask.style;
+                    const left = Math.max(0, r.left), top = Math.max(0, r.top);
+                    const right = Math.min(innerWidth, r.right), bottom = Math.min(innerHeight, r.bottom);
+                    s.position='fixed'; s.left=left+'px'; s.top=top+'px';
+                    s.width=Math.max(1, right-left)+'px'; s.height=Math.max(1, bottom-top)+'px';
+                    s.background='#111111'; s.opacity='1'; s.zIndex='2147483647'; s.pointerEvents='none';
+                    document.documentElement.appendChild(mask); count++;
+                });
+                return JSON.stringify({count});
+            })()"#,
+        )?;
+        let text = raw
+            .as_str()
+            .ok_or_else(|| BrowserError::Blocked("privacy_mask_failed".into()))?;
+        let value: Value = serde_json::from_str(text)
+            .map_err(|_| BrowserError::Blocked("privacy_mask_failed".into()))?;
+        Ok(value.get("count").and_then(Value::as_u64).unwrap_or(0) as usize)
+    }
+
+    fn remove_privacy_masks(&mut self) -> Result<(), BrowserError> {
+        let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
+        let _ = cdp.evaluate(
+            r#"(() => { document.querySelectorAll('[data-rc-privacy-mask]').forEach(el => el.remove()); return true; })()"#,
+        )?;
+        Ok(())
     }
 
     fn click_point(&mut self, point: &str) -> Result<(), BrowserError> {
@@ -1050,7 +1347,7 @@ impl ChromeBackend {
         let y = y.parse::<i32>().map_err(|_| missing())?;
         let x = x.checked_sub(key.scroll.0).ok_or_else(missing)?;
         let y = y.checked_sub(key.scroll.1).ok_or_else(missing)?;
-        if !(0..1280).contains(&x) || !(0..720).contains(&y) {
+        if !(0..key.css_width as i32).contains(&x) || !(0..key.css_height as i32).contains(&y) {
             return Err(missing());
         }
         let cdp = self.cdp.as_mut().ok_or(BrowserError::SessionClosed)?;
@@ -1200,6 +1497,17 @@ impl BrowserBackend for BrowserBackendKind {
             Self::Fixture(backend) => backend.close(),
         }
     }
+
+    fn capture_visual(
+        &mut self,
+        observation: &BrowserObservation,
+        want_screenshot: bool,
+    ) -> Result<VisualObservation, BrowserError> {
+        match self {
+            Self::Chrome(backend) => backend.capture_visual_mode(observation, want_screenshot),
+            Self::Fixture(backend) => backend.capture_visual(observation, want_screenshot),
+        }
+    }
 }
 
 /// Hidden or visible mode requested for the session (presentation only).
@@ -1209,6 +1517,9 @@ pub fn chrome_mode_label(mode: ViewMode) -> &'static str {
         ViewMode::Visible => "headed window on the owner's desktop (visible)",
     }
 }
+
+#[cfg(test)]
+pub(crate) static CHROME_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -1230,7 +1541,6 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     /// Chrome tests serialize so CI never runs several headless browsers at once.
-    static CHROME_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn fixture_server() -> (String, Arc<AtomicBool>, std::thread::JoinHandle<()>) {
         let (base, _log, stop, handle) = counting_fixture_server();
@@ -1267,6 +1577,7 @@ mod tests {
                         let (status, body) = match path {
                             "/visual" => (200, r#"<html><body style="height:3000px"><button style="position:fixed;inset:30% 30%;width:40%;height:40%" onclick="this.textContent='Selected'">Select me</button></body></html>"#.to_string()),
                             "/private" => (200, r#"<html><body><input type="password"></body></html>"#.to_string()),
+                            "/visual-sensitive" => (200, r#"<html><body style="background:#ffffff"><input type="password" name="password" value="Sup3rSecret!" style="position:fixed;left:100px;top:100px;width:200px;height:40px"><p style="position:fixed;left:100px;top:200px;width:300px;height:30px;margin:0">token: VISIBLESECRET123</p><button style="position:fixed;left:100px;top:300px">Continue</button></body></html>"#.to_string()),
                             "/blocked" => (403, "<html><head><title>Access denied</title></head><body>Blocked by site</body></html>".to_string()),
                             "/storage" => (200, r#"<html><head><title>Storage</title></head><body><script>const c = Number(localStorage.getItem('rc_count') || 0) + 1; localStorage.setItem('rc_count', String(c)); document.addEventListener('DOMContentLoaded', () => { document.body.innerText = 'storage count ' + c; });</script><p>loading storage</p></body></html>"#.to_string()),
                             "/redirect" => (302, "<html><head><title>Redirect</title></head><body>moving</body></html>".to_string()),
@@ -1387,10 +1698,131 @@ mod tests {
         assert_eq!(session.capture_visual(), Err(BrowserError::NotActive));
         session.owner_return(70).unwrap();
         navigate_and_observe(&mut session, &format!("{base}/private"));
-        assert!(matches!(
-            session.capture_visual(),
-            Err(BrowserError::Blocked(_))
-        ));
+        let sensitive = session.capture_visual().unwrap();
+        assert!(
+            sensitive.privacy.masked && sensitive.privacy.screenshot_masked,
+            "sensitive page is captured only through the masking pipeline"
+        );
+        assert!(sensitive.privacy.masked_regions >= 1);
+        assert!(sensitive.privacy.screenshot_masked);
+        session.stop();
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    fn decode_png_rgb(data_url: &str) -> (u32, u32, Vec<u8>, usize) {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let clean: Vec<u8> = data_url
+            .bytes()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect();
+        let mut decoded = Vec::with_capacity(clean.len() * 3 / 4);
+        let mut buffer = 0u32;
+        let mut bits = 0u32;
+        for byte in clean {
+            if byte == b'=' {
+                break;
+            }
+            let Some(value) = TABLE.iter().position(|table| *table == byte) else {
+                continue;
+            };
+            buffer = (buffer << 6) | value as u32;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                decoded.push(((buffer >> bits) & 0xff) as u8);
+            }
+        }
+        let decoder = png::Decoder::new(std::io::Cursor::new(decoded));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buffer = vec![0u8; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buffer).unwrap();
+        let channels = info.color_type.samples();
+        buffer.truncate(info.buffer_size());
+        (info.width, info.height, buffer, channels)
+    }
+
+    #[test]
+    fn visual_capture_masks_sensitive_dom_and_pixels_before_provider_or_storage() {
+        if chrome_program().is_none() {
+            eprintln!("skipping real visual masking test: Chromium not installed");
+            return;
+        }
+        let _guard = CHROME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (base, stop, handle) = fixture_server();
+        let mut session = start_chrome_session(config(&base, "alice"), 0).unwrap();
+        navigate_and_observe(&mut session, &format!("{base}/visual-sensitive"));
+        let visual = session.capture_visual().unwrap();
+        assert!(visual.privacy.masked);
+        assert!(visual.privacy.screenshot_masked);
+        assert!(visual.privacy.masked_regions >= 2, "{:?}", visual.privacy);
+        assert!(
+            !visual.dom_text.contains("VISIBLESECRET123"),
+            "{}",
+            visual.dom_text
+        );
+        assert!(
+            !visual.dom_text.contains("Sup3rSecret"),
+            "{}",
+            visual.dom_text
+        );
+        assert!(
+            visual
+                .elements
+                .iter()
+                .all(|element| !element.label.contains("Sup3rSecret")),
+            "element labels are masked"
+        );
+        let screenshot = visual.screenshot.as_ref().expect("masked screenshot");
+        let (width, height, pixels, channels) = decode_png_rgb(&screenshot.png_base64);
+        assert_eq!((width, height), (screenshot.width_px, screenshot.height_px));
+        let pixel = |x: u32, y: u32| -> (u8, u8, u8) {
+            let index = ((y * width + x) as usize) * channels;
+            (pixels[index], pixels[index + 1], pixels[index + 2])
+        };
+        // The password input and the sensitive text line are covered by opaque masks.
+        for (x, y) in [(150, 120), (150, 215)] {
+            let (r, g, b) = pixel(x, y);
+            assert!(
+                r < 60 && g < 60 && b < 60,
+                "sensitive pixel at ({x},{y}) was not masked: ({r},{g},{b})"
+            );
+        }
+        // Ordinary page background is untouched.
+        let (r, g, b) = pixel(8, 8);
+        assert!(
+            r > 200 && g > 200 && b > 200,
+            "background changed: ({r},{g},{b})"
+        );
+        // The masking overlays are removed after capture and never persisted in evidence.
+        let evidence = crate::browser_evidence::evidence_from_observation(
+            "alice",
+            "workload",
+            "task",
+            "agent",
+            "project",
+            "browser:test",
+            "hybrid",
+            &visual,
+            Some(&screenshot.png_base64),
+            1_000,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::browser_evidence::BrowserEvidenceStore::for_profile(dir.path());
+        let saved = store
+            .record(
+                evidence,
+                &crate::browser_evidence::EvidenceRetention::default(),
+            )
+            .unwrap();
+        let raw = std::fs::read_to_string(store.path()).unwrap();
+        assert!(!raw.contains(&screenshot.png_base64));
+        assert!(!raw.contains("VISIBLESECRET123"));
+        assert!(!raw.contains("Sup3rSecret"));
+        assert!(saved.sanitized_screenshot_digest.is_some());
         session.stop();
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();

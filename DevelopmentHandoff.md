@@ -8740,3 +8740,33 @@ now measured rather than assumed.
 **It was not run on Windows here.** The owner's test — this build against the endpoint that
 failed — is what closes the original defect. That distinction is the same one the previous
 handoff made and it still holds.
+
+
+## 2026-12-26 — Visual browser observation, masking, evidence and PR #100 integration
+
+**Goal:** sync PR #100, continue visual browser agent work.
+
+**Commits:** `f27deeeb` (merged PR #100 via `main`), `72b7ae97` (desktop browser wake),
+plus the visual observation commit on `main` whose subject is
+`feat(browser): masked visual observation, evidence retention and MolmoWeb2 protocol`.
+
+**Changed files:** `crates/rc-runtime/src/{visual.rs,visual_provider.rs,browser_evidence.rs,agent_browser.rs,browser_chrome.rs,browser_sessions.rs,browser_tool.rs,agent_provider.rs,agent_scheduler.rs,context_regeneration.rs,lib.rs}`,
+`crates/rc-core/src/workload.rs`, `crates/rcommander/src/model/{browser_board.rs,agentflow.rs}`,
+`crates/rcommander/src/ui/app.rs`, `crates/rc-runtime/Cargo.toml`, `Cargo.lock`,
+`Docs/VisualBrowserImplementation-2026-12-26.md`, `ImplementationStatus.md`,
+`DevelopmentHandoff.md`.
+
+**Verification:** real Chromium (Edge 143 on this Windows host; Google Chrome is not
+installed, so `RC_CHROME_PROGRAM` was pointed at `msedge.exe`) passed visual observation,
+masking pixel check (PNG decoded with `png` dev-dependency), visual click freshness and
+stale replay refusal, and browser tool evidence flow. Focused tests as listed in status.
+`cargo fmt --all` run; Clippy `-D warnings` clean for rc-runtime and rc-core. Full
+rc-runtime lib suite: 584 passed, 4 failures in host-proxy/browser_egress environment
+tests; each of the inspected failures passes individually and is being investigated.
+
+**Known risks / unverified:** live MolmoWeb2 model not installed or exercised; transport
+boundary not wired into production provider path; visible standalone browser window/takeover
+UI outstanding; pixel masking relies on form-field/keyword overlays and refuses iframes.
+**Next recommended step:** investigate the 4 proxy/browser_egress Windows failures, then
+continue with Priority 3 personality files and Priority 6 continuity (unverified hypotheses
+and self-assessment), followed by Priority 4 context-capacity investigation.

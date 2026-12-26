@@ -20250,3 +20250,37 @@ session's `trust.*` keys and the interactive policy name.
 This is a pre-release test artifact, not a release, and **it was not executed on Windows
 here**. The owner's acceptance — running it against the endpoint that failed — is the only
 thing that closes the original defect.
+
+
+## Visual browser observation, masking and evidence (2026-12-26)
+
+Phase 0 synchronized PR #100 into `main` (`f27deeeb`) and removed the merged branch. A
+desktop wake defect was fixed in `72b7ae97` (`desktop_scheduler_wakes_when_a_browser_operation_completes`).
+
+Priority 1 partial implementation (see `Docs/VisualBrowserImplementation-2026-12-26.md`):
+
+- Visual observation modes (automatic/dom-only/accessibility/hybrid/screenshot) with
+  capability, privacy and context-capacity checks; text-only fallback always remains usable.
+- Dynamic viewport geometry, DPR and zoom in real Chrome visual capture; accessibility
+  bounds; stale frame/scroll/viewport/coordinate rejection.
+- Structured and pixel-level masking before provider/storage/logs, with sensitive pages
+  blocked where masking is unreliable (iframes) and public capture restricted to allowed
+  HTTPS origins.
+- `visual_observe`, `visual_click`, `type_focused` and `press_key` in the shared browser
+  tool protocol; estimated image tokens tracked separately in task telemetry/handoff.
+- AB.4 `BrowserEvidenceStore`: metadata/digests/masked excerpts only, dedupe, retention and
+  owner deletion; profile-isolated.
+- Provider-neutral visual helper interface and documented MolmoWeb2 protocol codec/adapter
+  (`visual_provider.rs`) with transport abstraction.
+
+Local evidence (Windows, Edge Chromium 143 via `RC_CHROME_PROGRAM`): `visual::tests` 5/5,
+`browser_evidence` 4/4, `visual_provider` 4/4, real-Chromium visual tests 2/2 including
+decoded-PNG pixel masking, `browser_tool` 6/6 including real visual click/selection flow;
+Clippy `-D warnings` clean for rc-runtime/rc-core. Full rc-runtime lib suite: 584 passed,
+4 host-proxy/environment failures under investigation (pass individually).
+
+Outstanding gaps: live MolmoWeb2 inference is unverified (model not installed locally;
+large download not authorized), production transport wiring into the admitted provider
+path is not completed, visible standalone browser window/owner takeover UI is outstanding,
+and arbitrary secrets rendered in pixels outside masked form/text regions cannot be
+guaranteed masked (iframes refused).

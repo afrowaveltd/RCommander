@@ -17,3 +17,4 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tempfile = { workspace = true }
+png = "0.18"

@@ -305,6 +305,8 @@ pub struct ToolState {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BudgetSnapshot {
     pub tokens_used: u64,
+    #[serde(default)]
+    pub estimated_tokens: u64,
     pub tokens_remaining: Option<u64>,
     pub attempts: u64,
     pub active_ms: u64,
@@ -626,6 +628,7 @@ impl ContextRegenerationService {
             tools,
             budgets: BudgetSnapshot {
                 tokens_used: task.tokens,
+                estimated_tokens: task.estimated_tokens,
                 tokens_remaining: measurement.remaining_tokens,
                 attempts: task.attempts,
                 active_ms: task.active_ms,
@@ -920,6 +923,12 @@ impl ContextRegenerationService {
         if !rendered.contains(&format!("tokens_used={}", handoff.budgets.tokens_used)) {
             return Err("handoff.verify.budget_used_missing".into());
         }
+        if !rendered.contains(&format!(
+            "estimated_tokens={}",
+            handoff.budgets.estimated_tokens
+        )) {
+            return Err("handoff.verify.budget_estimated_missing".into());
+        }
         if let Some(remaining) = handoff.budgets.tokens_remaining
             && !rendered.contains(&format!("tokens_remaining={remaining}"))
         {
@@ -1180,8 +1189,9 @@ fn render_handoff(handoff: &Handoff) -> String {
         ));
     }
     out.push_str(&format!(
-        "BUDGETS: tokens_used={} tokens_remaining={} attempts={} active_ms={} waiting_ms={} binding={} window={}\n",
+        "BUDGETS: tokens_used={} estimated_tokens={} tokens_remaining={} attempts={} active_ms={} waiting_ms={} binding={} window={}\n",
         handoff.budgets.tokens_used,
+        handoff.budgets.estimated_tokens,
         handoff
             .budgets
             .tokens_remaining
@@ -1301,6 +1311,7 @@ mod tests {
             }],
             budgets: BudgetSnapshot {
                 tokens_used,
+                estimated_tokens: 0,
                 tokens_remaining: Some(100),
                 attempts: 3,
                 active_ms: 1_200,
@@ -1531,6 +1542,7 @@ mod tests {
             error: None,
             attempts: 3,
             tokens: 500,
+            estimated_tokens: 0,
             started_at: None,
             waiting_since: None,
             waiting_ms: 0,
@@ -1700,6 +1712,7 @@ mod tests {
             error: None,
             attempts: 1,
             tokens: 77,
+            estimated_tokens: 0,
             started_at: None,
             waiting_since: None,
             waiting_ms: 0,

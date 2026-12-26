@@ -795,6 +795,10 @@ pub struct AgentTaskRecord {
     pub attempts: u64,
     #[serde(default)]
     pub tokens: u64,
+    /// Estimated non-billed input tokens (for example image-token estimates where the
+    /// provider does not report image usage). Kept separate from measured provider tokens.
+    #[serde(default)]
+    pub estimated_tokens: u64,
     /// Real durable telemetry: first provider step start, accumulated active and
     /// waiting milliseconds, and the last measured step speed in hundredths tok/s.
     #[serde(default, skip_serializing_if = "Option::is_none")]

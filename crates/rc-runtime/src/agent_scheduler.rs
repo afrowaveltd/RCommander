@@ -9,6 +9,7 @@
 use crate::agent_inbox::{AgentInbox, AskRequest};
 use crate::agent_waits::{ClaimBatch, WaitClock, WaitError, WaitService};
 use crate::browser_tool::{BrowserTaskBinding, BrowserToolAction, BrowserToolService};
+use crate::context_budget::estimate_text_tokens;
 use crate::context_regeneration::{ContextRegenerationService, RegenerationTrigger, RenewalRecord};
 use crate::generation_telemetry::GenerationStats;
 use rc_core::workload::{
@@ -422,6 +423,7 @@ impl AgentScheduler {
             error: None,
             attempts: 0,
             tokens: 0,
+            estimated_tokens: 0,
             started_at: None,
             waiting_since: None,
             waiting_ms: 0,
@@ -969,14 +971,20 @@ impl AgentScheduler {
                         });
                         continue;
                     };
-                    let binding = BrowserTaskBinding::new(
+                    let context_window_tokens = binding.context_tokens;
+                    let browser_binding = BrowserTaskBinding::new(
                         &task.owner,
                         &workload_id,
                         &task.task_id,
                         &task.project_id,
                         &task.agent_id,
                     );
-                    let dispatch = browser.execute(&binding, action);
+                    let remaining = (context_window_tokens > 0).then(|| {
+                        context_window_tokens
+                            .saturating_sub(estimate_text_tokens(&task.context).saturating_add(256))
+                    });
+                    browser.set_remaining_context(&browser_binding, remaining);
+                    let dispatch = browser.execute(&browser_binding, action);
                     let wait = self.service.register(
                         &workload_id,
                         &task.task_id,
@@ -1343,12 +1351,19 @@ impl AgentScheduler {
                         Some(Ok(appendix)) => Some(appendix),
                         _ => None,
                     };
+                    let estimated_visual_tokens = appendix
+                        .as_deref()
+                        .and_then(parse_visual_image_tokens)
+                        .unwrap_or(0);
                     self.update_task(&workload_id, &task.task_id, |task, now| {
                         if let Some(appendix) = appendix
                             && !task.context.contains(&appendix)
                         {
                             task.context.push_str(&appendix);
                         }
+                        task.estimated_tokens = task
+                            .estimated_tokens
+                            .saturating_add(estimated_visual_tokens);
                         task.wait_id = None;
                         task.state = AgentTaskState::Ready;
                         task.error = None;
@@ -1725,6 +1740,18 @@ fn browser_approved(
     kind == InboxRequestKind::Access
         && matches!(expected, InboxExpected::Confirmation)
         && answer == Some(InboxAnswerKind::Approve)
+}
+
+fn parse_visual_image_tokens(appendix: &str) -> Option<u64> {
+    if !appendix.starts_with("BROWSER_VISUAL ") {
+        return None;
+    }
+    let index = appendix.find("image_tokens=")?;
+    let digits: String = appendix[index + "image_tokens=".len()..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    digits.parse().ok()
 }
 
 fn settle_waiting(task: &mut AgentTaskRecord, now: i64) {
@@ -2908,6 +2935,9 @@ mod tests {
             eprintln!("skipping browser wait slot test: Chrome not installed");
             return;
         }
+        let _guard = crate::browser_chrome::CHROME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         use crate::browser_tool::{BrowserTaskBinding, BrowserToolService};
         let server = SlowDocsServer::start();
         let (dir, _journal, _clock, provider, scheduler) = fixture(vec![
@@ -3332,6 +3362,9 @@ mod tests {
             eprintln!("skipping browser assignment-change test: Chrome not installed");
             return;
         }
+        let _guard = crate::browser_chrome::CHROME_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         use crate::browser_tool::{BrowserTaskBinding, BrowserToolService};
         let server = SlowDocsServer::start();
         let (dir, _journal, _clock, provider, scheduler) = fixture(vec![

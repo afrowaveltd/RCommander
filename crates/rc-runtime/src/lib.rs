@@ -40,6 +40,7 @@ pub mod bootstrap_run;
 pub mod broker;
 pub mod browser_chrome;
 pub mod browser_egress;
+pub mod browser_evidence;
 pub mod browser_sessions;
 pub mod browser_tool;
 pub mod capacity;
@@ -83,3 +84,4 @@ pub use dispatch::{Backend, DispatchOutcome, DispatchRequest, Dispatcher, LlmBac
 pub use research::{RESEARCH_SERVER, ResearchTransport};
 
 pub mod visual;
+pub mod visual_provider;
