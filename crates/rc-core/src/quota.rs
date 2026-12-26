@@ -418,19 +418,20 @@ impl QuotaLedger {
         // valid ledger.
         let mut transient = None;
         for attempt in 0..25u32 {
-            let result = crate::atomic_file::write_validated_atomic(&path, text.as_bytes(), |bytes| {
-                let candidate = std::str::from_utf8(bytes)
-                    .map_err(|error| format!("the ledger is not UTF-8: {error}"))?;
-                let state: StoredState = toml::from_str(candidate)
-                    .map_err(|error| format!("the ledger cannot be read back: {error}"))?;
-                if state.version > STATE_VERSION {
-                    return Err(format!(
-                        "the ledger version {} is newer than this build understands",
-                        state.version
-                    ));
-                }
-                Ok(())
-            });
+            let result =
+                crate::atomic_file::write_validated_atomic(&path, text.as_bytes(), |bytes| {
+                    let candidate = std::str::from_utf8(bytes)
+                        .map_err(|error| format!("the ledger is not UTF-8: {error}"))?;
+                    let state: StoredState = toml::from_str(candidate)
+                        .map_err(|error| format!("the ledger cannot be read back: {error}"))?;
+                    if state.version > STATE_VERSION {
+                        return Err(format!(
+                            "the ledger version {} is newer than this build understands",
+                            state.version
+                        ));
+                    }
+                    Ok(())
+                });
             match result {
                 Ok(()) => {
                     self.dirty = false;
@@ -442,10 +443,7 @@ impl QuotaLedger {
                         path.display()
                     )));
                 }
-                Err(crate::atomic_file::AtomicWriteError::RecoveryRequired {
-                    backup,
-                    error,
-                }) => {
+                Err(crate::atomic_file::AtomicWriteError::RecoveryRequired { backup, error }) => {
                     return Err(CoreError::Invalid(format!(
                         "ledger replacement failed ({error}); last valid copy is at {}",
                         backup.display()
@@ -1588,7 +1586,10 @@ mod tests {
         stop.store(true, std::sync::atomic::Ordering::Release);
         assert!(reader.join().unwrap() > 0);
         let reopened = QuotaLedger::load_in(dir.path(), &catalog).unwrap();
-        assert!(reopened.outstanding().is_empty(), "settlement must be durable");
+        assert!(
+            reopened.outstanding().is_empty(),
+            "settlement must be durable"
+        );
         assert_eq!(reopened.charges("hour").len(), 1);
         assert_eq!(known(reopened.remaining("hour", NOON)).0, 750);
         let leftovers: Vec<_> = std::fs::read_dir(dir.path())
@@ -1597,9 +1598,10 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().to_string())
             .collect();
         assert!(
-            leftovers.iter().all(|name| !name.ends_with(".tmp") && !name.ends_with(".bak")),
+            leftovers
+                .iter()
+                .all(|name| !name.ends_with(".tmp") && !name.ends_with(".bak")),
             "no atomic-write leftovers: {leftovers:?}"
         );
     }
-
 }

@@ -8,7 +8,7 @@ use crate::{Backend, DispatchOutcome, DispatchRequest, Dispatcher, Receipt};
 use rc_core::admission::Refusal;
 use rc_core::config::Agent;
 use rc_core::model_catalog::ModelCatalog;
-use rc_core::providers::{ProviderConnection, ResolveError, ResolvedModel};
+use rc_core::providers::{ResolveError, ResolvedModel};
 use rc_core::quota::QuotaLedger;
 use rc_llm::http::{HttpErrorKind, Target};
 use rc_llm::{
@@ -181,7 +181,8 @@ pub fn test_highlighted(
     run: &mut Run<'_>,
 ) -> Result<VerifiedReply, VerificationError> {
     let binding = picker_binding(provider, agent, model)?;
-    let loopback = ProviderConnection::new("probe", provider.base_url()).looks_local();
+    let loopback =
+        rc_core::providers::provider_endpoint_is_local(provider.kind(), provider.base_url());
     if !loopback && !agent.allow_remote_models {
         return Err(VerificationError::RemoteDenied);
     }

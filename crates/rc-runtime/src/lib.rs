@@ -64,6 +64,7 @@ pub mod project_transfer;
 pub mod provider_view;
 pub mod proxy_setup;
 pub mod research;
+pub mod resource_coordination;
 pub mod runtime_distribution;
 pub mod runtime_store;
 pub mod workload_approval;

@@ -344,6 +344,12 @@ pub struct LlmBackend {
 
 impl LlmBackend {
     pub fn provider(&self, resolved: &ResolvedModel) -> Box<dyn rc_llm::Provider> {
+        if resolved.kind == ProviderKind::LocalMaxxer {
+            return rc_llm::localmaxxer::shared_provider(
+                &resolved.base_url,
+                resolved.models_dir.as_deref().map(std::path::Path::new),
+            );
+        }
         self.build_provider(resolved.kind, &resolved.connection_id, &resolved.base_url)
     }
 
@@ -351,6 +357,12 @@ impl LlmBackend {
         &self,
         connection: &rc_core::providers::ProviderConnection,
     ) -> Box<dyn rc_llm::Provider> {
+        if connection.kind == ProviderKind::LocalMaxxer {
+            return rc_llm::localmaxxer::shared_provider(
+                connection.executable_path().unwrap_or(""),
+                connection.models_directory().map(std::path::Path::new),
+            );
+        }
         let endpoint = providers::normalize_base_url(&connection.base_url)
             .unwrap_or_else(|_| connection.base_url.clone());
         self.build_provider(connection.kind, &connection.id, &endpoint)
@@ -422,6 +434,10 @@ impl LlmBackend {
                     provider = provider.with_api_key(key);
                 }
                 Box::new(provider)
+            }
+            ProviderKind::LocalMaxxer => {
+                // Native IPC provider: it has no HTTP endpoint; the executable is the identity.
+                rc_llm::localmaxxer::shared_provider(base_url, None)
             }
             ProviderKind::DeepSeek => {
                 let mut provider =

@@ -8869,3 +8869,30 @@ only remaining failure is the rcommander progressive-lifecycle quota wait under
 full parallel load (passes alone in 0.40 s). Release build not run. Remaining
 priorities and detailed evidence are in `ImplementationStatus.md` and the four
 new local-inference docs listed above.
+
+
+## 2026-12-26 — Production integration slice (LocalMaxxer, resource service, CLI)
+
+**Commits:** `288dbda7` (Priority 1 durable quota settlement) plus the LocalMaxxer
+wiring/resource coordination/CLI commit that follows this note (see `git log`).
+
+**Verified this slice:**
+- Priority 1: quota save now uses the validated atomic writer with bounded
+  transient-Windows retry; reproduced diagnostic showed stale on-disk reservation;
+  regression test added; full `rcommander --lib` suite passed with instrumentation.
+- Priority 2: LocalMaxxer is a first-class native provider (no HTTP URL), with
+  Settings Models detect/discover fields, shared owned-engine reuse, clean
+  interruptible shutdown, native locality/privacy checks, models default local/free
+  and 32K context. Live test passed with the installed engine/model: detect,
+  discovery, streamed `LMX-CHAT-OK`, second `LMX-SECOND`, cancel `(stopped)`,
+  settings round-trip. See `Docs/LocalMaxxerIntegration-2026-12-26.md`.
+- Priority 5 core service: `rc_runtime::resource_coordination`, 9 tests; CLI
+  `rcommander resources status --json` verified. See `Docs/ResourceCoordination-2026-12-26.md`.
+- Priority 7 CLI: `providers list|inspect|test|diagnose`, `models list`,
+  `resources status`, JSON output and `--allow-remote`. See
+  `Docs/ProviderDiagnosticsCli-2026-12-26.md`.
+
+**Not yet complete:** generic OpenAI-compatible provider/presets, benchmark DB,
+autonomous demo, chat tool grouping, SOUL import/export UI, visual transport/
+takeover, diagnostic UI export, resource enforcement in every load path, Windows
+VRAM telemetry, Strata desktop real credential verification, release build/launch.

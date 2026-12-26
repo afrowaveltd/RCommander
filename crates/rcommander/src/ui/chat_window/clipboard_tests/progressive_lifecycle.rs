@@ -533,17 +533,14 @@ fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
             }
             if !reported && started.elapsed() > Duration::from_secs(5) {
                 reported = true;
-                let memory = model
-                    .quota_ledger
-                    .as_ref()
-                    .map(|shared| {
-                        let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
-                        (
-                            guard.outstanding().len(),
-                            guard.is_dirty(),
-                            guard.charges("analysis").len(),
-                        )
-                    });
+                let memory = model.quota_ledger.as_ref().map(|shared| {
+                    let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    (
+                        guard.outstanding().len(),
+                        guard.is_dirty(),
+                        guard.charges("analysis").len(),
+                    )
+                });
                 eprintln!(
                     "branch_cleanup={:?}; outstanding after {:?}: {:?}; running={}; calls={}; disk_charges={}; memory={:?}; receipt={:?}",
                     cancel,
@@ -553,7 +550,11 @@ fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
                     backend.requests.lock().unwrap().len(),
                     ledger.charges("analysis").len(),
                     memory,
-                    model.chat_session.last_receipt.as_ref().map(|r| (r.charged, r.save_error.clone()))
+                    model
+                        .chat_session
+                        .last_receipt
+                        .as_ref()
+                        .map(|r| (r.charged, r.save_error.clone()))
                 );
             }
             assert!(

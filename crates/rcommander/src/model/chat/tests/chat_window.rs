@@ -200,6 +200,8 @@ fn routed_fixture(
             id: "route".into(),
             kind,
             base_url: url.into(),
+            executable: None,
+            models_dir: None,
             startup: None,
             account: None,
             quota_group: None,

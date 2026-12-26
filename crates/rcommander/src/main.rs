@@ -17,6 +17,9 @@ RCommander — a cross-platform dual-pane file manager
 USAGE:
     rcommander [--chat | --chat-pane] [--room] [--task-board] [--ai-setup] [--hf-storage] [LEFT_DIR] [RIGHT_DIR]
     rcommander mcp [--ask | --yes | --no-ask]
+    rcommander providers list|inspect <id>|test <id>|diagnose <id> [--json] [--allow-remote]
+    rcommander models list [--json]
+    rcommander resources status [--json]
     rcommander --help | --version
 
 OPTIONS:
@@ -61,6 +64,9 @@ fn main() {
     if args.first().map(|a| a.as_str()) == Some("mcp") {
         run_mcp(&args[1..]);
         return;
+    }
+    if let Some(code) = rcommander::diagnostics_cli::run(&args) {
+        std::process::exit(code);
     }
 
     let locations: Vec<Location> = args

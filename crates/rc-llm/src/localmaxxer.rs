@@ -14,13 +14,13 @@ use crate::{
 };
 use rc_core::generation::{ContextCapacity, ContextSource, Support};
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
@@ -31,7 +31,8 @@ pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 /// Protocol revision implemented by this adapter.
 pub const PROTOCOL: u32 = 1;
 /// LocalMaxxer's own default working context (`main.rs::DEFAULT_CONTEXT`).
-const DEFAULT_CONTEXT: u64 = 32_768;
+pub const DEFAULT_CONTEXT_TOKENS: u64 = 32_768;
+const DEFAULT_CONTEXT: u64 = DEFAULT_CONTEXT_TOKENS;
 /// A generation without an explicit budget still gets a finite ceiling.
 const DEFAULT_MAX_TOKENS: u64 = 4_096;
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -337,6 +338,111 @@ impl fmt::Debug for EngineState {
     }
 }
 
+/// Facts an explicit detection/discovery step returns for the settings page.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalMaxxerInspection {
+    pub engine: String,
+    pub version: String,
+    pub protocol: u32,
+    pub executable: String,
+    pub models_dir: Option<String>,
+    pub models: Vec<String>,
+    pub loaded_model: Option<String>,
+    pub loaded_context: Option<u64>,
+    pub hardware: Value,
+}
+
+/// Reuse one RCommander-owned engine process for compatible requests to the same runtime
+/// configuration. Only RCommander starts these children; independently launched LocalMaxxer
+/// applications are never attached to, signalled or terminated.
+type SharedEngineKey = (String, Option<String>);
+type SharedEngineMap = HashMap<SharedEngineKey, Arc<LocalMaxxerProvider>>;
+static SHARED_ENGINES: Mutex<Option<SharedEngineMap>> = Mutex::new(None);
+
+fn shared_key(executable: &Path, models_dir: Option<&Path>) -> SharedEngineKey {
+    let exe = executable
+        .canonicalize()
+        .unwrap_or_else(|_| executable.to_path_buf())
+        .to_string_lossy()
+        .to_string();
+    let dir = models_dir.map(|dir| {
+        dir.canonicalize()
+            .unwrap_or_else(|_| dir.to_path_buf())
+            .to_string_lossy()
+            .to_string()
+    });
+    (exe, dir)
+}
+
+/// The shared LocalMaxxer provider for `executable` and optional models directory.
+pub fn shared(
+    executable: impl Into<PathBuf>,
+    models_dir: Option<&Path>,
+) -> Arc<LocalMaxxerProvider> {
+    let executable = executable.into();
+    let key = shared_key(&executable, models_dir);
+    let mut map = SHARED_ENGINES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let map = map.get_or_insert_with(HashMap::new);
+    if let Some(existing) = map.get(&key) {
+        return Arc::clone(existing);
+    }
+    let mut provider = LocalMaxxerProvider::new(executable);
+    if let Some(dir) = models_dir {
+        provider = provider.with_models_dir(dir);
+    }
+    let provider = Arc::new(provider);
+    map.insert(key, Arc::clone(&provider));
+    provider
+}
+
+/// Boxed shared provider for dispatch (reuses one owned engine per runtime configuration).
+pub fn shared_provider(
+    executable: impl Into<PathBuf>,
+    models_dir: Option<&Path>,
+) -> Box<dyn Provider> {
+    Box::new(shared(executable, models_dir))
+}
+
+/// Explicitly shut down every RCommander-owned LocalMaxxer engine at application exit.
+pub fn shutdown_all() -> usize {
+    let mut map = SHARED_ENGINES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let providers: Vec<_> = map.take().unwrap_or_default().into_values().collect();
+    let count = providers.len();
+    for provider in providers {
+        provider.shutdown();
+    }
+    count
+}
+
+/// Explicit detect/discovery for a configured engine without loading a model.
+pub fn inspect_engine(
+    executable: &Path,
+    models_dir: Option<&Path>,
+) -> Result<LocalMaxxerInspection, LlmError> {
+    let provider = shared(executable, models_dir);
+    let models = provider.list_models()?;
+    let version = provider
+        .engine_version()
+        .ok_or_else(|| LlmError::new("LocalMaxxer engine version was not reported"))?;
+    let (loaded_model, loaded_context) = provider.loaded_state();
+    let hardware = provider.probe_hardware()?;
+    Ok(LocalMaxxerInspection {
+        engine: "lmx-engine".into(),
+        version,
+        protocol: PROTOCOL,
+        executable: executable.to_string_lossy().to_string(),
+        models_dir: provider.models_dir_string(),
+        models: models.into_iter().map(|model| model.id).collect(),
+        loaded_model,
+        loaded_context,
+        hardware,
+    })
+}
+
 /// Native provider for a LocalMaxxer `lmx-engine` executable owned by RCommander.
 pub struct LocalMaxxerProvider {
     executable: PathBuf,
@@ -345,6 +451,8 @@ pub struct LocalMaxxerProvider {
     generation_timeout: Duration,
     state: Mutex<Option<EngineState>>,
     next_id: AtomicU64,
+    /// Set by shutdown so an in-flight generation releases the state mutex promptly.
+    closing: AtomicBool,
 }
 
 impl fmt::Debug for LocalMaxxerProvider {
@@ -366,6 +474,7 @@ impl LocalMaxxerProvider {
             generation_timeout: Duration::from_secs(600),
             state: Mutex::new(None),
             next_id: AtomicU64::new(0),
+            closing: AtomicBool::new(false),
         }
     }
 
@@ -395,6 +504,9 @@ impl LocalMaxxerProvider {
     }
 
     fn ensure_started(&self) -> Result<(), LlmError> {
+        if self.closing.load(Ordering::Acquire) {
+            return Err(LlmError::new("the LocalMaxxer provider is shutting down"));
+        }
         let mut slot = self.lock();
         if slot.is_some() {
             return Ok(());
@@ -505,6 +617,22 @@ impl LocalMaxxerProvider {
         self.lock().as_ref().map(|state| state.version.clone())
     }
 
+    /// The loaded model and working context, when this owned engine has one loaded.
+    pub fn loaded_state(&self) -> (Option<String>, Option<u64>) {
+        self.lock()
+            .as_ref()
+            .and_then(|state| state.loaded.clone())
+            .map(|loaded| (Some(loaded.id), loaded.context))
+            .unwrap_or((None, None))
+    }
+
+    /// The models directory this provider passes to the engine, if it knows one.
+    pub fn models_dir_string(&self) -> Option<String> {
+        self.models_dir
+            .as_ref()
+            .map(|dir| dir.to_string_lossy().to_string())
+    }
+
     /// Ask the engine for its hardware report (`probe`); useful for diagnostics and benchmarks.
     pub fn probe_hardware(&self) -> Result<Value, LlmError> {
         self.ensure_started()?;
@@ -572,6 +700,10 @@ impl LocalMaxxerProvider {
 
     /// Stop the engine RCommander owns. Never touches an independently started app.
     pub fn shutdown(&self) {
+        // Signal an in-flight generation first: it holds the state mutex while streaming and
+        // checks this flag on every short receive tick, so shutdown cannot deadlock behind a
+        // long answer and the engine receives its normal cancel request.
+        self.closing.store(true, Ordering::Release);
         if let Some(mut state) = self.lock().take() {
             state.link.close();
         }
@@ -748,12 +880,13 @@ impl LocalMaxxerProvider {
         let mut cancel_sent = false;
         let mut cancel_deadline: Option<Instant> = None;
         loop {
-            if control.is_cancelled() && !cancel_sent {
+            let cancelled = control.is_cancelled() || self.closing.load(Ordering::Acquire);
+            if cancelled && !cancel_sent {
                 let _ = state.link.send(&json!({"type": "cancel", "id": id}));
                 cancel_sent = true;
                 cancel_deadline = Some(Instant::now() + CANCEL_GRACE);
             }
-            if !control.is_cancelled() && Instant::now() >= deadline {
+            if !cancelled && Instant::now() >= deadline {
                 let _ = state.link.send(&json!({"type": "cancel", "id": id}));
                 state.link.close();
                 let _ = state.link.recv(Duration::from_millis(1));
@@ -784,7 +917,7 @@ impl LocalMaxxerProvider {
             match frame["type"].as_str().unwrap_or_default() {
                 "gen_start" => {
                     prompt_tokens = frame["prompt_tokens"].as_u64().or(prompt_tokens);
-                    if !control.is_cancelled() {
+                    if !cancelled {
                         on_event(StreamEvent::Activity);
                     }
                 }
@@ -792,7 +925,7 @@ impl LocalMaxxerProvider {
                     let Some(text) = frame["text"].as_str().filter(|text| !text.is_empty()) else {
                         continue;
                     };
-                    if control.is_cancelled() {
+                    if cancelled {
                         continue;
                     }
                     if frame["think"].as_bool().unwrap_or(false) {
@@ -818,8 +951,7 @@ impl LocalMaxxerProvider {
                         reasoning_tokens: None,
                         cached_input_tokens: cached,
                     }));
-                    let cancelled =
-                        frame["cancelled"].as_bool().unwrap_or(false) || control.is_cancelled();
+                    let cancelled = frame["cancelled"].as_bool().unwrap_or(false) || cancelled;
                     if cancelled {
                         return Err(LlmError::new("request cancelled"));
                     }
@@ -841,7 +973,7 @@ impl LocalMaxxerProvider {
                 "error" => {
                     let message = frame["message"].as_str().unwrap_or("unknown error");
                     let error = LlmError::new(format!("LocalMaxxer error: {message}"));
-                    if cancel_sent || control.is_cancelled() {
+                    if cancel_sent || cancelled {
                         state.link.close();
                         return Err(LlmError::new("request cancelled"));
                     }
@@ -853,7 +985,7 @@ impl LocalMaxxerProvider {
                 other => {
                     // Future informational events are activity, not answers or authority.
                     let _ = other;
-                    if !control.is_cancelled() {
+                    if !cancelled {
                         on_event(StreamEvent::Activity);
                     }
                 }
@@ -912,15 +1044,24 @@ impl Provider for LocalMaxxerProvider {
         }
         ids.sort();
         ids.dedup();
+        let loaded = state.loaded.as_ref();
         Ok(ids
             .into_iter()
-            .map(|id| Model {
-                id,
-                size: None,
-                digest: None,
-                parameters: None,
-                capabilities: Self::model_capabilities(),
-                context_tokens: None,
+            .map(|id| {
+                // Loading without another control uses this working context, so report it as
+                // the engine's effective capacity instead of pretending capacity is unknown.
+                let context = loaded
+                    .filter(|entry| entry.id == id)
+                    .and_then(|entry| entry.context)
+                    .or(Some(DEFAULT_CONTEXT_TOKENS));
+                Model {
+                    id,
+                    size: None,
+                    digest: None,
+                    parameters: None,
+                    capabilities: Self::model_capabilities(),
+                    context_tokens: context.and_then(NonZeroU64::new),
+                }
             })
             .collect())
     }
@@ -946,16 +1087,18 @@ impl Provider for LocalMaxxerProvider {
     fn generation_capabilities(&self, model: &str) -> Result<GenerationCapabilities, LlmError> {
         self.ensure_started()?;
         let slot = self.lock();
-        let effective_context = slot
-            .as_ref()
-            .and_then(|state| state.loaded.as_ref())
-            .filter(|loaded| loaded.id == model)
-            .and_then(|loaded| loaded.context)
-            .and_then(NonZeroU64::new)
-            .map(|tokens| ContextCapacity {
-                tokens,
-                source: ContextSource::ProviderReported,
-            });
+        let effective_context = Some(
+            slot.as_ref()
+                .and_then(|state| state.loaded.as_ref())
+                .filter(|loaded| loaded.id == model)
+                .and_then(|loaded| loaded.context)
+                .unwrap_or(DEFAULT_CONTEXT_TOKENS),
+        )
+        .and_then(NonZeroU64::new)
+        .map(|tokens| ContextCapacity {
+            tokens,
+            source: ContextSource::ProviderReported,
+        });
         Ok(GenerationCapabilities {
             effective_context,
             // The engine clamps its own context per load; no per-request native control is used.
@@ -1008,6 +1151,54 @@ impl Provider for LocalMaxxerProvider {
 
     fn is_available(&self) -> bool {
         self.ensure_started().is_ok()
+    }
+}
+
+impl Provider for Arc<LocalMaxxerProvider> {
+    fn kind(&self) -> &'static str {
+        (**self).kind()
+    }
+    fn base_url(&self) -> &str {
+        (**self).base_url()
+    }
+    fn list_models(&self) -> Result<Vec<Model>, LlmError> {
+        (**self).list_models()
+    }
+    fn model_details(&self, model: &str) -> Result<Option<ModelDetails>, LlmError> {
+        (**self).model_details(model)
+    }
+    fn generation_capabilities(&self, model: &str) -> Result<GenerationCapabilities, LlmError> {
+        (**self).generation_capabilities(model)
+    }
+    fn model_context_tokens(&self, model: &str) -> Result<Option<u64>, LlmError> {
+        (**self).model_context_tokens(model)
+    }
+    fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+        (**self).chat(request)
+    }
+    fn chat_stream(
+        &self,
+        request: &ChatRequest,
+        on_chunk: &mut dyn FnMut(&str),
+    ) -> Result<ChatReply, LlmError> {
+        (**self).chat_stream(request, on_chunk)
+    }
+    fn chat_stream_controlled(
+        &self,
+        request: &ChatRequest,
+        control: &StreamControl,
+        on_event: &mut dyn FnMut(StreamEvent<'_>),
+    ) -> Result<ChatReply, LlmError> {
+        (**self).chat_stream_controlled(request, control, on_event)
+    }
+    fn model_loaded(&self, model: &str) -> Result<Option<bool>, LlmError> {
+        (**self).model_loaded(model)
+    }
+    fn model_management(&self) -> crate::ModelManagement {
+        (**self).model_management()
+    }
+    fn is_available(&self) -> bool {
+        (**self).is_available()
     }
 }
 
@@ -1254,13 +1445,15 @@ mod tests {
         assert!(details.local_weights);
         assert_eq!(details.capabilities, ["completion"]);
         assert!(provider.model_details("missing").unwrap().is_none());
-        assert_eq!(
-            provider
-                .generation_capabilities("qwen4-35b-a3b")
-                .unwrap()
-                .effective_context,
-            None
-        );
+        // The adapter will load with its documented 32K working context, so capacity is known
+        // before the first load rather than blocking the first chat on an unknown-context prompt.
+        let context = provider
+            .generation_capabilities("qwen4-35b-a3b")
+            .unwrap()
+            .effective_context
+            .expect("the engine's default working context is reported");
+        assert_eq!(context.tokens.get(), 32_768);
+        assert!(models.iter().all(|model| model.context_tokens.is_some()));
     }
 
     #[test]
@@ -1489,5 +1682,31 @@ mod tests {
         let report = provider.probe_hardware().unwrap();
         assert_eq!(report["hw"]["cpu"], "fixture");
         assert_eq!(report["plan"]["pack"], "quality");
+    }
+    #[test]
+    fn shared_provider_reuses_one_engine_per_runtime_configuration_and_shuts_down() {
+        let first = shared("C:/nonexistent/rcommander-shared-test/lmx-engine.exe", None);
+        let second = shared("C:/nonexistent/rcommander-shared-test/lmx-engine.exe", None);
+        assert!(
+            Arc::ptr_eq(&first, &second),
+            "compatible requests reuse one provider"
+        );
+        let other_dir = shared(
+            "C:/nonexistent/rcommander-shared-test/lmx-engine.exe",
+            Some(Path::new("D:/other-models")),
+        );
+        assert!(
+            !Arc::ptr_eq(&first, &other_dir),
+            "different model directories do not share"
+        );
+        let boxed = shared_provider("C:/nonexistent/rcommander-shared-test/lmx-engine.exe", None);
+        assert_eq!(boxed.kind(), "localmaxxer");
+        assert!(shutdown_all() >= 2);
+        let after = shared("C:/nonexistent/rcommander-shared-test/lmx-engine.exe", None);
+        assert!(
+            !Arc::ptr_eq(&first, &after),
+            "shutdown clears the owned engine cache"
+        );
+        shutdown_all();
     }
 }

@@ -774,6 +774,8 @@ mod tests {
                 } else {
                     "https://api.deepseek.com".into()
                 },
+                executable: None,
+                models_dir: None,
                 startup: None,
                 account: None,
                 quota_group: None,

@@ -41,7 +41,10 @@ impl LocalEngine {
         match kind {
             ProviderKind::Strata => Some(LocalEngine::Strata),
             ProviderKind::Ollama => Some(LocalEngine::Ollama),
-            ProviderKind::LlamaCpp | ProviderKind::DeepSeek | ProviderKind::OllamaCloud => None,
+            ProviderKind::LlamaCpp
+            | ProviderKind::DeepSeek
+            | ProviderKind::OllamaCloud
+            | ProviderKind::LocalMaxxer => None,
         }
     }
 

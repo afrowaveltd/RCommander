@@ -14,7 +14,7 @@ pub use rc_network::http;
 mod deepseek;
 mod live_acceptance;
 mod llama_cpp;
-mod localmaxxer;
+pub mod localmaxxer;
 mod ollama_cloud;
 mod ollama_generation;
 mod openai_chat;
@@ -735,6 +735,12 @@ pub fn inference_destination(
         ),
         // The cloud endpoint speaks the same native protocol as a local server.
         ProviderKind::OllamaCloud => format!("{base}/api/chat"),
+        // LocalMaxxer speaks framed stdio IPC, not HTTP; a network destination would be a lie.
+        ProviderKind::LocalMaxxer => {
+            return Err(LlmError::new(
+                "LocalMaxxer is a local IPC provider and has no HTTP inference destination",
+            ));
+        }
     };
     LogicalDestination::parse(&url).map_err(|error| LlmError::new(error.to_string()))
 }
@@ -1772,6 +1778,9 @@ pub fn reviewed_request_body(
             body["stream_options"] = serde_json::json!({"include_usage": true});
             Ok(body.to_string())
         }
+        ProviderKind::LocalMaxxer => Err(LlmError::new(
+            "LocalMaxxer's native IPC engine does not use the reviewed HTTP transport",
+        )),
     }
 }
 

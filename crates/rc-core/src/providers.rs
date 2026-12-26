@@ -53,6 +53,11 @@ pub enum ProviderKind {
     /// allowance are the service's, and the two must be configurable, routable and priced
     /// independently. A local server that forwards a `-cloud` model is neither of these.
     OllamaCloud,
+    /// LocalMaxxer's native `lmx-engine` process over its framed stdin/stdout IPC.
+    ///
+    /// This provider has no HTTP URL: its identity is the owner-approved engine executable
+    /// and the model directory, kept in dedicated fields instead of pretending to be a URL.
+    LocalMaxxer,
 }
 
 /// What a provider kind can be asked to do about its models.
@@ -96,6 +101,7 @@ impl ProviderKind {
             ProviderKind::LlamaCpp => "llama-cpp",
             ProviderKind::DeepSeek => "deepseek",
             ProviderKind::OllamaCloud => "ollama-cloud",
+            ProviderKind::LocalMaxxer => "localmaxxer",
         }
     }
 
@@ -108,6 +114,8 @@ impl ProviderKind {
             Self::DeepSeek => "https://api.deepseek.com",
             // The documented direct cloud endpoint; a local server is a different connection kind.
             Self::OllamaCloud => "https://ollama.com",
+            // Native executable provider: it has no URL; the executable field is its endpoint.
+            Self::LocalMaxxer => "",
         }
     }
 
@@ -121,7 +129,10 @@ impl ProviderKind {
     pub fn serves_local_inference(self) -> bool {
         matches!(
             self,
-            ProviderKind::Ollama | ProviderKind::Strata | ProviderKind::LlamaCpp
+            ProviderKind::Ollama
+                | ProviderKind::Strata
+                | ProviderKind::LlamaCpp
+                | ProviderKind::LocalMaxxer
         )
     }
 
@@ -165,6 +176,15 @@ impl ProviderKind {
             },
             // A hosted service manages its own catalogue. Nothing here can install, remove or inspect the
             // provider's storage, and pretending otherwise would invite a user to try.
+            ProviderKind::LocalMaxxer => ModelManagement {
+                // The engine lists its downloaded models; RCommander does not install or remove
+                // LocalMaxxer's own model store.
+                discover: true,
+                install: false,
+                remove: false,
+                update: false,
+                storage: false,
+            },
             ProviderKind::DeepSeek | ProviderKind::OllamaCloud => ModelManagement {
                 discover: true,
                 ..ModelManagement::none()
@@ -179,7 +199,7 @@ impl ProviderKind {
                 configured.strip_suffix(":latest").unwrap_or(configured)
                     == observed.strip_suffix(":latest").unwrap_or(observed)
             }
-            Self::Strata | Self::LlamaCpp => configured == observed,
+            Self::Strata | Self::LlamaCpp | Self::LocalMaxxer => configured == observed,
             // A hosted provider's model identifiers are exact: `deepseek-chat` and
             // `deepseek-reasoner` are different deployments, and so is every later revision.
             Self::DeepSeek => configured == observed,
@@ -207,6 +227,9 @@ impl ProviderKind {
             "deepseek" => Some(ProviderKind::DeepSeek),
             // The documented spelling, plus the underscores an older settings file might carry.
             "ollama-cloud" | "ollama_cloud" | "ollamacloud" => Some(ProviderKind::OllamaCloud),
+            "localmaxxer" | "local-maxxer" | "local_maxxer" | "lmx" => {
+                Some(ProviderKind::LocalMaxxer)
+            }
             _ => None,
         }
     }
@@ -295,7 +318,17 @@ pub struct ProviderConnection {
     pub id: String,
     pub kind: ProviderKind,
     /// Base URL of the server, without credentials and without a trailing slash.
+    ///
+    /// Empty for [`ProviderKind::LocalMaxxer`], whose endpoint is the owner-approved engine
+    /// executable rather than an HTTP server.
     pub base_url: String,
+    /// Owner-selected engine executable for a native process provider (LocalMaxxer).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub executable: Option<String>,
+    /// Optional model directory for a native process provider; empty means the engine's own
+    /// standard discovery (LocalMaxxer's per-user models folder / `LMX_MODELS`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_dir: Option<String>,
     /// How this connection's local engine may be started (LIS.2), once the owner reviewed it.
     ///
     /// Absent means "never reviewed", which is the safe default: a connection nobody has approved is
@@ -329,6 +362,8 @@ impl Default for ProviderConnection {
             id: String::new(),
             kind: ProviderKind::default(),
             base_url: String::new(),
+            executable: None,
+            models_dir: None,
             startup: None,
             account: None,
             quota_group: None,
@@ -352,7 +387,59 @@ impl ProviderConnection {
 
     /// Wallet key bound to this exact account and endpoint.
     pub fn provider_secret_id(&self) -> Result<String, ConnectionError> {
-        normalize_base_url(&self.base_url).map(|url| provider_secret_id(self.kind, &self.id, &url))
+        self.endpoint_identity()
+            .map(|endpoint| provider_secret_id(self.kind, &self.id, &endpoint))
+    }
+
+    /// The identity of this connection's endpoint for binding, resolution and credential slots.
+    ///
+    /// HTTP kinds normalise their base URL. A native executable provider uses its executable
+    /// path, never a fabricated URL; an empty path is valid configuration until the owner picks
+    /// one, and the provider reports a clear error when starting without it.
+    pub fn endpoint_identity(&self) -> Result<String, ConnectionError> {
+        if self.kind == ProviderKind::LocalMaxxer {
+            let executable = self.executable.as_deref().unwrap_or("").trim();
+            if executable
+                .chars()
+                .any(|c| c == '\0' || c == '\n' || c == '\r')
+            {
+                return Err(ConnectionError::BadUrl {
+                    url: executable.to_string(),
+                    why: "the engine executable path contains a control character".into(),
+                });
+            }
+            if let Some(dir) = &self.models_dir
+                && dir.chars().any(|c| c == '\0' || c == '\n' || c == '\r')
+            {
+                return Err(ConnectionError::BadUrl {
+                    url: dir.clone(),
+                    why: "the models directory path contains a control character".into(),
+                });
+            }
+            return Ok(executable.to_string());
+        }
+        normalize_base_url(&self.base_url)
+    }
+
+    /// True when this connection names a native process provider rather than an HTTP server.
+    pub fn is_native_process(&self) -> bool {
+        self.kind == ProviderKind::LocalMaxxer
+    }
+
+    /// The executable path for a native process provider, when configured.
+    pub fn executable_path(&self) -> Option<&str> {
+        self.executable
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+    }
+
+    /// The configured model directory for a native process provider, when set.
+    pub fn models_directory(&self) -> Option<&str> {
+        self.models_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
     }
 
     /// The exact secret-store slot this connection's credential lives in.
@@ -396,6 +483,9 @@ impl ProviderConnection {
     /// It is not a locality decision: only the owner may say that a model is local, because only
     /// the owner knows what a hostname or a forwarded port really reaches.
     pub fn looks_local(&self) -> bool {
+        if self.kind == ProviderKind::LocalMaxxer {
+            return true;
+        }
         let Some((authority, _)) = split_authority(&self.base_url) else {
             return false;
         };
@@ -416,7 +506,7 @@ impl ProviderConnection {
         if self.id.trim() != self.id {
             return Err(ConnectionError::PaddedId(self.id.clone()));
         }
-        if self.base_url.trim().is_empty() {
+        if self.kind != ProviderKind::LocalMaxxer && self.base_url.trim().is_empty() {
             return Err(ConnectionError::NoUrl(self.id.clone()));
         }
         for group in [self.quota_group.as_deref(), self.account_group.as_deref()]
@@ -427,7 +517,7 @@ impl ProviderConnection {
                 return Err(ConnectionError::QuotaGroupMalformed(self.id.clone()));
             }
         }
-        normalize_base_url(&self.base_url).map(|_| ())
+        self.endpoint_identity().map(|_| ())
     }
 }
 
@@ -545,8 +635,11 @@ pub struct ResolvedModel {
     pub model_id: String,
     pub connection_id: String,
     pub kind: ProviderKind,
-    /// Base URL with the trimmed form the transport expects.
+    /// Base URL with the trimmed form the transport expects. For a native process provider
+    /// this is the owner-approved executable path.
     pub base_url: String,
+    /// Model directory for a native process provider, when configured.
+    pub models_dir: Option<String>,
     /// Name to put in the request; may repeat across connections, unlike the catalogue id.
     pub provider_model: String,
     /// True only when inference is established as running on this computer.
@@ -664,7 +757,9 @@ pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, 
             model_id: Some(model.id.clone()),
             connection_id: model.connection_id.clone(),
         })?;
-    let base_url = normalize_base_url(&connection.base_url).map_err(ResolveError::Connection)?;
+    let base_url = connection
+        .endpoint_identity()
+        .map_err(ResolveError::Connection)?;
     connection.validate().map_err(ResolveError::Connection)?;
     if !model.enabled {
         return Err(ResolveError::ModelDisabled(model.id.clone()));
@@ -691,6 +786,7 @@ pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, 
         connection_id: connection.id.clone(),
         kind: connection.kind,
         base_url,
+        models_dir: connection.models_directory().map(str::to_string),
         provider_model: model.model_id.clone(),
         local: locality.locality.is_on_device(),
         locality,
@@ -773,16 +869,21 @@ pub fn observe(
     observed: &[ObservedModel],
     now: i64,
 ) -> Result<DiscoveryReport, ResolveError> {
-    if !catalog
+    let Some(connection_kind) = catalog
         .connections
         .iter()
-        .any(|connection| connection.id == connection_id)
-    {
+        .find(|connection| connection.id == connection_id)
+        .map(|connection| connection.kind)
+    else {
         return Err(ResolveError::UnknownConnection {
             model_id: None,
             connection_id: connection_id.to_string(),
         });
-    }
+    };
+    // A native process provider is local by construction: RCommander launches the engine on
+    // this machine, so newly discovered bindings start local and free. Other provider kinds keep
+    // the owner-decided default and are never assumed local from a URL alone.
+    let native_local = connection_kind == ProviderKind::LocalMaxxer;
     let mut report = DiscoveryReport::default();
     for model in observed {
         let provider_model = model.model_id.trim();
@@ -838,6 +939,18 @@ pub fn observe(
                     model_id: provider_model.to_string(),
                     // Switched off until the owner says otherwise.
                     enabled: false,
+                    local: native_local,
+                    price_class: native_local.then_some(0),
+                    // The provider reported the effective working context it will use; prefill
+                    // the owner's configurable context so the first chat is not blocked by an
+                    // unnecessary unknown-context prompt. The owner can still change it.
+                    context_tokens: native_local
+                        .then(|| {
+                            observed_metadata
+                                .context_tokens
+                                .map(std::num::NonZeroU64::get)
+                        })
+                        .flatten(),
                     observed: Some(observed_metadata),
                     ..ModelProfile::default()
                 });
@@ -957,6 +1070,107 @@ fn authority_port(authority: &str) -> Option<&str> {
     authority.split_once(':').map(|(_host, port)| port)
 }
 
+/// Whether an adapter's reported kind and base URL identify a local provider.
+///
+/// Native process providers (LocalMaxxer) have no URL at all; their base_url is an executable
+/// path, so a URL-only locality check would misclassify them as remote and refuse private work.
+pub fn provider_endpoint_is_local(kind_label: &str, base_url: &str) -> bool {
+    match ProviderKind::parse(kind_label) {
+        Some(ProviderKind::LocalMaxxer) => true,
+        Some(kind) => ProviderConnection {
+            kind,
+            base_url: base_url.to_string(),
+            ..ProviderConnection::default()
+        }
+        .looks_local(),
+        None => ProviderConnection::new("provider", base_url).looks_local(),
+    }
+}
+
+/// The LocalMaxxer engine executable installed for the current user, when one exists.
+///
+/// This only proposes a path for detection and prefill. A path is still shown to the owner
+/// for confirmation and the adapter validates the engine's own `hello` identity before use.
+pub fn default_localmaxxer_executable() -> Option<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(path) = std::env::var_os("LOCALMAXXER_ENGINE") {
+        candidates.push(std::path::PathBuf::from(path));
+    }
+    #[cfg(windows)]
+    {
+        if let Some(program_files) = std::env::var_os("ProgramFiles") {
+            candidates.push(
+                std::path::PathBuf::from(program_files)
+                    .join("LocalMaxxer")
+                    .join("resources")
+                    .join("engine")
+                    .join("lmx-engine.exe"),
+            );
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(
+                std::path::PathBuf::from(local)
+                    .join("LocalMaxxer")
+                    .join("app")
+                    .join("resources")
+                    .join("engine")
+                    .join("lmx-engine.exe"),
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            candidates.push(
+                std::path::PathBuf::from(home)
+                    .join(".local")
+                    .join("share")
+                    .join("LocalMaxxer")
+                    .join("app")
+                    .join("resources")
+                    .join("engine")
+                    .join("lmx-engine"),
+            );
+        }
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+/// The LocalMaxxer per-user model directory, when it exists.
+pub fn default_localmaxxer_models_dir() -> Option<std::path::PathBuf> {
+    if let Some(path) = std::env::var_os("LMX_MODELS") {
+        let path = std::path::PathBuf::from(path);
+        if path.is_dir() {
+            return Some(path);
+        }
+    }
+    let mut candidates = Vec::new();
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        candidates.push(
+            std::path::PathBuf::from(local)
+                .join("LocalMaxxer")
+                .join("models"),
+        );
+    }
+    if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+        candidates.push(
+            std::path::PathBuf::from(data)
+                .join("LocalMaxxer")
+                .join("models"),
+        );
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        candidates.push(
+            std::path::PathBuf::from(home)
+                .join(".local")
+                .join("share")
+                .join("LocalMaxxer")
+                .join("models"),
+        );
+    }
+    candidates.into_iter().find(|path| path.is_dir())
+}
+
 /// The base URL in the form the transport expects, or the reason it cannot be dialed.
 pub fn normalize_base_url(base_url: &str) -> Result<String, ConnectionError> {
     let url = base_url.trim();
@@ -1047,6 +1261,8 @@ mod tests {
                     id: "remote".into(),
                     kind: ProviderKind::Ollama,
                     base_url: "http://models.example.com:11434".into(),
+                    executable: None,
+                    models_dir: None,
                     startup: None,
                     account: Some("work".into()),
                     quota_group: None,
@@ -1589,5 +1805,88 @@ mod tests {
             true,
             NOON
         ));
+    }
+    #[test]
+    fn localmaxxer_connection_is_a_native_executable_identity_not_a_url() {
+        use crate::locality::{Locality, LocalitySource};
+        let mut connection = ProviderConnection {
+            id: "lmx".into(),
+            kind: ProviderKind::LocalMaxxer,
+            executable: Some("C:/Program Files/LocalMaxxer/resources/engine/lmx-engine.exe".into()),
+            models_dir: Some("D:/models/localmaxxer".into()),
+            ..ProviderConnection::default()
+        };
+        assert!(connection.validate().is_ok());
+        assert_eq!(
+            connection.endpoint_identity().unwrap(),
+            "C:/Program Files/LocalMaxxer/resources/engine/lmx-engine.exe"
+        );
+        assert!(connection.looks_local());
+        assert!(connection.is_native_process());
+        assert!(!connection.needs_credential());
+        assert_eq!(
+            connection.provider_secret_id().unwrap(),
+            provider_secret_id(
+                ProviderKind::LocalMaxxer,
+                "lmx",
+                "C:/Program Files/LocalMaxxer/resources/engine/lmx-engine.exe"
+            )
+        );
+        assert_eq!(
+            ProviderKind::parse("LocalMaxxer"),
+            Some(ProviderKind::LocalMaxxer)
+        );
+        assert_eq!(ProviderKind::parse("lmx"), Some(ProviderKind::LocalMaxxer));
+        assert_eq!(ProviderKind::LocalMaxxer.label(), "localmaxxer");
+        assert!(ProviderKind::LocalMaxxer.serves_local_inference());
+        assert!(ProviderKind::LocalMaxxer.model_management().discover);
+        assert!(!ProviderKind::LocalMaxxer.model_management().install);
+
+        let catalogue = ModelCatalog {
+            connections: vec![connection.clone()],
+            models: vec![crate::model_catalog::ModelProfile {
+                id: "lmx-qwen".into(),
+                connection_id: "lmx".into(),
+                model_id: "qwen4-35b-a3b".into(),
+                enabled: true,
+                ..Default::default()
+            }],
+            ..ModelCatalog::default()
+        };
+        let resolved = resolve(&catalogue, "lmx-qwen").unwrap();
+        assert_eq!(resolved.kind, ProviderKind::LocalMaxxer);
+        assert_eq!(resolved.base_url, connection.executable.as_deref().unwrap());
+        assert_eq!(
+            resolved.models_dir.as_deref(),
+            Some("D:/models/localmaxxer")
+        );
+        assert!(resolved.local);
+        assert_eq!(resolved.locality.locality, Locality::OnDevice);
+        assert_eq!(resolved.locality.source, LocalitySource::NativeExecutable);
+
+        let mut discovered = ModelCatalog {
+            connections: vec![connection.clone()],
+            ..ModelCatalog::default()
+        };
+        let mut observed = crate::providers::ObservedModel::new("qwen4-35b-a3b");
+        observed.context_tokens = std::num::NonZeroU64::new(32_768);
+        observed.capabilities.insert("completion".into());
+        observe(&mut discovered, "lmx", &[observed], 10).unwrap();
+        let native = &discovered.models[0];
+        assert!(native.local, "native process models start local");
+        assert_eq!(native.price_class, Some(0));
+        assert_eq!(native.context_tokens, Some(32_768));
+        assert!(
+            !native.enabled,
+            "discovery still leaves enabling to the owner"
+        );
+
+        // An empty executable is allowed while configuring, never fabricated as a URL.
+        connection.executable = None;
+        assert!(connection.validate().is_ok());
+        assert_eq!(connection.endpoint_identity().unwrap(), "");
+        // A control character in the owner-provided path is refused before process creation.
+        connection.executable = Some("bad\npath".into());
+        assert!(connection.validate().is_err());
     }
 }

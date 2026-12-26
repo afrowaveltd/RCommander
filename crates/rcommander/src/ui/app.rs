@@ -1695,6 +1695,9 @@ impl eframe::App for RCommanderApp {
         self.model
             .persist_chat_recovery(std::time::Instant::now(), true);
         self.persist_settings(true);
+        // Stop only engine processes RCommander itself started; independently running
+        // LocalMaxxer or Strata applications are never touched.
+        rc_llm::localmaxxer::shutdown_all();
     }
 
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

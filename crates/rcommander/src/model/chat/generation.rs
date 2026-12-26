@@ -757,7 +757,8 @@ pub(super) fn direct_locality(provider: &dyn Provider, model: &str) -> rc_core::
 }
 
 pub(super) fn is_loopback(resolved: &ResolvedModel) -> bool {
-    ProviderConnection::new("context", &resolved.base_url).looks_local()
+    resolved.kind == rc_core::providers::ProviderKind::LocalMaxxer
+        || ProviderConnection::new("context", &resolved.base_url).looks_local()
 }
 
 impl Model {
@@ -1082,8 +1083,10 @@ impl Model {
             if direct_binding(provider.as_ref(), &model).as_ref() != Some(binding) {
                 return None;
             }
-            let loopback =
-                ProviderConnection::new("capabilities", provider.base_url()).looks_local();
+            let loopback = rc_core::providers::provider_endpoint_is_local(
+                provider.kind(),
+                provider.base_url(),
+            );
             if !loopback && !allow_remote {
                 return None;
             }

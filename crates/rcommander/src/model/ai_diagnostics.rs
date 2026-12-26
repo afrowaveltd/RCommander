@@ -311,7 +311,11 @@ mod tests {
             .agent
             .model_catalog
             .connections
-            .push(ProviderConnection::new("remote", provider.base_url()));
+            .push(rc_core::providers::ProviderConnection {
+                kind: rc_core::providers::ProviderKind::parse(provider.kind())
+                    .unwrap_or(rc_core::providers::ProviderKind::Ollama),
+                ..ProviderConnection::new("remote", provider.base_url())
+            });
         settings
             .agent
             .clients

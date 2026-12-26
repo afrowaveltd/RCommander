@@ -2944,11 +2944,14 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
     let mut add = None;
     let mut remember_key = None;
     let mut read_balance: Option<String> = None;
+    let mut detect_localmaxxer: Option<(usize, rc_core::providers::ProviderConnection)> = None;
     let mut rebound_connections = Vec::new();
     for index in 0..state.draft.agent.model_catalog.connections.len() {
         let connection = &mut state.draft.agent.model_catalog.connections[index];
         let previous_id = connection.id.clone();
         let previous_url = connection.base_url.clone();
+        let previous_executable = connection.executable.clone();
+        let previous_models_dir = connection.models_dir.clone();
         let previous_account = connection.account.clone();
         ui.horizontal(|ui| {
             ui.checkbox(&mut connection.enabled, &labels[0]);
@@ -2959,12 +2962,30 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
                     .id_salt(format!("conn-id-{index}")),
             );
             ui.label(egui::RichText::new(connection.kind.label()).small());
-            ui.add(
-                egui::TextEdit::singleline(&mut connection.base_url)
-                    .hint_text(&labels[2])
-                    .desired_width(220.0)
-                    .id_salt(format!("conn-url-{index}")),
-            );
+            if connection.kind == ProviderKind::LocalMaxxer {
+                let mut executable = connection.executable.clone().unwrap_or_default();
+                ui.label(model.t("ai.localmaxxer.executable"));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut executable)
+                            .desired_width(240.0)
+                            .id_salt(format!("conn-executable-{index}")),
+                    )
+                    .changed()
+                {
+                    connection.executable = Some(executable).filter(|text| !text.trim().is_empty());
+                }
+                if ui.small_button(model.t("ai.localmaxxer.detect")).clicked() {
+                    detect_localmaxxer = Some((index, connection.clone()));
+                }
+            } else {
+                ui.add(
+                    egui::TextEdit::singleline(&mut connection.base_url)
+                        .hint_text(&labels[2])
+                        .desired_width(220.0)
+                        .id_salt(format!("conn-url-{index}")),
+                );
+            }
             let mut account = connection.account.clone().unwrap_or_default();
             if ui
                 .add(
@@ -2984,6 +3005,27 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
                 remove = Some(connection.id.clone());
             }
         });
+        if connection.kind == ProviderKind::LocalMaxxer {
+            ui.horizontal(|ui| {
+                let mut models_dir = connection.models_dir.clone().unwrap_or_default();
+                ui.label(model.t("ai.localmaxxer.models_dir"));
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut models_dir)
+                            .desired_width(360.0)
+                            .id_salt(format!("conn-models-dir-{index}")),
+                    )
+                    .changed()
+                {
+                    connection.models_dir = Some(models_dir).filter(|text| !text.trim().is_empty());
+                }
+                ui.label(
+                    egui::RichText::new(model.t("ai.localmaxxer.hint"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            });
+        }
         let wants_key = (connection.kind == ProviderKind::Strata && connection.looks_local())
             || connection.kind == ProviderKind::DeepSeek
             || connection.kind == ProviderKind::OllamaCloud;
@@ -3067,11 +3109,37 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
         }
         if previous_id != connection.id
             || previous_account != connection.account
+            || previous_executable != connection.executable
+            || previous_models_dir != connection.models_dir
             || (previous_url != connection.base_url
                 && rc_core::providers::normalize_base_url(&previous_url)
                     != rc_core::providers::normalize_base_url(&connection.base_url))
         {
             rebound_connections.push(previous_id);
+        }
+    }
+    if let Some((index, connection)) = detect_localmaxxer {
+        match model.detect_localmaxxer(&connection) {
+            Ok((executable, models_dir, summary)) => {
+                if let Some(slot) = state.draft.agent.model_catalog.connections.get_mut(index) {
+                    if slot
+                        .executable
+                        .as_deref()
+                        .is_none_or(|path| path.trim().is_empty())
+                    {
+                        slot.executable = executable;
+                    }
+                    if slot
+                        .models_dir
+                        .as_deref()
+                        .is_none_or(|path| path.trim().is_empty())
+                    {
+                        slot.models_dir = models_dir;
+                    }
+                }
+                state.routing_status = summary;
+            }
+            Err(message) => state.routing_status = message,
         }
     }
     let had_rebound = !rebound_connections.is_empty();
@@ -3116,6 +3184,12 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
             .clicked()
         {
             add = Some(ProviderKind::OllamaCloud);
+        }
+        if ui
+            .button(model.t("ai.localmaxxer.add_connection"))
+            .clicked()
+        {
+            add = Some(ProviderKind::LocalMaxxer);
         }
     });
     ui.horizontal_wrapped(|ui| {

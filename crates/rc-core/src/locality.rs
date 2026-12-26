@@ -142,6 +142,8 @@ pub enum LocalitySource {
     WeightsElsewhere,
     /// A loopback endpoint of a provider whose protocol serves its own install.
     LoopbackEndpoint,
+    /// A native provider that runs its own executable process on this computer.
+    NativeExecutable,
     /// A private-network endpoint.
     PrivateNetworkEndpoint,
     /// A public endpoint.
@@ -163,6 +165,7 @@ impl LocalitySource {
             LocalitySource::VerifiedLocalWeights => "locality.source.verified",
             LocalitySource::WeightsElsewhere => "locality.source.elsewhere",
             LocalitySource::LoopbackEndpoint => "locality.source.endpoint",
+            LocalitySource::NativeExecutable => "locality.source.native",
             LocalitySource::PrivateNetworkEndpoint => "locality.source.endpoint",
             LocalitySource::RemoteEndpoint => "locality.source.endpoint",
             LocalitySource::OwnerStatement => "locality.source.statement",
@@ -178,6 +181,7 @@ impl LocalitySource {
             LocalitySource::VerifiedLocalWeights => "verified_local_weights",
             LocalitySource::WeightsElsewhere => "weights_elsewhere",
             LocalitySource::LoopbackEndpoint => "loopback_endpoint",
+            LocalitySource::NativeExecutable => "native_executable",
             LocalitySource::PrivateNetworkEndpoint => "private_network_endpoint",
             LocalitySource::RemoteEndpoint => "remote_endpoint",
             LocalitySource::OwnerStatement => "owner_statement",
@@ -408,6 +412,16 @@ pub fn classify(facts: &Facts<'_>) -> LocalityEvidence {
             Freshness::NeverObserved,
         )
         .with_detail("you classified this model as remote");
+    }
+    // 3a. A native executable provider launches its own local engine process; there is no
+    //     network endpoint that could forward the request elsewhere.
+    if facts.kind == ProviderKind::LocalMaxxer {
+        return LocalityEvidence::new(
+            Locality::OnDevice,
+            LocalitySource::NativeExecutable,
+            Freshness::NeverObserved,
+        )
+        .with_detail("LocalMaxxer runs as a local engine process owned by RCommander");
     }
     // 4. What the provider said about its own weights outranks network position **and** outranks a
     //    positive owner statement. Both are answers to one question — where the inference runs — and only

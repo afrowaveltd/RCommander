@@ -3319,8 +3319,10 @@ impl Model {
             && !self.has_workspace()
             && (routed
                 || self.ai_provider().is_some_and(|provider| {
-                    rc_core::providers::ProviderConnection::new("reader", provider.base_url())
-                        .looks_local()
+                    rc_core::providers::provider_endpoint_is_local(
+                        provider.kind(),
+                        provider.base_url(),
+                    )
                 })) {
             self.automatic_original_path(placement, &input)
                 .and_then(|path| {
@@ -3346,8 +3348,10 @@ impl Model {
                 if local_only_task {
                     generation::direct_locality(provider.as_ref(), name).is_on_device()
                 } else {
-                    rc_core::providers::ProviderConnection::new("reader", provider.base_url())
-                        .looks_local()
+                    rc_core::providers::provider_endpoint_is_local(
+                        provider.kind(),
+                        provider.base_url(),
+                    )
                 }
             })
         {
@@ -8702,6 +8706,8 @@ mod tests {
                 id: "default".into(),
                 kind: rc_core::providers::ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
+                executable: None,
+                models_dir: None,
                 startup: None,
                 account: None,
                 quota_group: None,

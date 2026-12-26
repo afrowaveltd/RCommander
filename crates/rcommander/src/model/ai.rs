@@ -94,6 +94,7 @@ pub fn provider_name(kind: ProviderKind) -> String {
         ProviderKind::LlamaCpp => "llama.cpp".to_string(),
         ProviderKind::DeepSeek => "DeepSeek".to_string(),
         ProviderKind::OllamaCloud => "Ollama Cloud".to_string(),
+        ProviderKind::LocalMaxxer => "LocalMaxxer".to_string(),
     }
 }
 
@@ -129,10 +130,16 @@ impl Model {
         use rc_core::providers::{ProviderConnection, ProviderKind};
         let agent = &self.settings.agent;
         let kind = ProviderKind::parse(&agent.provider_kind)?;
-        let connection = ProviderConnection {
+        let mut connection = ProviderConnection {
             kind,
             ..ProviderConnection::new("default", &agent.provider_url)
         };
+        if kind == ProviderKind::LocalMaxxer {
+            connection.executable =
+                Some(agent.provider_url.clone()).filter(|path| !path.trim().is_empty());
+            connection.models_dir = rc_core::providers::default_localmaxxer_models_dir()
+                .map(|path| path.to_string_lossy().to_string());
+        }
         Some(self.build_connection_provider(&connection, timeout, generation_timeout))
     }
 

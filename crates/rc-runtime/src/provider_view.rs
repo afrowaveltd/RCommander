@@ -366,7 +366,14 @@ fn row(
     ProviderRow {
         id: connection.id.clone(),
         kind: connection.kind.label().to_string(),
-        base_url: connection.base_url.clone(),
+        base_url: if connection.is_native_process() {
+            connection
+                .executable_path()
+                .map(str::to_string)
+                .unwrap_or_default()
+        } else {
+            connection.base_url.clone()
+        },
         locality,
         credential,
         enabled: connection.enabled,

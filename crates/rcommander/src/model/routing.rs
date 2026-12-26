@@ -109,10 +109,17 @@ impl Model {
                 .iter()
                 .any(|connection| connection.id == id)
             {
-                return ProviderConnection {
+                let mut connection = ProviderConnection {
                     kind,
                     ..ProviderConnection::new(id, kind.default_url())
                 };
+                if kind == providers::ProviderKind::LocalMaxxer {
+                    connection.executable = providers::default_localmaxxer_executable()
+                        .map(|path| path.to_string_lossy().to_string());
+                    connection.models_dir = providers::default_localmaxxer_models_dir()
+                        .map(|path| path.to_string_lossy().to_string());
+                }
+                return connection;
             }
             index += 1;
         }
@@ -237,6 +244,60 @@ impl Model {
         Ok(note)
     }
 
+    /// Detect an installed LocalMaxxer engine, its version/protocol, models and hardware.
+    ///
+    /// Fills the executable/models directory when they are still empty and returns the
+    /// owner-readable summary. This only performs a short engine handshake/probe; it never
+    /// loads a model, downloads anything or touches an independently running LocalMaxxer app.
+    pub fn detect_localmaxxer(
+        &self,
+        connection: &ProviderConnection,
+    ) -> Result<(Option<String>, Option<String>, String), String> {
+        let executable = connection
+            .executable_path()
+            .map(str::to_string)
+            .or_else(|| {
+                providers::default_localmaxxer_executable()
+                    .map(|path| path.to_string_lossy().to_string())
+            })
+            .ok_or_else(|| self.t("ai.localmaxxer.missing_executable"))?;
+        let models_dir = connection
+            .models_directory()
+            .map(str::to_string)
+            .or_else(|| {
+                providers::default_localmaxxer_models_dir()
+                    .map(|path| path.to_string_lossy().to_string())
+            });
+        let info = rc_llm::localmaxxer::inspect_engine(
+            std::path::Path::new(&executable),
+            models_dir.as_deref().map(std::path::Path::new),
+        )
+        .map_err(|error| {
+            self.tf(
+                "ai.localmaxxer.inspect_failed",
+                &[("reason", &error.to_string())],
+            )
+        })?;
+        let gpu = info.hardware["hw"]["gpus"][0]["name"]
+            .as_str()
+            .unwrap_or("?");
+        let models = if info.models.is_empty() {
+            "—".to_string()
+        } else {
+            info.models.join(", ")
+        };
+        let summary = self.tf(
+            "ai.localmaxxer.detected",
+            &[
+                ("version", &info.version),
+                ("protocol", &info.protocol.to_string()),
+                ("models", &models),
+                ("hardware", gpu),
+            ],
+        );
+        Ok((Some(executable), models_dir, summary))
+    }
+
     /// A provider for one configured connection: the injected one in tests, the real client
     /// otherwise. Refuses a URL the transport cannot dial instead of failing at connect time.
     pub fn provider_for_connection(
@@ -246,8 +307,7 @@ impl Model {
         if let Some(provider) = &self.ai_provider {
             return Ok(provider.clone());
         }
-        rc_core::providers::normalize_base_url(&connection.base_url)
-            .map_err(|error| error.to_string())?;
+        connection.validate().map_err(|error| error.to_string())?;
         Ok(self.build_connection_provider(connection, std::time::Duration::from_secs(5), None))
     }
 

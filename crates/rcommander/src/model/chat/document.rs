@@ -465,11 +465,12 @@ impl Model {
             .ai_provider()
             .ok_or_else(|| DraftRefusal::NoProvider(self.t("ai.provider.unknown")))?;
         if self.chat_is_private()
-            && !(rc_core::providers::ProviderConnection::new("document", provider.base_url())
-                .looks_local()
-                && provider
-                    .model_details(&self.settings.agent.model)
-                    .is_ok_and(|details| details.is_some_and(|details| details.local_weights)))
+            && !(rc_core::providers::provider_endpoint_is_local(
+                provider.kind(),
+                provider.base_url(),
+            ) && provider
+                .model_details(&self.settings.agent.model)
+                .is_ok_and(|details| details.is_some_and(|details| details.local_weights)))
         {
             return Err(DraftRefusal::NotLocal(self.t("ai.privacy.local_only")));
         }

@@ -1669,6 +1669,7 @@ fn connection_for(binding: &GenerationBinding) -> Option<ProviderConnection> {
         "strata" => ProviderKind::Strata,
         "deepseek" => ProviderKind::DeepSeek,
         "ollama-cloud" => ProviderKind::OllamaCloud,
+        "localmaxxer" => ProviderKind::LocalMaxxer,
         _ => return None,
     };
     let mut connection = ProviderConnection::new(
@@ -1716,6 +1717,14 @@ fn service_class(
         ProviderKind::LlamaCpp => {
             if local_weights() {
                 ServiceClass::LlamaCppLocal
+            } else {
+                ServiceClass::Other
+            }
+        }
+        ProviderKind::LocalMaxxer => {
+            if local_weights() {
+                // Local engine compression behaviour matches the other local engine class.
+                ServiceClass::StrataLocal
             } else {
                 ServiceClass::Other
             }

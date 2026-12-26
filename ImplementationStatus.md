@@ -20417,3 +20417,74 @@ wired into `ProviderKind`/Settings UI/dispatch or benchmark database. Commit
   provider/presets, staged connection diagnostics/export, benchmark database,
   routing coordination, production visual transport/takeover, chat tool grouping,
   SOUL import/export/history UI/templates, autonomous local-model demo).
+
+
+## Production integration slice (2026-12-26)
+
+### Priority 1 — quota settlement reliability (commit `288dbda7`)
+
+- Root cause reproduced: the pending-synthesis test polled the ledger after the
+  worker finished, while `QuotaLedger::save` on Windows could fail a single
+  `NamedTempFile::persist` replace under file contention and had no recovery/retry;
+  the worker ended with a stale on-disk reservation. Logged disk/memory/receipt
+  diagnostics confirmed the settled reservation persisted on disk while the UI job
+  was done.
+- Fix: `QuotaLedger::save` uses the shared validated atomic writer and retries only
+  transient Windows access/sharing failures (bounded 25x10 ms), refuses to replace a
+  directory and never deletes the last valid ledger. New regression test
+  `a_settled_reservation_is_durable_while_another_thread_reads_the_ledger`.
+- Full `rcommander --lib` run with the diagnostic instrumentation passed; the
+  lifecycle test timeout is back at a short 30 s bound and reports branch, disk and
+  memory reservation state, receipt and request count on failure.
+
+### Priority 2 — LocalMaxxer integration (documentation: `Docs/LocalMaxxerIntegration-2026-12-26.md`)
+
+- `ProviderKind::LocalMaxxer` wired through core provider validation, native
+  executable/models-dir connection fields, locality (`OnDevice`/`NativeExecutable`),
+  model discovery/observe (native models default local/free with 32,768-token
+  working context), credential/lifecycle/routing/dispatch checks, provider view and
+  Settings Models tab (Add LocalMaxxer, executable/models directory fields, Detect
+  engine, existing Discover/validation/persistence, locale keys en/cs/ar in both
+  locale trees).
+- `LocalMaxxerProvider` gains a shared engine cache keyed by
+  `(executable, models_dir)`, explicit `shutdown_all()` called from app exit,
+  interruptible shutdown that cancels an in-flight generation without deadlocking,
+  default context reporting (32,768) and detect/inspect summary.
+- Privacy checks now recognise native providers (`provider_endpoint_is_local`)
+  rather than treating an executable path as a remote URL.
+- Real end-to-end test `crates/rcommander/tests/localmaxxer_workflow.rs` (ignored)
+  passed against `lmx-engine 0.2.0` / `qwen4-35b-a3b` Q8_0: detect, discover, select,
+  streamed reply `LMX-CHAT-OK` (251 tokens charged), second reply `LMX-SECOND`,
+  cancel to `(stopped)`, settings save/reopen preserving connection/model/context
+  without secrets. 15 `localmaxxer` unit tests pass; GUI manual confirmation remains.
+
+### Priority 5 — resource coordination service (documentation: `Docs/ResourceCoordination-2026-12-26.md`)
+
+- Added `rc_runtime::resource_coordination` with measured/injected snapshots,
+  reservation lifecycle and terminal states, recheck for external pressure,
+  structured blocks/actions, recovery after interruption, and 9 deterministic tests
+  covering concurrent requests, external allocation, cancellation, crash/restart,
+  missing telemetry, no GPU and memory becoming sufficient.
+- Windows DXGI memory telemetry is not yet wired (VRAM reported unknown with
+  reason); coordinator is not yet enforced by every model-load path and has no
+  dedicated overview panel. `rcommander resources status --json` works.
+
+### Priority 7 — diagnostic CLI (documentation: `Docs/ProviderDiagnosticsCli-2026-12-26.md`)
+
+- Added `providers list|inspect|test|diagnose`, `models list`, `resources status`
+  and `--json`/`--allow-remote` to the existing binary; read-only, no automatic
+  downloads/inference/secret display, non-loopback HTTP requires `--allow-remote`,
+  exit codes 0/1/2. `resources status --json` verified on this machine.
+
+### Still open / not claimed complete
+
+- Priorities 3 (structured scheduler experiment with LocalMaxxer: protocol is
+  text-JSON and `requires_tools=false`, adapter still refuses native tools; no real
+  scheduler run yet), 4 (Strata desktop real credential/endpoint verification and
+  connection-mode UI), 6 (generic OpenAI-compatible provider/presets), 8 (benchmark
+  database/runner/charts), 9 (tool group UI/generation status/output continuation),
+  10 (autonomous local coding demo), 11 backlog (visual transport/takeover, SOUL
+  import/export/history/templates), plus resource coordinator enforcement/UI,
+  Windows GPU telemetry, LocalMaxxer browse buttons/idle-unload controls, and
+  diagnostic UI/export integration. Windows release build/launch not yet done in
+  this slice at the time of this note.
