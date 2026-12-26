@@ -515,7 +515,7 @@ fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
         // dispatch settle the already sent request before checking the call count.
         // The dispatcher is a separate worker; the full parallel suite can starve it
         // for long stretches, so the bound is generous but still finite.
-        let deadline = Instant::now() + Duration::from_secs(30);
+        let deadline = Instant::now() + Duration::from_secs(90);
         loop {
             let ledger = rc_core::quota::QuotaLedger::load_in(
                 model.config_dir(),

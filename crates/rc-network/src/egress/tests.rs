@@ -266,6 +266,9 @@ impl Fixture {
                     Ok((mut socket, _)) => {
                         counter.fetch_add(1, Ordering::AcqRel);
                         served += 1;
+                        // Accepted sockets inherit O_NONBLOCK on Windows; make the
+                        // connection blocking before read timeouts are used.
+                        socket.set_nonblocking(false).unwrap();
                         socket
                             .set_read_timeout(Some(Duration::from_secs(5)))
                             .unwrap();
