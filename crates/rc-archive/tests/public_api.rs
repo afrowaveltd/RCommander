@@ -79,6 +79,9 @@ fn the_whole_panel_workflow_works_through_the_public_api() {
     let mut sink: Vec<u8> = Vec::new();
     assert_eq!(reader.copy_to("docs/readme.txt", &mut sink).unwrap(), 7);
     assert_eq!(sink, b"read me");
+    // Windows requires the archive reader handle to be closed before the archive can be
+    // replaced by a mutation; a held handle is refused cleanly (see mutate tests).
+    drop(reader);
 
     // Extract everything, a subset, and one member to a chosen file.
     let out = tree.root.join("out");

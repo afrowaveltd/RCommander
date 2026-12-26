@@ -59,9 +59,16 @@ pub fn add_to_zip(
         writer.finish().map_err(|e| zip_error_for(zip, None, e))?;
         outcome
     };
+    // Release the reader handle to the original archive before replacing it. Windows
+    // rejects replacing a file while an unclosed handle without delete sharing exists
+    // (and third-party readers may hold their own handles).
+    drop(backend);
 
     temp.as_file_mut()
         .flush()
+        .map_err(|e| ArchiveError::io(zip, e))?;
+    temp.as_file()
+        .sync_all()
         .map_err(|e| ArchiveError::io(zip, e))?;
     let archive_size = temp
         .as_file()
@@ -117,8 +124,13 @@ pub fn remove_from_zip(zip: &Path, members: &[String]) -> Result<u64> {
         backend.copy_entries_into(&mut writer, &wanted)?;
         writer.finish().map_err(|e| zip_error_for(zip, None, e))?;
     }
+    // See add_to_zip: the original reader must be closed before replacing on Windows.
+    drop(backend);
     temp.as_file_mut()
         .flush()
+        .map_err(|e| ArchiveError::io(zip, e))?;
+    temp.as_file()
+        .sync_all()
         .map_err(|e| ArchiveError::io(zip, e))?;
     temp.persist(zip)
         .map_err(|e| ArchiveError::io(zip, e.error))?;
@@ -326,5 +338,118 @@ mod tests {
         assert!(report.ok, "{:?}", report.errors);
         assert_eq!(report.entries, 5);
         assert!(report.bytes_read > 0);
+    }
+    #[test]
+    fn unicode_member_names_round_trip_through_add_and_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = sample_zip(dir.path());
+        let extra = dir.path().join("extra");
+        fs::create_dir_all(&extra).unwrap();
+        let name = "příliš-žluťoučký-kůň-🙂.txt";
+        fs::write(extra.join(name), "český obsah\nline two".as_bytes()).unwrap();
+        add_to_zip(&zip, &[extra.join(name)], &extra, 6, None).unwrap();
+        {
+            let mut archive = open(&zip).unwrap();
+            assert_eq!(
+                archive.read(name).unwrap(),
+                "český obsah\nline two".as_bytes()
+            );
+        }
+        assert_eq!(remove_from_zip(&zip, &[name.to_string()]).unwrap(), 1);
+        assert_eq!(listing(&zip), ["a.txt", "b.txt", "dir", "dir/c.txt"]);
+    }
+
+    #[test]
+    fn empty_archive_add_and_remove_keep_a_valid_zip_and_clean_temporary_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = dir.path().join("empty.zip");
+        create(&zip, &[], &PackOptions::default()).unwrap();
+        assert!(listing(&zip).is_empty());
+        let extra = dir.path().join("extra");
+        fs::create_dir_all(&extra).unwrap();
+        fs::write(extra.join("one.txt"), b"one").unwrap();
+        add_to_zip(&zip, &[extra.join("one.txt")], &extra, 6, None).unwrap();
+        assert_eq!(listing(&zip), ["one.txt"]);
+        assert_eq!(remove_from_zip(&zip, &["one.txt".to_string()]).unwrap(), 1);
+        assert!(listing(&zip).is_empty());
+        assert_eq!(remove_from_zip(&zip, &["missing".to_string()]).unwrap(), 0);
+        assert!(
+            crate::test(&zip, &rc_core::ops::CancelToken::new())
+                .unwrap()
+                .ok
+        );
+        // No temporary files are left behind by successful rewrites.
+        let leftovers: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".tmp") || name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[test]
+    fn an_archive_held_open_by_another_handle_is_either_replaced_safely_or_refused_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = sample_zip(dir.path());
+        let before = fs::read(&zip).unwrap();
+        let extra = dir.path().join("extra");
+        fs::create_dir_all(&extra).unwrap();
+        fs::write(extra.join("new.txt"), b"newcomer").unwrap();
+        // Hold a read handle without delete sharing on Windows: replacement must fail
+        // cleanly, leave the original readable and remove the temporary file.
+        let held = fs::File::open(&zip).unwrap();
+        let result = add_to_zip(&zip, &[extra.join("new.txt")], &extra, 6, None);
+        drop(held);
+        match result {
+            Ok(_) => {
+                // Unix permits replacing an open inode; the new archive must be valid.
+                assert!(
+                    crate::test(&zip, &rc_core::ops::CancelToken::new())
+                        .unwrap()
+                        .ok
+                );
+            }
+            Err(ArchiveError::Io { .. }) => {
+                assert_eq!(
+                    fs::read(&zip).unwrap(),
+                    before,
+                    "original is untouched on refusal"
+                );
+                assert_eq!(listing(&zip), ["a.txt", "b.txt", "dir", "dir/c.txt"]);
+            }
+            Err(other) => panic!("unexpected error: {other:?}"),
+        }
+        let leftovers: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".tmp") || name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "failed replacement cleans its temp file: {leftovers:?}"
+        );
+    }
+
+    #[test]
+    fn a_failed_add_cleans_its_temporary_file_and_keeps_the_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let zip = sample_zip(dir.path());
+        let before = fs::read(&zip).unwrap();
+        let missing = dir.path().join("ghost.txt");
+        let error = add_to_zip(&zip, &[missing], dir.path(), 6, None).unwrap_err();
+        assert!(matches!(error, ArchiveError::Io { .. }), "{error:?}");
+        assert_eq!(fs::read(&zip).unwrap(), before);
+        let leftovers: Vec<String> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| name.starts_with(".tmp") || name.ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "temporary file left behind: {leftovers:?}"
+        );
     }
 }
