@@ -8823,3 +8823,49 @@ Checked: fmt clean; workspace clippy `-D warnings` clean; rc-runtime 591/0/3 ign
 rc-network 114/114, rc-agent server_protocol 44/44, targeted rcommander/rc-core tests
 green. Full workspace test stops at pre-existing rc-archive Windows temp-file
 PermissionDenied failures (4 mutate tests); document and leave for owner/next slice.
+
+## 2026-12-26 — Strata desktop-host repair and LocalMaxxer IPC adapter
+
+**Commits:** `d06a2550` (Windows ZIP handle release), `f721e65f` (validated
+atomic persistence + concurrent SOUL merge), `88694d81` (Strata desktop-host
+v1 fallback), `cc04f1f6` (LocalMaxxer `lmx-engine` IPC adapter + live checks).
+
+**Strata diagnosis:** owner endpoint `http://127.0.0.1:47831/v1` is the Strata
+desktop host (0.2.44), not the engine (dynamic port; observed 18500, launcher
+8080). `StrataProvider` failed because desktop host has no `/health`/`/props`;
+fixed with host `/v1/models` fallback while preserving engine `/props` evidence.
+Live engine on 8080 with `qwen3.8-flash-next-coder-iq1_m`: context 262,144,
+tools/thinking/local weights confirmed, non-streaming + streaming `STRATA-OK`
+with 60/39 usage tokens. Engine stopped after test. Desktop-host end-to-end
+with app running and Serving key not tested (fixture covers shape).
+
+**LocalMaxxer:** installed `lmx-engine 0.2.0 (protocol 1)` at
+`C:/Program Files/LocalMaxxer/resources/engine/lmx-engine.exe`; model
+`qwen4-35b-a3b` (Q8_0) in `%LOCALAPPDATA%/LocalMaxxer/models`, supplied via
+`LMX_MODELS`. Adapter lives in `crates/rc-llm/src/localmaxxer.rs` (exported);
+14 mock-IPC tests pass; live handshake/probe (hardware report) and bounded
+generation (`LMX-OK`, 31/4 tokens, 10.1 s incl. load) pass. Not yet wired to
+`ProviderKind`, settings/dispatch/UI, or performance database.
+
+**Remaining priorities:** Priority 4 universal presets/generic compatible
+provider; Priority 5 per-connection staged diagnostic service + Test/Diagnose
+UI + sanitized export; Priority 6 benchmark DB; Priority 7 routing/resource
+coordination; Priority 8 production visual transport/wiring and visible
+takeover; Priority 9 tool-operation grouping + generation/context presentation;
+Priority 10 SOUL import/export, revision history UI, role templates; Priority 11
+autonomous local-model demo. No paid calls, downloads, releases or force-push.
+
+**Additional baseline fix:** `9575a17d` makes rc-core Windows tests portable
+(gates Unix mount-table fixtures, platform-safe missing/outside paths, Windows
+directory flush via backup semantics). `rc-core --lib` 1006/0/4; clippy clean.
+
+## Final status for this session
+
+Commits pushed on `main`: `88694d81` (Strata host), `cc04f1f6` (LocalMaxxer
+IPC adapter), `9575a17d` (rc-core Windows baseline), `51ed552e` (remote/workflow
+Windows tests), plus test-stability commit (Windows accepted sockets, parallel
+dispatch wait). Workspace `--no-fail-fast`: 4392 passed, 1 failed, 44 ignored;
+only remaining failure is the rcommander progressive-lifecycle quota wait under
+full parallel load (passes alone in 0.40 s). Release build not run. Remaining
+priorities and detailed evidence are in `ImplementationStatus.md` and the four
+new local-inference docs listed above.

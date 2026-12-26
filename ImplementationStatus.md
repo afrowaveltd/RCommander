@@ -20346,3 +20346,74 @@ Final local checks (Windows, Edge 143 via `RC_CHROME_PROGRAM`):
 Outstanding gaps: live MolmoWeb2 model inference/transport wiring, scenario E live tiny
 model run, visible-window automated GUI takeover test, and pre-existing rc-archive
 Windows test failures.
+
+## Strata Windows diagnosis and desktop-host compatibility (2026-12-26)
+
+See `Docs/StrataWindowsDiagnosis-2026-12-26.md`. Root cause of RCommander's
+failure: the owner's connection URL `http://127.0.0.1:47831/v1` is the Strata
+desktop host, whose OpenAI-compatible `/v1` surface has no engine `/health` or
+`/props`; `StrataProvider` required engine `/health` before discovery. The
+provider now falls back to `/v1/models` host entries (`owned_by=strata`,
+`status.value=loaded`) while refusing impostor health JSON, keeps direct-engine
+`/props` local-weight/tool/thinking proof preferred, and leaves host-mode
+tools/reasoning explicitly unconfirmed. Live direct-engine verification with
+the installed `qwen3.8-flash-next-coder-iq1_m` on port 8080: context 262,144,
+capabilities `completion/tools/thinking`, `local_weights=true`, non-streaming
+and streaming answers `STRATA-OK` with usage (60/39 tokens). Real desktop-host
+call with a running desktop app remains unverified (fixture-tested); engine was
+stopped after verification. Commit `88694d81`.
+
+
+## LocalMaxxer native IPC adapter (2026-12-26)
+
+See `Docs/LocalMaxxerProvider-2026-12-26.md`. Investigated LocalMaxxer upstream
+(MIT) and the owner's installed Windows engine `lmx-engine 0.2.0 (protocol 1)`;
+no HTTP API; framed JSON stdio IPC (4-byte LE length, 16 MiB max). Implemented
+`rc_llm::LocalMaxxerProvider` with owned process lifecycle, handshake/version
+enforcement, catalogue discovery, load/unload, plain streaming/non-streaming
+generation, reasoning-field separation, usage/cached-token stats, cancellation
+with terminal-frame drain and stale-frame rejection, crash/timeout reporting,
+hardware probe and clean shutdown; never enables LocalMaxxer's own desktop/agent
+tools and refuses RCommander tool requests/history explicitly. 14 deterministic
+mock-IPC tests pass; live handshake/discovery/probe and a bounded real
+generation with the already installed `qwen4-35b-a3b` (Q8_0) returned `LMX-OK`
+(31 prompt / 4 answer tokens, 10.1 s incl. load) with clean shutdown. Not yet
+wired into `ProviderKind`/Settings UI/dispatch or benchmark database. Commit
+`cc04f1f6`.
+
+## Windows baseline test portability and LocalMaxxer/Strata docs (2026-12-26)
+
+- `rc-core` Windows baseline: Linux-only mount-table fixtures are gated to
+  Unix; missing-directory/outside-scope/inventory-path tests use platform-safe
+  fixtures; `sync_directory` now uses Windows `FILE_FLAG_BACKUP_SEMANTICS` +
+  `FlushFileBuffers` (measured durability). `rc-core --lib` 1006 passed, 0
+  failed, 4 ignored; `rc-core` clippy `-D warnings` clean. Commit `9575a17d`.
+- New docs: `Docs/StrataWindowsDiagnosis-2026-12-26.md`,
+  `Docs/LocalMaxxerProvider-2026-12-26.md`,
+  `Docs/LocalProviderCompatibility-2026-12-26.md`,
+  `Docs/LocalInferenceBenchmarks-2026-12-26.md`.
+
+## Final gates for this slice (2026-12-26, Windows 11, Rust stable)
+
+- `cargo fmt --all --check` clean; clippy `-D warnings` clean for rc-core, rc-llm,
+  rc-network, rc-remote, rcommander (all targets).
+- `cargo test --locked --workspace --no-fail-fast`: 4392 passed, 1 failed,
+  44 ignored. The single failure is
+  `rcommander --lib ui::chat_window::clipboard_tests::progressive_lifecycle::cancelled_or_changed_evidence_stops_the_running_synthesis`
+  timing out waiting for the quota ledger under the full parallel suite; it
+  passes alone in 0.40 s (and the wait bound was raised 30 s -> 90 s). Needs
+  isolation/investigation; all other tests including the previously failing
+  rc-archive, rc-core, rc-network, rc-remote, native_workflow, research_workflow
+  and ui_smoke targets pass.
+- Isolated confirmations: rc-core lib 1006/0/4; rc-llm lib 87/0/1;
+  rc-network lib 114/114; rc-network egress test alone passes; rc-remote lib
+  128/0; rcommander native_workflow 4/4, research_workflow 1/1, ui_smoke
+  135/0/1 ignored.
+- Windows release build was not run in this slice; the executable was not
+  relaunched. No hosted CI run for the new commits was checked from this session
+  (pushes to `main` succeeded: `88694d81`, `cc04f1f6`, `9575a17d`, `51ed552e`,
+  plus the test-stability commit).
+- Priorities 4-11 remain materially incomplete (generic OpenAI-compatible
+  provider/presets, staged connection diagnostics/export, benchmark database,
+  routing coordination, production visual transport/takeover, chat tool grouping,
+  SOUL import/export/history UI/templates, autonomous local-model demo).
