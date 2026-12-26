@@ -29,6 +29,9 @@ Verification:
 - Focused: `provider_capability_inspection` 8/8; runtime `provider_*` 47/47; `provider_plugin` 6/6;
   Strata 13/13; `i18n_keys` 5/5; setup-guide and dynamic-chapter UI smoke passed.
 
+
+Hosted CI: Quality gates run 52016381305 on c077a061 completed success (Linux workspace and Windows authentication guard). Linux UI regressions run 52016381356 failed once in step Volume picker, settings and Markdown (exit 101; logs admin-only); all step commands and full Linux workspace suite passed locally in WSL Debian 13 (Rust 1.101); retried on the following documentation/comment commit.
+
 Known limits / next actions:
 1. Release build: `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0
    (4m 36s). Release CLI smoke on isolated scratch profile: `--version`,

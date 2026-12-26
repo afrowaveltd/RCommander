@@ -69,6 +69,17 @@ Verification (Windows, 2026-12-26):
   (`20261226-220338-0.1.0-alpha-local+dirty (commit 9b39ee7e1771)`), `providers guide-tree --json`
   (`ok:true`, `passive:true`, built-in + known chapters), `providers list --json` and
   `config list --level=simple --json` all exit 0; owner real `settings.toml` SHA-256 unchanged.
+- Hosted CI for code commit `c077a061163d02554381e03952c4e17b9cc7a2ec`: **Quality gates run
+  [52016381305](https://github.com/afrowaveltd/RCommander/actions/runs/52016381305) completed
+  success** (Linux workspace job success, Windows authentication guard success; opt-in jobs
+  skipped). **Linux UI regressions run
+  [52016381356](https://github.com/afrowaveltd/RCommander/actions/runs/52016381356) failed once**
+  in step `Volume picker, settings and Markdown` (exit 101); logs are admin-only. Every command
+  of that step and the full Linux workspace suite passed locally in WSL Debian 13 (Rust 1.101),
+  so it is recorded as a transient CI failure, not as a verified test pass on that run. The
+  following documentation/comment commit retriggers Linux UI regressions; its own run is checked
+  separately.
+
 
 Known limits (unchanged from design doc): background discovery not yet moved off the existing
 discovery path; inference verification checks busy state but does not use the full resource

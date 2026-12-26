@@ -6709,6 +6709,8 @@ fn the_setup_guide_opens_language_first_and_renders_tree_and_step_detail() {
     let _ = harness.get_by_label("alpha.txt");
 }
 
+// Milestone 2B: verifies the dynamic provider chapter tree and passive diagnosis
+// render offline without any network, engine start or configuration change.
 #[test]
 fn dynamic_provider_chapter_renders_diagnostics_and_repairs_offline() {
     use rc_core::providers::{ProviderConnection, ProviderKind};
