@@ -224,6 +224,52 @@ pub struct ProviderPluginCredit {
     pub provenance: Option<String>,
 }
 
+/// Display level a declarative setup chapter contributes at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SetupChapterLevel {
+    Simple,
+    Advanced,
+    Full,
+}
+
+impl SetupChapterLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Simple => "simple",
+            Self::Advanced => "advanced",
+            Self::Full => "full",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "simple" => Some(Self::Simple),
+            "advanced" => Some(Self::Advanced),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
+/// Declarative Setup Guide chapter contributed by a provider package.
+///
+/// This is data only: the host renders it through the shared Guide contract for connections
+/// whose `definition_id` matches the package definition. It carries no executable content,
+/// commands or permission grants; an optional linked operation is only used to decide whether
+/// the chapter is relevant, never executed by showing a chapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderPluginSetupChapter {
+    /// Stable suffix within the plugin; the effective host id is `plugin:<plugin.id>:<id>`.
+    pub id: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub level: SetupChapterLevel,
+    pub search_terms: Vec<String>,
+    pub order: u32,
+    /// Optional capability that gates whether the chapter is relevant for a connection.
+    pub operation: Option<crate::provider_operations::ProviderOperation>,
+}
+
 /// A parsed provider plugin manifest.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderPluginManifest {
@@ -239,6 +285,8 @@ pub struct ProviderPluginManifest {
     pub definition: ProviderPluginDefinition,
     pub contribution_priority: u8,
     pub operations: Vec<ProviderPluginOperation>,
+    /// Declarative Setup Guide chapters scoped to this package's definition identity.
+    pub setup_chapters: Vec<ProviderPluginSetupChapter>,
     /// For `process` plugins: fixed argv of the isolated worker (never executed by discovery).
     pub process_command: Option<Vec<String>>,
     pub credits: Vec<ProviderPluginCredit>,
@@ -490,6 +538,8 @@ fn read_manifest(directory: &Path, path: &Path) -> Result<ProviderPluginManifest
         .and_then(toml::Value::as_bool)
         .unwrap_or(true);
 
+    let setup_chapters = parse_setup_chapters(table)?;
+
     let mut contribution_priority = 100u8;
     let mut operations = Vec::new();
     if let Some(contribution) = optional_table(table, "contribution")? {
@@ -606,9 +656,124 @@ fn read_manifest(directory: &Path, path: &Path) -> Result<ProviderPluginManifest
         },
         contribution_priority,
         operations,
+        setup_chapters,
         process_command,
         credits,
     })
+}
+
+fn parse_setup_chapters(
+    table: &toml::map::Map<String, toml::Value>,
+) -> Result<Vec<ProviderPluginSetupChapter>, String> {
+    let Some(setup) = optional_table(table, "setup")? else {
+        return Ok(Vec::new());
+    };
+    let Some(chapter_value) = setup.get("chapter") else {
+        return Ok(Vec::new());
+    };
+    let entries = chapter_value
+        .as_array()
+        .ok_or_else(|| "setup.chapter must be an array of tables".to_string())?;
+    if entries.len() > 16 {
+        return Err("setup.chapter may contain at most 16 chapters".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut chapters = Vec::new();
+    for entry in entries {
+        let entry = entry
+            .as_table()
+            .ok_or_else(|| "each setup.chapter entry must be a table".to_string())?;
+        let id = required_string(entry, "id", "setup.chapter.id")?;
+        if id.is_empty()
+            || id.len() > 48
+            || !id.chars().all(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+            })
+        {
+            return Err(format!(
+                "setup.chapter.id `{id}` must be 1-48 ASCII letters, digits, dots, underscores or hyphens"
+            ));
+        }
+        if !seen.insert(id.clone()) {
+            return Err(format!("duplicate setup.chapter id `{id}`"));
+        }
+        let title = required_string(entry, "title", "setup.chapter.title")?;
+        if title.len() > 80 {
+            return Err(format!(
+                "setup.chapter `{id}` title is longer than 80 characters"
+            ));
+        }
+        let description = entry
+            .get("description")
+            .and_then(toml::Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_string);
+        if description.as_ref().is_some_and(|text| text.len() > 320) {
+            return Err(format!(
+                "setup.chapter `{id}` description is longer than 320 characters"
+            ));
+        }
+        let level = match entry.get("level").and_then(toml::Value::as_str) {
+            None => SetupChapterLevel::Advanced,
+            Some(text) => SetupChapterLevel::parse(text).ok_or_else(|| {
+                format!("setup.chapter `{id}` level must be simple, advanced or full")
+            })?,
+        };
+        let order = entry
+            .get("order")
+            .and_then(toml::Value::as_integer)
+            .map(|value| {
+                if (0..=1000).contains(&value) {
+                    Ok(value as u32)
+                } else {
+                    Err(format!(
+                        "setup.chapter `{id}` order must be between 0 and 1000"
+                    ))
+                }
+            })
+            .transpose()?
+            .unwrap_or(500);
+        let operation = match entry.get("operation").and_then(toml::Value::as_str) {
+            None => None,
+            Some(text) => Some(
+                crate::provider_operations::ProviderOperation::parse(text).ok_or_else(|| {
+                    format!("setup.chapter `{id}` operation `{text}` is not a known operation")
+                })?,
+            ),
+        };
+        let mut search_terms = Vec::new();
+        if let Some(terms) = entry.get("search_terms") {
+            let terms = terms
+                .as_array()
+                .ok_or_else(|| format!("setup.chapter `{id}` search_terms must be an array"))?;
+            if terms.len() > 12 {
+                return Err(format!(
+                    "setup.chapter `{id}` may have at most 12 search_terms"
+                ));
+            }
+            for term in terms {
+                let term = term
+                    .as_str()
+                    .ok_or_else(|| format!("setup.chapter `{id}` search_terms must be strings"))?
+                    .trim();
+                if !term.is_empty() && term.len() <= 64 {
+                    search_terms.push(term.to_string());
+                }
+            }
+        }
+        chapters.push(ProviderPluginSetupChapter {
+            id,
+            title,
+            description,
+            level,
+            search_terms,
+            order,
+            operation,
+        });
+    }
+    chapters.sort_by(|left, right| (left.order, &left.id).cmp(&(right.order, &right.id)));
+    Ok(chapters)
 }
 
 fn parse_compatibility(
@@ -914,5 +1079,77 @@ note = "adjusts context through the synthetic adapter"
         assert_eq!(catalog.plugins.len(), 1);
         assert_eq!(catalog.problems.len(), 1);
         assert!(catalog.problems[0].reason.contains("duplicate"));
+    }
+
+    #[test]
+    fn setup_chapters_are_declarative_data_only_and_validated() {
+        use crate::provider_operations::ProviderOperation;
+        let root = tempfile::tempdir().unwrap();
+        let body = valid_manifest("chapter.plugin", 1, "0.1.0")
+            + r#"
+[[setup.chapter]]
+id = "performance"
+title = "Performance"
+description = "Data only chapter"
+level = "advanced"
+order = 5
+operation = "generate"
+search_terms = ["vram", "gpu"]
+
+[[setup.chapter]]
+id = "diagnostics"
+title = "Diagnostics"
+level = "simple"
+"#;
+        write_manifest(root.path(), "chapter.plugin", &body);
+        let catalog = ProviderPluginCatalog::discover_in(root.path());
+        assert!(catalog.problems.is_empty(), "{:?}", catalog.problems);
+        let plugin = &catalog.plugins[0];
+        assert_eq!(plugin.setup_chapters.len(), 2);
+        assert_eq!(plugin.setup_chapters[0].id, "performance");
+        assert_eq!(plugin.setup_chapters[0].level, SetupChapterLevel::Advanced);
+        assert_eq!(plugin.setup_chapters[0].order, 5);
+        assert_eq!(
+            plugin.setup_chapters[0].operation,
+            Some(ProviderOperation::Generate)
+        );
+        assert_eq!(plugin.setup_chapters[1].level, SetupChapterLevel::Simple);
+        // Declarative chapter data does not add executable operations or permissions.
+        assert_eq!(plugin.operations.len(), 1);
+        assert_eq!(plugin.kind, SourceKind::DeclarativePlugin);
+
+        let duplicate = valid_manifest("chapter.duplicate", 1, "0.1.0")
+            + r#"
+[[setup.chapter]]
+id = "same"
+title = "One"
+[[setup.chapter]]
+id = "same"
+title = "Two"
+"#;
+        write_manifest(root.path(), "chapter.duplicate", &duplicate);
+        let catalog = ProviderPluginCatalog::discover_in(root.path());
+        assert!(
+            catalog
+                .problems
+                .iter()
+                .any(|problem| problem.reason.contains("duplicate setup.chapter"))
+        );
+
+        let bad = valid_manifest("chapter.bad", 1, "0.1.0")
+            + r#"
+[[setup.chapter]]
+id = "bad"
+title = "Bad"
+level = "teleport"
+"#;
+        write_manifest(root.path(), "chapter.bad", &bad);
+        let catalog = ProviderPluginCatalog::discover_in(root.path());
+        assert!(
+            catalog
+                .problems
+                .iter()
+                .any(|problem| problem.reason.contains("level"))
+        );
     }
 }

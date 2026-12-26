@@ -11,6 +11,8 @@ use rc_core::generation::{
 use rc_network::egress::InferenceAccess;
 use serde_json::{Value, json};
 use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 const CHAT_PATH: &str = "/v1/chat/completions";
@@ -22,6 +24,7 @@ pub struct StrataProvider {
     timeout: Duration,
     generation_timeout: Option<Duration>,
     api_key: Option<String>,
+    last_surface: Arc<AtomicU8>,
 }
 
 impl std::fmt::Debug for StrataProvider {
@@ -40,6 +43,7 @@ impl StrataProvider {
             timeout: crate::DEFAULT_TIMEOUT,
             generation_timeout: None,
             api_key: None,
+            last_surface: Arc::new(AtomicU8::new(0)),
         }
     }
 
@@ -310,9 +314,12 @@ impl StrataProvider {
         control: &StreamControl,
     ) -> Result<Vec<Observation>, LlmError> {
         if let Some(engine) = self.engine_observations(client, control)? {
+            self.last_surface.store(1, Ordering::Release);
             return Ok(engine);
         }
-        self.host_observations(client, control)
+        let host = self.host_observations(client, control)?;
+        self.last_surface.store(2, Ordering::Release);
+        Ok(host)
     }
 
     fn exact(
@@ -475,6 +482,14 @@ impl Provider for StrataProvider {
                 .map_err(|error| LlmError::new(error.to_string()))
         })?;
         super::reviewed_reply(rc_core::providers::ProviderKind::Strata, request, reply)
+    }
+
+    fn last_surface(&self) -> Option<crate::ProviderSurface> {
+        match self.last_surface.load(Ordering::Acquire) {
+            1 => Some(crate::ProviderSurface::DirectEngine),
+            2 => Some(crate::ProviderSurface::DesktopHost),
+            _ => None,
+        }
     }
 
     fn list_models(&self) -> Result<Vec<Model>, LlmError> {

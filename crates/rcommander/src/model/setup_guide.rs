@@ -37,6 +37,13 @@ pub struct SetupGuideState {
     /// The saved progress file was unreadable; never overwrite it without an explicit action.
     pub progress_corrupt: bool,
     pub diagnostic_report: Vec<String>,
+    /// Selected dynamic Guide chapter (`ai.*`, `provider:<id>...`, `plugin:...`), when the right
+    /// panel is showing a provider-aware chapter instead of a scalar setting step.
+    pub chapter_id: Option<String>,
+    /// Model selector inside the current chapter (catalogue id).
+    pub chapter_model_id: Option<String>,
+    /// Repair proposal selected for review in the current chapter.
+    pub selected_repair: Option<String>,
 }
 
 impl Default for SetupGuideState {
@@ -61,6 +68,9 @@ impl Default for SetupGuideState {
             status_key: None,
             progress_corrupt: false,
             diagnostic_report: Vec::new(),
+            chapter_id: None,
+            chapter_model_id: None,
+            selected_repair: None,
         }
     }
 }
@@ -146,6 +156,8 @@ impl Model {
             return;
         };
         self.setup_guide.step_id = descriptor.id.to_string();
+        self.setup_guide.chapter_id = None;
+        self.setup_guide.selected_repair = None;
         self.setup_guide.proposal = None;
         self.setup_guide.target = match descriptor.id {
             "ai.connection.enabled" => self
@@ -250,6 +262,50 @@ impl Model {
         self.setup_guide_save_progress_best_effort();
     }
 
+    /// Select a dynamic provider/plugin chapter from the Guide tree. Passive: only saved
+    /// configuration, catalogues and evidence are read.
+    pub fn setup_guide_select_chapter(&mut self, chapter_id: &str) {
+        let tree = self.provider_guide_tree();
+        let Some(chapter) = tree.find(chapter_id) else {
+            return;
+        };
+        if let Some(previous) = self.setup_guide.chapter_id.replace(chapter_id.to_string()) {
+            if previous != chapter_id {
+                self.setup_guide.history.push(previous);
+            }
+        } else {
+            self.setup_guide
+                .history
+                .push(self.setup_guide.step_id.clone());
+        }
+        if !self.setup_guide.visited.iter().any(|id| id == chapter_id) {
+            self.setup_guide.visited.push(chapter_id.to_string());
+        }
+        self.setup_guide.proposal = None;
+        self.setup_guide.selected_repair = None;
+        if let Some(connection_id) = &chapter.connection_id
+            && self.setup_guide.chapter_model_id.is_none()
+        {
+            self.setup_guide.chapter_model_id = self
+                .settings
+                .agent
+                .model_catalog
+                .models
+                .iter()
+                .find(|model| model.connection_id == *connection_id)
+                .map(|model| model.id.clone());
+        }
+        self.setup_guide.message.clear();
+    }
+
+    /// Leave a dynamic chapter and return to a configuration step.
+    pub fn setup_guide_select_step_from_chapter(&mut self, step_id: &str) {
+        if configuration::find_step(step_id).is_some() {
+            self.setup_guide.chapter_id = None;
+            self.setup_guide_select(step_id);
+        }
+    }
+
     fn visible_steps(&self) -> Vec<&'static rc_runtime::configuration::SettingDescriptor> {
         let mut out = Vec::new();
         for category in configuration::categories() {
@@ -278,7 +334,11 @@ impl Model {
 
     pub fn setup_guide_back(&mut self) {
         if let Some(previous) = self.setup_guide.history.pop() {
-            self.setup_guide_prepare_step(&previous);
+            if configuration::find_step(&previous).is_some() {
+                self.setup_guide_prepare_step(&previous);
+            } else if self.provider_guide_tree().find(&previous).is_some() {
+                self.setup_guide.chapter_id = Some(previous);
+            }
             self.setup_guide_save_progress_best_effort();
         }
     }

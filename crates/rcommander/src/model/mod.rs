@@ -53,7 +53,9 @@ pub mod plugins;
 pub mod policy;
 pub mod privacy;
 pub mod prompts;
+pub mod provider_guide;
 pub mod provider_inspection;
+pub mod provider_verification_job;
 pub mod remote;
 pub mod remove;
 pub mod reset;
@@ -878,6 +880,11 @@ pub struct Model {
     pub installed_font_roles: Vec<String>,
     /// The two-panel Setup Guide state (POL.0c.2), inactive until opened.
     pub setup_guide: setup_guide::SetupGuideState,
+    /// Background active provider verification shared by the Guide and Providers view.
+    pub provider_verification_job: Option<provider_verification_job::ProviderVerificationJob>,
+    /// Last observed provider surface mode per connection (for diagnostics, never guessed).
+    pub provider_surfaces:
+        std::cell::RefCell<std::collections::BTreeMap<String, rc_llm::ProviderSurface>>,
     /// The prompt catalogue: built-in prompts plus the user's own (Phase 16.16).
     pub prompts: rc_core::prompt::Catalogue,
     /// Whether the catalogue has been read yet.
@@ -1238,6 +1245,8 @@ impl Model {
             font_problems: Vec::new(),
             installed_font_roles: Vec::new(),
             setup_guide: setup_guide::SetupGuideState::default(),
+            provider_verification_job: None,
+            provider_surfaces: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             prompts: rc_core::prompt::Catalogue::default(),
             prompts_loaded: false,
             prompt_picker: prompts::PromptPicker::default(),

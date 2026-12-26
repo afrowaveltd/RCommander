@@ -7,6 +7,10 @@ use crate::theme::Palette;
 use rc_runtime::configuration::{
     self, AssistanceMode, ConfigLevel, ConfigValue, SettingDescriptor, StepStatus,
 };
+use rc_runtime::provider_diagnostics::{DiagnosticStatus, ProviderDiagnosis, RepairProposal};
+use rc_runtime::provider_setup::{GuideChapter, GuideChapterStatus, GuideTree};
+use rc_runtime::provider_verification::VerificationScope;
+use std::collections::HashSet;
 
 enum GuideAction {
     Language(String),
@@ -31,6 +35,15 @@ enum GuideAction {
     EditLocalMaxxer(&'static str, String),
     ResetAiFont(&'static str),
     RunDiagnostics,
+    SelectChapter(String),
+    SetChapterModel(String),
+    RunMetadataCheck(String),
+    RunInferenceCheck(String),
+    CancelVerification,
+    ApplyRepair(Box<RepairProposal>),
+    DismissRepair,
+    OpenStep(String),
+    DiscoverConnection(String),
 }
 
 fn value_text(model: &Model, value: &ConfigValue) -> String {
@@ -249,6 +262,7 @@ fn guide_body(
     });
     ui.separator();
 
+    let guide_tree = model.provider_guide_tree();
     let available = ui.available_size();
     let tree_width = (available.x * 0.30).clamp(220.0, 360.0);
     let detail_width = (available.x - tree_width - 8.0).max(260.0);
@@ -314,6 +328,30 @@ fn guide_body(
                             actions.push(GuideAction::Select(step.id.to_string()));
                         }
                     }
+                    if category.id == "ai" {
+                        let matched: Option<HashSet<String>> = if query.is_empty() {
+                            None
+                        } else {
+                            Some(
+                                guide_tree
+                                    .search(&query, guide.level)
+                                    .into_iter()
+                                    .map(|chapter| chapter.id.clone())
+                                    .collect(),
+                            )
+                        };
+                        draw_dynamic_tree(
+                            ui,
+                            model,
+                            palette,
+                            guide,
+                            &guide_tree,
+                            matched.as_ref(),
+                            Some("category:ai"),
+                            0,
+                            actions,
+                        );
+                    }
                 }
             });
     };
@@ -360,6 +398,10 @@ fn right_panel(
     guide: &mut SetupGuideState,
     actions: &mut Vec<GuideAction>,
 ) {
+    if let Some(chapter_id) = guide.chapter_id.clone() {
+        draw_chapter_panel(ui, model, palette, guide, &chapter_id, actions);
+        return;
+    }
     let Some(descriptor) = configuration::find_step(&guide.step_id) else {
         ui.label(model.t("setup.step.unknown"));
         return;
@@ -844,5 +886,938 @@ fn apply_action(model: &mut Model, action: GuideAction) {
             model.setup_guide.proposal = None;
         }
         GuideAction::RunDiagnostics => model.setup_guide_run_diagnostics(),
+        GuideAction::SelectChapter(id) => model.setup_guide_select_chapter(&id),
+        GuideAction::SetChapterModel(id) => {
+            model.setup_guide.chapter_model_id = Some(id);
+            model.setup_guide.selected_repair = None;
+        }
+        GuideAction::RunMetadataCheck(id) => {
+            if let Err(error) = model.start_provider_verification(
+                &id,
+                None,
+                VerificationScope::metadata_only(),
+                false,
+            ) {
+                model.setup_guide.message = error;
+            }
+        }
+        GuideAction::RunInferenceCheck(id) => {
+            let model_id = model.setup_guide.chapter_model_id.clone();
+            if let Err(error) = model.start_provider_verification(
+                &id,
+                model_id.as_deref(),
+                VerificationScope::bounded_generation(false),
+                false,
+            ) {
+                model.setup_guide.message = error;
+            }
+        }
+        GuideAction::CancelVerification => model.cancel_provider_verification(),
+        GuideAction::ApplyRepair(repair) => match model.apply_provider_repair(&repair) {
+            Ok(_) => {
+                model.setup_guide.selected_repair = None;
+            }
+            Err(error) => {
+                model.setup_guide.message = match error {
+                    rc_runtime::configuration::ConfigError::Stale => {
+                        model.t("setup.repair.stale").to_string()
+                    }
+                    other => other.to_string(),
+                };
+            }
+        },
+        GuideAction::DismissRepair => {
+            model.setup_guide.selected_repair = None;
+            model.setup_guide.message = model.t("setup.repair.dismissed").to_string();
+        }
+        GuideAction::OpenStep(step) => model.setup_guide_select_step_from_chapter(&step),
+        GuideAction::DiscoverConnection(id) => {
+            let _ = model.discover_models(&id);
+        }
     }
+}
+
+fn chapter_title(model: &Model, chapter: &GuideChapter) -> String {
+    match &chapter.title_key {
+        Some(key) if !key.is_empty() => model.t(key).to_string(),
+        _ => chapter.title.clone(),
+    }
+}
+
+fn branch_matches(tree: &GuideTree, id: &str, matched: &HashSet<String>) -> bool {
+    if matched.contains(id) {
+        return true;
+    }
+    tree.chapters
+        .iter()
+        .filter(|chapter| chapter.parent.as_deref() == Some(id))
+        .any(|child| branch_matches(tree, &child.id, matched))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dynamic_tree(
+    ui: &mut egui::Ui,
+    model: &Model,
+    _palette: &Palette,
+    guide: &SetupGuideState,
+    tree: &GuideTree,
+    matched: Option<&HashSet<String>>,
+    parent: Option<&str>,
+    depth: usize,
+    actions: &mut Vec<GuideAction>,
+) {
+    for chapter in tree.children(parent, guide.level) {
+        if let Some(matched) = matched
+            && !branch_matches(tree, &chapter.id, matched)
+        {
+            continue;
+        }
+        ui.horizontal(|ui| {
+            if depth > 0 {
+                ui.add_space(10.0);
+            }
+            let title = chapter_title(model, chapter);
+            let label = format!("{} {}", chapter.status.marker(), title);
+            if ui
+                .selectable_label(
+                    guide.chapter_id.as_deref() == Some(chapter.id.as_str()),
+                    label,
+                )
+                .clicked()
+            {
+                actions.push(GuideAction::SelectChapter(chapter.id.clone()));
+            }
+        });
+        draw_dynamic_tree(
+            ui,
+            model,
+            _palette,
+            guide,
+            tree,
+            matched,
+            Some(&chapter.id),
+            depth + 1,
+            actions,
+        );
+    }
+}
+
+fn diagnostic_status_text(model: &Model, status: DiagnosticStatus) -> String {
+    model.t(status.label_key()).to_string()
+}
+
+fn diagnosis_marker(status: DiagnosticStatus) -> &'static str {
+    match status {
+        DiagnosticStatus::Ok => "✓",
+        DiagnosticStatus::Failed => "×",
+        DiagnosticStatus::Unverified => "?",
+        DiagnosticStatus::Unsupported => "–",
+        DiagnosticStatus::Skipped => "·",
+        DiagnosticStatus::PermissionRequired => "!",
+    }
+}
+
+fn guide_chapter_status_key(status: GuideChapterStatus) -> &'static str {
+    match status {
+        GuideChapterStatus::Ready => "setup.chapter.status.ready",
+        GuideChapterStatus::NeedsAttention => "setup.chapter.status.needs_attention",
+        GuideChapterStatus::Unavailable => "setup.chapter.status.unavailable",
+        GuideChapterStatus::Unknown => "setup.chapter.status.unknown",
+    }
+}
+
+fn draw_chapter_panel(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    guide: &mut SetupGuideState,
+    chapter_id: &str,
+    actions: &mut Vec<GuideAction>,
+) {
+    let tree = model.provider_guide_tree();
+    let Some(chapter) = tree.find(chapter_id).cloned() else {
+        ui.label(model.t("setup.chapter.missing"));
+        return;
+    };
+    ui.heading(chapter_title(model, &chapter));
+    if let Some(key) = &chapter.description_key {
+        ui.add(egui::Label::new(model.t(key)).wrap());
+    } else if !chapter.description.is_empty() {
+        ui.add(egui::Label::new(&chapter.description).wrap());
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(model.t("setup.status")).strong());
+        ui.label(model.t(guide_chapter_status_key(chapter.status)));
+        if let Some(key) = &chapter.status_key {
+            ui.label(
+                egui::RichText::new(model.t(key))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+        ui.separator();
+        ui.label(egui::RichText::new(model.t("setup.chapter.source")).strong());
+        ui.label(model.t(&format!("setup.chapter.source.{}", chapter.source.code())));
+        if chapter.declarative {
+            ui.label(
+                egui::RichText::new(model.t("setup.chapter.declarative"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+    });
+    if let Some(definition_id) = &chapter.definition_id {
+        ui.label(
+            egui::RichText::new(format!(
+                "{}: {definition_id}",
+                model.t("setup.chapter.definition")
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    }
+    if let Some(plugin_id) = &chapter.plugin_id {
+        ui.label(
+            egui::RichText::new(format!("{}: {plugin_id}", model.t("setup.chapter.plugin")))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    ui.separator();
+    if let Some(connection_id) = &chapter.connection_id {
+        draw_connection_chapter(ui, model, palette, guide, &chapter, connection_id, actions);
+    } else {
+        draw_builtin_chapter(ui, model, palette, guide, &chapter, actions);
+    }
+}
+
+fn draw_builtin_chapter(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    guide: &mut SetupGuideState,
+    chapter: &GuideChapter,
+    actions: &mut Vec<GuideAction>,
+) {
+    match chapter.id.as_str() {
+        "ai.overview" => {
+            let connections = model.settings.agent.model_catalog.connections.len();
+            let models = model.settings.agent.model_catalog.models.len();
+            ui.label(model.tf(
+                "setup.chapter.overview.summary",
+                &[
+                    ("connections", &connections.to_string()),
+                    ("models", &models.to_string()),
+                ],
+            ));
+            ui.label(model.t("setup.chapter.overview.offline"));
+            if ui.button(model.t("setup.chapter.add_provider")).clicked() {
+                actions.push(GuideAction::OpenStep("ai.connections".into()));
+            }
+        }
+        "ai.add_provider" => {
+            ui.label(model.t("setup.chapter.add_provider.help"));
+            if ui
+                .button(model.t("setup.chapter.open_connections"))
+                .clicked()
+            {
+                actions.push(GuideAction::OpenStep("ai.connections".into()));
+            }
+        }
+        "ai.services" => {
+            let known = model.provider_guide_tree();
+            ui.label(model.t("setup.chapter.services.help"));
+            for child in known.children(Some("ai.services"), guide.level) {
+                let line = format!("{} {}", child.status.marker(), chapter_title(model, child));
+                if ui
+                    .selectable_label(guide.chapter_id.as_deref() == Some(child.id.as_str()), line)
+                    .clicked()
+                {
+                    actions.push(GuideAction::SelectChapter(child.id.clone()));
+                }
+            }
+        }
+        "ai.defaults" | "ai.routing" => {
+            ui.label(model.t("setup.chapter.routing.help"));
+            if ui.button(model.t("setup.chapter.open_routing")).clicked() {
+                actions.push(GuideAction::OpenStep("ai.routing.default".into()));
+            }
+        }
+        "ai.usage" => {
+            ui.label(model.t("setup.chapter.usage.help"));
+            ui.label(
+                egui::RichText::new(model.t("setup.chapter.usage.unknown"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+        "ai.diagnostics" => {
+            ui.label(model.t("setup.chapter.diagnostics.help"));
+            if ui.button(model.t("setup.action.run_diagnostics")).clicked() {
+                actions.push(GuideAction::RunDiagnostics);
+            }
+            let tree = model.provider_guide_tree();
+            for connection in tree.children(Some("ai.services"), guide.level) {
+                if let Some(connection_id) = &connection.connection_id {
+                    let summary = model
+                        .provider_diagnosis(connection_id, guide.chapter_model_id.as_deref())
+                        .map(|diagnosis| model.t(&diagnosis.summary_key).to_string())
+                        .unwrap_or_default();
+                    ui.label(format!(
+                        "{} — {}",
+                        chapter_title(model, connection),
+                        summary
+                    ));
+                }
+            }
+        }
+        "ai.history" => {
+            ui.label(model.t("setup.chapter.history.help"));
+            if guide.history.is_empty() {
+                ui.label(model.t("setup.chapter.history.empty"));
+            } else {
+                for entry in guide.history.iter().rev().take(10) {
+                    ui.label(format!("• {entry}"));
+                }
+            }
+            if guide.receipt.is_some() && ui.button(model.t("setup.action.revert")).clicked() {
+                actions.push(GuideAction::Revert);
+            }
+        }
+        _ => {
+            if let Some(step) = &chapter.step_id
+                && ui.button(model.t("setup.chapter.open_setting")).clicked()
+            {
+                actions.push(GuideAction::OpenStep(step.clone()));
+            }
+        }
+    }
+}
+
+fn draw_connection_chapter(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    guide: &mut SetupGuideState,
+    chapter: &GuideChapter,
+    connection_id: &str,
+    actions: &mut Vec<GuideAction>,
+) {
+    let Some(connection) = model.provider_connection(connection_id) else {
+        ui.label(model.t("setup.chapter.connection_missing"));
+        return;
+    };
+    let models = model.provider_models_for(connection_id);
+    let selected_model_id = guide
+        .chapter_model_id
+        .clone()
+        .filter(|id| models.iter().any(|model| model.id == *id))
+        .or_else(|| {
+            models
+                .iter()
+                .find(|model| model.enabled)
+                .map(|model| model.id.clone())
+        })
+        .or_else(|| models.first().map(|model| model.id.clone()));
+    let inspection =
+        model.provider_capability_inspection(connection_id, selected_model_id.as_deref());
+    let diagnosis = model.provider_diagnosis(connection_id, selected_model_id.as_deref());
+    let repairs = model
+        .provider_repairs(connection_id, selected_model_id.as_deref())
+        .map(|(_, repairs)| repairs)
+        .unwrap_or_default();
+
+    // Plain-language summary first, independent of technical detail level.
+    if let Ok(diagnosis) = &diagnosis {
+        ui.label(egui::RichText::new(model.t(&diagnosis.summary_key)).heading());
+        if diagnosis.summary_key == "guide.diag.summary.ollama_not_running"
+            || diagnosis.summary_key == "guide.diag.summary.strata_desktop_host"
+            || diagnosis.summary_key == "guide.diag.summary.strata_direct_engine"
+            || diagnosis.summary_key == "guide.diag.summary.localmaxxer_no_models"
+            || diagnosis.summary_key == "guide.diag.summary.discovery_manual_model"
+            || diagnosis.summary_key == "guide.diag.summary.historically_verified_unavailable"
+        {
+            ui.label(model.t(&format!("{}.help", diagnosis.summary_key)));
+        }
+    }
+
+    // Model chooser. Multiple models keep independent metadata; nothing is auto-selected in chat.
+    if models.is_empty() {
+        ui.label(egui::RichText::new(model.t("setup.chapter.no_models")).color(palette.warning));
+    } else {
+        ui.label(egui::RichText::new(model.t("setup.chapter.model")).strong());
+        ui.horizontal_wrapped(|ui| {
+            for profile in &models {
+                let locality = if profile.local {
+                    model.t("setup.chapter.model.local")
+                } else {
+                    model.t("setup.chapter.model.remote")
+                };
+                let mut label = format!("{} ({locality})", profile.model_id);
+                if !profile.enabled {
+                    label.push_str(&format!(" — {}", model.t("setup.chapter.model.disabled")));
+                }
+                if ui
+                    .selectable_label(
+                        selected_model_id.as_deref() == Some(profile.id.as_str()),
+                        label,
+                    )
+                    .clicked()
+                {
+                    actions.push(GuideAction::SetChapterModel(profile.id.clone()));
+                }
+            }
+        });
+    }
+
+    let selected_profile = selected_model_id
+        .as_ref()
+        .and_then(|id| models.iter().find(|model| model.id == *id));
+    if let Some(profile) = selected_profile {
+        let mut facts = Vec::new();
+        if let Some(configured) = profile.context_tokens {
+            facts.push(format!(
+                "{}: {configured}",
+                model.t("setup.chapter.fact.configured_context")
+            ));
+        }
+        if let Some(effective) = profile.effective_context_tokens() {
+            facts.push(format!(
+                "{}: {effective}",
+                model.t("setup.chapter.fact.effective_context")
+            ));
+        }
+        if facts.is_empty() {
+            facts.push(model.t("setup.chapter.fact.context_unknown").to_string());
+        }
+        ui.label(egui::RichText::new(facts.join(" · ")).small());
+    }
+
+    // Plain questions for SIMPLE level.
+    if guide.level == ConfigLevel::Simple {
+        ui.separator();
+        let local = connection.looks_local() || connection.is_native_process();
+        ui.label(if local {
+            model.t("setup.chapter.privacy.local")
+        } else {
+            model.t("setup.chapter.privacy.remote")
+        });
+        if let Ok(diagnosis) = &diagnosis {
+            let price = diagnosis.facts.price_known;
+            ui.label(if price == Some(true) {
+                model.t("setup.chapter.price.known")
+            } else {
+                model.t("setup.chapter.price.unknown")
+            });
+        }
+    }
+
+    // Active controls; passive opening does nothing until one is pressed.
+    ui.separator();
+    ui.label(egui::RichText::new(model.t("setup.verify.title")).strong());
+    let job = model.provider_verification_view();
+    let job_for_connection = job
+        .as_ref()
+        .filter(|view| view.connection_id == connection_id);
+    if let Some(view) = job_for_connection {
+        let color = match view.state {
+            crate::model::provider_verification_job::ProviderVerificationState::Failed
+            | crate::model::provider_verification_job::ProviderVerificationState::Stale => {
+                palette.warning
+            }
+            _ => palette.hidden,
+        };
+        ui.horizontal_wrapped(|ui| {
+            if view.state
+                == crate::model::provider_verification_job::ProviderVerificationState::Running
+            {
+                ui.spinner();
+            }
+            ui.label(egui::RichText::new(model.t(view.state.label_key())).color(color));
+            ui.label(egui::RichText::new(&view.message).small());
+        });
+        if let Some(report) = &view.report {
+            for step in &report.steps {
+                ui.label(format!(
+                    "{} {} — {}",
+                    if step.ok { "✓" } else { "×" },
+                    step.step,
+                    step.detail
+                ));
+            }
+        }
+    }
+    let running = job_for_connection.is_some_and(|view| {
+        view.state == crate::model::provider_verification_job::ProviderVerificationState::Running
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(
+                !running,
+                egui::Button::new(model.t("setup.action.test_connection")),
+            )
+            .clicked()
+        {
+            actions.push(GuideAction::RunMetadataCheck(connection_id.to_string()));
+        }
+        if ui
+            .add_enabled(
+                !running,
+                egui::Button::new(model.t("setup.action.verify_capabilities")),
+            )
+            .clicked()
+        {
+            actions.push(GuideAction::RunMetadataCheck(connection_id.to_string()));
+        }
+        if ui
+            .add_enabled(
+                !running && selected_model_id.is_some(),
+                egui::Button::new(model.t("setup.action.test_inference")),
+            )
+            .clicked()
+        {
+            actions.push(GuideAction::RunInferenceCheck(connection_id.to_string()));
+        }
+        if ui
+            .add_enabled(
+                !running,
+                egui::Button::new(model.t("setup.action.discover_models")),
+            )
+            .clicked()
+        {
+            actions.push(GuideAction::DiscoverConnection(connection_id.to_string()));
+        }
+        if running && ui.button(model.t("setup.action.cancel")).clicked() {
+            actions.push(GuideAction::CancelVerification);
+        }
+        if !running && ui.button(model.t("setup.action.show_technical")).clicked() {
+            actions.push(GuideAction::SetLevel(ConfigLevel::Full));
+        }
+        if ui.button(model.t("setup.action.copy_report")).clicked() {
+            let text = build_sanitized_report(model, connection_id, &diagnosis, &inspection);
+            ui.ctx().copy_text(text);
+        }
+    });
+    if ui
+        .button(model.t("setup.action.check_configuration"))
+        .clicked()
+    {
+        // Passive check: just refresh the chapter view and state message.
+        let _ = model.setup_guide.message.clone();
+    }
+
+    // ADVANCED and FULL diagnostics/effective configuration.
+    if guide.level.allows(ConfigLevel::Advanced) {
+        ui.separator();
+        ui.label(egui::RichText::new(model.t("setup.chapter.effective")).strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(model.t("setup.chapter.endpoint")).small());
+            ui.label(
+                egui::RichText::new(&connection.base_url)
+                    .monospace()
+                    .small(),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(model.t("setup.chapter.auth")).small());
+            ui.label(model.t(if connection.needs_credential() {
+                "setup.chapter.auth.required"
+            } else {
+                "setup.chapter.auth.not_required"
+            }));
+            if connection.needs_credential()
+                && ui.button(model.t("setup.action.open_wallet")).clicked()
+            {
+                actions.push(GuideAction::OpenDestination("wallet".into()));
+            }
+        });
+        if let Ok(inspection) = &inspection {
+            let supported: Vec<String> = inspection
+                .operations
+                .iter()
+                .filter(|row| {
+                    row.resolution.is_supported()
+                        || matches!(
+                            row.effective_availability,
+                            rc_core::provider_operations::Availability::RequiresAuthorization { .. }
+                        )
+                })
+                .map(|row| {
+                    let key = format!("providers.operation.{}", row.operation.as_str());
+                    model.t(&key).to_string()
+                })
+                .collect();
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.operations"),
+                if supported.is_empty() {
+                    model.t("setup.chapter.operations.none").to_string()
+                } else {
+                    supported.join(", ")
+                }
+            ));
+        }
+        if let Ok(diagnosis) = &diagnosis {
+            ui.separator();
+            ui.label(egui::RichText::new(model.t("setup.chapter.diagnosis")).strong());
+            for stage in &diagnosis.stages {
+                let detail = stage
+                    .detail_key
+                    .as_ref()
+                    .map(|key| model.t(key).to_string())
+                    .unwrap_or_default();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "{} {}",
+                        diagnosis_marker(stage.status),
+                        model.t(&stage.title_key)
+                    ));
+                    ui.label(
+                        egui::RichText::new(diagnostic_status_text(model, stage.status))
+                            .small()
+                            .color(palette.hidden),
+                    );
+                    if !detail.is_empty() {
+                        ui.label(egui::RichText::new(detail).small());
+                    }
+                    if !stage.detail.is_empty() && guide.level == ConfigLevel::Full {
+                        ui.label(
+                            egui::RichText::new(&stage.detail)
+                                .small()
+                                .color(palette.hidden),
+                        );
+                    }
+                });
+            }
+            if let Some(blocker) = &diagnosis.first_blocker {
+                ui.label(egui::RichText::new(format!(
+                    "{}: {blocker}",
+                    model.t("setup.chapter.first_blocker")
+                )));
+            }
+            if !diagnosis.independent_issues.is_empty() {
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("setup.chapter.independent_issues"),
+                    diagnosis.independent_issues.join(", ")
+                ));
+            }
+            ui.separator();
+            ui.label(egui::RichText::new(model.t("setup.chapter.facts")).strong());
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.fact.architectural_context"),
+                diagnosis
+                    .facts
+                    .architectural_context
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| model.t("setup.chapter.fact.unknown").to_string())
+            ));
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.fact.configured_context"),
+                diagnosis
+                    .facts
+                    .configured_context
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| model.t("setup.chapter.fact.unknown").to_string())
+            ));
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.fact.active_context"),
+                diagnosis
+                    .facts
+                    .active_context
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| model.t("setup.chapter.fact.unknown").to_string())
+            ));
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.fact.available_context"),
+                diagnosis
+                    .facts
+                    .context_available
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| model.t("setup.chapter.fact.unknown").to_string())
+            ));
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.fact.answer_reserve"),
+                diagnosis
+                    .facts
+                    .answer_reserve
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| model.t("setup.chapter.fact.unknown").to_string())
+            ));
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.fact.vram"),
+                diagnosis
+                    .facts
+                    .vram_available_bytes
+                    .map(|bytes| format!("{} MB", bytes / (1024 * 1024)))
+                    .unwrap_or_else(|| model.t("setup.chapter.fact.unknown").to_string())
+            ));
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.fact.price"),
+                if diagnosis.facts.price_known == Some(true) {
+                    model.t("setup.chapter.price.known")
+                } else {
+                    model.t("setup.chapter.price.unknown")
+                }
+            ));
+        }
+        // Typed repair proposals.
+        ui.separator();
+        ui.label(egui::RichText::new(model.t("setup.chapter.repairs")).strong());
+        if repairs.is_empty() {
+            ui.label(
+                egui::RichText::new(model.t("setup.chapter.repairs.none"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+        for (index, repair) in repairs.iter().enumerate() {
+            let stale = repair.is_stale(&model.settings);
+            let header = format!(
+                "{} {} — {}",
+                if stale { "!" } else { "→" },
+                model.t(repair.kind.title_key()),
+                repair.proposed_summary()
+            );
+            egui::CollapsingHeader::new(header)
+                .id_salt(("setup-repair", connection_id, index, &repair.id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(model.t(&repair.problem_key));
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("setup.repair.proposed"),
+                        repair.proposed_summary()
+                    ));
+                    for evidence in &repair.evidence {
+                        ui.label(format!("• {}", model.t(evidence)));
+                    }
+                    for assumption in &repair.assumptions {
+                        ui.label(format!("• {}", model.t(assumption)));
+                    }
+                    if !repair.affected_settings.is_empty() {
+                        ui.label(format!(
+                            "{}: {}",
+                            model.t("setup.repair.affected"),
+                            repair.affected_settings.join(", ")
+                        ));
+                    }
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("setup.repair.expected"),
+                        model.t(&repair.expected_outcome_key)
+                    ));
+                    ui.label(format!(
+                        "{}: {} · {}: {}",
+                        model.t("setup.repair.permission"),
+                        model.t(&format!(
+                            "setup.repair.permission.{}",
+                            repair.required_permission.code()
+                        )),
+                        model.t("setup.repair.reversible"),
+                        if repair.reversible {
+                            model.t("setup.yes")
+                        } else {
+                            model.t("setup.no")
+                        }
+                    ));
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("setup.repair.verify_step"),
+                        repair.verify_step
+                    ));
+                    if stale {
+                        ui.label(
+                            egui::RichText::new(model.t("setup.repair.stale"))
+                                .color(palette.warning),
+                        );
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(!stale, egui::Button::new(model.t("setup.repair.apply")))
+                            .clicked()
+                        {
+                            actions.push(GuideAction::ApplyRepair(Box::new(repair.clone())));
+                        }
+                        if ui.button(model.t("setup.repair.dismiss")).clicked() {
+                            actions.push(GuideAction::DismissRepair);
+                        }
+                    });
+                });
+        }
+    }
+
+    // FULL technical data.
+    if guide.level == ConfigLevel::Full {
+        ui.separator();
+        ui.label(egui::RichText::new(model.t("setup.chapter.technical")).strong());
+        if let Ok(inspection) = &inspection {
+            ui.label(format!(
+                "{}: {} · {}: {} · {}: {} · {}: {}",
+                model.t("setup.chapter.protocol"),
+                inspection.protocol,
+                model.t("setup.chapter.adapter"),
+                inspection.adapter_id,
+                model.t("setup.chapter.adapter_version"),
+                inspection.adapter_version,
+                model.t("setup.chapter.protocol_version"),
+                inspection.protocol_version
+            ));
+            ui.label(format!(
+                "{}: {}",
+                model.t("setup.chapter.definition_state"),
+                inspection.definition.state.code()
+            ));
+            if let rc_runtime::provider_inspection::DefinitionState::Incompatible { reason } =
+                &inspection.definition.state
+            {
+                ui.label(format!("• {reason}"));
+            }
+            if inspection.extensions.is_empty() {
+                ui.label(model.t("setup.chapter.extensions.none"));
+            } else {
+                ui.label(egui::RichText::new(model.t("setup.chapter.extensions")).strong());
+                for extension in &inspection.extensions {
+                    let reason = match &extension.state {
+                        rc_runtime::provider_inspection::ExtensionState::Incompatible {
+                            reason,
+                        } => reason.clone(),
+                        _ => String::new(),
+                    };
+                    ui.label(format!(
+                        "• {} — {} — {}",
+                        extension.plugin_id,
+                        extension.state.code(),
+                        reason
+                    ));
+                }
+            }
+            if let Some(health) = &inspection.health {
+                ui.label(format!(
+                    "{}: {} · {}: {} · {}: {}",
+                    model.t("setup.chapter.health"),
+                    if health.reachable {
+                        model.t("setup.chapter.health.reachable")
+                    } else {
+                        model.t("setup.chapter.health.unreachable")
+                    },
+                    model.t("setup.chapter.health.fresh"),
+                    if health.fresh {
+                        model.t("setup.yes")
+                    } else {
+                        model.t("setup.no")
+                    },
+                    model.t("setup.chapter.health.explanation"),
+                    health.explanation
+                ));
+            }
+            if let Some(problem) = &inspection.evidence_store_problem {
+                ui.label(format!(
+                    "{}: {problem}",
+                    model.t("setup.chapter.evidence_problem")
+                ));
+            }
+            ui.label(egui::RichText::new(model.t("setup.chapter.operations")).strong());
+            for row in &inspection.operations {
+                if row.verification == rc_runtime::provider_inspection::VerificationStatus::Unknown
+                    && !row.resolution.is_supported()
+                    && !matches!(
+                        row.resolution.availability,
+                        rc_core::provider_operations::Availability::RequiresAuthorization { .. }
+                    )
+                {
+                    continue;
+                }
+                let key = format!("providers.operation.{}", row.operation.as_str());
+                ui.label(format!(
+                    "• {} — {} — {} — {}",
+                    model.t(&key),
+                    row.resolution.availability.code(),
+                    row.verification.code(),
+                    row.adapter_implementation.code()
+                ));
+                if let Some(evidence) = row.evidence.as_ref().or(row.stale_evidence.as_ref()) {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "   {} — {}",
+                            evidence.explanation,
+                            if evidence.fresh {
+                                model.t("setup.chapter.fresh")
+                            } else {
+                                model.t("setup.chapter.stale")
+                            }
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+            }
+        }
+        if let Some(step) = &chapter.step_id
+            && ui.button(model.t("setup.chapter.open_setting")).clicked()
+        {
+            actions.push(GuideAction::OpenStep(step.clone()));
+        }
+    }
+}
+
+fn build_sanitized_report(
+    model: &Model,
+    connection_id: &str,
+    diagnosis: &Result<ProviderDiagnosis, String>,
+    inspection: &Result<rc_runtime::provider_inspection::ConnectionInspection, String>,
+) -> String {
+    let mut report = format!("RCommander provider report — {connection_id}\n");
+    match diagnosis {
+        Ok(diagnosis) => {
+            report.push_str(&format!(
+                "summary: {} ({})\n",
+                model.t(&diagnosis.summary_key),
+                diagnosis.summary_key
+            ));
+            for stage in &diagnosis.stages {
+                report.push_str(&format!(
+                    "- {}: {} ({})\n",
+                    stage.id,
+                    stage.status.code(),
+                    stage.detail_key.as_deref().unwrap_or("")
+                ));
+            }
+            if let Some(blocker) = &diagnosis.first_blocker {
+                report.push_str(&format!("first_blocker: {blocker}\n"));
+            }
+        }
+        Err(error) => report.push_str(&format!("diagnosis unavailable: {error}\n")),
+    }
+    if let Ok(inspection) = inspection {
+        report.push_str(&format!(
+            "protocol: {} · adapter: {} {}\n",
+            inspection.protocol, inspection.adapter_id, inspection.adapter_version
+        ));
+        report.push_str(&format!(
+            "definition: {} ({})\n",
+            inspection.definition.state.code(),
+            inspection.definition_id.as_deref().unwrap_or("none")
+        ));
+        for row in &inspection.operations {
+            if row.verification == rc_runtime::provider_inspection::VerificationStatus::Verified
+                || row.resolution.is_supported()
+            {
+                report.push_str(&format!(
+                    "- {}: {} / {}\n",
+                    row.operation.as_str(),
+                    row.resolution.availability.code(),
+                    row.verification.code()
+                ));
+            }
+        }
+    }
+    report
 }

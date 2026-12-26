@@ -40,6 +40,7 @@ struct FixtureMode {
     auth_key: Option<String>,
     stream_reply: String,
     plain_reply: String,
+    delay_ms: u64,
 }
 
 impl FixtureMode {
@@ -52,6 +53,7 @@ impl FixtureMode {
             auth_key: None,
             stream_reply: "FIXTURE-STREAM-OK\nline two".into(),
             plain_reply: "FIXTURE-PLAIN-OK".into(),
+            delay_ms: 0,
         }
     }
 
@@ -64,6 +66,7 @@ impl FixtureMode {
             auth_key: None,
             stream_reply: "FIXTURE-STREAM-NO-USAGE".into(),
             plain_reply: "FIXTURE-PLAIN-NO-USAGE".into(),
+            delay_ms: 0,
         }
     }
 
@@ -237,6 +240,9 @@ fn handle_connection(mut stream: TcpStream, state: Arc<FixtureState>) -> std::io
         body: (!body.is_empty()).then(|| body.clone()),
     });
     let mode = state.mode.lock().unwrap().clone();
+    if mode.delay_ms > 0 {
+        sleep(Duration::from_millis(mode.delay_ms));
+    }
     if let Some(expected) = &mode.auth_key {
         let authorized = headers
             .iter()
@@ -1298,6 +1304,34 @@ fn cli_capabilities_and_opt_in_verification_use_the_same_service_and_preserve_op
     );
     assert!(row(&operations, "generate")["supplier"].is_object());
 
+    // Headless passive diagnosis and the dynamic guide tree never contact the provider.
+    let requests_before = server.state.request_count();
+    let diagnosis = run_json(&[
+        "providers",
+        "diagnosis",
+        "cli-generic",
+        "cli-generic:small",
+        "--json",
+    ]);
+    assert_eq!(diagnosis["ok"], true);
+    assert_eq!(diagnosis["passive"], true);
+    assert_eq!(diagnosis["connection"], "cli-generic");
+    assert!(diagnosis["stages"].as_array().unwrap().len() >= 10);
+    assert_eq!(diagnosis["facts"]["price_known"], Value::Null);
+    assert_eq!(diagnosis["facts"]["vram_available_bytes"], Value::Null);
+    let tree = run_json(&["providers", "guide-tree", "--json"]);
+    assert_eq!(tree["ok"], true);
+    assert_eq!(tree["passive"], true);
+    assert!(
+        tree["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|chapter| chapter["id"] == "provider:cli-generic"
+                && chapter["connection_id"] == "cli-generic")
+    );
+    assert_eq!(server.state.request_count(), requests_before);
+
     // Opt-in metadata verification contacts only the model list and records evidence.
     let verified = run_json(&["providers", "verify", "cli-generic", "--json"]);
     assert_eq!(verified["ok"], true);
@@ -1358,4 +1392,330 @@ fn cli_capabilities_and_opt_in_verification_use_the_same_service_and_preserve_op
         "verified"
     );
     let _ = generated;
+}
+
+// ---- Milestone 2B: background verification, dynamic chapters and repairs ----
+
+fn generic_fixture_model(
+    server: &FixtureServer,
+    profile: &Path,
+    workspace: &Path,
+    with_model: bool,
+) -> Model {
+    let connection = ProviderConnection {
+        id: "fixture".into(),
+        kind: ProviderKind::OpenAiCompatible,
+        base_url: server.base_url.clone(),
+        requires_auth: Some(false),
+        dynamic_models: Some(true),
+        manual_models: if with_model {
+            vec![MODEL.to_string()]
+        } else {
+            Vec::new()
+        },
+        ..ProviderConnection::default()
+    };
+    let mut settings = Settings::default();
+    settings.agent.model_catalog.connections.push(connection);
+    let mut model = boot(profile, workspace, settings);
+    if with_model {
+        let _ = add_manual_live(&mut model, "fixture", MODEL);
+    }
+    model
+}
+
+#[test]
+fn background_verification_finishes_cancels_and_discards_late_results_after_endpoint_change() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut fast = FixtureMode::stream_with_usage();
+    fast.delay_ms = 0;
+    let server = FixtureServer::start(fast);
+    let mut model = generic_fixture_model(&server, profile.path(), workspace.path(), true);
+
+    model
+        .start_provider_verification("fixture", None, VerificationScope::metadata_only(), false)
+        .unwrap();
+    assert!(model.provider_verification_active());
+    let mut finished = false;
+    for _ in 0..120 {
+        if model.poll_provider_verification() {
+            finished = true;
+            break;
+        }
+        sleep(Duration::from_millis(25));
+    }
+    assert!(finished, "metadata verification must finish");
+    let view = model.provider_verification_view().unwrap();
+    assert_eq!(
+        view.state,
+        rcommander::model::provider_verification_job::ProviderVerificationState::Finished
+    );
+    let report = view.report.unwrap();
+    assert!(
+        report
+            .steps
+            .iter()
+            .any(|step| step.step == "metadata_listing" && step.ok)
+    );
+    assert!(!model.provider_verification_active());
+
+    // A second concurrent run is refused while one is already active.
+    let mut slow = FixtureMode::stream_with_usage();
+    slow.delay_ms = 400;
+    server.set_mode(slow.clone());
+    model
+        .start_provider_verification("fixture", None, VerificationScope::metadata_only(), false)
+        .unwrap();
+    assert!(
+        model
+            .start_provider_verification("fixture", None, VerificationScope::metadata_only(), false)
+            .is_err()
+    );
+    model.cancel_provider_verification();
+    let cancelled = model.provider_verification_view().unwrap();
+    assert_eq!(
+        cancelled.state,
+        rcommander::model::provider_verification_job::ProviderVerificationState::Cancelled
+    );
+    assert!(!model.provider_verification_active());
+    // The late worker result is ignored and cannot overwrite cancelled state.
+    sleep(Duration::from_millis(500));
+    assert!(!model.poll_provider_verification());
+    assert_eq!(
+        model.provider_verification_view().unwrap().state,
+        rcommander::model::provider_verification_job::ProviderVerificationState::Cancelled
+    );
+
+    // Changing the endpoint while verification is running makes the result stale.
+    model
+        .start_provider_verification("fixture", None, VerificationScope::metadata_only(), false)
+        .unwrap();
+    model.settings.agent.model_catalog.connections[0].base_url = "http://127.0.0.1:9/v1".into();
+    let mut done = false;
+    for _ in 0..120 {
+        if model.poll_provider_verification() {
+            done = true;
+            break;
+        }
+        sleep(Duration::from_millis(25));
+    }
+    assert!(done);
+    let stale = model.provider_verification_view().unwrap();
+    assert_eq!(
+        stale.state,
+        rcommander::model::provider_verification_job::ProviderVerificationState::Stale
+    );
+    assert!(stale.message.to_lowercase().contains("discard") || stale.message.contains("zahozen"));
+}
+
+#[test]
+fn applied_repair_round_trip_and_stale_refusal_use_configuration_receipts() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let connection = ProviderConnection {
+        id: "ollama".into(),
+        kind: ProviderKind::Ollama,
+        base_url: "not-a-valid-url".into(),
+        ..ProviderConnection::default()
+    };
+    let mut settings = Settings::default();
+    settings.agent.model_catalog.connections.push(connection);
+    let mut model = boot(profile.path(), workspace.path(), settings);
+    let (diagnosis, repairs) = model.provider_repairs("ollama", None).unwrap();
+    assert_eq!(diagnosis.first_blocker.as_deref(), Some("configuration"));
+    let repair = repairs
+        .iter()
+        .find(|repair| repair.kind == rc_runtime::provider_diagnostics::RepairKind::FixEndpoint)
+        .expect("endpoint repair");
+    assert!(!repair.is_stale(&model.settings));
+    let original = model.settings.agent.model_catalog.connections[0]
+        .base_url
+        .clone();
+    model
+        .apply_provider_repair(repair)
+        .unwrap()
+        .expect("receipt");
+    assert_eq!(
+        model.settings.agent.model_catalog.connections[0].base_url,
+        ProviderKind::Ollama.default_url()
+    );
+    model.revert_provider_repair().unwrap();
+    assert_eq!(
+        model.settings.agent.model_catalog.connections[0].base_url,
+        original
+    );
+
+    // A proposal prepared before a configuration change is refused as Stale, with no mutation.
+    let (_, repairs) = model.provider_repairs("ollama", None).unwrap();
+    let stale = repairs
+        .iter()
+        .find(|repair| repair.kind == rc_runtime::provider_diagnostics::RepairKind::FixEndpoint)
+        .expect("endpoint repair");
+    model.settings.language = "cs".into();
+    let before = model.settings.agent.model_catalog.connections[0]
+        .base_url
+        .clone();
+    assert_eq!(
+        model.apply_provider_repair(stale),
+        Err(rc_runtime::configuration::ConfigError::Stale)
+    );
+    assert_eq!(
+        model.settings.agent.model_catalog.connections[0].base_url,
+        before
+    );
+}
+
+#[test]
+fn declarative_package_chapter_appears_after_install_without_recompiling_host() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let definition_dir = profile.path().join("providers");
+    std::fs::create_dir_all(&definition_dir).unwrap();
+    std::fs::write(
+        definition_dir.join("fixture-provider.json"),
+        r#"{"name":"fixture-provider","engine":"openai","display_name":"Fixture Provider","base_url":"http://127.0.0.1:4321/v1","requires_auth":false,"supports_streaming":true,"dynamic_models":false,"models":[{"name":"small","context_limit":4096}]}"#,
+    )
+    .unwrap();
+    let package_dir = profile
+        .path()
+        .join("plugins")
+        .join("providers")
+        .join("fixture-extension");
+    std::fs::create_dir_all(&package_dir).unwrap();
+    std::fs::write(
+        package_dir.join(PROVIDER_PLUGIN_MANIFEST),
+        r#"
+schema_version = 1
+
+[plugin]
+id = "fixture.extension"
+name = "Fixture data-only extension"
+version = "1.0.0"
+kind = "declarative"
+
+[compatibility]
+api_version = 1
+
+[defines]
+id = "fixture-provider"
+display_name = "Fixture Provider"
+protocol = "openai_chat"
+base_url = "http://127.0.0.1:4321/v1"
+requires_auth = false
+dynamic_models = false
+
+[contribution]
+priority = 10
+
+[[contribution.operations]]
+operation = "generate"
+
+[[setup.chapter]]
+id = "performance"
+title = "Fixture performance chapter"
+description = "Added after installation without recompiling the host"
+level = "advanced"
+search_terms = ["vram", "fixture"]
+"#,
+    )
+    .unwrap();
+    let connection = ProviderConnection {
+        id: "fixture-instance".into(),
+        kind: ProviderKind::OpenAiCompatible,
+        base_url: "http://127.0.0.1:4321/v1".into(),
+        definition_id: Some("fixture-provider".into()),
+        manual_models: vec!["small".into()],
+        ..ProviderConnection::default()
+    };
+    let mut settings = Settings::default();
+    settings.agent.model_catalog.connections.push(connection);
+    let model = boot(profile.path(), workspace.path(), settings);
+    let tree = model.provider_guide_tree();
+    let chapter = tree
+        .find("plugin:fixture.extension:performance")
+        .expect("installed plugin chapter");
+    assert!(chapter.declarative);
+    assert_eq!(chapter.connection_id.as_deref(), Some("fixture-instance"));
+    assert_eq!(chapter.title, "Fixture performance chapter");
+    assert!(
+        tree.search("vram", rc_runtime::configuration::ConfigLevel::Advanced)
+            .iter()
+            .any(|node| node.id == "plugin:fixture.extension:performance")
+    );
+}
+
+#[test]
+fn localmaxxer_existing_model_is_diagnosed_passively_without_starting_or_downloading() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let bin_dir = profile.path().join("bin");
+    let models_dir = profile.path().join("models");
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    std::fs::create_dir_all(&models_dir).unwrap();
+    let executable = bin_dir.join(if cfg!(windows) {
+        "lmx-engine.exe"
+    } else {
+        "lmx-engine"
+    });
+    std::fs::write(&executable, b"fixture").unwrap();
+    std::fs::write(
+        models_dir.join("qwen-fixture.gguf"),
+        b"fixture weights pointer",
+    )
+    .unwrap();
+    let connection = ProviderConnection {
+        id: "lmx-local".into(),
+        kind: ProviderKind::LocalMaxxer,
+        executable: Some(executable.to_string_lossy().to_string()),
+        models_dir: Some(models_dir.to_string_lossy().to_string()),
+        manual_models: vec!["qwen-fixture".into()],
+        dynamic_models: Some(false),
+        ..ProviderConnection::default()
+    };
+    let model_profile = ModelProfile {
+        id: "lmx-local:qwen-fixture".into(),
+        connection_id: "lmx-local".into(),
+        model_id: "qwen-fixture".into(),
+        enabled: true,
+        local: true,
+        context_tokens: Some(8192),
+        capabilities: [rc_core::model_catalog::Capability::Text]
+            .into_iter()
+            .collect(),
+        ..ModelProfile::default()
+    };
+    let mut settings = Settings::default();
+    settings.agent.model_catalog.connections.push(connection);
+    settings.agent.model_catalog.models.push(model_profile);
+    let model = boot(profile.path(), workspace.path(), settings);
+    let diagnosis = model
+        .provider_diagnosis("lmx-local", Some("lmx-local:qwen-fixture"))
+        .unwrap();
+    let program = diagnosis.stage("program_service").unwrap();
+    assert_eq!(
+        program.status,
+        rc_runtime::provider_diagnostics::DiagnosticStatus::Ok
+    );
+    let model_stage = diagnosis.stage("model").unwrap();
+    assert_eq!(
+        model_stage.status,
+        rc_runtime::provider_diagnostics::DiagnosticStatus::Ok
+    );
+    assert_eq!(diagnosis.facts.configured_context, Some(8192));
+    assert_eq!(diagnosis.facts.architectural_context, None);
+    assert!(diagnosis.facts.price_known.is_none());
+    // No duplicate download or executable repair is proposed for an existing model.
+    let (_, repairs) = model
+        .provider_repairs("lmx-local", Some("lmx-local:qwen-fixture"))
+        .unwrap();
+    assert!(repairs.iter().all(|repair| {
+        !matches!(
+            repair.kind,
+            rc_runtime::provider_diagnostics::RepairKind::SetExecutable
+                | rc_runtime::provider_diagnostics::RepairKind::SetModelsDirectory
+        )
+    }));
+    // Only the fixture file exists; no engine process or desktop application was started.
+    assert_eq!(std::fs::read_dir(&bin_dir).unwrap().count(), 1);
 }

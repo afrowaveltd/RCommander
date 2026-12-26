@@ -275,6 +275,11 @@ impl Model {
         let now = chrono::Local::now().timestamp();
         let models = match provider.list_models() {
             Ok(models) => {
+                if let Some(surface) = provider.last_surface() {
+                    self.provider_surfaces
+                        .borrow_mut()
+                        .insert(connection.id.clone(), surface);
+                }
                 let observed = provider.last_model_listing();
                 let _ = self.record_listing_outcome(
                     &self.settings.agent.model_catalog,
@@ -443,6 +448,11 @@ impl Model {
                 ));
             }
         };
+        if let Some(surface) = provider.last_surface() {
+            self.provider_surfaces
+                .borrow_mut()
+                .insert(connection.id.clone(), surface);
+        }
         let listing_observation = provider.last_model_listing();
         let observed = observed_from_provider(&listed);
         let report = providers::observe(catalogue, connection_id, &observed, now)

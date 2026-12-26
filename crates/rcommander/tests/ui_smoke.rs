@@ -6708,3 +6708,51 @@ fn the_setup_guide_opens_language_first_and_renders_tree_and_step_detail() {
     // Ordinary file panels are back with their files.
     let _ = harness.get_by_label("alpha.txt");
 }
+
+#[test]
+fn dynamic_provider_chapter_renders_diagnostics_and_repairs_offline() {
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+    let (left, right) = fixture();
+    let application = app(left.path(), right.path());
+    let mut harness = harness_allowing_tofu(application);
+    {
+        let app_state = harness.state_mut();
+        let model = &mut app_state.model;
+        model
+            .settings
+            .agent
+            .model_catalog
+            .connections
+            .push(ProviderConnection {
+                id: "fixture-ollama".into(),
+                kind: ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                ..ProviderConnection::default()
+            });
+        model.open_setup_guide(true, None);
+        model.setup_guide_welcome_choice(
+            rcommander::model::setup_guide::SetupGuideChoice::FirstSetup,
+        );
+        model.setup_guide_set_level(rc_runtime::configuration::ConfigLevel::Advanced);
+        model.setup_guide_select_chapter("provider:fixture-ollama");
+    }
+    harness.run();
+    let _ = harness.get_by_label("setup.chapter.endpoint");
+    let _ = harness.get_by_label("setup.chapter.diagnosis");
+    let _ = harness.get_by_label("setup.chapter.repairs");
+    let _ = harness.get_by_label("setup.verify.title");
+    // Selecting a section chapter works and still shows the same connection without any network.
+    harness
+        .state_mut()
+        .model
+        .setup_guide_select_chapter("provider:fixture-ollama:diagnostics");
+    harness.run();
+    let _ = harness.get_by_label("setup.chapter.effective");
+    // The dynamic tree is searchable by purpose terms.
+    let tree = harness.state().model.provider_guide_tree();
+    assert!(
+        tree.search("endpoint", rc_runtime::configuration::ConfigLevel::Advanced)
+            .iter()
+            .any(|chapter| chapter.id == "provider:fixture-ollama")
+    );
+}

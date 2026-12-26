@@ -597,6 +597,15 @@ fn bounded(text: &str) -> String {
 }
 
 /// A connection to one model server.
+/// Which surface of a provider actually answered, established from real observations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProviderSurface {
+    /// The provider's direct engine API answered.
+    DirectEngine,
+    /// A desktop host's compatible proxy surface answered (for example Strata desktop).
+    DesktopHost,
+}
+
 pub trait Provider: std::fmt::Debug + Send + Sync {
     /// Provider name used in the settings (`ollama`).
     fn kind(&self) -> &'static str;
@@ -716,6 +725,12 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
     /// `None` means the adapter does not distinguish remote listing from a configured/static
     /// list; callers must not treat an unqualified success as proof of remote discovery support.
     fn last_model_listing(&self) -> Option<rc_core::provider_evidence::ModelListingSource> {
+        None
+    }
+
+    /// Surface mode observed by the last successful listing/details call, when the adapter
+    /// distinguishes it (for example Strata direct engine vs desktop host).
+    fn last_surface(&self) -> Option<ProviderSurface> {
         None
     }
 

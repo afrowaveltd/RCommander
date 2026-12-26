@@ -85,6 +85,15 @@ pub fn run(args: &[String]) -> Option<i32> {
             };
             providers_verify(&options)
         }
+        ("providers", Some("diagnosis"), Some(id)) => {
+            let options = Options {
+                connection: Some(id.clone()),
+                model: positional.get(2).cloned(),
+                ..options
+            };
+            providers_diagnosis(&options)
+        }
+        ("providers", Some("guide-tree"), None) => providers_guide_tree(&options),
         ("providers", Some("plugins"), None) => providers_plugins(&options),
         ("providers", Some("definitions"), None) => providers_definitions(&options),
         ("models", Some("list"), None) => models_list(&options),
@@ -428,6 +437,153 @@ fn providers_operations(options: &Options) -> Result<(), Failure> {
         );
     } else {
         print_inspection_text(&report);
+    }
+    Ok(())
+}
+
+/// Passive staged diagnosis plus typed repair proposals for one connection (headless service
+/// shared with the Setup Guide and future authorized agents). Never contacts a provider.
+fn providers_diagnosis(options: &Options) -> Result<(), Failure> {
+    let model = load_model()?;
+    let id = options
+        .connection
+        .as_deref()
+        .ok_or_else(|| Failure::failed("providers diagnosis needs a connection id", "usage"))?;
+    let (diagnosis, repairs) = model
+        .provider_repairs(id, options.model.as_deref())
+        .map_err(|reason| Failure::failed(reason, "diagnosis_failed"))?;
+    let value = json!({
+        "ok": true,
+        "passive": true,
+        "connection": diagnosis.connection_id,
+        "display_name": diagnosis.display_name,
+        "kind": diagnosis.kind,
+        "definition_id": diagnosis.definition_id,
+        "summary_key": diagnosis.summary_key,
+        "summary_detail": diagnosis.summary_detail,
+        "first_blocker": diagnosis.first_blocker,
+        "independent_issues": diagnosis.independent_issues,
+        "next_action": diagnosis.next_action.code(),
+        "stages": diagnosis.stages.iter().map(|stage| json!({
+            "id": stage.id,
+            "title_key": stage.title_key,
+            "status": stage.status.code(),
+            "detail_key": stage.detail_key,
+            "detail": stage.detail,
+        })).collect::<Vec<_>>(),
+        "facts": {
+            "architectural_context": diagnosis.facts.architectural_context,
+            "configured_context": diagnosis.facts.configured_context,
+            "active_context": diagnosis.facts.active_context,
+            "context_available": diagnosis.facts.context_available,
+            "answer_reserve": diagnosis.facts.answer_reserve,
+            "price_known": diagnosis.facts.price_known,
+            "ram_available_bytes": diagnosis.facts.ram_available_bytes,
+            "vram_available_bytes": diagnosis.facts.vram_available_bytes,
+        },
+        "repairs": repairs.iter().map(|repair| json!({
+            "id": repair.id,
+            "kind": repair.kind.code(),
+            "title_key": repair.kind.title_key(),
+            "connection_id": repair.connection_id,
+            "model_id": repair.model_id,
+            "problem_key": repair.problem_key,
+            "proposed_summary": repair.proposed_summary(),
+            "evidence": repair.evidence,
+            "assumptions": repair.assumptions,
+            "affected_settings": repair.affected_settings,
+            "expected_outcome_key": repair.expected_outcome_key,
+            "required_permission": repair.required_permission.code(),
+            "reversible": repair.reversible,
+            "verify_step": repair.verify_step,
+            "baseline_revision": repair.baseline_revision,
+            "stale": repair.is_stale(&model.settings),
+        })).collect::<Vec<_>>(),
+    });
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    } else {
+        println!(
+            "Connection: {} ({})",
+            diagnosis.connection_id, diagnosis.display_name
+        );
+        println!("  summary: {}", diagnosis.summary_key);
+        for stage in &diagnosis.stages {
+            println!(
+                "  {} [{}] {}",
+                stage.id,
+                stage.status.code(),
+                stage.detail_key.as_deref().unwrap_or("")
+            );
+        }
+        if repair_list_is_empty(&repairs) {
+            println!("  repairs: none proposed");
+        } else {
+            for repair in &repairs {
+                println!(
+                    "  repair {} ({}) -> {} [{}]",
+                    repair.id,
+                    repair.kind.code(),
+                    repair.proposed_summary(),
+                    repair.required_permission.code()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+fn repair_list_is_empty<T>(items: &[T]) -> bool {
+    items.is_empty()
+}
+
+/// Dynamic Setup Guide tree as a headless plan for authorized agents (passive; no execution).
+fn providers_guide_tree(options: &Options) -> Result<(), Failure> {
+    let model = load_model()?;
+    let tree = model.provider_guide_tree();
+    let value = json!({
+        "ok": true,
+        "passive": true,
+        "chapters": tree.chapters.iter().map(|chapter| json!({
+            "id": chapter.id,
+            "parent": chapter.parent,
+            "title": chapter.title,
+            "title_key": chapter.title_key,
+            "level": match chapter.level {
+                rc_runtime::configuration::ConfigLevel::Simple => "simple",
+                rc_runtime::configuration::ConfigLevel::Advanced => "advanced",
+                rc_runtime::configuration::ConfigLevel::Full => "full",
+            },
+            "order": chapter.order,
+            "source": chapter.source.code(),
+            "step_id": chapter.step_id,
+            "connection_id": chapter.connection_id,
+            "definition_id": chapter.definition_id,
+            "plugin_id": chapter.plugin_id,
+            "status": chapter.status.code(),
+            "status_key": chapter.status_key,
+            "next_action": chapter.next_action.code(),
+            "declarative": chapter.declarative,
+            "operations": chapter.operations,
+        })).collect::<Vec<_>>(),
+        "problems": tree.problems,
+    });
+    if options.json {
+        println!("{}", serde_json::to_string_pretty(&value).unwrap());
+    } else {
+        for chapter in &tree.chapters {
+            let margin = if chapter.parent.is_some() { "  " } else { "" };
+            println!(
+                "{margin}{} [{}] {} ({})",
+                chapter.id,
+                chapter.status.code(),
+                chapter
+                    .title_key
+                    .as_deref()
+                    .unwrap_or(chapter.title.as_str()),
+                chapter.source.code()
+            );
+        }
     }
     Ok(())
 }

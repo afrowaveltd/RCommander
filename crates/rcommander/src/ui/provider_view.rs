@@ -133,6 +133,23 @@ fn apply(model: &mut Model, action: ProviderViewAction) {
         ProviderViewAction::StopService => {
             let _ = model.stop_local_service();
         }
+        ProviderViewAction::VerifyCapabilities {
+            connection_id,
+            model_id,
+            inference,
+        } => {
+            let scope = if inference {
+                rc_runtime::provider_verification::VerificationScope::bounded_generation(false)
+            } else {
+                rc_runtime::provider_verification::VerificationScope::metadata_only()
+            };
+            if let Err(reason) =
+                model.start_provider_verification(&connection_id, model_id.as_deref(), scope, false)
+            {
+                model.report(reason);
+            }
+        }
+        ProviderViewAction::CancelVerification => model.cancel_provider_verification(),
     }
 }
 
@@ -155,6 +172,14 @@ pub enum ProviderViewAction {
     StartService(String),
     /// Stop the service this application started. Never offered for one it did not start.
     StopService,
+    /// Opt-in active verification on a worker thread (metadata or an explicit bounded inference).
+    VerifyCapabilities {
+        connection_id: String,
+        model_id: Option<String>,
+        inference: bool,
+    },
+    /// Cancel the running verification job.
+    CancelVerification,
 }
 
 /// Draw one connection.
@@ -244,7 +269,7 @@ fn draw_row(
             ui.separator();
             draw_capabilities(ui, model, palette, row);
             ui.separator();
-            draw_capability_inspection(ui, model, palette, row);
+            draw_capability_inspection(ui, model, palette, row, &mut row_action);
             ui.separator();
             draw_management(ui, model, palette, row, &mut row_action);
         });
@@ -476,6 +501,7 @@ fn draw_capability_inspection(
     model: &Model,
     palette: &Palette,
     row: &ProviderRow,
+    action: &mut Option<ProviderViewAction>,
 ) {
     egui::CollapsingHeader::new(model.t("providers.inspect.title"))
         .id_salt(("provider-inspection", &row.id))
@@ -538,6 +564,68 @@ fn draw_capability_inspection(
                 }
             };
             draw_inspection_summary(ui, model, palette, &report);
+            ui.horizontal_wrapped(|ui| {
+                let job = model
+                    .provider_verification_view()
+                    .filter(|view| view.connection_id == row.id);
+                let running = job.as_ref().is_some_and(|view| {
+                    view.state
+                        == crate::model::provider_verification_job::ProviderVerificationState::Running
+                });
+                if let Some(view) = &job {
+                    ui.label(
+                        RichText::new(model.t(view.state.label_key()))
+                            .small()
+                            .color(palette.warning),
+                    );
+                    if !view.message.is_empty() {
+                        ui.label(RichText::new(&view.message).small());
+                    }
+                }
+                if ui
+                    .button(model.t("providers.action.verify_capabilities"))
+                    .clicked()
+                {
+                    *action = Some(ProviderViewAction::VerifyCapabilities {
+                        connection_id: row.id.clone(),
+                        model_id: selected.clone(),
+                        inference: false,
+                    });
+                }
+                if ui
+                    .add_enabled(
+                        selected.is_some(),
+                        egui::Button::new(model.t("providers.action.test_inference")),
+                    )
+                    .clicked()
+                {
+                    *action = Some(ProviderViewAction::VerifyCapabilities {
+                        connection_id: row.id.clone(),
+                        model_id: selected.clone(),
+                        inference: true,
+                    });
+                }
+                if running && ui.button(model.t("setup.action.cancel")).clicked() {
+                    *action = Some(ProviderViewAction::CancelVerification);
+                }
+            });
+            if let Some(view) = model
+                .provider_verification_view()
+                .filter(|view| view.connection_id == row.id)
+                && let Some(report) = &view.report
+            {
+                for step in &report.steps {
+                    ui.label(
+                        RichText::new(format!(
+                            "{} {} — {}",
+                            if step.ok { "✓" } else { "×" },
+                            step.step,
+                            step.detail
+                        ))
+                        .small(),
+                    );
+                }
+            }
             ui.label(
                 RichText::new(model.t("providers.inspect.beginner"))
                     .small()

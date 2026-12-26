@@ -27,13 +27,6 @@ impl Model {
             .join(rc_core::provider_evidence::PROVIDER_EVIDENCE_FILE)
     }
 
-    fn provider_definition_dirs(&self) -> Vec<PathBuf> {
-        vec![
-            crate::paths::providers_dir(),
-            self.config_dir().join("providers"),
-        ]
-    }
-
     pub fn credential_availability(
         &self,
         connection: &ProviderConnection,
@@ -49,7 +42,10 @@ impl Model {
         }
     }
 
-    fn connection_definition_digest(&self, connection: &ProviderConnection) -> Option<String> {
+    pub(crate) fn connection_definition_digest(
+        &self,
+        connection: &ProviderConnection,
+    ) -> Option<String> {
         inspection::definition_digest(
             connection,
             &self.provider_definition_dirs(),
@@ -697,7 +693,7 @@ impl Model {
     }
 }
 
-fn reachability_explanation(error: &rc_llm::LlmError) -> Option<String> {
+pub(crate) fn reachability_explanation(error: &rc_llm::LlmError) -> Option<String> {
     use rc_llm::http::HttpErrorKind;
     if matches!(
         error.transport,

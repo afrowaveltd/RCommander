@@ -616,6 +616,125 @@ pub const STEPS: &[SettingDescriptor] = &[
         automated: true,
     },
     SettingDescriptor {
+        id: "ai.connection.url",
+        category: "ai",
+        subcategory: "ai.providers",
+        title_key: "setup.step.ai.connection.url",
+        help_key: "setup.step.ai.connection.url.help",
+        goal_aliases: &[
+            "endpoint",
+            "base url",
+            "url",
+            "server address",
+            "adresa",
+            "endpoint oprava",
+            "عنوان",
+            "رابط",
+        ],
+        level: ConfigLevel::Advanced,
+        owner: "settings.agent.model_catalog.connections",
+        scope: ConfigScope::User,
+        kind: ConfigValueKind::Text,
+        target: StepTarget::Connection,
+        default_source: ValueSource::Owner,
+        prerequisites: &["ai.connections"],
+        dependents: &[
+            "ai.connection.enabled",
+            "ai.routing.default",
+            "ai.diagnostics",
+        ],
+        destination: ConfigDestination::SetupGuide("ai.providers"),
+        manual_only: false,
+        agent_access: true,
+        automated: true,
+    },
+    SettingDescriptor {
+        id: "ai.connection.executable",
+        category: "ai",
+        subcategory: "ai.localmaxxer",
+        title_key: "setup.step.ai.connection.executable",
+        help_key: "setup.step.ai.connection.executable.help",
+        goal_aliases: &[
+            "executable",
+            "program",
+            "binary",
+            "engine path",
+            "spustitelný soubor",
+            "program cesta",
+            "ملف تنفيذي",
+            "مسار",
+        ],
+        level: ConfigLevel::Advanced,
+        owner: "settings.agent.model_catalog.connections",
+        scope: ConfigScope::Machine,
+        kind: ConfigValueKind::Text,
+        target: StepTarget::Connection,
+        default_source: ValueSource::Owner,
+        prerequisites: &["ai.connections"],
+        dependents: &["ai.connection.enabled", "ai.diagnostics"],
+        destination: ConfigDestination::SetupGuide("ai.localmaxxer"),
+        manual_only: false,
+        agent_access: true,
+        automated: true,
+    },
+    SettingDescriptor {
+        id: "ai.connection.models_dir",
+        category: "ai",
+        subcategory: "ai.localmaxxer",
+        title_key: "setup.step.ai.connection.models_dir",
+        help_key: "setup.step.ai.connection.models_dir.help",
+        goal_aliases: &[
+            "models directory",
+            "model folder",
+            "models path",
+            "adresář modelů",
+            "cesta modelů",
+            "مجلد النماذج",
+            "مسار النماذج",
+        ],
+        level: ConfigLevel::Advanced,
+        owner: "settings.agent.model_catalog.connections",
+        scope: ConfigScope::Machine,
+        kind: ConfigValueKind::Text,
+        target: StepTarget::Connection,
+        default_source: ValueSource::Owner,
+        prerequisites: &["ai.connections"],
+        dependents: &["ai.connection.enabled", "ai.diagnostics"],
+        destination: ConfigDestination::SetupGuide("ai.localmaxxer"),
+        manual_only: false,
+        agent_access: true,
+        automated: true,
+    },
+    SettingDescriptor {
+        id: "ai.model.manual_id",
+        category: "ai",
+        subcategory: "ai.models",
+        title_key: "setup.step.ai.model.manual_id",
+        help_key: "setup.step.ai.model.manual_id.help",
+        goal_aliases: &[
+            "manual model",
+            "model id",
+            "model identifier",
+            "enter model",
+            "ruční model",
+            "identifikátor modelu",
+            "معرّف النموذج",
+            "نموذج يدوي",
+        ],
+        level: ConfigLevel::Advanced,
+        owner: "settings.agent.model_catalog.models",
+        scope: ConfigScope::User,
+        kind: ConfigValueKind::Text,
+        target: StepTarget::Model,
+        default_source: ValueSource::Owner,
+        prerequisites: &["ai.connections"],
+        dependents: &["ai.routing.default", "ai.diagnostics"],
+        destination: ConfigDestination::SetupGuide("ai.providers"),
+        manual_only: false,
+        agent_access: true,
+        automated: true,
+    },
+    SettingDescriptor {
         id: "ai.localmaxxer",
         category: "ai",
         subcategory: "ai.localmaxxer",
@@ -667,6 +786,35 @@ pub const STEPS: &[SettingDescriptor] = &[
         prerequisites: &["ai.connections"],
         dependents: &["ai.routing.default", "agents.defaults"],
         destination: ConfigDestination::SetupGuide("ai.model.context"),
+        manual_only: false,
+        agent_access: true,
+        automated: true,
+    },
+    SettingDescriptor {
+        id: "ai.model.add",
+        category: "ai",
+        subcategory: "ai.providers",
+        title_key: "setup.step.ai.model.add",
+        help_key: "setup.step.ai.model.add.help",
+        goal_aliases: &[
+            "add model",
+            "manual model",
+            "model id",
+            "enter model",
+            "ruční model",
+            "přidat model",
+            "إضافة نموذج",
+            "معرّف النموذج",
+        ],
+        level: ConfigLevel::Advanced,
+        owner: "settings.agent.model_catalog",
+        scope: ConfigScope::User,
+        kind: ConfigValueKind::Text,
+        target: StepTarget::Connection,
+        default_source: ValueSource::Owner,
+        prerequisites: &["ai.connections"],
+        dependents: &["ai.routing.default", "ai.diagnostics"],
+        destination: ConfigDestination::SetupGuide("ai.providers"),
         manual_only: false,
         agent_access: true,
         automated: true,
@@ -1202,6 +1350,40 @@ pub fn read_value(
             let connection = find_connection(settings, id)?;
             ConfigValue::bool(connection.enabled)
         }
+        "ai.connection.url" => {
+            let id = target.unwrap_or_default().to_string();
+            let connection = find_connection(settings, &id)?;
+            ConfigValue::text(connection.base_url.clone())
+        }
+        "ai.connection.executable" => {
+            let id = target.unwrap_or_default().to_string();
+            let connection = find_connection(settings, &id)?;
+            ConfigValue::text(
+                connection
+                    .executable_path()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+            )
+        }
+        "ai.connection.models_dir" => {
+            let id = target.unwrap_or_default().to_string();
+            let connection = find_connection(settings, &id)?;
+            ConfigValue::text(
+                connection
+                    .models_directory()
+                    .map(str::to_string)
+                    .unwrap_or_default(),
+            )
+        }
+        "ai.model.manual_id" => {
+            let index = find_model_index(settings, target.unwrap_or_default())?;
+            ConfigValue::text(settings.agent.model_catalog.models[index].model_id.clone())
+        }
+        "ai.model.add" => {
+            let id = target.unwrap_or_default().to_string();
+            let connection = find_connection(settings, &id)?;
+            ConfigValue::text(connection.manual_models.join(", "))
+        }
         "ai.model.context" => {
             let index = find_model_index(settings, target.unwrap_or_default())?;
             let model = &settings.agent.model_catalog.models[index];
@@ -1482,6 +1664,165 @@ fn write_value(
                 .find(|connection| connection.id == id)
                 .expect("checked above")
                 .enabled = new;
+        }
+        "ai.connection.url" => {
+            let id = target.unwrap_or_default().to_string();
+            let value = value
+                .as_str()
+                .ok_or_else(|| ConfigError::InvalidValue("endpoint must be text".into()))?
+                .trim()
+                .to_string();
+            if value.is_empty() || !(value.starts_with("http://") || value.starts_with("https://"))
+            {
+                return Err(ConfigError::InvalidValue(
+                    "endpoint must start with http:// or https://".into(),
+                ));
+            }
+            settings
+                .agent
+                .model_catalog
+                .connections
+                .iter_mut()
+                .find(|connection| connection.id == id)
+                .ok_or(ConfigError::UnknownTarget(id))?
+                .base_url = value;
+        }
+        "ai.connection.executable" => {
+            let id = target.unwrap_or_default().to_string();
+            let value = value
+                .as_str()
+                .ok_or_else(|| ConfigError::InvalidValue("executable path must be text".into()))?
+                .trim()
+                .to_string();
+            if value.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "executable path must not be empty".into(),
+                ));
+            }
+            let connection = settings
+                .agent
+                .model_catalog
+                .connections
+                .iter_mut()
+                .find(|connection| connection.id == id)
+                .ok_or_else(|| ConfigError::UnknownTarget(id.clone()))?;
+            connection.executable = Some(value);
+        }
+        "ai.connection.models_dir" => {
+            let id = target.unwrap_or_default().to_string();
+            let value = value
+                .as_str()
+                .ok_or_else(|| ConfigError::InvalidValue("models directory must be text".into()))?
+                .trim()
+                .to_string();
+            let connection = settings
+                .agent
+                .model_catalog
+                .connections
+                .iter_mut()
+                .find(|connection| connection.id == id)
+                .ok_or_else(|| ConfigError::UnknownTarget(id.clone()))?;
+            if value.is_empty() {
+                connection.models_dir = None;
+            } else {
+                connection.models_dir = Some(value);
+            }
+        }
+        "ai.model.manual_id" => {
+            let value = value
+                .as_str()
+                .ok_or_else(|| ConfigError::InvalidValue("model identifier must be text".into()))?
+                .trim()
+                .to_string();
+            if value.is_empty() {
+                return Err(ConfigError::InvalidValue(
+                    "model identifier must not be empty".into(),
+                ));
+            }
+            let index = find_model_index(settings, target.unwrap_or_default())?;
+            let connection_id = settings.agent.model_catalog.models[index]
+                .connection_id
+                .clone();
+            settings.agent.model_catalog.models[index].model_id = value.clone();
+            if let Some(connection) = settings
+                .agent
+                .model_catalog
+                .connections
+                .iter_mut()
+                .find(|connection| connection.id == connection_id)
+                && !connection.manual_models.iter().any(|id| id == &value)
+            {
+                connection.manual_models.push(value);
+            }
+        }
+        "ai.model.add" => {
+            let id = target.unwrap_or_default().to_string();
+            let model_id = value
+                .as_str()
+                .ok_or_else(|| ConfigError::InvalidValue("model identifier must be text".into()))?
+                .trim()
+                .to_string();
+            if model_id.is_empty() || model_id.len() > 200 {
+                return Err(ConfigError::InvalidValue(
+                    "model identifier must be 1-200 characters".into(),
+                ));
+            }
+            if !settings
+                .agent
+                .model_catalog
+                .connections
+                .iter()
+                .any(|connection| connection.id == id)
+            {
+                return Err(ConfigError::UnknownTarget(id));
+            }
+            if let Some(connection) = settings
+                .agent
+                .model_catalog
+                .connections
+                .iter_mut()
+                .find(|connection| connection.id == id)
+                && !connection
+                    .manual_models
+                    .iter()
+                    .any(|entry| entry == &model_id)
+            {
+                connection.manual_models.push(model_id.clone());
+            }
+            if !settings
+                .agent
+                .model_catalog
+                .models
+                .iter()
+                .any(|model| model.connection_id == id && model.model_id == model_id)
+            {
+                let mut profile_id = format!("{id}:{model_id}");
+                let mut suffix = 2;
+                while settings
+                    .agent
+                    .model_catalog
+                    .models
+                    .iter()
+                    .any(|model| model.id == profile_id)
+                {
+                    profile_id = format!("{id}:{model_id}#{suffix}");
+                    suffix += 1;
+                }
+                settings
+                    .agent
+                    .model_catalog
+                    .models
+                    .push(rc_core::model_catalog::ModelProfile {
+                        id: profile_id,
+                        connection_id: id,
+                        model_id,
+                        enabled: true,
+                        capabilities: std::collections::BTreeSet::from([
+                            rc_core::model_catalog::Capability::Text,
+                        ]),
+                        ..rc_core::model_catalog::ModelProfile::default()
+                    });
+            }
         }
         "ai.model.context" => {
             let index = find_model_index(settings, target.unwrap_or_default())?;
@@ -2120,6 +2461,17 @@ pub fn propose(
             warnings.push(ProposalWarning {
                 code: "setup.warning.provider_dependents".into(),
                 detail: "models, routes and defaults on this connection are revalidated".into(),
+            });
+            verification.push("setup.verify.provider".into());
+        }
+        "ai.connection.url"
+        | "ai.connection.executable"
+        | "ai.connection.models_dir"
+        | "ai.model.manual_id"
+        | "ai.model.add" => {
+            warnings.push(ProposalWarning {
+                code: "setup.warning.provider_retest".into(),
+                detail: "the connection and its models must be rechecked after this change".into(),
             });
             verification.push("setup.verify.provider".into());
         }

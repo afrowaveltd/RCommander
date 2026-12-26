@@ -16033,3 +16033,30 @@ unknown. Keep independent output ceilings, quota and disclosure checks.
    local execution is slow; offer smaller models and alternative workflows and
    keep the choice with the user. Acceptance on that reference hardware is
    recorded when measured, never inferred from tests on the owner's workstation.
+
+## Milestone 2B — Dynamic Provider Setup Guide, Diagnostics and Verification (owner assignment, 2026-12-26)
+
+Extends SG.3–SG.6 and the Milestone 2A inspected capability evidence without creating a second
+registry or changing the basic-inference dependency on management plugins. Design, contracts,
+acceptance mapping and honest limits: [Docs/DynamicProviderSetupGuide-2026-12-26.md](Docs/DynamicProviderSetupGuide-2026-12-26.md).
+
+Delivered contract:
+- Dynamic Guide chapters assembled from existing `configuration` steps, provider definitions,
+  active package manifests, connections/models and passive inspection; stable ids, multiple
+  instances, definition/protocol-scoped declarative `setup.chapter` contributions, declarative
+  content is data-only (no code/commands/permission grants), localized and searchable by purpose.
+- Three display levels (`SIMPLE`, `ADVANCED`, `FULL`) change detail only, never validation,
+  authorization or effective configuration.
+- Explicit background verification in Guide/Providers view reuses provider adapter, dispatcher,
+  egress transport, quota ledger and existing evidence store; duplicate/concurrent refusal,
+  timeout, cancel, late-result discard on configuration fingerprint change; passive opening never
+  contacts anything.
+- Staged passive diagnosis with first blocker and independent issues, honest unknown facts, and
+  typed repair proposals with baseline revision/Stale refusal/apply receipt/revert; action-only
+  repairs change no configuration.
+- Headless APIs and read-only CLI (`providers diagnosis`, `providers guide-tree`) for future
+  authorized agents; no agent tools or AI chat context in this milestone.
+
+Deferred/partial: executable/process plugin management, LocalMaxxer distribution/auto-download,
+background model discovery, full resource-admission wait/defer flow for inference verification,
+Guide-inline connection creation, and per-model active context in Guide.

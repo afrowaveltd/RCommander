@@ -391,6 +391,10 @@ fn strata_desktop_host_v1_surface_is_detected_without_engine_health_or_props() {
         StrataProvider::new(format!("{}/v1", host.base_url)).with_api_key("fixture-bearer");
     let models = provider.list_models().unwrap();
     assert_eq!(
+        provider.last_surface(),
+        Some(crate::ProviderSurface::DesktopHost)
+    );
+    assert_eq!(
         models.len(),
         1,
         "duplicate alias row does not duplicate the model"
@@ -456,5 +460,16 @@ fn strata_desktop_host_v1_surface_is_detected_without_engine_health_or_props() {
             .unwrap()
             .iter()
             .any(|request| request.contains("tool question"))
+    );
+}
+
+#[test]
+fn direct_engine_surface_is_reported_when_health_and_props_answer() {
+    let host = fixture(ANSWER);
+    let provider = StrataProvider::new(format!("{}/v1", host.base_url));
+    let _ = provider.list_models().unwrap();
+    assert_eq!(
+        provider.last_surface(),
+        Some(crate::ProviderSurface::DirectEngine)
     );
 }

@@ -1,3 +1,45 @@
+## 2026-12-26 — Milestone 2B: Dynamic Provider Setup Guide, Diagnostics and Verification
+
+Status: implemented and fixture-verified; ready for release build/CLI smoke/commit/push/CI.
+Detailed evidence: [ImplementationStatus.md](ImplementationStatus.md) top section and
+[Docs/DynamicProviderSetupGuide-2026-12-26.md](Docs/DynamicProviderSetupGuide-2026-12-26.md).
+
+Changed:
+- New `crates/rc-runtime/src/provider_setup.rs` (dynamic Guide tree, declarative plugin chapters,
+  search, level filtering, 5 unit tests).
+- New `crates/rc-runtime/src/provider_diagnostics.rs` (13-stage passive diagnosis, first blocker,
+  unknown facts, typed repair proposals/apply/revert/Stale, 6 unit tests).
+- New `crates/rcommander/src/model/provider_guide.rs` (Model bridge: passive tree, diagnosis,
+  repairs, environment facts from files/config/evidence) and
+  `crates/rcommander/src/model/provider_verification_job.rs` (worker-thread verification with
+  timeout/duplicate/cancel/stale-fingerprint merge).
+- `crates/rc-core/src/provider_plugin.rs` setup.chapter parsing/validation (+ test),
+  `crates/rc-runtime/src/configuration.rs` new steps `ai.connection.url/executable/models_dir`,
+  `ai.model.manual_id`, `ai.model.add` (+ proposal warnings), `crates/rc-llm` Strata
+  `ProviderSurface` observation, `crates/rcommander` Guide/Providers UI, `Ai` task cancel, app
+  polling, CLI `providers diagnosis|guide-tree`, EN/CS/AR locale additions in both trees,
+  integration/UI tests, plan/status/handoff/docs.
+
+Verification:
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`: exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: 4495 passed / 1 failed / 45 ignored / 80
+  targets; the one failure (`rc-research` service fresh-cache Windows loopback reset) passed on
+  individual rerun; all new/touched tests passed.
+- Focused: `provider_capability_inspection` 8/8; runtime `provider_*` 47/47; `provider_plugin` 6/6;
+  Strata 13/13; `i18n_keys` 5/5; setup-guide and dynamic-chapter UI smoke passed.
+
+Known limits / next actions:
+1. Release build: `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0
+   (4m 36s). Release CLI smoke on isolated scratch profile: `--version`,
+   `providers guide-tree --json` (`ok`, `passive`), `providers list --json`,
+   `config list --level=simple --json` exit 0; owner `settings.toml` SHA-256 unchanged.
+2. Commit and push to `main`; verify hosted CI for the actual SHA.
+3. Deferred: background model discovery, full resource-admission wait/defer flow for generation
+   verification, persistence of observed Strata surface, Guide-inline connection creation,
+   active consumed-context measurement in Guide, executable/process plugins and LocalMaxxer
+   management. No release tag/publish.
+
 ## 2026-12-26 — Priority 0 complete + provider capability vertical slice (PROV.1–PROV.4 partial)
 
 Status: implemented and verified; commits `a7678bbe` (code + docs) and `c8e57adf` (CI-fixture

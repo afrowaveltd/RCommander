@@ -1818,6 +1818,7 @@ impl eframe::App for RCommanderApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         // A local service start can take minutes, so it reports on a worker thread too.
+        let _ = self.model.poll_provider_verification();
         if self.model.poll_local_service() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }

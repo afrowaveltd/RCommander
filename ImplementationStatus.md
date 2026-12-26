@@ -1,5 +1,81 @@
 # Implementation Status
 
+## 2026-12-26 — Milestone 2B — Dynamic Provider Setup Guide, Diagnostics and Verification
+
+Design, contracts, acceptance mapping and engineering review:
+[Docs/DynamicProviderSetupGuide-2026-12-26.md](Docs/DynamicProviderSetupGuide-2026-12-26.md).
+Status: implemented and fixture-verified on this Windows host with isolated temporary profiles.
+No live provider was contacted, no paid inference, no model download, no local engine started, no
+release/tag published, owner profile untouched.
+
+Delivered:
+- **Dynamic Guide tree** (`rc-runtime/src/provider_setup.rs`, `Model::provider_guide_tree`,
+  `ui/setup_guide_view.rs`): chapters built from existing configuration steps, provider
+  definitions, active declarative package manifests, connections/models and passive capability
+  inspection. Stable ids, per-instance provider chapters (`provider:<id>` + operation-gated
+  sections), known services, definition/protocol-scoped declarative `[[setup.chapter]]`
+  contributions (`plugin:<plugin id>:<chapter>`), search by title/purpose/aliases, localized
+  EN/CS/AR (both locale trees), no per-provider hardcoded chapters.
+- **Declarative chapter contract** (`rc-core/src/provider_plugin.rs`): `SetupChapterLevel`,
+  `ProviderPluginSetupChapter`, bounded/validated parsing (≤16 chapters, unique ids, bounded text,
+  optional operation relevance gate). Data only: no command, code or permission grant; discovery
+  and display never execute a plugin; basic inference works with missing/disabled packages.
+- **Three display levels**: existing `SIMPLE`/`ADVANCED`/`FULL` guide levels now drive dynamic
+  provider detail (plain summary/privacy/price/model/actions vs endpoint/auth/operations/diagnostic
+  stages/repairs vs protocol/adapter/definition/extensions/evidence/freshness/limits). Level never
+  changes validation, authorization or applied configuration.
+- **Background active verification** (`model/provider_verification_job.rs`, `Model` field, app
+  polling, Guide chapters and Providers view): explicit `Test connection` / `Verify capabilities`
+  (metadata-only, ≤10 s), `Test inference` (one bounded request through existing dispatcher/egress/
+  quota ledger, 1..=64 tokens, ≤30 s), `Cancel`; refuses duplicate/concurrent runs and inference
+  while chat/verification busy; worker writes temp evidence file and merges only if current
+  connection/model fingerprint still matches, else marks `Stale` and discards; cancel drops task
+  and ignores late results. Passive opening/search/tree building makes zero requests (tested).
+- **Staged passive diagnosis** (`rc-runtime/src/provider_diagnostics.rs`, `Model::provider_diagnosis`):
+  13 stages with statuses `ok/failed/unverified/unsupported/skipped/permission_required`, first
+  blocker + independent issues, localized summaries, reference cases for Ollama service stopped,
+  Strata desktop host vs direct engine (observed `ProviderSurface`, persisted in memory only from
+  actual observation), discovery-unsupported manual model, LocalMaxxer folder without recognized
+  model, unknown price, historically verified now unavailable. Unmeasured context/RAM/VRAM/price
+  remain `None`. Local/cloud model label from existing `ModelProfile.local`.
+- **Typed repairs** (`RepairProposal`, `Model::provider_repairs/apply_provider_repair/
+  revert_provider_repair`, Guide UI): reviewable proposals with stable id, target, problem,
+  evidence, assumptions, affected settings, expected outcome, permission, reversibility,
+  verification step, baseline revision. Safe config repairs (endpoint, executable, models
+  directory, manual model add/fix, enable connection) go through existing
+  `configuration::propose/apply/revert`; outdated proposals return `Stale` with no change;
+  wallet/settings repairs are action-only and change no configuration. New `ai.model.add` config
+  step creates a manual model profile without discovery.
+- **Headless surfaces/CLI** (`rcommander providers diagnosis <id> [model] [--json]`,
+  `providers guide-tree [--json]`): passive JSON for future authorized agents; request-count test
+  confirms zero fixture requests. No agent-facing tool registration or AI chat integration added.
+- **Tests**: new runtime unit tests (provider_setup 5, provider_diagnostics 6, provider_plugin
+  chapter validation 1), rc-llm Strata surface tests, rcommander integration tests (background
+  verification finish/cancel/stale, repair round-trip + Stale, dynamic package chapter without
+  recompile, LocalMaxxer passive existing model, CLI diagnosis/guide-tree offline, plus new UI
+  smoke dynamic chapter test). Focused: `provider_capability_inspection` 8/8, `provider_` runtime
+  47/47, `provider_plugin` 6/6, `strata` 13/13, `i18n_keys` 5/5, setup guide UI smoke passed.
+
+Verification (Windows, 2026-12-26):
+- `cargo fmt --all --check`: clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`: exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: log `C:\Users\mukwano\AppData\Local\Temp\rc_test_2b.log`
+  → 4495 passed / 1 failed / 45 ignored across 80 targets. The single failure was unrelated
+  `rc-research --lib service::tests::a_fresh_cache_serves_a_second_call_and_a_refresh_does_not`
+  (Windows loopback `os error 10054` reset under parallel load); rerun individually passed
+  (1 passed / 0 failed). All new and touched tests passed in the full run.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release`: exit 0 (4m 36s).
+- Release CLI smoke on isolated scratch profile `rc-2b-release-profile`: `--version`
+  (`20261226-220338-0.1.0-alpha-local+dirty (commit 9b39ee7e1771)`), `providers guide-tree --json`
+  (`ok:true`, `passive:true`, built-in + known chapters), `providers list --json` and
+  `config list --level=simple --json` all exit 0; owner real `settings.toml` SHA-256 unchanged.
+
+Known limits (unchanged from design doc): background discovery not yet moved off the existing
+discovery path; inference verification checks busy state but does not use the full resource
+admission queue/wait dialog; active consumed context in Guide stays unknown unless supplied by a
+caller; Strata surface observation is in-memory (not persisted evidence); no live endpoint was
+verified; executable plugins/LocalMaxxer management/downloads are future milestones.
+
 ## 2026-12-26 — Milestone 2A — Verified Provider Capabilities and Unified Inspection
 
 Detailed architecture, identity rules, evidence schema/freshness, active harness limits and

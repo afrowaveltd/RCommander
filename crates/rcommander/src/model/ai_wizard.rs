@@ -77,6 +77,11 @@ impl<T: Send + 'static, E: From<TaskFault> + Send + 'static> WizardTask<T, E> {
 }
 
 impl<T, E: From<TaskFault>> WizardTask<T, E> {
+    /// Cancel the running worker through its shared transport/control flag.
+    pub fn cancel(&self) {
+        self.0.control.cancel();
+    }
+
     pub fn poll(&self) -> Option<Result<T, E>> {
         let receiver = self
             .0
