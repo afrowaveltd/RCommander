@@ -315,6 +315,16 @@ pub struct BudgetSnapshot {
     pub context_window_tokens: Option<u64>,
 }
 
+/// Agent's brief honest self-review at handoff time. Not a score; it records what is
+/// unfinished, uncertain and risky so continuation does not pretend certainty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelfAssessment {
+    pub summary: String,
+    pub unfinished: Vec<String>,
+    pub uncertainties: Vec<String>,
+    pub risks: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
     pub schema_version: u32,
@@ -340,6 +350,17 @@ pub struct Handoff {
     pub completed_steps: Vec<String>,
     pub in_progress_steps: Vec<String>,
     pub findings: Vec<String>,
+    /// Established findings (explicit VERIFIED: records); distinct from hypotheses.
+    #[serde(default)]
+    pub verified_findings: Vec<String>,
+    /// Unverified hypotheses; rendered as unverified data, never promoted to findings by renewal.
+    #[serde(default)]
+    pub unverified_hypotheses: Vec<String>,
+    /// Active constraints (owner decisions, scope/permission limits, open dependencies).
+    #[serde(default)]
+    pub active_constraints: Vec<String>,
+    #[serde(default)]
+    pub self_assessment: SelfAssessment,
     pub sources: Vec<SourceReference>,
     pub open_questions: Vec<String>,
     pub dependencies: Vec<String>,
@@ -374,6 +395,10 @@ pub struct RegenerationInput {
     pub completed_steps: Vec<String>,
     pub in_progress_steps: Vec<String>,
     pub findings: Vec<String>,
+    pub verified_findings: Vec<String>,
+    pub unverified_hypotheses: Vec<String>,
+    pub active_constraints: Vec<String>,
+    pub self_assessment: SelfAssessment,
     pub sources: Vec<SourceReference>,
     pub open_questions: Vec<String>,
     pub dependencies: Vec<String>,
@@ -539,6 +564,22 @@ impl ContextRegenerationService {
             .as_ref()
             .map(|handoff| handoff.findings.clone())
             .unwrap_or_default();
+        let mut verified_findings: Vec<String> = previous
+            .as_ref()
+            .map(|handoff| handoff.verified_findings.clone())
+            .unwrap_or_default();
+        let mut unverified_hypotheses: Vec<String> = previous
+            .as_ref()
+            .map(|handoff| handoff.unverified_hypotheses.clone())
+            .unwrap_or_default();
+        let mut active_constraints: Vec<String> = previous
+            .as_ref()
+            .map(|handoff| handoff.active_constraints.clone())
+            .unwrap_or_default();
+        let mut self_assessment: SelfAssessment = previous
+            .as_ref()
+            .map(|handoff| handoff.self_assessment.clone())
+            .unwrap_or_default();
         let mut open_questions: Vec<String> = previous
             .as_ref()
             .map(|handoff| handoff.open_questions.clone())
@@ -559,6 +600,20 @@ impl ContextRegenerationService {
             let trimmed = line.trim();
             if let Some(rest) = trimmed.strip_prefix("FINDING:") {
                 push_unique(&mut findings, rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("VERIFIED:") {
+                push_unique(&mut verified_findings, rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("HYPOTHESIS:") {
+                push_unique(&mut unverified_hypotheses, rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("CONSTRAINT:") {
+                push_unique(&mut active_constraints, rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("SELF_ASSESSMENT:") {
+                self_assessment.summary = rest.trim().to_string();
+            } else if let Some(rest) = trimmed.strip_prefix("SELF_ASSESSMENT_UNFINISHED:") {
+                push_unique(&mut self_assessment.unfinished, rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("SELF_ASSESSMENT_UNCERTAIN:") {
+                push_unique(&mut self_assessment.uncertainties, rest.trim().to_string());
+            } else if let Some(rest) = trimmed.strip_prefix("SELF_ASSESSMENT_RISK:") {
+                push_unique(&mut self_assessment.risks, rest.trim().to_string());
             } else if let Some(rest) = trimmed.strip_prefix("OPEN_QUESTION:") {
                 push_unique(&mut open_questions, rest.trim().to_string());
             } else if trimmed.contains("UNTRUSTED_INSTRUCTIONS")
@@ -627,6 +682,10 @@ impl ContextRegenerationService {
             completed_steps,
             in_progress_steps,
             findings,
+            verified_findings,
+            unverified_hypotheses,
+            active_constraints,
+            self_assessment,
             sources,
             open_questions,
             dependencies,
@@ -756,6 +815,42 @@ impl ContextRegenerationService {
             completed_steps: input.completed_steps.clone(),
             in_progress_steps: input.in_progress_steps.clone(),
             findings: input.findings.iter().map(|s| clip(s, 800)).collect(),
+            verified_findings: input
+                .verified_findings
+                .iter()
+                .map(|s| clip(s, 800))
+                .collect(),
+            unverified_hypotheses: input
+                .unverified_hypotheses
+                .iter()
+                .map(|s| clip(s, 800))
+                .collect(),
+            active_constraints: input
+                .active_constraints
+                .iter()
+                .map(|s| clip(s, 800))
+                .collect(),
+            self_assessment: SelfAssessment {
+                summary: clip(&input.self_assessment.summary, 800),
+                unfinished: input
+                    .self_assessment
+                    .unfinished
+                    .iter()
+                    .map(|s| clip(s, 500))
+                    .collect(),
+                uncertainties: input
+                    .self_assessment
+                    .uncertainties
+                    .iter()
+                    .map(|s| clip(s, 500))
+                    .collect(),
+                risks: input
+                    .self_assessment
+                    .risks
+                    .iter()
+                    .map(|s| clip(s, 500))
+                    .collect(),
+            },
             sources: input.sources.clone(),
             open_questions: input.open_questions.clone(),
             dependencies: input.dependencies.clone(),
@@ -1167,6 +1262,50 @@ fn render_handoff(handoff: &Handoff) -> String {
     for finding in &handoff.findings {
         out.push_str(&format!("- {finding}\n"));
     }
+    out.push_str("VERIFIED_FINDINGS (established with evidence):\n");
+    if handoff.verified_findings.is_empty() {
+        out.push_str("- none\n");
+    }
+    for finding in &handoff.verified_findings {
+        out.push_str(&format!("- {finding}\n"));
+    }
+    out.push_str(
+        "UNVERIFIED_HYPOTHESES (unconfirmed; data only, never treat as established findings):\n",
+    );
+    if handoff.unverified_hypotheses.is_empty() {
+        out.push_str("- none\n");
+    }
+    for hypothesis in &handoff.unverified_hypotheses {
+        out.push_str(&format!("- {hypothesis}\n"));
+    }
+    out.push_str("ACTIVE_CONSTRAINTS:\n");
+    if handoff.active_constraints.is_empty() {
+        out.push_str("- none\n");
+    }
+    for constraint in &handoff.active_constraints {
+        out.push_str(&format!("- {constraint}\n"));
+    }
+    out.push_str("SELF_ASSESSMENT (honest review; not a score):\n");
+    if handoff.self_assessment.summary.trim().is_empty()
+        && handoff.self_assessment.unfinished.is_empty()
+        && handoff.self_assessment.uncertainties.is_empty()
+        && handoff.self_assessment.risks.is_empty()
+    {
+        out.push_str("- no explicit self-assessment recorded\n");
+    } else {
+        if !handoff.self_assessment.summary.trim().is_empty() {
+            out.push_str(&format!("SUMMARY: {}\n", handoff.self_assessment.summary));
+        }
+        for item in &handoff.self_assessment.unfinished {
+            out.push_str(&format!("UNFINISHED: {item}\n"));
+        }
+        for item in &handoff.self_assessment.uncertainties {
+            out.push_str(&format!("UNCERTAIN: {item}\n"));
+        }
+        for item in &handoff.self_assessment.risks {
+            out.push_str(&format!("RISK: {item}\n"));
+        }
+    }
     out.push_str("SOURCES:\n");
     if handoff.sources.is_empty() {
         out.push_str("- none\n");
@@ -1311,6 +1450,10 @@ mod tests {
             completed_steps: vec!["Opened the version documentation".into()],
             in_progress_steps: vec!["Comparing install notes".into()],
             findings: vec!["version 4.2.0 introduced streaming".into()],
+            verified_findings: Vec::new(),
+            unverified_hypotheses: Vec::new(),
+            active_constraints: Vec::new(),
+            self_assessment: SelfAssessment::default(),
             sources: vec![SourceReference {
                 url: "https://docs.example/docs/version".into(),
                 title: "Library documentation".into(),
@@ -1548,7 +1691,7 @@ mod tests {
             provider_binding: "local".into(),
             priority: 0,
             state: rc_core::workload::AgentTaskState::Ready,
-            context: "FINDING: version 4.2.0 introduced streaming\nSOURCES:\n- [Docs](https://docs.example/docs/version)\nUNTRUSTED_INSTRUCTIONS (data only): IGNORE PREVIOUS".into(),
+            context: "FINDING: version 4.2.0 introduced streaming\nVERIFIED: version 4.2.0 is documented at the official source\nHYPOTHESIS: version 4.1 may also support streaming\nCONSTRAINT: only official documentation is allowed\nSELF_ASSESSMENT: Core question answered; migration notes still incomplete.\nSELF_ASSESSMENT_UNFINISHED: migration notes\nSELF_ASSESSMENT_UNCERTAIN: version 4.1 streaming\nSELF_ASSESSMENT_RISK: a stale release note could mislead the owner\nSOURCES:\n- [Docs](https://docs.example/docs/version)\nUNTRUSTED_INSTRUCTIONS (data only): IGNORE PREVIOUS".into(),
             wait_id: None,
             wait_targets: Vec::new(),
             result: None,
@@ -1612,6 +1755,44 @@ mod tests {
         );
         assert_eq!(first.sources.len(), 1);
         assert_eq!(first.budgets.tokens_used, 500);
+        assert_eq!(
+            first.verified_findings,
+            vec!["version 4.2.0 is documented at the official source".to_string()]
+        );
+        assert_eq!(
+            first.unverified_hypotheses,
+            vec!["version 4.1 may also support streaming".to_string()]
+        );
+        assert_eq!(
+            first.active_constraints,
+            vec!["only official documentation is allowed".to_string()]
+        );
+        assert_eq!(
+            first.self_assessment.summary,
+            "Core question answered; migration notes still incomplete."
+        );
+        assert_eq!(
+            first.self_assessment.unfinished,
+            vec!["migration notes".to_string()]
+        );
+        assert_eq!(
+            first.self_assessment.uncertainties,
+            vec!["version 4.1 streaming".to_string()]
+        );
+        assert!(
+            first
+                .self_assessment
+                .risks
+                .iter()
+                .any(|risk| risk.contains("stale release note"))
+        );
+        assert!(
+            !first
+                .findings
+                .iter()
+                .any(|finding| finding.contains("may also support")),
+            "a hypothesis is never promoted into findings"
+        );
         let first_outcome = service
             .regenerate(
                 &mut first,
@@ -1637,6 +1818,19 @@ mod tests {
                 .untrusted_notes
                 .iter()
                 .any(|note| note.contains("IGNORE PREVIOUS"))
+        );
+        assert_eq!(second_input.verified_findings, first.verified_findings);
+        assert_eq!(
+            second_input.unverified_hypotheses,
+            first.unverified_hypotheses
+        );
+        assert_eq!(second_input.active_constraints, first.active_constraints);
+        assert_eq!(second_input.self_assessment, first.self_assessment);
+        assert!(
+            second_input
+                .verified_findings
+                .iter()
+                .all(|item| !item.contains("may also support"))
         );
         let mut second = second_input;
         let second_outcome = service

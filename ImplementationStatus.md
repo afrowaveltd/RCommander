@@ -20302,3 +20302,22 @@ Evidence: `rc-core` agent_soul 6/6; rc-runtime context_regeneration 7/7, schedul
 tests pass; `ui_smoke::soul_personality_editor_is_available_in_agent_settings_and_duplicates_safely`
 passes; i18n key/parity tests pass (both locale trees); Clippy `-D warnings` clean for
 rc-core/rc-runtime/rcommander.
+
+
+## Small-model context capacity and continuity (2026-12-26)
+
+See `Docs/SmallModelContextAndContinuity-2026-12-26.md`.
+- Fixed capacity detection: probed `effective_context` (local Ollama `/api/ps` via the
+  explicit capability check) now counts in `reported_context_tokens()` and
+  `effective_context_tokens()`; architecture ceiling alone never invents an effective
+  window. Context indicator/room source classification updated. Tests in rc-core
+  (model_catalog 12/12) and rcommander (context_indicator 7/7).
+- Handoff/regeneration now carries `verified_findings`, `unverified_hypotheses`,
+  `active_constraints` and structured `SelfAssessment`; provider protocol asks for
+  `VERIFIED:`, `HYPOTHESIS:`, `CONSTRAINT:`, `SELF_ASSESSMENT*:` markers; parsing,
+  rendering and verification preserve the distinction and history across repeated
+  renewals (context_regeneration 7/7 incl. expanded persistence assertions).
+- Priority 5 investigation: reasoning is already collapsed/hideable, answers are
+  Markdown with copy, workload steps are collapsible; no additional UI code this slice.
+- Scenario E live tiny-model run not performed: no tiny local model installed; no large
+  download without approval.

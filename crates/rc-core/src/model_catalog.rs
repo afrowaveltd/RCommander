@@ -229,11 +229,22 @@ pub struct ModelProfile {
 
 impl ModelProfile {
     /// Keep a separately recorded provider cap when it is narrower than the latest listing.
+    ///
+    /// A probed effective window is included: an explicit capability check (for example on a
+    /// local Ollama model whose `/api/tags` listing has no context field) recorded the window
+    /// the runtime actually reported in `/api/ps`. The architecture ceiling alone is never
+    /// treated as the effective window.
     pub fn reported_context_tokens(&self) -> Option<u64> {
         let listed = self.observed.as_ref().and_then(|seen| seen.context_tokens);
+        let probed = self
+            .probed
+            .as_ref()
+            .and_then(|probe| probe.effective_context)
+            .filter(|tokens| *tokens > 0);
         self.provider_context_tokens
             .into_iter()
             .chain(listed.map(NonZeroU64::get))
+            .chain(probed)
             .min()
     }
 
@@ -1000,5 +1011,46 @@ mod tests {
         duplicate.id = "different-id".into();
         catalog.models.push(duplicate);
         assert_eq!(catalog.validate(), Err(CatalogError::DuplicateModel));
+    }
+    #[test]
+    fn a_probed_effective_window_counts_but_architecture_ceiling_alone_stays_unknown() {
+        let mut model = ModelProfile {
+            id: "local-small".into(),
+            connection_id: "local".into(),
+            model_id: "tiny:1b".into(),
+            enabled: true,
+            local: true,
+            ..ModelProfile::default()
+        };
+        assert_eq!(model.effective_context_tokens(), None);
+        // Only the architecture maximum was reported: never claim it as the effective window.
+        model.probed = Some(ProbedCapacity {
+            architecture_context: Some(131_072),
+            effective_context: None,
+            max_generated: Some(4_096),
+            probed_at: 100,
+        });
+        assert_eq!(model.reported_context_tokens(), None);
+        assert_eq!(model.effective_context_tokens(), None);
+        // The runtime-reported effective window (local Ollama /api/ps) becomes usable evidence.
+        model.probed = Some(ProbedCapacity {
+            architecture_context: Some(131_072),
+            effective_context: Some(4_096),
+            max_generated: Some(4_096),
+            probed_at: 101,
+        });
+        assert_eq!(model.reported_context_tokens(), Some(4_096));
+        assert_eq!(model.effective_context_tokens(), Some(4_096));
+        // An owner-configured smaller window still wins; a larger configured value is bounded.
+        model.context_tokens = Some(2_048);
+        assert_eq!(model.effective_context_tokens(), Some(2_048));
+        model.context_tokens = Some(32_768);
+        assert_eq!(model.effective_context_tokens(), Some(4_096));
+        // A narrower listed provider window wins over a stale wider probe.
+        model.observed = Some(ObservedMetadata {
+            context_tokens: Some(std::num::NonZeroU64::new(2_048).unwrap()),
+            ..ObservedMetadata::default()
+        });
+        assert_eq!(model.effective_context_tokens(), Some(2_048));
     }
 }

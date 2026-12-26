@@ -109,9 +109,10 @@ here). Live MolmoWeb2 model inference and the visible-window UI remain outstandi
 - Pixel masking covers sensitive form fields and leaf text nodes matching sensitive
   keywords; arbitrary secrets rendered inside images/canvas or split across many DOM
   nodes cannot be pixel-masked reliably. Iframes are refused rather than approximated.
-- The visible standalone browser window / owner takeover UI while watching the agent is
-  not yet built; hidden headless sessions and owner-return/lease fencing exist, and
-  `ChromeBackend::with_mode(headless=false)` can open a visible Chromium window.
+- A visible Chromium window option (`agent.browser.visible_chrome` checkbox) and
+  owner watch/takeover controls came with the merged PR #100 integration; hidden headless
+  sessions and owner-return/lease fencing were already present. Live visual-window
+  verification with MolmoWeb2 remains untested.
 - Other observation modes (DOM-only/AX) on real Chrome are covered by code and tool tests;
   full accessibility geometry on complex public pages has only fixture-level verification.
 

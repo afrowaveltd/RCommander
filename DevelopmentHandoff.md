@@ -8794,3 +8794,18 @@ resolution covers it); MolmoWeb2 live model untested.
 
 **Next:** Priority 4 small-model context-capacity investigation, Priority 5 chat activity
 readability, Priority 6 continuity (unverified hypotheses/constraints/self-assessment).
+
+
+## 2026-12-26 — Small-model context capacity fix and continuity handoff fields
+
+**Changes:** `crates/rc-core/src/model_catalog.rs`,
+`crates/rcommander/src/model/context_indicator.rs`,
+`crates/rc-runtime/src/{context_regeneration.rs,agent_provider.rs}`,
+`Docs/SmallModelContextAndContinuity-2026-12-26.md`,
+`Docs/VisualBrowserImplementation-2026-12-26.md` (corrected visible-window note).
+
+**Verified:** rc-core model_catalog 12/12; rcommander context_indicator 7/7; rc-runtime
+context_regeneration 7/7; scheduler prompt test; Clippy `-D warnings` pending final run.
+
+**Gaps:** Scenario E not run against a live tiny model (none installed; no download
+without approval). Priority 5 UI already present, no new code.

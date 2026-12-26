@@ -191,12 +191,7 @@ impl Model {
         let window = profile.effective_context_tokens();
         let source = if profile.context_tokens.is_some() {
             CapacitySource::OwnerConfigured
-        } else if profile.provider_context_tokens.is_some()
-            || profile
-                .observed
-                .as_ref()
-                .is_some_and(|observed| observed.context_tokens.is_some())
-        {
+        } else if profile.reported_context_tokens().is_some() {
             CapacitySource::ProviderReported
         } else if window.is_some() {
             CapacitySource::ModelCatalogue
@@ -359,7 +354,7 @@ impl Model {
         let source = profile.map_or(CapacitySource::Unknown, |profile| {
             if profile.context_tokens.is_some() {
                 CapacitySource::OwnerConfigured
-            } else if profile.provider_context_tokens.is_some() {
+            } else if profile.reported_context_tokens().is_some() {
                 CapacitySource::ProviderReported
             } else if window.is_some() {
                 CapacitySource::ModelCatalogue
@@ -681,6 +676,88 @@ mod tests {
         facts.history_tokens = 901;
         let over = ContextBudgetService::measure(&facts);
         assert!(!over.whole_request_fits());
+    }
+
+    #[test]
+    fn local_model_uses_a_probed_effective_window_instead_of_unknown() {
+        use rc_core::config::Settings;
+        use rc_core::location::Location;
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.agent.model = "tiny:1b".into();
+        settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection::new(
+                "default",
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "tiny".into(),
+                connection_id: "default".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                context_tokens: None,
+                provider_context_tokens: None,
+                probed: Some(rc_core::model_catalog::ProbedCapacity {
+                    architecture_context: Some(131_072),
+                    effective_context: Some(4_096),
+                    max_generated: Some(1_024),
+                    probed_at: 1_000,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut model = Model::for_test(
+            settings,
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        model.chat_session.input = "Dobrý večer".into();
+        let indicator = model.chat_context_indicator();
+        assert_ne!(indicator.state, ContextIndicatorState::Unknown);
+        assert_eq!(indicator.measurement.max_context_tokens, Some(4_096));
+        assert_eq!(indicator.measurement.usable_capacity_tokens, Some(4_096));
+    }
+
+    #[test]
+    fn architecture_ceiling_alone_does_not_invent_an_effective_window() {
+        use rc_core::config::Settings;
+        use rc_core::location::Location;
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings::default();
+        settings.agent.model = "tiny:1b".into();
+        settings.agent.model_catalog = rc_core::model_catalog::ModelCatalog {
+            connections: vec![rc_core::providers::ProviderConnection::new(
+                "default",
+                "http://127.0.0.1:11434",
+            )],
+            models: vec![rc_core::model_catalog::ModelProfile {
+                id: "tiny".into(),
+                connection_id: "default".into(),
+                model_id: "tiny:1b".into(),
+                enabled: true,
+                local: true,
+                probed: Some(rc_core::model_catalog::ProbedCapacity {
+                    architecture_context: Some(131_072),
+                    effective_context: None,
+                    max_generated: Some(1_024),
+                    probed_at: 1_000,
+                }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut model = Model::for_test(
+            settings,
+            Location::local(dir.path()),
+            Location::local(dir.path()),
+        );
+        model.config_dir_override = Some(dir.path().to_path_buf());
+        let indicator = model.chat_context_indicator();
+        assert_eq!(indicator.state, ContextIndicatorState::Unknown);
+        assert_eq!(indicator.measurement.max_context_tokens, None);
     }
 
     #[test]
