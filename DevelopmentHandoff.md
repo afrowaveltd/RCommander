@@ -1,8 +1,12 @@
 ## 2026-12-26 — Priority 0 complete + provider capability vertical slice (PROV.1–PROV.4 partial)
 
-Status: implemented, focused tests and Clippy/fmt green on Windows; hosted CI result pending
-at handoff. Full detailed evidence is the top section of
-[ImplementationStatus.md](ImplementationStatus.md).
+Status: implemented and verified; commits `a7678bbe` (code + docs) and `c8e57adf` (CI-fixture
+sentinel test fix) on `main`. Hosted CI green: Linux UI regressions run 51967763362 success
+(`a7678bbe`), Quality gates run 51970103967 success (`c8e57adf`: Linux workspace tests + Clippy +
+release build, and Windows authentication guard). Local Windows: full workspace 4454 passed /
+0 failed / 45 ignored (also with an existing empty `RCOMMANDER_CONFIG_DIR` CI fixture left
+untouched), release build exit 0, release CLI smoke on an isolated profile passed. Full detailed
+evidence is the top section of [ImplementationStatus.md](ImplementationStatus.md).
 
 Done:
 - **Test isolation:** `rc-core/src/profile_dir.rs` (`TemporaryProfile`), `Model::boot` isolates
@@ -20,18 +24,19 @@ Done:
   (`ProviderCapabilityArchitecture`, `LocalMaxxerEngineOnly`, `SharedModelLibrary`,
   `FamilyHouse`, `CommunityHardwareProfiles`, `ArchitectureReview`). New
   `rc-core/src/provider_operations.rs` (11 tests) and `provider_plugin.rs` (5 tests);
-  `tests/provider_capability_plugin.rs` synthetic external package acceptance (1 passed).
+  `tests/provider_capability_plugin.rs` synthetic external package acceptance (2 passed:
+  catalogue flow + CLI inspection).
 
 Next actions:
-1. Check hosted GitHub CI for the pushed commit (Quality gates + Linux UI regressions); fix
-   any Linux-only fallout (especially the changed `ui_smoke` harness and profile isolation)
-   and record results in ImplementationStatus.
-2. Priority 1 next slice: connect `provider_definition`/plugin manifests to the live
-   `ModelCatalog`/routing path and expose `CapabilityRegistry` through
-   `rcommander providers operations <connection> --json` + Providers view; implement the
-   process-plugin stdio hello/cancel/shutdown handshake with a synthetic external worker.
-3. Then (needs network/upstream access, not done here): verify LocalMaxxer upstream source at a
+1. Priority 1 next slice: connect `provider_definition`/plugin manifests to the live
+   `ModelCatalog`/routing path and expose `CapabilityRegistry` through the Providers view and
+   typed agent/configuration operations (the CLI `providers plugins` / `providers operations`
+   surface is in place); implement the process-plugin stdio hello/cancel/shutdown handshake
+   with a synthetic external worker.
+2. Then (needs network/upstream access, not done here): verify LocalMaxxer upstream source at a
    pinned revision before implementing any management operations or engine-only installation.
+3. Continue SG.3–SG.6 Guide chapters using the operation catalogue for plugin-contributed
+   settings/chapters; StorageCoordinator and FamilyHouse remain design-only until scheduled.
 4. Keep the owner's real profile and running LocalMaxxer untouched during tests; use isolated
    profiles and synthetic fixtures.
 

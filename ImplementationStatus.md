@@ -2,8 +2,8 @@
 
 ## 2026-12-26 — Provider capability modules, test isolation, config history and CI green slice
 
-Implemented and verified on this Windows host (revision on `main` after `b12a3af4`; hosted CI
-check pending at the time of writing this entry — see below):
+Implemented and verified on this Windows host (commits `a7678bbe` + test-fixture fix `c8e57adf`
+on `main`; hosted CI green — see verification block):
 
 - **Priority 0A — centralized test-profile isolation.** New
   `rc_core::profile_dir::TemporaryProfile` (owned unique temp profile removed on drop, two
@@ -79,8 +79,20 @@ check pending at the time of writing this entry — see below):
   `rcommander --lib mcpservers::tests::the_application_connector_never_falls_back_after_broker_denial`
   1/1; `rcommander --test test_profile_isolation` 2/2; `rcommander --test provider_capability_plugin`
   2/2; `rcommander --test ui_smoke` 136 passed / 0 failed / 1 ignored; `rcommander --test i18n_keys`
-  5/5; `rcommander --test command_inventory` 5/5. Full workspace suite, release build and hosted
-  Linux CI were not yet run at this entry; see handoff for the post-push CI check.
+  5/5; `rcommander --test command_inventory` 5/5. Full local workspace suite
+  `cargo test --locked --workspace --no-fail-fast` exit 0: 78 targets, 4454 passed, 0 failed,
+  45 ignored; repeated with `RCOMMANDER_CONFIG_DIR` pointing at an existing empty fixture
+  directory (the CI setup) with the same 4454/0/45 result and the fixture directory left
+  empty. Local release build `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release`
+  exit 0 (4m14s); release CLI smoke on an isolated profile verified `providers plugins --json`
+  and `config history --json` (no ambient profile write).
+  **Hosted CI:** for `a7678bbe` Linux UI regressions run 51967763362 **success**; the first
+  Quality gates run failed on Linux in `test_profile_isolation` because CI supplies an existing
+  empty `RCOMMANDER_CONFIG_DIR` fixture (fixed in `c8e57adf` to assert the directory stays
+  empty instead of requiring it to be absent). For `c8e57adf` Quality gates run 51970103967
+  **success** (Linux workspace: tests, Clippy, release build; Windows authentication guard job
+  success). `c8e57adf` is a test-only change; Linux UI regressions was not retriggered by its
+  path filter.
 - **Not implemented / planned only (honest status):** Priority 1 live wiring of declarative
   definitions into routing/chat and process-plugin worker protocol execution; Priority 2
   LocalMaxxer management operations and engine-only install path (upstream source/build/
