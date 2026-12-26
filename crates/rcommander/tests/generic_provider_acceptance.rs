@@ -770,6 +770,35 @@ fn a_declarative_provider_installed_after_build_works_end_to_end() {
     assert_eq!(receipt.reported_tokens, Some(PROMPT_TOKENS + ANSWER_TOKENS));
     assert_eq!(receipt.charged, Some(PROMPT_TOKENS + ANSWER_TOKENS));
     assert!(!receipt.usage_missing);
+    // An ordinary successful chat turn updates capability evidence with no extra network request.
+    let evidence =
+        rc_core::provider_evidence::ProviderEvidenceStore::load(&model.provider_evidence_path());
+    for (operation, status) in [
+        (
+            rc_core::provider_operations::ProviderOperation::Generate,
+            rc_core::provider_evidence::EvidenceStatus::Verified,
+        ),
+        (
+            rc_core::provider_operations::ProviderOperation::Stream,
+            rc_core::provider_evidence::EvidenceStatus::Verified,
+        ),
+        (
+            rc_core::provider_operations::ProviderOperation::GetUsage,
+            rc_core::provider_evidence::EvidenceStatus::Verified,
+        ),
+    ] {
+        assert!(
+            evidence.entries.iter().any(|entry| {
+                entry.connection_id == first_id
+                    && entry.model_id.as_deref() == Some(MODEL_SMALL)
+                    && entry.operation == operation
+                    && entry.status == status
+                    && entry.source == rc_core::provider_evidence::EvidenceSource::OrdinaryOperation
+            }),
+            "ordinary chat must record {operation:?} evidence: {:?}",
+            evidence.entries
+        );
+    }
     let chat_requests: Vec<RecordedRequest> = server_one
         .requests()
         .into_iter()
@@ -1016,6 +1045,39 @@ fn a_declarative_provider_installed_after_build_works_end_to_end() {
         reopened.definition_availability("fixture-generic"),
         rcommander::model::routing::DefinitionAvailability::Available
     );
+
+    // A reviewed generic turn with streaming switched off uses a canonical, unpadded
+    // non-streaming body within the approved size and still delivers the answer.
+    edit_catalogue_live(&mut reopened, |catalogue| {
+        if let Some(connection) = catalogue
+            .connections
+            .iter_mut()
+            .find(|connection| connection.id == first_id)
+        {
+            connection.supports_streaming = Some(false);
+        }
+    })
+    .expect("non-streaming reviewed fixture configured");
+    reopened.chat_session.context_free = true;
+    let reviewed_reply = send_chat(&mut reopened, "Reviewed non-streaming fixture");
+    assert!(reviewed_reply.contains("FIXTURE-OK"), "{reviewed_reply}");
+    let reviewed_body = server_one
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .filter_map(|request| request.body)
+        .next_back()
+        .expect("reviewed non-streaming body recorded");
+    assert_eq!(
+        reviewed_body.trim_end(),
+        reviewed_body,
+        "reviewed body must not be whitespace-padded"
+    );
+    let sent: Value = serde_json::from_str(&reviewed_body).expect("valid JSON body");
+    assert_eq!(sent["stream"], false);
+    assert_eq!(sent["model"], MODEL_SMALL);
+    assert!(sent.get("stream_options").is_none());
+    assert!(sent.get("tools").is_none());
 }
 
 #[test]

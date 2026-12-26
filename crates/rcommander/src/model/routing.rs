@@ -272,12 +272,54 @@ impl Model {
             return Err(self.t("ai.strata.remote_denied"));
         }
         let provider = self.provider_for_connection(connection)?;
-        let models = provider.list_models().map_err(|error| {
-            self.tf(
-                "ai.route.discover_failed",
-                &[("id", &connection.id), ("reason", &error.to_string())],
-            )
-        })?;
+        let now = chrono::Local::now().timestamp();
+        let models = match provider.list_models() {
+            Ok(models) => {
+                let observed = provider.last_model_listing();
+                let _ = self.record_listing_outcome(
+                    &self.settings.agent.model_catalog,
+                    connection,
+                    observed,
+                    &models,
+                    now,
+                );
+                self.record_connection_reachable(
+                    connection,
+                    "a connection test listed models",
+                    rc_core::provider_evidence::EvidenceSource::ProviderListing,
+                    now,
+                );
+                models
+            }
+            Err(error) => {
+                let observed = provider.last_model_listing();
+                if matches!(
+                    observed,
+                    Some(
+                        rc_core::provider_evidence::ModelListingSource::ManualFallback
+                            | rc_core::provider_evidence::ModelListingSource::UnsupportedEndpoint
+                    )
+                ) {
+                    let _ = self.record_listing_outcome(
+                        &self.settings.agent.model_catalog,
+                        connection,
+                        observed,
+                        &[],
+                        now,
+                    );
+                }
+                self.record_provider_error_health(
+                    connection,
+                    &error,
+                    rc_core::provider_evidence::EvidenceSource::ProviderListing,
+                    now,
+                );
+                return Err(self.tf(
+                    "ai.route.discover_failed",
+                    &[("id", &connection.id), ("reason", &error.to_string())],
+                ));
+            }
+        };
         Ok(models.len())
     }
 
@@ -374,16 +416,45 @@ impl Model {
             return Err(self.t("ai.strata.remote_denied"));
         }
         let provider = self.provider_for_connection(&connection)?;
-        let listed = provider.list_models().map_err(|error| {
-            self.tf(
-                "ai.route.discover_failed",
-                &[("id", connection_id), ("reason", &error.to_string())],
-            )
-        })?;
-        let observed = observed_from_provider(&listed);
         let now = chrono::Local::now().timestamp();
+        let listed = match provider.list_models() {
+            Ok(listed) => listed,
+            Err(error) => {
+                let observation = provider.last_model_listing();
+                if matches!(
+                    observation,
+                    Some(
+                        rc_core::provider_evidence::ModelListingSource::ManualFallback
+                            | rc_core::provider_evidence::ModelListingSource::UnsupportedEndpoint
+                    )
+                ) {
+                    let _ =
+                        self.record_listing_outcome(catalogue, &connection, observation, &[], now);
+                }
+                self.record_provider_error_health(
+                    &connection,
+                    &error,
+                    rc_core::provider_evidence::EvidenceSource::ProviderListing,
+                    now,
+                );
+                return Err(self.tf(
+                    "ai.route.discover_failed",
+                    &[("id", connection_id), ("reason", &error.to_string())],
+                ));
+            }
+        };
+        let listing_observation = provider.last_model_listing();
+        let observed = observed_from_provider(&listed);
         let report = providers::observe(catalogue, connection_id, &observed, now)
             .map_err(|error| error.to_string())?;
+        let _ =
+            self.record_listing_outcome(catalogue, &connection, listing_observation, &listed, now);
+        self.record_connection_reachable(
+            &connection,
+            "model discovery listed models",
+            rc_core::provider_evidence::EvidenceSource::ProviderListing,
+            now,
+        );
         // Discovery must never leave an unsaveable profile behind.
         catalogue.validate().map_err(|error| format!("{error:?}"))?;
         let mut note = self.tf(
@@ -485,6 +556,7 @@ impl Model {
                 generation_timeout,
                 proxy: self.settings.proxy.clone(),
                 credentials: self.provider_credentials([connection]),
+                ..rc_runtime::LlmBackend::default()
             }
             .provider_for_connection(connection),
         )

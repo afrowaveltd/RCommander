@@ -200,8 +200,10 @@ Implemented in `crates/rc-core/src/provider_operations.rs` (headless, no new dep
   provider definition (protocol family, endpoint), compatibility limits, optional operation
   contributions (`operation`, optional `note`, optional `requires_authorization`) and credits;
   a broken, duplicate or unknown-operation manifest is reported as a problem and skipped.
-  A management package for a built-in provider sets `[defines] id` to the built-in source id
-  (`builtin:ollama`, `builtin:localmaxxer`, ...) to be offered for existing connections.
+  A management package is offered only when its `[defines] id` equals the connection's
+  `definition_id` (Milestone 2A correction: legacy/manual connections have no definition identity
+  and receive no definition-targeted extension; a package for one definition never applies to
+  another provider that merely shares the adapter/protocol).
 - CLI inspection: `rcommander providers plugins [--json]` lists discovered packages
   (compatibility verdict, enabled state, definition, protocol, operations, credits, problems);
   `rcommander providers operations <connection-id> [--json]` prints the resolved operation
@@ -254,3 +256,218 @@ and in the review document's next milestone.
   space; unavailable storage root; active model protection.
 - Synthetic external provider discovered/configured/inspected/used/cancelled/removed without
   recompiling the host (partially covered by the slice above; executable-worker half remains).
+
+
+## 9. Milestone 2A implementation — verified capabilities and unified inspection (2026-12-26)
+
+Detailed behaviour, evidence paths and acceptance mapping are recorded here; short status and
+handoff entries point to this section and to
+[ReviewedTransportRequestContract-2026-12-26.md](ReviewedTransportRequestContract-2026-12-26.md).
+
+### 9.1 Identity separation
+
+The inspection service never derives definition identity from the built-in adapter source id. It
+keeps six identities apart:
+
+| Identity | Source | Example |
+| --- | --- | --- |
+| Protocol family | `ProviderKind` / plugin protocol | `openai_chat` |
+| Built-in adapter | `builtin::for_kind(kind)` | `builtin:openai-compatible` |
+| Provider definition | `ProviderConnection.definition_id` matched against `ProviderDefinitionCatalog` and plugin `[defines] id` | `lm-studio` |
+| Connection instance | `ProviderConnection.id` | one saved endpoint/account |
+| Model | `ModelProfile.id` and provider `model_id` | `lm-1:qwen` / `qwen2.5` |
+| Management extension | `ProviderPluginManifest.id` targeting one definition id and protocol | `acme.lmstudio-context` |
+
+Consequences:
+
+- A plugin for `lm-studio` applies only to connections whose `definition_id == "lm-studio"` and
+  whose protocol matches the extension protocol family. A Jan connection, a manual connection, or
+  a different OpenAI-compatible connection gets none of it.
+- Two connections created from the same definition both receive the definition's extensions, but
+  their credentials, health, evidence and endpoint fingerprints remain per connection instance.
+- Legacy/manual connections with no `definition_id` remain fully usable with built-in capabilities
+  and receive no definition-targeted extension.
+- `diagnostics_cli.rs` now calls the shared inspection service instead of constructing its own
+  registry with `builtin_source.id` as definition id.
+
+### 9.2 Capability dimensions and provenance
+
+Each operation row keeps these facts separate:
+
+- **Adapter implementation** (`implemented`, `not_implemented`, `unknown`): what the compiled
+  adapter/extension code supplies at all.
+- **Declaration** (`resolution`): declared availability from the registry (built-in adapter source,
+  active extension source, explicit preference), with provenance and supplier.
+- **Provenance correction**: static built-in declarations are `AdapterDeclared`, not
+  `ProviderReported`. `PluginReported` means an extension claims it; neither is host-verified.
+  `ProviderReported` remains reserved for facts a provider itself reported.
+- **Host evidence** (`evidence` / `stale_evidence`): what was actually observed for this
+  connection/model and configuration fingerprint.
+- **Verification status**: `verified`, `not_observed`, `observed_not_supported`,
+  `declared_unverified`, `unavailable`, `unknown`. A plugin declaration is never upgraded to
+  verified by itself.
+- **Effective availability**: declaration overlaid with current facts — connection disabled,
+  credential missing/locked/unavailable (configuration/authorization, never "unsupported"),
+  fresh reachability failure (`temporarily_unavailable`, history preserved), or observed endpoint
+  refusal (`unsupported` for model discovery on that endpoint).
+- **Authorization**: owner approval required by the source itself is reported separately; technical
+  support never grants authorization. A locked wallet shows as authorization needed only for the
+  operation's current availability; the capability itself stays declared.
+- **Model capability**: for a selected model, known metadata capabilities (tool calling, reasoning,
+  structured output, context limit) are exposed as declared support, distinct from host evidence.
+  Model-specific evidence is never associated with another model.
+
+### 9.3 Evidence model and persistence
+
+`crates/rc-core/src/provider_evidence.rs` stores bounded, sanitized observations in the isolated
+profile file `<profile>/provider-evidence.json` (schema 1, atomic write with the existing
+`atomic_file` helper, load problems reported without replacing stored data). One observation holds:
+
+`operation`, `connection_id`, `adapter_id`, `adapter_version`, optional `definition_id`,
+optional `model_id`, optional `engine_version`, optional `protocol_version`, `source`
+(`ordinary_operation`, `provider_listing`, `active_probe`, ...), `observed_at`, `status`,
+sanitized `explanation`, `config_fingerprint`, `environment` (`live` or `fixture`), and bounded
+collection limits. No prompt, response text, headers, credential or raw diagnostic body is stored;
+explanations are host-authored or sanitized/truncated. Connection reachability is stored
+separately (`health`) and never overwrites capability evidence.
+
+The configuration fingerprint is a SHA-256 digest of:
+
+- connection identity, endpoint, locality-relevant fields, credential slot/account binding,
+  definition identity, timeouts, streaming and model-discovery settings and the model binding;
+- model identity, context/capability configuration and observed metadata (for model-specific
+  observations);
+- adapter source id and version, protocol version, and the installed definition digest (file bytes
+  or extension definition summary).
+
+Changing one connection changes only its fingerprint; evidence for another connection or model
+remains fresh. Endpoint/account/definition/adapter/model/configuration changes make old evidence
+stale and visible as `stale_evidence` with a reason while fresh evidence becomes
+`declared_unverified`. A temporarily unreachable endpoint keeps historical `verified` evidence
+fresh (same configuration) while current availability reports `temporarily_unavailable`; a later
+successful reachability observation recovers current availability. The same applies to a failed
+metadata request: it is health evidence, not evidence that an operation is unsupported. A stored
+observation with `status = not_supported` (for example `/v1/models` 404) is the only negative
+capability evidence from a provider response; authentication errors, transport failures and
+missing credentials never produce `not_supported`.
+
+### 9.4 Passive inspection and active verification
+
+`crates/rc-runtime/src/provider_inspection.rs` is the single headless passive service used by the
+CLI, the Providers view and future Setup Guide / agent callers. It reads configuration, installed
+definitions/plugins, model metadata and saved evidence only. It never starts an engine, loads a
+model, downloads anything, contacts a provider or submits inference. Tests verify a request count
+stays unchanged when inspecting an offline connection.
+
+`crates/rc-runtime/src/provider_verification.rs` plus `Model::verify_provider_capabilities` provide
+an explicit opt-in active harness:
+
+- metadata check (`metadata_listing`): calls the provider's model listing only; records listing
+  evidence (remote discovery verified, manual fallback/declared static not claimed as discovered),
+  explicit context metadata as model evidence, or safe reachability failure;
+- bounded generation check (`--generation`): requires an explicit model, sends one tiny plain chat
+  request through the existing `Dispatcher`, `QuotaLedger`, transport and egress authorization with
+  output clamped to `1..=64` tokens and timeouts clamped (metadata ≤10 s, generation ≤30 s);
+- evidence from streaming, usage, `stream_options` outcome are recorded independently; a
+  rejected `stream_options` followed by a successful stream without it records streaming verified
+  and `stream_options` observed-not-supported; usage absent records `get_usage = not_observed`;
+- never runs automatically from passive inspection or opening the view; CLI opt-in only
+  (`rcommander providers verify <connection> [model] [--generation] [--allow-remote] [--json]`);
+  remote endpoints require `--allow-remote` or existing owner remote-model permission;
+- environment (`live`/`fixture`) is recorded; deterministic fixture tests use isolated temporary
+  profiles and mark fixture observations as fixture where they assert evidence origin.
+
+Ordinary successful operations also update evidence without redundant tests: connection test /
+model discovery record listing/health/context evidence; successful generic chat records
+`generate`, `stream` (when streaming), `get_usage` (verified only when reported, otherwise
+observed-not-observed), and reachability. Native provider behaviour was not changed by this
+evidence hook.
+
+### 9.5 Unified service, CLI and GUI
+
+- CLI: `providers operations <id> [model] [--json]` keeps existing fields
+  (`operation`, `availability`, `provenance`, `supplier`, `verified` = host-verified evidence now)
+  and adds `declaration_verified`, `effective_availability`, `verification`,
+  `adapter_implementation`, `evidence`, `stale_evidence`, `authorization_required`,
+  `model_declared_support`, `next_step`, definition/extensions/models/health/credential metadata.
+  `providers capabilities <id> [model] [--json]` is the focused inspection view; `providers verify`
+  is the opt-in active harness. `providers definitions`, `providers plugins` and existing
+  `providers list|inspect|test|diagnose|probe` operations remain.
+- GUI: Providers view row has a collapsed "Capabilities" section. It shows a plain-language
+  summary (identity, definition state, extensions, health), a model selector (whole connection by
+  default; selecting a model reveals model-specific evidence), the key operations, and an
+  expandable "All operations" technical view with supplier, provenance, implementation, evidence
+  source/time/environment, stale reason, authorization, model declaration and suggested next step.
+  It is passive only; no network or engine action runs on the UI thread. Standard egui collapsing
+  headers/combo box/buttons/labels provide keyboard navigation and high-contrast/theme support;
+  availability is always text, never colour alone; all operation names and states are localized in
+  English, Czech and Arabic (both locale trees, RTL-safe ordinary layout).
+- Shared result: CLI JSON and GUI call the same `Model::provider_capability_inspection` ->
+  `ProviderInspectionService` path, so the same connection produces the same facts everywhere.
+
+### 9.6 Generic OpenAI-compatible behaviour verified
+
+- Dynamic model discovery verified only when `/v1/models` returns a valid listing; 404/manual
+  fallback records `list_models` observed-not-supported and next step "enter a manual model";
+  a static definition never calls `/v1/models` and never claims discovery evidence.
+- Manual model identifiers work for chat even when discovery is unsupported.
+- Streaming verified only from a validated streamed response; a streaming-disabled connection or
+  server rejection without fallback stays unverified/not observed.
+- Usage verified only when the provider actually reports tokens; missing usage is
+  `not_observed`, never "verified usage reporting".
+- `stream_options` verified / observed-not-supported independently from streaming and usage.
+- Explicit context metadata (`context_length`/`max_model_len` or static definition context) is
+  verified only when explicitly provided; no universal context is invented.
+- Tools, reasoning controls, structured output, runtime context adjustment, image/audio/embedding
+  operations remain unsupported/unclaimed by the conservative generic adapter; a definition or
+  plugin claiming them does not enable them.
+- Cancellation, tools, reasoning, model lifecycle and engine operations stay outside the generic
+  verified set.
+
+### 9.7 Reviewed transport debt
+
+See [ReviewedTransportRequestContract-2026-12-26.md](ReviewedTransportRequestContract-2026-12-26.md).
+Implemented small correction: `prepare_reviewed_request_body` builds canonical, unpadded wire
+bodies for the selected stream option while `reviewed_request_body` returns the conservative
+approval ceiling; a reviewed non-streaming production turn and the streaming path are covered by
+tests. Remaining issues (prepared request not carried across approval/dispatch, approved options
+not immutable, stream-options fallback outside reviewed path) are documented as a proposed future
+milestone, not silently redesigned here.
+
+### 9.8 Acceptance coverage (Milestone 2A scenarios)
+
+`crates/rc-runtime/src/provider_inspection.rs` unit tests (6) cover identity scoping, adapter vs
+provider-reported provenance, stale/fresh evidence per connection, historical evidence across
+temporary unavailability, and missing credentials as configuration. `crates/rcommander/tests/
+provider_capability_inspection.rs` (4) plus existing `generic_provider_acceptance.rs` and
+`provider_capability_plugin.rs` cover:
+
+- A: LM Studio vs Jan vs manual generic connections; only the matching definition receives its
+  extension;
+- B: two connections from one definition, one with streaming+usage, one plain without usage;
+  independent evidence and independent model evidence on the same connection;
+- C: `/v1/models` 404 with manual model still generating;
+- D: plugin/extension claim shown as `declared_unverified`, never verified; adapter built-ins use
+  `adapter_declared`;
+- E: stopped endpoint keeps historical verified evidence while current availability is
+  `temporarily_unavailable`; server return restores availability;
+- F: endpoint change makes only that connection's evidence stale;
+- G: passive inspection of an offline endpoint performs zero requests; headless UI test opens and
+  expands the section while offline;
+- H: server rejecting `stream_options` streams without it; streaming and usage evaluated
+  independently;
+- I: disabled management plugin does not prevent built-in inference; extension shown disabled;
+- J: restart reloads valid evidence from the isolated profile and the evidence file contains no
+  API keys; unrelated connection evidence stays independent;
+- existing native Ollama/Strata/llama.cpp/DeepSeek/LocalMaxxer tests remain green.
+
+### 9.9 Remaining limits / not implemented
+
+Not in this milestone (kept for later approved work): executable plugin workers, plugin process
+protocol, LocalMaxxer management plugin or engine-only packaging, full agent-facing provider
+tools, full Setup Guide capability chapters, shared model storage migration, automatic storage
+optimization, FamilyHouse cleanup, model qualification infrastructure, community hardware profiles.
+Evidence is not yet collected for native providers' ordinary turns beyond the generic chat hook; engine/API version is optional metadata not populated unless supplied by a provider probe.
+Live verification against real LM Studio/LocalAI/Jan/vLLM/SGLang/llama.cpp/TabbyAPI/KoboldCpp
+installations remains unperformed; only deterministic fixture servers were used. The GUI exposes
+passive inspection only (active verification is CLI opt-in).

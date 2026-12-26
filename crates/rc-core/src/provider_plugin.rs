@@ -177,6 +177,22 @@ impl ProviderProtocol {
     }
 }
 
+/// The protocol family a connection kind speaks. Used to keep a management extension from
+/// attaching to a connection of an unrelated protocol even when a definition id accidentally
+/// collides.
+pub fn protocol_family_of_kind(kind: crate::providers::ProviderKind) -> ProviderProtocol {
+    match kind {
+        crate::providers::ProviderKind::Ollama | crate::providers::ProviderKind::OllamaCloud => {
+            ProviderProtocol::Ollama
+        }
+        crate::providers::ProviderKind::Strata
+        | crate::providers::ProviderKind::LlamaCpp
+        | crate::providers::ProviderKind::DeepSeek
+        | crate::providers::ProviderKind::OpenAiCompatible => ProviderProtocol::OpenAiChat,
+        crate::providers::ProviderKind::LocalMaxxer => ProviderProtocol::NativeIpc,
+    }
+}
+
 /// The provider definition a plugin package contributes (data only, no host rebuild).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProviderPluginDefinition {

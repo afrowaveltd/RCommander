@@ -53,6 +53,7 @@ pub mod plugins;
 pub mod policy;
 pub mod privacy;
 pub mod prompts;
+pub mod provider_inspection;
 pub mod remote;
 pub mod remove;
 pub mod reset;

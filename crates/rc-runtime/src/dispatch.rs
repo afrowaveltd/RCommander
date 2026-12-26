@@ -340,9 +340,23 @@ pub struct LlmBackend {
     pub generation_timeout: Option<std::time::Duration>,
     pub proxy: rc_core::network::ProxySettings,
     pub credentials: ProviderCredentials,
+    /// Last `stream_options` outcome reported by an adapter during a streaming call. This is
+    /// host-side observation for capability verification, never a credential or prompt.
+    pub last_stream_options:
+        std::sync::Arc<std::sync::Mutex<Option<rc_core::provider_evidence::StreamOptionsOutcome>>>,
 }
 
 impl LlmBackend {
+    /// Take the last streaming `stream_options` observation, leaving the slot empty.
+    pub fn take_last_stream_options(
+        &self,
+    ) -> Option<rc_core::provider_evidence::StreamOptionsOutcome> {
+        self.last_stream_options
+            .lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+    }
+
     pub fn provider(&self, resolved: &ResolvedModel) -> Box<dyn rc_llm::Provider> {
         if resolved.kind == ProviderKind::LocalMaxxer {
             return rc_llm::localmaxxer::shared_provider(
@@ -670,8 +684,14 @@ impl Backend for LlmBackend {
         control: &rc_llm::StreamControl,
         on_event: &mut dyn FnMut(rc_llm::StreamEvent<'_>),
     ) -> Result<ChatReply, LlmError> {
-        self.provider(resolved)
-            .chat_stream_controlled(request, control, on_event)
+        let provider = self.provider(resolved);
+        let result = provider.chat_stream_controlled(request, control, on_event);
+        if let Some(outcome) = provider.last_stream_options()
+            && let Ok(mut slot) = self.last_stream_options.lock()
+        {
+            *slot = Some(outcome);
+        }
+        result
     }
 }
 

@@ -33,6 +33,7 @@ pub enum OperationCategory {
     ModelManagement,
     Diagnostics,
     Accounting,
+    Tools,
 }
 
 /// Every operation RCommander knows how to ask for. Providers implement a subset.
@@ -53,10 +54,14 @@ pub enum ProviderOperation {
     // Inference
     Generate,
     Stream,
+    StreamOptions,
     Cancel,
     CountTokens,
     GetUsage,
     GetGenerationStatistics,
+    ToolCalling,
+    ReasoningControls,
+    StructuredOutput,
     // Configuration
     SetContextSize,
     SetGenerationParameters,
@@ -113,10 +118,14 @@ pub const ALL_OPERATIONS: &[ProviderOperation] = &[
     ProviderOperation::GetEngineVersion,
     ProviderOperation::Generate,
     ProviderOperation::Stream,
+    ProviderOperation::StreamOptions,
     ProviderOperation::Cancel,
     ProviderOperation::CountTokens,
     ProviderOperation::GetUsage,
     ProviderOperation::GetGenerationStatistics,
+    ProviderOperation::ToolCalling,
+    ProviderOperation::ReasoningControls,
+    ProviderOperation::StructuredOutput,
     ProviderOperation::SetContextSize,
     ProviderOperation::SetGenerationParameters,
     ProviderOperation::SetReasoningLevel,
@@ -170,10 +179,14 @@ impl ProviderOperation {
             Self::GetEngineVersion => "get_engine_version",
             Self::Generate => "generate",
             Self::Stream => "stream",
+            Self::StreamOptions => "stream_options",
             Self::Cancel => "cancel",
             Self::CountTokens => "count_tokens",
             Self::GetUsage => "get_usage",
             Self::GetGenerationStatistics => "get_generation_statistics",
+            Self::ToolCalling => "tool_calling",
+            Self::ReasoningControls => "reasoning_controls",
+            Self::StructuredOutput => "structured_output",
             Self::SetContextSize => "set_context_size",
             Self::SetGenerationParameters => "set_generation_parameters",
             Self::SetReasoningLevel => "set_reasoning_level",
@@ -245,12 +258,15 @@ impl ProviderOperation {
             | Self::GetEngineVersion => OperationCategory::Discovery,
             Self::Generate
             | Self::Stream
+            | Self::StreamOptions
             | Self::Cancel
             | Self::CountTokens
             | Self::GetUsage
             | Self::GetGenerationStatistics => OperationCategory::Inference,
+            Self::ToolCalling | Self::StructuredOutput => OperationCategory::Tools,
             Self::SetContextSize
             | Self::SetGenerationParameters
+            | Self::ReasoningControls
             | Self::SetReasoningLevel
             | Self::SetCpuThreads
             | Self::SetGpuOffload
@@ -346,6 +362,8 @@ impl Availability {
 pub enum Provenance {
     /// The provider or engine itself reported the value.
     ProviderReported,
+    /// A compiled-in RCommander adapter declares that it implements the operation.
+    AdapterDeclared,
     /// RCommander measured the value locally.
     LocallyMeasured,
     /// An optional capability module/plugin reported the value.
@@ -364,6 +382,7 @@ impl Provenance {
     pub fn code(self) -> &'static str {
         match self {
             Self::ProviderReported => "provider_reported",
+            Self::AdapterDeclared => "adapter_declared",
             Self::LocallyMeasured => "locally_measured",
             Self::PluginReported => "plugin_reported",
             Self::AdministratorConfigured => "administrator_configured",
@@ -634,7 +653,10 @@ impl std::error::Error for OperationError {}
 #[derive(Clone, Debug, Default)]
 pub struct CapabilityRegistry {
     connection_id: String,
-    definition_id: String,
+    /// Provider definition identity, when the connection came from or names one. A manually
+    /// configured connection has no definition identity; its built-in adapter identity is not a
+    /// substitute for one, so definition-targeted extensions never apply by accident.
+    definition_id: Option<String>,
     sources: Vec<RegisteredSource>,
     preferences: BTreeMap<ProviderOperation, String>,
 }
@@ -650,7 +672,25 @@ impl CapabilityRegistry {
     pub fn new(connection_id: impl Into<String>, definition_id: impl Into<String>) -> Self {
         Self {
             connection_id: connection_id.into(),
-            definition_id: definition_id.into(),
+            definition_id: Some(definition_id.into()),
+            sources: Vec::new(),
+            preferences: BTreeMap::new(),
+        }
+    }
+
+    /// Build a registry bound to one real connection: its connection id is the instance identity
+    /// and only an explicit `definition_id` becomes the definition identity. A generic adapter is
+    /// never treated as a provider definition.
+    pub fn for_connection(connection: &crate::providers::ProviderConnection) -> Self {
+        let definition = connection
+            .definition_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string);
+        Self {
+            connection_id: connection.id.clone(),
+            definition_id: definition,
             sources: Vec::new(),
             preferences: BTreeMap::new(),
         }
@@ -660,8 +700,15 @@ impl CapabilityRegistry {
         &self.connection_id
     }
 
+    /// Provider definition identity when the connection has one.
+    pub fn definition_identity(&self) -> Option<&str> {
+        self.definition_id.as_deref()
+    }
+
+    /// Display/compatibility accessor; returns an empty string for a manually configured
+    /// connection with no provider definition identity.
     pub fn definition_id(&self) -> &str {
-        &self.definition_id
+        self.definition_id.as_deref().unwrap_or("")
     }
 
     /// Register a built-in adapter source (always active).
@@ -1075,7 +1122,7 @@ pub mod builtin {
                         } else {
                             Availability::Unsupported
                         },
-                        Provenance::ProviderReported,
+                        Provenance::AdapterDeclared,
                     )
                 })
                 .collect(),
@@ -1110,46 +1157,6 @@ pub mod builtin {
                 (GetBalance, false),
             ],
         )
-    }
-
-    /// Generic OpenAI-compatible Chat Completions protocol adapter. A declarative provider
-    /// definition on this protocol gets ordinary inference with no plugin at all.
-    pub fn openai_chat_protocol() -> CapabilitySource {
-        use ProviderOperation::*;
-        CapabilitySource {
-            id: "builtin:protocol:openai_chat".to_string(),
-            kind: SourceKind::BuiltinAdapter,
-            version: "builtin".to_string(),
-            priority: 60,
-            application_api_version: CATALOGUE_VERSION,
-            operations: [
-                (ListModels, true),
-                (GetSupportedParameters, true),
-                (GetContextLimit, true),
-                (Generate, true),
-                (Stream, true),
-                (Cancel, true),
-                (GetUsage, true),
-                (DiscoverLocalModels, false),
-                (SetContextSize, false),
-                (Diagnose, true),
-                (TestConnection, true),
-                (TestInference, true),
-            ]
-            .into_iter()
-            .map(|(operation, supported)| {
-                OperationSupport::declared(
-                    operation,
-                    if supported {
-                        Availability::Supported
-                    } else {
-                        Availability::Unsupported
-                    },
-                    Provenance::ProviderReported,
-                )
-            })
-            .collect(),
-        }
     }
 
     /// Strata: inference and model listing through the existing adapter.
@@ -1261,28 +1268,59 @@ pub mod builtin {
 
     /// Generic OpenAI-compatible Chat Completions.
     ///
-    /// Only operations the shared adapter actually performs are claimed. Context limits,
-    /// tools, reasoning controls and model lifecycle remain unconfirmed because they differ
-    /// between compatible servers.
+    /// Declarations describe what the shared adapter implements; actual server support is
+    /// established only by host evidence for a connection (for example `/v1/models` may be absent
+    /// while chat works, or usage may be omitted). Tools, reasoning controls and structured output
+    /// are deliberately not declared by this adapter.
     pub fn openai_compatible() -> CapabilitySource {
         use ProviderOperation::*;
-        source(
+        let mut source = source(
             ProviderKind::OpenAiCompatible,
             &[
                 (ListModels, true),
+                (GetContextLimit, true),
                 (Generate, true),
                 (Stream, true),
+                (StreamOptions, true),
                 (Cancel, true),
                 (GetUsage, true),
+                (ToolCalling, false),
+                (ReasoningControls, false),
+                (StructuredOutput, false),
+                (SetContextSize, false),
+                (SetReasoningLevel, false),
+                (SetGenerationParameters, true),
                 (Diagnose, true),
                 (TestConnection, true),
                 (TestInference, true),
-                (GetContextLimit, false),
-                (SetContextSize, false),
                 (LoadModel, false),
                 (UnloadModel, false),
             ],
-        )
+        );
+        for entry in &mut source.operations {
+            entry.note = match entry.operation {
+                ListModels => Some(
+                    "endpoint listing when enabled; static or manual identifiers remain usable without it"
+                        .to_string(),
+                ),
+                GetContextLimit => Some(
+                    "only when the endpoint reports an explicit context field".to_string(),
+                ),
+                StreamOptions => Some(
+                    "direct streaming requests; reviewed remote requests omit stream_options"
+                        .to_string(),
+                ),
+                GetUsage => Some(
+                    "provider-reported usage when present; omitted usage is accounted as an estimate"
+                        .to_string(),
+                ),
+                Cancel => Some(
+                    "local request cancellation; remote computation stop is not proven".to_string(),
+                ),
+                _ => None,
+            };
+        }
+        source
     }
 
     /// The built-in source for a provider kind.
@@ -1327,7 +1365,7 @@ mod tests {
 
     #[test]
     fn catalogue_identifiers_round_trip_and_every_operation_has_one_category() {
-        assert_eq!(ALL_OPERATIONS.len(), 51);
+        assert_eq!(ALL_OPERATIONS.len(), 55);
         for operation in ALL_OPERATIONS {
             assert_eq!(
                 ProviderOperation::parse(operation.as_str()),
@@ -1356,7 +1394,7 @@ mod tests {
         let generate = registry.resolve(ProviderOperation::Generate);
         assert!(generate.is_supported());
         assert_eq!(generate.reason, ResolutionReason::BuiltinDefault);
-        assert_eq!(generate.provenance, Provenance::ProviderReported);
+        assert_eq!(generate.provenance, Provenance::AdapterDeclared);
         assert!(
             !generate.verified,
             "declared capabilities await a host probe"
@@ -1756,6 +1794,7 @@ mod tests {
             crate::providers::ProviderKind::DeepSeek,
             crate::providers::ProviderKind::OllamaCloud,
             crate::providers::ProviderKind::LocalMaxxer,
+            crate::providers::ProviderKind::OpenAiCompatible,
         ] {
             let source = builtin::for_kind(kind);
             assert_eq!(source.kind, SourceKind::BuiltinAdapter);

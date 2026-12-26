@@ -6640,6 +6640,7 @@ impl Model {
                 self.release_sent_clipboard_draft(&job);
                 self.report(self.t("workspace.read_more"));
             } else if done {
+                self.record_chat_capability_evidence();
                 self.clear_terminal_chat_recovery();
                 self.release_sent_clipboard_draft(&job);
                 if self.chat_workspace_is_progressive()

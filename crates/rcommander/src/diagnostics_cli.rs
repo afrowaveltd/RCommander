@@ -9,9 +9,9 @@ use crate::i18n::TranslatorStrings;
 use crate::model::Model;
 use rc_core::location::Location;
 use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
-use rc_core::provider_operations::{CapabilityRegistry, SourceState, builtin};
 use rc_core::provider_plugin::{CompatibilityVerdict, HostCompatibility, ProviderPluginCatalog};
 use rc_core::providers::{ProviderConnection, ProviderKind};
+use rc_runtime::provider_inspection::{ConnectionInspection, OperationInspection};
 use rc_runtime::resource_coordination::{ResourceCoordinator, ResourcePolicy, ResourceSnapshot};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -24,7 +24,9 @@ const EXIT_USAGE: i32 = 2;
 struct Options {
     json: bool,
     allow_remote: bool,
+    generation: bool,
     connection: Option<String>,
+    model: Option<String>,
 }
 
 /// Run a diagnostics subcommand. Returns `None` when `args` is not a diagnostics command.
@@ -36,11 +38,13 @@ pub fn run(args: &[String]) -> Option<i32> {
     if !matches!(first, "providers" | "models" | "resources") {
         return None;
     }
-    let (json, allow_remote, positional) = parse_flags(&args[1..]);
+    let (json, allow_remote, generation, positional) = parse_flags(&args[1..]);
     let options = Options {
         json,
         allow_remote,
+        generation,
         connection: positional.first().cloned(),
+        model: None,
     };
     let result = match (
         first,
@@ -60,9 +64,26 @@ pub fn run(args: &[String]) -> Option<i32> {
         ("providers", Some("operations"), Some(id)) => {
             let options = Options {
                 connection: Some(id.clone()),
+                model: positional.get(2).cloned(),
                 ..options
             };
             providers_operations(&options)
+        }
+        ("providers", Some("capabilities"), Some(id)) => {
+            let options = Options {
+                connection: Some(id.clone()),
+                model: positional.get(2).cloned(),
+                ..options
+            };
+            providers_capabilities(&options)
+        }
+        ("providers", Some("verify"), Some(id)) => {
+            let options = Options {
+                connection: Some(id.clone()),
+                model: positional.get(2).cloned(),
+                ..options
+            };
+            providers_verify(&options)
         }
         ("providers", Some("plugins"), None) => providers_plugins(&options),
         ("providers", Some("definitions"), None) => providers_definitions(&options),
@@ -70,7 +91,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         ("resources", Some("status"), None) => resources_status(&options),
         _ => {
             eprintln!(
-                "usage: rcommander providers list|inspect <id>|test <id>|diagnose <id>|operations <id>|plugins|definitions [--json] [--allow-remote]\n\
+                "usage: rcommander providers list|inspect <id>|test <id>|diagnose <id>|operations <id> [model]|capabilities <id> [model]|verify <id> [model] [--generation]|plugins|definitions [--json] [--allow-remote]\n\
                  \x20      rcommander models list [--json]\n\
                  \x20      rcommander resources status [--json]"
             );
@@ -98,21 +119,23 @@ pub fn run(args: &[String]) -> Option<i32> {
     })
 }
 
-fn parse_flags(args: &[String]) -> (bool, bool, Vec<String>) {
+fn parse_flags(args: &[String]) -> (bool, bool, bool, Vec<String>) {
     let mut json = false;
     let mut allow_remote = false;
+    let mut generation = false;
     let mut positional = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--json" => json = true,
             "--allow-remote" => allow_remote = true,
+            "--generation" => generation = true,
             flag if flag.starts_with('-') => {
                 eprintln!("rcommander: unknown option {flag}");
             }
             value => positional.push(value.to_string()),
         }
     }
-    (json, allow_remote, positional)
+    (json, allow_remote, generation, positional)
 }
 
 struct Failure {
@@ -255,34 +278,138 @@ fn providers_list(options: &Options) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Build the capability registry for one configured connection: its built-in adapter source
-/// plus any compatible/incompatible/disabled provider plugin packages targeting that
-/// definition id. Discovery reads manifests only; nothing is executed.
-fn connection_capability_registry(
-    model: &Model,
-    connection: &ProviderConnection,
-) -> (CapabilityRegistry, ProviderPluginCatalog, HostCompatibility) {
-    let builtin_source = builtin::for_kind(connection.kind);
-    let definition_id = builtin_source.id.clone();
-    let mut registry = CapabilityRegistry::new(connection.id.clone(), definition_id.clone());
-    let _ = registry.add_builtin(builtin_source);
-    let host = HostCompatibility::new(crate::VERSION);
-    let catalog = ProviderPluginCatalog::discover_in(&model.plugin_dir());
-    for plugin in catalog.for_definition(&definition_id) {
-        if plugin.compatibility.api_version != host.api_version {
+/// JSON view of one operation row: declaration fields stay compatible, while evidence,
+/// effective availability and verification are additive fields.
+fn operation_inspection_json(row: &OperationInspection) -> Value {
+    let mut value = serde_json::to_value(&row.resolution).unwrap_or_else(|_| json!({}));
+    value["verified"] = json!(row.verified);
+    value["declaration_verified"] = json!(row.resolution.verified);
+    value["adapter_implementation"] = json!(row.adapter_implementation.code());
+    value["effective_availability"] =
+        serde_json::to_value(&row.effective_availability).unwrap_or(Value::Null);
+    value["verification"] = json!(row.verification.code());
+    value["model_specific"] = json!(row.model_specific);
+    value["evidence"] = serde_json::to_value(&row.evidence).unwrap_or(Value::Null);
+    value["stale_evidence"] = serde_json::to_value(&row.stale_evidence).unwrap_or(Value::Null);
+    value["authorization_required"] = json!(row.authorization_required);
+    value["model_declared_support"] = json!(row.model_declared_support);
+    value["next_step"] = json!(row.next_step.code());
+    value
+}
+
+fn inspection_json(report: &ConnectionInspection) -> Value {
+    let operations: Vec<Value> = report
+        .operations
+        .iter()
+        .map(operation_inspection_json)
+        .collect();
+    json!({
+        "ok": true,
+        "passive": report.passive,
+        "connection": report.connection_id,
+        "display_name": report.display_name,
+        "kind": report.kind.label(),
+        "protocol": report.protocol,
+        "adapter_id": report.adapter_id,
+        "adapter_version": report.adapter_version,
+        "protocol_version": report.protocol_version,
+        "definition_id": report.definition_id,
+        "definition": report.definition_id.clone().unwrap_or_default(),
+        "definition_state": serde_json::to_value(&report.definition.state).unwrap_or(Value::Null),
+        "definition_detail": serde_json::to_value(&report.definition).unwrap_or(Value::Null),
+        "extensions": serde_json::to_value(&report.extensions).unwrap_or(Value::Null),
+        "models": serde_json::to_value(&report.models).unwrap_or(Value::Null),
+        "selected_model": report.selected_model,
+        "selected_provider_model": report.selected_provider_model,
+        "credential": report.credential.code(),
+        "health": serde_json::to_value(&report.health).unwrap_or(Value::Null),
+        "evidence_store_problem": report.evidence_store_problem,
+        "catalogue_version": rc_core::provider_operations::CATALOGUE_VERSION,
+        "operations": operations,
+    })
+}
+
+fn print_inspection_text(report: &ConnectionInspection) {
+    println!(
+        "{} ({}) — adapter {} [{}]",
+        report.connection_id, report.display_name, report.adapter_id, report.protocol_version
+    );
+    println!(
+        "  provider definition: {} ({})",
+        report.definition_id.as_deref().unwrap_or("manual"),
+        report.definition.state.code()
+    );
+    for extension in &report.extensions {
+        println!(
+            "  extension: {} [{}]",
+            extension.source_id,
+            extension.state.code()
+        );
+    }
+    if let Some(health) = &report.health {
+        println!(
+            "  last reachability: {} ({}{})",
+            if health.reachable {
+                "reachable"
+            } else {
+                "unreachable"
+            },
+            health.explanation,
+            if health.fresh { "" } else { ", stale" }
+        );
+    }
+    if let Some(problem) = &report.evidence_store_problem {
+        println!("  evidence store: {problem}");
+    }
+    for row in &report.operations {
+        if matches!(
+            row.effective_availability,
+            rc_core::provider_operations::Availability::Unknown
+        ) && row.resolution.supplier.is_none()
+            && row.evidence.is_none()
+            && row.stale_evidence.is_none()
+        {
             continue;
         }
-        let verdict = plugin.compatibility_against(&host);
-        let state = match verdict {
-            CompatibilityVerdict::Incompatible(reason) => SourceState::Incompatible(reason),
-            CompatibilityVerdict::Compatible if model.settings.plugins.is_enabled(&plugin.id) => {
-                SourceState::Active
-            }
-            CompatibilityVerdict::Compatible => SourceState::Disabled,
-        };
-        let _ = registry.add_source(plugin.capability_source(), state);
+        let supplier = row
+            .resolution
+            .supplier
+            .as_ref()
+            .map(|supplier| supplier.source_id.as_str())
+            .unwrap_or("-");
+        let effective = row
+            .effective_availability
+            .detail()
+            .map(|detail| format!(" ({detail})"))
+            .unwrap_or_default();
+        println!(
+            "{}\t{}{}\tsupplier={}\tprovenance={}\tverification={}\tverified={}",
+            row.operation.as_str(),
+            row.effective_availability.code(),
+            effective,
+            supplier,
+            row.resolution.provenance.code(),
+            row.verification.code(),
+            row.verified
+        );
+        if let Some(evidence) = &row.evidence {
+            println!(
+                "  evidence: {} at {} from {} [{}]",
+                evidence.status.code(),
+                evidence.observed_at,
+                evidence.adapter_id,
+                evidence.environment.code()
+            );
+        }
+        if let Some(evidence) = &row.stale_evidence {
+            println!(
+                "  earlier evidence (stale): {} at {} — {}",
+                evidence.status.code(),
+                evidence.observed_at,
+                evidence.stale_reason.as_deref().unwrap_or("not current")
+            );
+        }
     }
-    (registry, catalog, host)
 }
 
 fn providers_operations(options: &Options) -> Result<(), Failure> {
@@ -291,55 +418,96 @@ fn providers_operations(options: &Options) -> Result<(), Failure> {
         .connection
         .as_deref()
         .ok_or_else(|| Failure::failed("providers operations needs a connection id", "usage"))?;
+    let report = model
+        .provider_capability_inspection(id, options.model.as_deref())
+        .map_err(|error| Failure::failed(error, "provider.inspection"))?;
+    if options.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&inspection_json(&report)).unwrap()
+        );
+    } else {
+        print_inspection_text(&report);
+    }
+    Ok(())
+}
+
+fn providers_capabilities(options: &Options) -> Result<(), Failure> {
+    let model = load_model()?;
+    let id = options
+        .connection
+        .as_deref()
+        .ok_or_else(|| Failure::failed("providers capabilities needs a connection id", "usage"))?;
+    let report = model
+        .provider_capability_inspection(id, options.model.as_deref())
+        .map_err(|error| Failure::failed(error, "provider.inspection"))?;
+    if options.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&inspection_json(&report)).unwrap()
+        );
+    } else {
+        print_inspection_text(&report);
+    }
+    Ok(())
+}
+
+/// Opt-in active verification harness. Metadata-only by default; generation requires the
+/// explicit `--generation` flag, uses a tiny bounded request through the quota ledger and never
+/// runs automatically from passive inspection or the view.
+fn providers_verify(options: &Options) -> Result<(), Failure> {
+    let mut model = load_model()?;
+    let id = options
+        .connection
+        .as_deref()
+        .ok_or_else(|| Failure::failed("providers verify needs a connection id", "usage"))?;
     let connection = find_connection(&model, id)?;
-    let (registry, _catalog, _host) = connection_capability_registry(&model, connection);
-    let resolutions = registry.inspect_all();
+    if is_remote(connection) && !options.allow_remote && !model.settings.agent.allow_remote_models {
+        return Err(Failure::failed(
+            "the configured endpoint is remote; pass --allow-remote for this explicit verification",
+            "provider.remote_not_allowed",
+        ));
+    }
+    let scope = if options.generation {
+        rc_runtime::provider_verification::VerificationScope::bounded_generation(true)
+    } else {
+        rc_runtime::provider_verification::VerificationScope::metadata_only()
+    };
+    let report = model
+        .verify_provider_capabilities(id, options.model.as_deref(), scope, options.allow_remote)
+        .map_err(|error| Failure::failed(error, "provider.verification"))?;
+    let ok = report.steps.iter().all(|step| step.ok);
     if options.json {
         println!(
             "{}",
             serde_json::to_string_pretty(&json!({
-                "ok": true,
-                "connection": connection.id,
-                "kind": connection.kind.label(),
-                "definition": registry.definition_id(),
-                "catalogue_version": rc_core::provider_operations::CATALOGUE_VERSION,
-                "operations": resolutions,
+                "ok": ok,
+                "metadata_only": report.metadata_only,
+                "connection": report.connection_id,
+                "model": report.model_id,
+                "scope": report.scope,
+                "evidence_recorded": report.evidence_recorded,
+                "steps": report.steps,
             }))
             .unwrap()
         );
     } else {
         println!(
-            "{} ({}): provider operations catalogue v{}",
-            registry.connection_id(),
-            registry.definition_id(),
-            rc_core::provider_operations::CATALOGUE_VERSION
+            "{} verification for {} ({})",
+            if report.metadata_only {
+                "Metadata-only"
+            } else {
+                "Bounded"
+            },
+            report.connection_id,
+            report.model_id.as_deref().unwrap_or("no model")
         );
-        for resolution in &resolutions {
-            if matches!(
-                resolution.availability,
-                rc_core::provider_operations::Availability::Unknown
-            ) && resolution.supplier.is_none()
-            {
-                continue;
-            }
-            let supplier = resolution
-                .supplier
-                .as_ref()
-                .map(|supplier| supplier.source_id.as_str())
-                .unwrap_or("-");
-            let detail = resolution
-                .availability
-                .detail()
-                .map(|detail| format!(" ({detail})"))
-                .unwrap_or_default();
+        for step in &report.steps {
             println!(
-                "{}\t{}{}\tsupplier={}\tprovenance={}\tverified={}",
-                resolution.operation.as_str(),
-                resolution.availability.code(),
-                detail,
-                supplier,
-                resolution.provenance.code(),
-                resolution.verified
+                "  {}: {} — {}",
+                step.step,
+                if step.ok { "ok" } else { "failed" },
+                step.detail
             );
         }
     }
@@ -597,9 +765,35 @@ fn providers_probe(options: &Options, probe: ProbeKind) -> Result<(), Failure> {
     let provider = model
         .provider_for_connection(connection)
         .map_err(|error| Failure::failed(error, "provider.unavailable"))?;
-    let listed = provider
-        .list_models()
-        .map_err(|error| Failure::failed(error.to_string(), "provider.unreachable"))?;
+    let now = chrono::Local::now().timestamp();
+    let listed = match provider.list_models() {
+        Ok(listed) => {
+            let observed = provider.last_model_listing();
+            let _ = model.record_listing_outcome(
+                &model.settings.agent.model_catalog,
+                connection,
+                observed,
+                &listed,
+                now,
+            );
+            model.record_connection_reachable(
+                connection,
+                "a diagnostics probe listed models",
+                rc_core::provider_evidence::EvidenceSource::ProviderListing,
+                now,
+            );
+            listed
+        }
+        Err(error) => {
+            model.record_provider_error_health(
+                connection,
+                &error,
+                rc_core::provider_evidence::EvidenceSource::ProviderListing,
+                now,
+            );
+            return Err(Failure::failed(error.to_string(), "provider.unreachable"));
+        }
+    };
     let loaded: Vec<_> = listed
         .iter()
         .filter_map(|entry| {

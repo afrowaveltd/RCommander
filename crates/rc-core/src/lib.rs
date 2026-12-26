@@ -72,6 +72,7 @@ pub mod profile_dir;
 pub mod prompt;
 pub mod provider_capacity;
 pub mod provider_definition;
+pub mod provider_evidence;
 pub mod provider_fit;
 pub mod provider_operations;
 pub mod provider_plugin;

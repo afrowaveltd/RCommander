@@ -9090,3 +9090,66 @@ proof yet. No blockers.
 guard both success); Linux UI regressions run `51992925935` **success**. Next proposed milestone
 remains capability inspection in the GUI + Setup Guide chapters + authorized agent tools, subject
 to owner confirmation.
+
+
+## 2026-12-26 — Milestone 2A — Verified Provider Capabilities and Unified Inspection
+
+**Goal:** distinguish adapter implementation, declaration, host-observed evidence, model capability,
+current availability and authorization for every provider operation; correct provider/definition
+identity; provide one passive inspection service used by CLI/GUI; add opt-in active verification
+and bounded reviewed-transport correction. Setup Guide chapters and agent-facing tools were
+explicitly left for later assignments.
+
+**Branch:** `main` (code + docs commit follows this entry; no release/tag/publish). No real
+provider, model download, paid inference or owner-profile write occurred.
+
+**Changed files (summary):**
+- New: `crates/rc-core/src/provider_evidence.rs`; `crates/rc-runtime/src/provider_inspection.rs`;
+  `crates/rc-runtime/src/provider_verification.rs`; `crates/rcommander/src/model/provider_inspection.rs`;
+  `crates/rcommander/tests/provider_capability_inspection.rs`;
+  `Docs/ReviewedTransportRequestContract-2026-12-26.md`; architecture section 9 appended to
+  `Docs/ProviderCapabilityArchitecture-2026-12-26.md`.
+- Changed: `rc-core/src/{provider_operations,provider_plugin,lib}.rs`; `rc-llm/src/{lib,openai_compatible}.rs`;
+  `rc-runtime/src/{dispatch,lib}.rs`; `rcommander/src/{diagnostics_cli,ui/provider_view,model/{mod,routing,chat}}.rs`;
+  `rcommander/tests/{provider_capability_plugin,ui_smoke,generic_provider_acceptance}.rs`;
+  `research_host.rs` test fixture (Windows non-blocking accept race fix; production unchanged);
+  both locale trees for `providers.inspect.*`, `providers.operation.*`, `providers.avail.*`,
+  `providers.verify.*`, `providers.definition.*`, `providers.extension.*`, `providers.next.*`
+  in EN/CS/AR; `ImplementationStatus.md`, this handoff.
+
+**Decisions / architecture:**
+- Definition identity comes from `ProviderConnection.definition_id` matched to the plugin's
+  `[defines] id`; protocol family must also match. Manual/legacy connections get no definition
+  extension. Builtin adapter source id never becomes a definition id.
+- `Provenance::AdapterDeclared` added for static built-in declarations; `ProviderReported` reserved
+  for provider facts; plugin claims stay `PluginReported` and unverified.
+- Evidence is host-side, fingerprinted, sanitized, bounded and persisted in the isolated profile.
+  Health is separate from capability evidence; negative capability evidence only from an explicit
+  observed refusal (e.g. `/v1/models` 404), never from transport/auth/config failures.
+- One passive service in `rc-runtime::provider_inspection` serves CLI, GUI and future callers.
+  Active checks are opt-in (`providers verify`), metadata-only by default, bounded generation only
+  with an explicit model; GUI is passive only (no network on the UI thread).
+- Reviewed transport: `prepare_reviewed_request_body` selects canonical unpadded body for the
+  stream flag; approval ceiling is maximum wire form; broader prepared-request redesign documented
+  as future milestone in `Docs/ReviewedTransportRequestContract-2026-12-26.md`.
+
+**Verification (isolated temp profiles; no live provider):**
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  exit 0.
+- `cargo test --locked --workspace --no-fail-fast` exit 0: **4479 passed, 0 failed, 45 ignored**
+  (80 targets). Focused: `rc-runtime provider_inspection` 6/6; new
+  `provider_capability_inspection` 4/4 (A–J, CLI JSON compatibility); `generic_provider_acceptance`
+  3/3; `provider_capability_plugin` 2/2; new UI capability/localization tests pass; rc-llm
+  `openai_compatible` 4/4.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0 (3m29s final); isolated release
+  CLI `providers definitions --json` 8 bundled/0 problems, `config history --json` and
+  `providers plugins --json` ok, missing-connection capabilities structured error exit 1; owner
+  settings SHA-256 unchanged.
+- Fixture-tested only; not live-tested against real provider installations.
+
+**Risks / unverified / next step:** no live provider compatibility verification yet; active
+verification is CLI-only; native providers do not automatically record ordinary-turn evidence
+beyond the generic chat hook; reviewed transport broader options/fallback approval remains a
+documented future milestone; packaging must include `providers/`. Next recommended step: await
+owner assignment for Setup Guide capability chapters or authorized agent-facing inspection tools;
+review hosted CI for the exact pushed SHA and record results in a follow-up status commit.

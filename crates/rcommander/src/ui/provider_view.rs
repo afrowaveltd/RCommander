@@ -19,6 +19,9 @@ use crate::model::{Model, PanelSurface, Side};
 use crate::theme::Palette;
 use crate::ui::panel_bar;
 use egui::RichText;
+use rc_runtime::provider_inspection::{
+    ConnectionInspection, OperationInspection, VerificationStatus,
+};
 use rc_runtime::provider_view::{CapabilityLine, ProviderRow, State};
 
 /// Draw the provider view in its own window; returns true when the window should close.
@@ -241,6 +244,8 @@ fn draw_row(
             ui.separator();
             draw_capabilities(ui, model, palette, row);
             ui.separator();
+            draw_capability_inspection(ui, model, palette, row);
+            ui.separator();
             draw_management(ui, model, palette, row, &mut row_action);
         });
     if row_action.is_some() {
@@ -459,6 +464,410 @@ fn draw_capability(ui: &mut egui::Ui, model: &Model, palette: &Palette, line: &C
             ui.label(RichText::new(detail).small().color(palette.hidden));
         }
     });
+}
+
+/// Draw the unified capability inspection section for one connection.
+///
+/// Opening this section is passive: it reads configuration, manifests, model metadata and earlier
+/// host evidence only. It never contacts a provider, starts an engine or sends inference. The one
+/// explicit action offered here is a metadata-only connection check.
+fn draw_capability_inspection(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    row: &ProviderRow,
+) {
+    egui::CollapsingHeader::new(model.t("providers.inspect.title"))
+        .id_salt(("provider-inspection", &row.id))
+        .default_open(false)
+        .show(ui, |ui| {
+            let state_id = ui.make_persistent_id(("provider-inspection-model", &row.id));
+            let models: Vec<(String, String)> = model
+                .settings
+                .agent
+                .model_catalog
+                .models
+                .iter()
+                .filter(|entry| entry.connection_id == row.id)
+                .map(|entry| (entry.id.clone(), entry.model_id.clone()))
+                .collect();
+            let mut selected: Option<String> = ui.data(|data| data.get_temp(state_id));
+            let selected_label = selected
+                .as_ref()
+                .and_then(|id| {
+                    models
+                        .iter()
+                        .find(|(catalogue_id, _)| catalogue_id == id)
+                        .map(|(_, model_id)| model_id.clone())
+                })
+                .unwrap_or_else(|| model.t("providers.inspect.model_all"));
+            ui.horizontal_wrapped(|ui| {
+                egui::ComboBox::from_label(model.t("providers.inspect.model"))
+                    .selected_text(selected_label)
+                    .width(200.0)
+                    .show_ui(ui, |ui| {
+                        if ui
+                            .selectable_label(
+                                selected.is_none(),
+                                model.t("providers.inspect.model_all"),
+                            )
+                            .clicked()
+                        {
+                            selected = None;
+                        }
+                        for (catalogue_id, provider_model) in &models {
+                            let current = selected.as_deref() == Some(catalogue_id.as_str());
+                            if ui.selectable_label(current, provider_model).clicked() {
+                                selected = Some(catalogue_id.clone());
+                            }
+                        }
+                    });
+            });
+            ui.data_mut(|data| {
+                if let Some(selected) = &selected {
+                    data.insert_temp(state_id, selected.clone());
+                } else {
+                    data.remove::<String>(state_id);
+                }
+            });
+            let report = match model.provider_capability_inspection(&row.id, selected.as_deref()) {
+                Ok(report) => report,
+                Err(reason) => {
+                    ui.label(RichText::new(reason).small().color(palette.warning));
+                    return;
+                }
+            };
+            draw_inspection_summary(ui, model, palette, &report);
+            ui.label(
+                RichText::new(model.t("providers.inspect.beginner"))
+                    .small()
+                    .strong(),
+            );
+            for operation in [
+                rc_core::provider_operations::ProviderOperation::ListModels,
+                rc_core::provider_operations::ProviderOperation::Generate,
+                rc_core::provider_operations::ProviderOperation::Stream,
+                rc_core::provider_operations::ProviderOperation::StreamOptions,
+                rc_core::provider_operations::ProviderOperation::GetUsage,
+                rc_core::provider_operations::ProviderOperation::GetContextLimit,
+                rc_core::provider_operations::ProviderOperation::SetContextSize,
+                rc_core::provider_operations::ProviderOperation::ToolCalling,
+                rc_core::provider_operations::ProviderOperation::ReasoningControls,
+                rc_core::provider_operations::ProviderOperation::Cancel,
+            ] {
+                if let Some(row) = report
+                    .operations
+                    .iter()
+                    .find(|entry| entry.operation == operation)
+                {
+                    draw_operation_line(ui, model, palette, row, false);
+                }
+            }
+            egui::CollapsingHeader::new(model.t("providers.inspect.all"))
+                .id_salt(("provider-inspection-all", &row.id))
+                .default_open(false)
+                .show(ui, |ui| {
+                    for row in &report.operations {
+                        if matches!(
+                            row.effective_availability,
+                            rc_core::provider_operations::Availability::Unknown
+                        ) && row.resolution.supplier.is_none()
+                            && row.evidence.is_none()
+                            && row.stale_evidence.is_none()
+                        {
+                            continue;
+                        }
+                        draw_operation_line(ui, model, palette, row, true);
+                    }
+                });
+        });
+}
+
+fn draw_inspection_summary(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    report: &ConnectionInspection,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("providers.inspect.definition")).small());
+        let definition = report
+            .definition_id
+            .clone()
+            .unwrap_or_else(|| model.t("providers.inspect.definition_manual"));
+        ui.label(RichText::new(definition).small());
+        let state_key = match &report.definition.state {
+            rc_runtime::provider_inspection::DefinitionState::Active { bundled: true } => {
+                "providers.definition.active_bundled"
+            }
+            rc_runtime::provider_inspection::DefinitionState::Active { bundled: false } => {
+                "providers.definition.active_installed"
+            }
+            rc_runtime::provider_inspection::DefinitionState::NotDeclared => {
+                "providers.definition.not_declared"
+            }
+            rc_runtime::provider_inspection::DefinitionState::ExtensionProvided => {
+                "providers.definition.extension_provided"
+            }
+            rc_runtime::provider_inspection::DefinitionState::Disabled => {
+                "providers.definition.disabled"
+            }
+            rc_runtime::provider_inspection::DefinitionState::Incompatible { .. } => {
+                "providers.definition.incompatible"
+            }
+            rc_runtime::provider_inspection::DefinitionState::Missing => {
+                "providers.definition.missing"
+            }
+        };
+        ui.label(
+            RichText::new(model.t(state_key))
+                .small()
+                .color(palette.hidden),
+        );
+        ui.label(RichText::new(model.t("providers.inspect.supplier")).small());
+        ui.label(
+            RichText::new(format!(
+                "{} · {} · {}",
+                report.adapter_id,
+                report.protocol_version,
+                report.credential.code()
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    });
+    if report.extensions.is_empty() {
+        ui.label(
+            RichText::new(model.t("providers.inspect.no_extensions"))
+                .small()
+                .color(palette.hidden),
+        );
+    } else {
+        for extension in &report.extensions {
+            let state_key = match &extension.state {
+                rc_runtime::provider_inspection::ExtensionState::Active => {
+                    "providers.extension.active"
+                }
+                rc_runtime::provider_inspection::ExtensionState::Disabled => {
+                    "providers.extension.disabled"
+                }
+                rc_runtime::provider_inspection::ExtensionState::DefinitionDisabled => {
+                    "providers.extension.definition_disabled"
+                }
+                rc_runtime::provider_inspection::ExtensionState::Incompatible { .. } => {
+                    "providers.extension.incompatible"
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("{} {}", extension.source_id, model.t(state_key)))
+                        .small(),
+                );
+            });
+        }
+    }
+    if let Some(health) = &report.health
+        && !health.fresh
+    {
+        ui.label(
+            RichText::new(model.t("providers.inspect.health_stale"))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    if let Some(problem) = &report.evidence_store_problem {
+        ui.label(
+            RichText::new(format!(
+                "{}: {problem}",
+                model.t("providers.inspect.evidence_problem")
+            ))
+            .small()
+            .color(palette.warning),
+        );
+    }
+    ui.label(
+        RichText::new(model.t("providers.inspect.passive_hint"))
+            .small()
+            .color(palette.hidden),
+    );
+}
+
+fn draw_operation_line(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    row: &OperationInspection,
+    technical: bool,
+) {
+    let name_key = format!("providers.operation.{}", row.operation.as_str());
+    let name = model.t(&name_key);
+    let verification_key = match row.verification {
+        VerificationStatus::Verified => "providers.verify.verified",
+        VerificationStatus::NotObserved => "providers.verify.not_observed",
+        VerificationStatus::ObservedNotSupported => "providers.verify.observed_not_supported",
+        VerificationStatus::DeclaredUnverified => {
+            if row.resolution.provenance == rc_core::provider_operations::Provenance::PluginReported
+            {
+                "providers.verify.declared_extension"
+            } else {
+                "providers.verify.declared_adapter"
+            }
+        }
+        VerificationStatus::Unavailable => "providers.verify.unavailable",
+        VerificationStatus::Unknown => "providers.verify.unknown",
+    };
+    let availability_text = availability_text(model, &row.effective_availability);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(name).small().strong());
+        ui.label(RichText::new(verification_text(model, verification_key)).small());
+        ui.label(
+            RichText::new(availability_text)
+                .small()
+                .color(palette.hidden),
+        );
+    });
+    if let Some(evidence) = &row.evidence {
+        let when = format_timestamp(evidence.observed_at);
+        ui.label(
+            RichText::new(model.tf(
+                "providers.inspect.last_observed",
+                &[
+                    ("when", &when),
+                    ("environment", evidence.environment.code()),
+                ],
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    } else if let Some(stale) = &row.stale_evidence {
+        ui.label(
+            RichText::new(model.tf(
+                "providers.inspect.stale_evidence",
+                &[(
+                    "reason",
+                    stale.stale_reason.as_deref().unwrap_or("not current"),
+                )],
+            ))
+            .small()
+            .color(palette.warning),
+        );
+    }
+    if let Some(next_key) = next_step_key(row) {
+        let text = match &row.next_step {
+            rc_runtime::provider_inspection::SuggestedAction::EnableExtension { plugin } => {
+                model.tf(next_key, &[("plugin", plugin)])
+            }
+            _ => model.t(next_key),
+        };
+        ui.label(RichText::new(text).small().color(palette.accent));
+    }
+    if technical {
+        let supplier = row
+            .resolution
+            .supplier
+            .as_ref()
+            .map(|supplier| supplier.source_id.as_str())
+            .unwrap_or("-");
+        ui.label(
+            RichText::new(format!(
+                "{}: {} · {}: {} · {}: {}",
+                model.t("providers.inspect.supplier"),
+                supplier,
+                model.t("providers.inspect.provenance"),
+                row.resolution.provenance.code(),
+                model.t("providers.inspect.implementation"),
+                row.adapter_implementation.code()
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+        if let Some(auth) = &row.authorization_required {
+            ui.label(
+                RichText::new(format!(
+                    "{}: {auth}",
+                    model.t("providers.inspect.authorization")
+                ))
+                .small()
+                .color(palette.warning),
+            );
+        }
+        if let Some(support) = row.model_declared_support {
+            let key = if support {
+                "providers.inspect.model_declared_yes"
+            } else {
+                "providers.inspect.model_declared_no"
+            };
+            ui.label(RichText::new(model.t(key)).small().color(palette.hidden));
+        }
+        if let Some(evidence) = &row.evidence {
+            ui.label(
+                RichText::new(format!(
+                    "{}: {} — {}",
+                    model.t("providers.inspect.evidence"),
+                    evidence.source.code(),
+                    evidence.explanation
+                ))
+                .small()
+                .color(palette.hidden),
+            );
+        }
+    }
+}
+
+fn availability_text(
+    model: &Model,
+    availability: &rc_core::provider_operations::Availability,
+) -> String {
+    use rc_core::provider_operations::Availability;
+    match availability {
+        Availability::Supported => model.t("providers.avail.supported"),
+        Availability::Unsupported => model.t("providers.avail.unsupported"),
+        Availability::Unknown => model.t("providers.avail.unknown"),
+        Availability::TemporarilyUnavailable { reason } => model.tf(
+            "providers.avail.temporarily_unavailable",
+            &[("reason", reason)],
+        ),
+        Availability::RequiresConfiguration { what } => {
+            model.tf("providers.avail.requires_configuration", &[("what", what)])
+        }
+        Availability::RequiresOptionalExtension { extension } => model.tf(
+            "providers.avail.requires_extension",
+            &[("extension", extension)],
+        ),
+        Availability::RequiresAuthorization { what } => {
+            model.tf("providers.avail.requires_authorization", &[("what", what)])
+        }
+    }
+}
+
+fn verification_text(model: &Model, key: &str) -> String {
+    model.t(key)
+}
+
+fn next_step_key(row: &OperationInspection) -> Option<&'static str> {
+    use rc_runtime::provider_inspection::SuggestedAction;
+    match row.next_step {
+        SuggestedAction::None => None,
+        SuggestedAction::EnableConnection => Some("providers.next.enable_connection"),
+        SuggestedAction::ConfigureCredential => Some("providers.next.configure_credential"),
+        SuggestedAction::UnlockWallet => Some("providers.next.unlock_wallet"),
+        SuggestedAction::EnableExtension { .. } => Some("providers.next.enable_extension"),
+        SuggestedAction::EnterManualModel => Some("providers.next.enter_manual_model"),
+        SuggestedAction::SelectModel => Some("providers.next.select_model"),
+        SuggestedAction::CheckConnection => Some("providers.next.check_connection"),
+        SuggestedAction::VerifyInference => Some("providers.next.verify_inference"),
+        SuggestedAction::Unavailable => Some("providers.next.unavailable"),
+    }
+}
+
+fn format_timestamp(timestamp: i64) -> String {
+    chrono::DateTime::from_timestamp(timestamp, 0)
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M")
+                .to_string()
+        })
+        .unwrap_or_else(|| timestamp.to_string())
 }
 
 #[cfg(test)]

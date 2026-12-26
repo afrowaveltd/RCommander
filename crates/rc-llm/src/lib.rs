@@ -711,6 +711,20 @@ pub trait Provider: std::fmt::Debug + Send + Sync {
         })
     }
 
+    /// What the last model-list call actually established, when the adapter can say.
+    ///
+    /// `None` means the adapter does not distinguish remote listing from a configured/static
+    /// list; callers must not treat an unqualified success as proof of remote discovery support.
+    fn last_model_listing(&self) -> Option<rc_core::provider_evidence::ModelListingSource> {
+        None
+    }
+
+    /// What happened to `stream_options.include_usage` on the last streaming request, when the
+    /// adapter implements the option.
+    fn last_stream_options(&self) -> Option<rc_core::provider_evidence::StreamOptionsOutcome> {
+        None
+    }
+
     /// True when the server answers at all (used to enable the UI).
     fn is_available(&self) -> bool {
         self.list_models().is_ok()
@@ -1745,12 +1759,27 @@ fn stream_chunk(value: &serde_json::Value) -> Option<StreamChunk> {
     Some(chunk)
 }
 
-/// Build the exact UTF-8 JSON body a reviewed streaming request sends to one provider kind.
+fn validate_reviewed_generic(request: &ChatRequest) -> Result<(), LlmError> {
+    if request.requested_runtime_context.is_some()
+        || request.max_output_tokens == Some(0)
+        || !request.tools.is_empty()
+        || request.reasoning.is_some()
+    {
+        return Err(LlmError::new(
+            "reviewed generic inference supports plain chat only (no tools, reasoning controls or runtime context override)",
+        ));
+    }
+    Ok(())
+}
+
+/// Build the UTF-8 JSON approval ceiling for a reviewed request of one provider kind.
 ///
-/// The reviewed transport approves a specific serialized request size before the owner
-/// confirmation. Every reviewed adapter constructs its outbound body through this function
-/// (Ollama through `chat_body_streaming`), so the measured byte length is the byte length
-/// placed on the wire instead of a byte-per-token or six-times-escape guess.
+/// The reviewed transport approves a serialized request byte limit before owner confirmation.
+/// This function returns a valid body whose length is the maximum over the wire forms the
+/// adapter may select (for the generic adapter, the non-streaming form is one byte longer than
+/// the streaming form). The actual outbound body is built by [`prepare_reviewed_request_body`]
+/// and is never larger, so approval stays conservative without whitespace padding or a second
+/// unapproved wire shape. Non-generic adapters remain streaming-only.
 pub fn reviewed_request_body(
     kind: ProviderKind,
     request: &ChatRequest,
@@ -1784,32 +1813,43 @@ pub fn reviewed_request_body(
             Ok(body.to_string())
         }
         ProviderKind::OpenAiCompatible => {
-            if request.requested_runtime_context.is_some()
-                || request.max_output_tokens == Some(0)
-                || !request.tools.is_empty()
-                || request.reasoning.is_some()
-            {
-                return Err(LlmError::new(
-                    "reviewed generic inference supports plain chat only (no tools, reasoning controls or runtime context override)",
-                ));
-            }
+            validate_reviewed_generic(request)?;
             // No `stream_options` here: reviewed remote servers vary in accepting it, and a
             // rejected option would fail the whole turn. Missing usage is settled conservatively
             // and marked as such on the receipt instead of being invented.
             //
-            // The reviewed scope approves one exact byte length. A non-streaming connection
-            // needs `"stream":false`, one byte longer than `"stream":true`, so the streaming body
-            // is padded to that length and both wire forms match the measured approval.
-            let stream_body = openai_chat::request_body(request, true).to_string();
-            let plain_len = openai_chat::request_body(request, false).to_string().len();
-            let mut body = stream_body;
-            while body.len() < plain_len {
-                body.push(' ');
-            }
-            Ok(body)
+            // `"stream":false` is one byte longer than `"stream":true`, so the plain form is the
+            // conservative approval ceiling for either selection.
+            Ok(openai_chat::request_body(request, false).to_string())
         }
         ProviderKind::LocalMaxxer => Err(LlmError::new(
             "LocalMaxxer's native IPC engine does not use the reviewed HTTP transport",
+        )),
+    }
+}
+
+/// Build the exact serialized body a reviewed adapter sends for the selected `stream` option.
+///
+/// The body is canonical JSON with no padding. Callers must validate destination/model against
+/// the reviewed scope and the transport enforces `body.len() <= reviewed_request_bytes(...)`.
+/// Non-generic reviewed adapters are streaming-only; selecting plain JSON for them is refused
+/// rather than silently changing the wire shape.
+pub fn prepare_reviewed_request_body(
+    kind: ProviderKind,
+    request: &ChatRequest,
+    stream: bool,
+) -> Result<String, LlmError> {
+    match kind {
+        ProviderKind::OpenAiCompatible => {
+            validate_reviewed_generic(request)?;
+            Ok(openai_chat::request_body(request, stream).to_string())
+        }
+        ProviderKind::LocalMaxxer => Err(LlmError::new(
+            "LocalMaxxer's native IPC engine does not use the reviewed HTTP transport",
+        )),
+        _ if stream => reviewed_request_body(kind, request),
+        _ => Err(LlmError::new(
+            "this reviewed provider supports streaming requests only",
         )),
     }
 }

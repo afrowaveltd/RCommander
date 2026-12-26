@@ -601,10 +601,15 @@ mod tests {
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let journal = Arc::clone(&seen);
             let flag = Arc::clone(&stop);
+            let (ready_tx, ready_rx) = std::sync::mpsc::channel::<()>();
             let handle = std::thread::spawn(move || {
+                let _ = ready_tx.send(());
                 while !flag.load(std::sync::atomic::Ordering::Acquire) {
                     match listener.accept() {
                         Ok((mut socket, _)) => {
+                            // Windows accepts inherit the listener's non-blocking mode; switch
+                            // back so the request line/headers are read instead of dropped.
+                            let _ = socket.set_nonblocking(false);
                             let _ =
                                 socket.set_read_timeout(Some(std::time::Duration::from_secs(3)));
                             let mut reader = BufReader::new(socket.try_clone().unwrap());
@@ -657,6 +662,9 @@ mod tests {
                     }
                 }
             });
+            // The fixture must be accepting before the client connects; otherwise a very fast
+            // first request can race the accept loop on Windows and see a reset connection.
+            let _ = ready_rx.recv();
             GitHubApi {
                 port,
                 seen,

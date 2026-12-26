@@ -1,5 +1,91 @@
 # Implementation Status
 
+## 2026-12-26 — Milestone 2A — Verified Provider Capabilities and Unified Inspection
+
+Detailed architecture, identity rules, evidence schema/freshness, active harness limits and
+acceptance mapping: [Docs/ProviderCapabilityArchitecture-2026-12-26.md](Docs/ProviderCapabilityArchitecture-2026-12-26.md)
+section 9; reviewed-transport investigation:
+[Docs/ReviewedTransportRequestContract-2026-12-26.md](Docs/ReviewedTransportRequestContract-2026-12-26.md).
+
+Implemented and fixture-verified on this Windows host (isolated temporary profiles; no live
+provider contacted, no paid inference, no downloads, no release/tag, owner profile untouched):
+
+- **Correct provider/definition identity.** Shared inspection resolves extensions only when
+  `ProviderConnection.definition_id` matches the plugin's `[defines] id` **and** the connection's
+  protocol family matches the extension protocol. Manual/legacy connections have no definition
+  identity and receive no definition-targeted extension. `diagnostics_cli.rs` no longer derives
+  `definition_id` from `builtin_source.id`; two instances of one definition keep independent
+  credentials, endpoints, health and evidence.
+- **Host-side capability facts.** New `rc-core/src/provider_evidence.rs` stores bounded, sanitized,
+  fingerprinted observations in `<profile>/provider-evidence.json` (schema 1, atomic write, load
+  problems reported without overwrite), plus separate connection health. No prompts, responses,
+  headers, credentials or raw diagnostic bodies are stored. Fingerprints cover connection,
+  endpoint/account binding, definition digest, adapter/protocol version, model binding and relevant
+  settings; changing one connection/model never invalidates another. Stale evidence is shown
+  separately with a reason; temporary unavailability preserves historical verified evidence and
+  reports current availability separately; missing/locked credentials are configuration or
+  authorization facts, never "unsupported"; failed requests/transport/auth errors never record
+  capability-not-supported.
+- **Provenance correction.** Static built-in declarations now use `AdapterDeclared`;
+  `PluginReported` is only extension claims; `ProviderReported` remains reserved for explicit
+  provider facts. Built-in/plugin declarations are never self-verified.
+- **One headless inspection service.** New `rc-runtime/src/provider_inspection.rs` computes
+  adapter implementation, declaration, host evidence (fresh/stale), verification status, effective
+  availability, authorization requirement, model-declared support and a suggested next step for all
+  55 operations. It is passive only: no engine start, model load, download, network request or
+  inference (fixture test asserts zero requests when inspecting an offline connection).
+- **Passive vs active verification.** New `rc-runtime/src/provider_verification.rs` and
+  `Model::verify_provider_capabilities`: metadata-only by default; `--generation` requires an
+  explicit model, sends one bounded plain request through the existing dispatcher/quota ledger/
+  transport/egress gate with output capped to 1..=64 tokens and timeouts clamped (metadata ≤10 s,
+  generation ≤30 s), records streaming/usage/stream_options independently with live/fixture
+  environment, and never runs automatically. Ordinary successful connection test/discovery/generic
+  chat also record evidence without redundant tests. Native provider behaviour unchanged.
+- **CLI.** `rcommander providers capabilities <connection> [model] [--json]` and `providers verify
+  <connection> [model] [--generation] [--allow-remote] [--json]` added; `providers operations`
+  now calls the shared service and keeps its existing JSON fields (`verified` now means
+  host-verified evidence) while adding declaration, effective availability, verification,
+  implementation, evidence/stale evidence, model support, next step and identity metadata.
+  `providers definitions`, `providers plugins`, `providers list|inspect|test|diagnose|probe`
+  remain.
+- **GUI.** Providers view row has a collapsed localized "Capabilities" section (beginner summary +
+  expandable all-operations technical details, model selector; standard egui widgets for keyboard,
+  themes and high contrast; availability is always text, never colour alone; EN/CS/AR strings in
+  both locale trees). Passive only: no network or engine action on the UI thread.
+- **Generic OpenAI-compatible acceptance.** Dynamic discovery vs static/manual catalogue vs 404;
+  manual model inference; streaming vs non-streaming; usage verified only when reported and
+  `not_observed` when absent; `stream_options` accepted/rejected-with-streaming-succeeded
+  independently; explicit context metadata only; plugin claims unverified; tools/reasoning/
+  structured output/runtime context remain unclaimed.
+- **Reviewed transport debt.** Small bounded correction implemented: `prepare_reviewed_request_body`
+  produces canonical unpadded bodies for the selected stream option; `reviewed_request_body` is the
+  conservative approval ceiling (plain body max, no padding); production reviewed non-streaming
+  turn covered. Broader prepared-request/approved-options/fallback redesign documented as a future
+  milestone, not silently redesigned.
+
+Verification (Windows, 2026-12-26, isolated temporary profiles):
+- `cargo fmt --all --check` clean (after final formatting).
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0.
+- `cargo test --locked --workspace --no-fail-fast` exit 0: 4479 passed, 0 failed, 45 ignored
+  (80 test targets). New/updated: `rc-runtime::provider_inspection` 6/6; new
+  `rcommander --test provider_capability_inspection` 4/4 (scenarios A–J plus CLI/JSON);
+  `generic_provider_acceptance` 3/3 (includes reviewed non-streaming body and ordinary-chat evidence);
+  `provider_capability_plugin` 2/2; `ui_smoke` new capability-inspection and localization tests
+  pass; `i18n_keys` pass with EN/CS/AR operation labels; rc-llm `openai_compatible` 4/4.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0 (3m29s final).
+  Release CLI on an isolated profile: `providers definitions --json` -> 8 bundled, 0 problems;
+  `config history --json` -> ok; `providers plugins --json` -> ok; missing-connection capabilities
+  returns structured error exit 1. Owner `settings.toml` SHA-256 unchanged
+  (`206e67ecb824268c3d30c0d21457007f3ddae13e522733ed165b1bbc6373198a`).
+
+Not live-tested / limits: only deterministic fixture servers were used; no real LM Studio, LocalAI,
+Jan, vLLM, SGLang, llama.cpp server, TabbyAPI or KoboldCpp verification yet (opt-in harness exists
+but was not pointed at real services). GUI exposes passive inspection only; active verification is
+CLI opt-in. No executable plugin workers, LocalMaxxer management plugin, full Setup Guide chapters,
+agent-facing provider tools, shared storage, automatic optimization, FamilyHouse cleanup, model
+qualification or community profiles in this milestone. Hosted CI results for this milestone are
+pending push; record them in the follow-up status commit after checking the run for the exact SHA.
+
 ## 2026-12-26 — Generic Provider Integration — OpenAI-compatible end-to-end
 
 Detailed reference: [Docs/GenericProviderIntegration-2026-12-26.md](Docs/GenericProviderIntegration-2026-12-26.md)

@@ -81,9 +81,7 @@ fn registry_for(
         instance.definition_id.clone(),
     );
     // The protocol family RCommander already ships: ordinary inference needs no plugin.
-    registry
-        .add_builtin(builtin::openai_chat_protocol())
-        .unwrap();
+    registry.add_builtin(builtin::openai_compatible()).unwrap();
     for plugin in catalog.for_definition(&instance.definition_id) {
         let verdict = plugin.compatibility_against(host);
         let state = match verdict {
@@ -173,7 +171,7 @@ fn synthetic_extension_installed_after_build_is_discovered_used_and_removed_with
             .supplier
             .unwrap()
             .source_id,
-        "builtin:protocol:openai_chat"
+        "builtin:openai-compatible"
     );
 
     // 5. Authorized use: the repair operation requires explicit owner approval; the host gates
@@ -227,7 +225,7 @@ fn synthetic_extension_installed_after_build_is_discovered_used_and_removed_with
             .supplier
             .unwrap()
             .source_id,
-        "builtin:protocol:openai_chat"
+        "builtin:openai-compatible"
     );
 
     // 7. Removal: deleting the package directory leaves the user's connection configuration
@@ -294,7 +292,7 @@ kind = "declarative"
 api_version = 1
 
 [defines]
-id = "builtin:ollama"
+id = "synthetic-ollama"
 display_name = "Synthetic Ollama management extension"
 protocol = "ollama"
 base_url = "http://127.0.0.1:11434"
@@ -320,10 +318,10 @@ note = "sets the working context"
         .agent
         .model_catalog
         .connections
-        .push(rc_core::providers::ProviderConnection::new(
-            "ollama-local",
-            "http://127.0.0.1:11434",
-        ));
+        .push(rc_core::providers::ProviderConnection {
+            definition_id: Some("synthetic-ollama".into()),
+            ..rc_core::providers::ProviderConnection::new("ollama-local", "http://127.0.0.1:11434")
+        });
     std::fs::write(
         profile.path().join("settings.toml"),
         settings.to_toml().unwrap(),
@@ -351,7 +349,7 @@ note = "sets the working context"
     assert_eq!(list[0]["source_id"], "plugin:synthetic.ollama-tuner@1.0.0");
     assert_eq!(list[0]["compatible"], true);
     assert_eq!(list[0]["enabled"], true);
-    assert_eq!(list[0]["definition_id"], "builtin:ollama");
+    assert_eq!(list[0]["definition_id"], "synthetic-ollama");
     assert_eq!(
         list[0]["operations"],
         serde_json::json!(["set_context_size"])
@@ -359,7 +357,7 @@ note = "sets the working context"
 
     let operations = run(&["providers", "operations", "ollama-local", "--json"]);
     assert_eq!(operations["ok"], true);
-    assert_eq!(operations["definition"], "builtin:ollama");
+    assert_eq!(operations["definition"], "synthetic-ollama");
     let ops = operations["operations"].as_array().unwrap();
     let context = ops
         .iter()

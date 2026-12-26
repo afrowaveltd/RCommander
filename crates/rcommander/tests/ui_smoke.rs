@@ -5512,6 +5512,123 @@ fn the_provider_view_renders_in_both_hosts_and_a_narrow_panel() {
     narrow.root().get_by_label("providers.subtitle");
 }
 
+/// The capability inspection section is passive, keyboard-accessible through standard egui
+/// widgets, and separates verified evidence from adapter declarations without contacting the
+/// configured offline endpoint.
+#[test]
+fn provider_capability_inspection_draws_verified_and_unverified_operations_offline() {
+    use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    let (left, right) = fixture();
+    let profile = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(profile.path().to_path_buf());
+    let connection = ProviderConnection {
+        id: "offline".into(),
+        kind: ProviderKind::OpenAiCompatible,
+        base_url: "http://127.0.0.1:9/v1".into(),
+        manual_models: vec!["manual".into()],
+        ..ProviderConnection::default()
+    };
+    let model_profile = ModelProfile {
+        id: "offline:manual".into(),
+        connection_id: "offline".into(),
+        model_id: "manual".into(),
+        enabled: true,
+        capabilities: [Capability::Text].into_iter().collect(),
+        ..ModelProfile::default()
+    };
+    app.model.settings.agent.model_catalog = ModelCatalog {
+        connections: vec![connection.clone()],
+        models: vec![model_profile.clone()],
+        ..ModelCatalog::default()
+    };
+    let evidence_path = app.model.provider_evidence_path();
+    rc_runtime::provider_inspection::record_model_evidence(
+        Some(&evidence_path),
+        &connection,
+        &model_profile,
+        "builtin:openai-compatible",
+        "builtin",
+        None,
+        rc_core::provider_operations::ProviderOperation::Generate,
+        rc_core::provider_evidence::EvidenceStatus::Verified,
+        rc_core::provider_evidence::EvidenceSource::OrdinaryOperation,
+        "an ordinary chat turn received an answer",
+        1_700_000_000,
+    )
+    .unwrap();
+    let mut harness = harness(app);
+    harness.state_mut().execute("cm_ProvidersWindow");
+    harness.run();
+    harness
+        .root()
+        .get_by_label("providers.inspect.title")
+        .click();
+    harness.run();
+    assert!(harness.state().model.show_providers_window);
+    harness.root().get_by_label("providers.inspect.beginner");
+    harness.root().get_by_label("providers.operation.generate");
+    // Without a selected model, model-specific evidence is not shown as belonging to the
+    // connection; selecting the model reveals the verified chat evidence.
+    assert!(
+        harness
+            .root()
+            .query_all_by_label("providers.verify.declared_adapter")
+            .count()
+            >= 1
+    );
+    harness
+        .root()
+        .get_by_label("providers.inspect.model")
+        .click();
+    harness.run();
+    harness.root().get_by_label("manual").click();
+    harness.run();
+    harness.root().get_by_label("providers.verify.verified");
+    harness
+        .root()
+        .get_by_label("providers.inspect.passive_hint");
+    // The generic adapter declares streaming but has not demonstrated it here.
+    harness.root().get_by_label("providers.operation.stream");
+    // Usage reporting is declared by the adapter, not verified by the chat evidence alone.
+    harness.root().get_by_label("providers.operation.get_usage");
+    // Expanded technical view exposes all operations without overwhelming the beginner view.
+    harness.root().get_by_label("providers.inspect.all").click();
+    harness.run();
+    harness
+        .root()
+        .get_by_label("providers.operation.list_models");
+    harness
+        .root()
+        .get_by_label("providers.operation.tool_calling");
+    harness
+        .root()
+        .get_by_label("providers.operation.stream_options");
+}
+
+/// Every catalogued operation has a localized label in English, Czech and Arabic, in both
+/// locale trees the i18n test compares.
+#[test]
+fn every_provider_operation_has_a_localized_label() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for tree in ["locales", "crates/rc-i18n/locales"] {
+        for language in ["en", "cs", "ar"] {
+            let path = root.join(tree).join(format!("{language}.toml"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            for operation in rc_core::provider_operations::ALL_OPERATIONS {
+                let key = format!("providers.operation.{}", operation.as_str());
+                assert!(
+                    text.contains(&format!("\"{key}\"")),
+                    "missing {key} in {}",
+                    path.display()
+                );
+            }
+        }
+    }
+}
+
 /// The Capacity & Billing view renders in both hosts, in a narrow panel, and omits what it cannot do.
 #[test]
 fn the_capacity_and_billing_view_renders_and_separates_what_each_number_is() {

@@ -292,6 +292,7 @@ impl Model {
             generation_timeout: None,
             proxy: self.settings.proxy.clone(),
             credentials: self.provider_credentials(catalogue.connections.iter()),
+            ..rc_runtime::LlmBackend::default()
         })
     }
 
@@ -316,6 +317,7 @@ impl Model {
             generation_timeout: None,
             proxy: self.settings.proxy.clone(),
             credentials: self.provider_credentials([&connection]),
+            ..rc_runtime::LlmBackend::default()
         };
         let balance = backend
             .deepseek_balance(&connection, &rc_llm::StreamControl::default())
@@ -347,6 +349,7 @@ impl Model {
             generation_timeout: None,
             proxy: self.settings.proxy.clone(),
             credentials: self.provider_credentials(std::iter::once(&connection)),
+            ..rc_runtime::LlmBackend::default()
         };
         let id = connection.id.clone();
         CapacitySource::Adapter(Box::new(move || {
@@ -2219,6 +2222,7 @@ impl Model {
             generation_timeout: None,
             proxy: self.settings.proxy.clone(),
             credentials: self.provider_credentials(hosted.iter()),
+            ..rc_runtime::LlmBackend::default()
         };
         let (sender, receiver) = std::sync::mpsc::channel();
         let join = std::thread::Builder::new()

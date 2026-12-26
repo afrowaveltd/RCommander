@@ -22,10 +22,13 @@ use crate::{
     openai_chat, provider_client,
 };
 use rc_core::generation::GenerationCapabilities;
+use rc_core::provider_evidence::{ModelListingSource, StreamOptionsOutcome};
 use rc_core::providers::ModelManagement;
 use rc_network::egress::InferenceAccess;
 use serde_json::Value;
 use std::num::NonZeroU64;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 const MODELS_PATH: &str = "/models";
@@ -67,6 +70,8 @@ pub struct OpenAiCompatibleProvider {
     dynamic_models: bool,
     manual_models: Vec<String>,
     streaming: bool,
+    last_listing: Arc<AtomicU8>,
+    last_stream_options: Arc<AtomicU8>,
 }
 
 impl std::fmt::Debug for OpenAiCompatibleProvider {
@@ -92,6 +97,10 @@ impl OpenAiCompatibleProvider {
             dynamic_models: true,
             manual_models: Vec::new(),
             streaming: true,
+            last_listing: Arc::new(AtomicU8::new(listing_code(ModelListingSource::Unavailable))),
+            last_stream_options: Arc::new(AtomicU8::new(stream_options_code(
+                StreamOptionsOutcome::NotRequested,
+            ))),
         }
     }
 
@@ -233,6 +242,10 @@ impl OpenAiCompatibleProvider {
                 .unwrap_or_else(|| Duration::from_secs(7200));
         }
         let limit = budget.response_bytes;
+        self.last_stream_options.store(
+            stream_options_code(StreamOptionsOutcome::NotRequested),
+            Ordering::Release,
+        );
         let payload = body.to_string();
         let response = client
             .send("POST", CHAT_PATH, Some(&payload), &options, budget, control)
@@ -244,6 +257,10 @@ impl OpenAiCompatibleProvider {
                 map_transport(LlmError::from_http(error), "the chat response failed")
             })?;
             if rejected.body.contains("stream_options") {
+                self.last_stream_options.store(
+                    stream_options_code(StreamOptionsOutcome::RejectedFallback),
+                    Ordering::Release,
+                );
                 body.as_object_mut()
                     .map(|object| object.remove("stream_options"));
                 let response = client
@@ -261,6 +278,12 @@ impl OpenAiCompatibleProvider {
                 return self.finish_response(request, stream, control, on_event, response, limit);
             }
             return Err(chat_status_error(rejected, CHAT_PATH));
+        }
+        if stream && response.is_success() {
+            self.last_stream_options.store(
+                stream_options_code(StreamOptionsOutcome::Accepted),
+                Ordering::Release,
+            );
         }
         self.finish_response(request, stream, control, on_event, response, limit)
     }
@@ -337,6 +360,42 @@ impl OpenAiCompatibleProvider {
     }
 }
 
+fn listing_code(source: ModelListingSource) -> u8 {
+    match source {
+        ModelListingSource::RemoteDiscovery => 1,
+        ModelListingSource::StaticConfiguration => 2,
+        ModelListingSource::ManualFallback => 3,
+        ModelListingSource::UnsupportedEndpoint => 4,
+        ModelListingSource::Unavailable => 0,
+    }
+}
+
+fn listing_from_code(code: u8) -> ModelListingSource {
+    match code {
+        1 => ModelListingSource::RemoteDiscovery,
+        2 => ModelListingSource::StaticConfiguration,
+        3 => ModelListingSource::ManualFallback,
+        4 => ModelListingSource::UnsupportedEndpoint,
+        _ => ModelListingSource::Unavailable,
+    }
+}
+
+fn stream_options_code(outcome: StreamOptionsOutcome) -> u8 {
+    match outcome {
+        StreamOptionsOutcome::NotRequested => 0,
+        StreamOptionsOutcome::Accepted => 1,
+        StreamOptionsOutcome::RejectedFallback => 2,
+    }
+}
+
+fn stream_options_from_code(code: u8) -> StreamOptionsOutcome {
+    match code {
+        1 => StreamOptionsOutcome::Accepted,
+        2 => StreamOptionsOutcome::RejectedFallback,
+        _ => StreamOptionsOutcome::NotRequested,
+    }
+}
+
 impl Provider for OpenAiCompatibleProvider {
     fn kind(&self) -> &'static str {
         "openai-compatible"
@@ -356,16 +415,32 @@ impl Provider for OpenAiCompatibleProvider {
     fn list_models(&self) -> Result<Vec<Model>, LlmError> {
         let manual = &self.manual_models;
         if !self.dynamic_models {
+            self.last_listing.store(
+                listing_code(ModelListingSource::StaticConfiguration),
+                Ordering::Release,
+            );
             return Ok(manual.iter().map(|id| self.manual_entry(id)).collect());
         }
+        self.last_listing.store(
+            listing_code(ModelListingSource::Unavailable),
+            Ordering::Release,
+        );
         let client = self.client()?;
         let response = self.metadata(&client, &StreamControl::default())?;
         if matches!(response.status, 404 | 405 | 501) {
             if !manual.is_empty() {
                 // The server has no model listing but the owner supplied identifiers that can
                 // still be used directly; no error is surfaced for a supported mode of operation.
+                self.last_listing.store(
+                    listing_code(ModelListingSource::ManualFallback),
+                    Ordering::Release,
+                );
                 return Ok(manual.iter().map(|id| self.manual_entry(id)).collect());
             }
+            self.last_listing.store(
+                listing_code(ModelListingSource::UnsupportedEndpoint),
+                Ordering::Release,
+            );
             return Err(LlmError::new(
                 "this server does not support model discovery (no /v1/models endpoint); enter a model identifier manually",
             ));
@@ -373,7 +448,12 @@ impl Provider for OpenAiCompatibleProvider {
         if !response.is_success() {
             return Err(chat_status_error(response, MODELS_PATH));
         }
-        parse_model_list(&response.body, manual).map_err(incompatible_reply)
+        let parsed = parse_model_list(&response.body, manual).map_err(incompatible_reply)?;
+        self.last_listing.store(
+            listing_code(ModelListingSource::RemoteDiscovery),
+            Ordering::Release,
+        );
+        Ok(parsed)
     }
 
     fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
@@ -438,11 +518,7 @@ impl Provider for OpenAiCompatibleProvider {
                     "request differs from the reviewed inference scope",
                 ));
             }
-            let mut body = openai_chat::request_body(request, false).to_string();
-            let approved = crate::reviewed_request_body(kind, request)?;
-            while body.len() < approved.len() {
-                body.push(' ');
-            }
+            let body = crate::prepare_reviewed_request_body(kind, request, false)?;
             let options = self
                 .options(false)?
                 .content_type("application/json")
@@ -470,7 +546,7 @@ impl Provider for OpenAiCompatibleProvider {
             return crate::reviewed_reply(kind, request, reply);
         }
         let kind = rc_core::providers::ProviderKind::OpenAiCompatible;
-        let body = crate::reviewed_request_body(kind, request)?;
+        let body = crate::prepare_reviewed_request_body(kind, request, true)?;
         let options = self
             .options(true)?
             .content_type("application/json")
@@ -495,6 +571,16 @@ impl Provider for OpenAiCompatibleProvider {
                 .map_err(|error| LlmError::new(error.to_string()))
         })?;
         crate::reviewed_reply(kind, request, reply)
+    }
+
+    fn last_model_listing(&self) -> Option<ModelListingSource> {
+        Some(listing_from_code(self.last_listing.load(Ordering::Acquire)))
+    }
+
+    fn last_stream_options(&self) -> Option<StreamOptionsOutcome> {
+        Some(stream_options_from_code(
+            self.last_stream_options.load(Ordering::Acquire),
+        ))
     }
 
     fn generation_capabilities(&self, _model: &str) -> Result<GenerationCapabilities, LlmError> {
@@ -724,17 +810,48 @@ mod tests {
     #[test]
     fn reviewed_generic_body_length_covers_streaming_and_non_streaming_wire_forms() {
         let request = crate::ChatRequest::new("model-a", vec![crate::Message::user("hello")]);
-        let approved = crate::reviewed_request_body(
-            rc_core::providers::ProviderKind::OpenAiCompatible,
-            &request,
-        )
-        .expect("reviewed body");
-        let streamed = openai_chat::request_body(&request, true).to_string();
-        let plain = openai_chat::request_body(&request, false).to_string();
+        let kind = rc_core::providers::ProviderKind::OpenAiCompatible;
+        let approved = crate::reviewed_request_body(kind, &request).expect("reviewed body");
+        let streamed =
+            crate::prepare_reviewed_request_body(kind, &request, true).expect("streaming body");
+        let plain =
+            crate::prepare_reviewed_request_body(kind, &request, false).expect("plain body");
         assert_eq!(approved.len(), plain.len());
         assert!(approved.len() >= streamed.len());
-        assert!(approved.trim_end().len() >= streamed.len());
+        assert_eq!(plain.trim_end().len(), plain.len(), "no whitespace padding");
+        assert_eq!(
+            streamed.trim_end().len(),
+            streamed.len(),
+            "no whitespace padding"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&plain).unwrap()["stream"],
+            Value::Bool(false)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&streamed).unwrap()["stream"],
+            Value::Bool(true)
+        );
+        assert_eq!(plain.len(), streamed.len() + 1);
         assert!(serde_json::from_str::<Value>(&approved).is_ok());
+        // Other reviewed providers are streaming-only and refuse a plain selection explicitly.
+        let local = crate::ChatRequest::new("model-a", vec![crate::Message::user("hello")]);
+        assert!(
+            crate::prepare_reviewed_request_body(
+                rc_core::providers::ProviderKind::Strata,
+                &local,
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            crate::prepare_reviewed_request_body(
+                rc_core::providers::ProviderKind::Strata,
+                &local,
+                true,
+            )
+            .is_ok()
+        );
     }
 
     #[test]
