@@ -1443,10 +1443,19 @@ pub(crate) fn engine_label(kind: ProviderKind) -> &'static str {
         ProviderKind::DeepSeek => "DeepSeek",
         ProviderKind::OllamaCloud => "Ollama Cloud",
         ProviderKind::LocalMaxxer => "LocalMaxxer",
+        ProviderKind::OpenAiCompatible => "OpenAI-compatible",
     }
 }
 
 pub(crate) fn connection_label(connection: &rc_core::providers::ProviderConnection) -> String {
+    if let Some(name) = connection
+        .display_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+    {
+        return name.to_string();
+    }
     let account = connection
         .account
         .as_deref()

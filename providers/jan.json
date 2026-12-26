@@ -1,0 +1,12 @@
+{
+  "name": "jan",
+  "engine": "openai",
+  "display_name": "Jan",
+  "description": "Jan's local API server (default port 1337). Must be enabled in Jan's settings before the server answers. Fixture-tested protocol shape; not live-verified in this build.",
+  "base_url": "http://127.0.0.1:1337/v1",
+  "requires_auth": false,
+  "supports_streaming": true,
+  "dynamic_models": true,
+  "timeout_seconds": 120,
+  "setup": {"docs_url": "https://jan.ai/docs/api"}
+}

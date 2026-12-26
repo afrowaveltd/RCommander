@@ -1,5 +1,75 @@
 # Implementation Status
 
+## 2026-12-26 — Generic Provider Integration — OpenAI-compatible end-to-end
+
+Detailed reference: [Docs/GenericProviderIntegration-2026-12-26.md](Docs/GenericProviderIntegration-2026-12-26.md)
+(architecture, protocol scope, config/definition examples, preset compatibility matrix,
+troubleshooting, testing instructions, limitations).
+
+Implemented and fixture-verified on this Windows host (isolated temporary profiles; no
+live provider contacted, no paid inference, no owner profile write):
+
+- **Protocol adapter.** New `rc_llm::OpenAiCompatibleProvider` (`rc-llm/src/openai_compatible.rs`):
+  base-URL normalisation to `/v1`, optional `GET /v1/models`, `POST /v1/chat/completions`,
+  SSE streaming with one retry without `stream_options` when a server rejects it, non-streaming
+  path, optional Bearer token restricted to loopback/HTTPS, redirect refusal via shared transport,
+  clear human-readable error mapping, explicit context fields only (`context_length`/`max_model_len`),
+  provider-reported usage when present (no invented numbers), and refusal of unverified
+  tools/reasoning/runtime-context overrides.
+- **First-class kind and configuration.** `ProviderKind::OpenAiCompatible` (`openai-compatible`);
+  optional defaulted `ProviderConnection` fields `display_name`, `definition_id`, `requires_auth`,
+  `supports_streaming`, `dynamic_models`, `timeout_seconds`, `generation_timeout_seconds`,
+  `manual_models`; per-connection credential requirement; `ResolvedModel` timeout/streaming fields;
+  existing provider kinds and old configurations unchanged. Reviewed generic path supports both
+  streaming and non-streaming plain chat (byte-length approval matched).
+- **Declarative definitions connected to production.** Existing Goose-compatible
+  `provider_definition` now maps `Engine::OpenAi` to `OpenAiCompatible`; `ProviderDefinitionCatalog`
+  loads bundled `providers/*.json` and `<profile>/providers/*.json` (owner file overrides bundled id;
+  malformed files reported as problems without hiding working definitions); disabling uses the
+  existing `plugins.disabled` list key `provider-definition:<id>`; connection keeps working when
+  its definition is missing/disabled/incompatible and nothing silently substitutes it. Eight
+  documentation-informed bundled presets added (`lmstudio`, `localai`, `jan`, `vllm`, `sglang`,
+  `llamacpp-server`, `tabbyapi`, `koboldcpp`) marked fixture-tested, **not live-verified**.
+- **Discovery, routing, UI, CLI.** `Model::discover_connection_in` merges `/v1/models` with manual
+  ids; static definitions skip discovery; manual model entry `add_manual_model_to`;
+  `test_provider_connection`; availability helper; diagnostic CLI `providers definitions [--json]`;
+  Settings → Models and routing has Generic OpenAI-compatible section, Add connection, Add from
+  definition (usable presets), display name, test connection, manual model add, Advanced options
+  (timeouts, discovery, streaming, requires auth, manual ids), definition status warnings and
+  definition problems. New strings localized in English, Czech and Arabic in both locale trees;
+  Setup Guide typed configuration registry remains compatible (new fields optional/defaulted).
+- **Accounting and privacy.** Existing quota ledger/dispatcher reused: exactly one settlement per
+  dispatch, provider usage charged when reported, conservative reservation with `usage_missing`
+  when omitted/interrupted, cancelled streaming settled honestly; loopback generic endpoints remain
+  unknown locality (owner egress decision still applies); credential slots bound to kind +
+  connection id + endpoint; errors never echo keys.
+- **Acceptance evidence.** `rcommander --test generic_provider_acceptance` (3 passed) drives a
+  deterministic loopback OpenAI-compatible HTTP fixture: definition installed after the binary
+  exists, no provider-specific management plugin, two independent connections with separate
+  endpoints/keys, discovery, context evidence, model selection/routing via ordinary model methods,
+  real streamed production transport chat with Unicode/multiline content and receipt accounting,
+  cancellation through production `Dispatcher`/HTTP with reservation settlement, settings save +
+  encrypted credential store reload + restart restoration, definition removal/disable/reinstall,
+  static model without `/v1/models`, malformed definitions/responses, unsupported capabilities,
+  auth rejection, 404/503, missing usage, `stream_options` rejection fallback, redirect refusal and
+  dead server. `ui_smoke` new `the_models_page_offers_generic_and_declarative_provider_connections`
+  passed; `i18n_keys` 5 passed; `provider_definition` tests 15 passed; `rc-llm openai_compatible`
+  4 passed.
+- **Gates (working tree, Windows, 2026-12-26).** `cargo fmt --all --check` clean;
+  `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0;
+  `cargo test --locked --workspace --no-fail-fast` exit 0 — 4462 passed, 0 failed, 45 ignored
+  (65 test binaries + 14 doc-test targets); `CARGO_BUILD_JOBS=6 cargo build --locked --workspace
+  --release` exit 0 (4m06s); release CLI on isolated profile `providers definitions --json`:
+  8 bundled definitions, 0 problems, all `fixture_tested`/usable, `config history --json` ok;
+  owner profile `settings.toml` SHA-256 unchanged. Hosted CI for this commit: checked after push
+  and recorded in the follow-up note.
+- **Honest gaps.** No live LM Studio/LocalAI/Jan/vLLM/SGLang/llama.cpp/TabbyAPI/KoboldCpp
+  verification; reviewed generic turns omit `stream_options` (usage may be `usage_missing`);
+  tools/reasoning/images/embeddings/structured output/model lifecycle/context resizing are not
+  claimed; bundled `providers/` directory must be packaged with future installers; capability
+  inspection UI, Setup Guide chapters SG.3–SG.6, executable plugins, LocalMaxxer management and
+  shared storage remain future milestones.
+
 ## 2026-12-26 — Provider capability modules, test isolation, config history and CI green slice
 
 Implemented and verified on this Windows host (commits `a7678bbe` + test-fixture fix `c8e57adf`

@@ -176,7 +176,7 @@ impl ProviderDefinition {
     pub fn provider_kind(&self) -> Option<crate::providers::ProviderKind> {
         match self.engine {
             Engine::Ollama => Some(crate::providers::ProviderKind::Ollama),
-            Engine::OpenAi => Some(crate::providers::ProviderKind::Strata),
+            Engine::OpenAi => Some(crate::providers::ProviderKind::OpenAiCompatible),
             // No Anthropic-compatible connection kind exists in this build yet.
             Engine::Anthropic => None,
         }
@@ -461,18 +461,144 @@ pub fn connection_from(
             definition.engine.as_str().into(),
         ));
     };
+    let manual_models = if kind == crate::providers::ProviderKind::OpenAiCompatible {
+        definition
+            .static_model_names()
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let connection = crate::providers::ProviderConnection {
         // A definition is data, so a duplicate id is disambiguated rather than silently replacing
         // the connection the owner already configured.
         id: unique_id(&definition.id, catalogue),
         kind,
         base_url: definition.base_url.clone(),
+        display_name: (kind == crate::providers::ProviderKind::OpenAiCompatible)
+            .then(|| definition.display_name.clone()),
+        definition_id: (kind == crate::providers::ProviderKind::OpenAiCompatible)
+            .then(|| definition.id.clone()),
+        requires_auth: (kind == crate::providers::ProviderKind::OpenAiCompatible)
+            .then_some(definition.requires_auth),
+        supports_streaming: (kind == crate::providers::ProviderKind::OpenAiCompatible)
+            .then_some(definition.supports_streaming),
+        dynamic_models: (kind == crate::providers::ProviderKind::OpenAiCompatible)
+            .then_some(definition.dynamic_models),
+        timeout_seconds: (kind == crate::providers::ProviderKind::OpenAiCompatible)
+            .then_some(definition.timeout_seconds)
+            .flatten(),
+        manual_models,
         ..crate::providers::ProviderConnection::default()
     };
     connection
         .validate()
         .map_err(|error| DefinitionError::BadEndpoint(error.to_string()))?;
     Ok(connection)
+}
+
+/// The settings key that disables one installed definition through the existing plugin switch.
+///
+/// Definitions stay data files; an owner who wants one ignored writes this id into the same
+/// disabled-plugin list used by packaged plugins instead of editing the JSON.
+pub fn definition_plugin_id(id: &str) -> String {
+    format!("provider-definition:{id}")
+}
+
+/// One definition file that parsed successfully.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LoadedDefinition {
+    pub definition: ProviderDefinition,
+    pub path: std::path::PathBuf,
+    /// True when the file came from RCommander's bundled presets rather than the profile.
+    pub bundled: bool,
+}
+
+/// One definition file that could not be read as a definition.
+///
+/// A malformed file is reported rather than hidden or allowed to break the whole catalog: the
+/// remaining definitions keep working and the owner can see exactly which file is wrong.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinitionProblem {
+    pub path: std::path::PathBuf,
+    pub file: String,
+    pub reason: String,
+}
+
+/// Definitions discovered from bundled presets and the owner's profile.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProviderDefinitionCatalog {
+    pub definitions: Vec<LoadedDefinition>,
+    pub problems: Vec<DefinitionProblem>,
+}
+
+impl ProviderDefinitionCatalog {
+    /// Read every `*.json` file in `directories`, in order.
+    ///
+    /// Later directories override an earlier definition with the same id (an owner-installed
+    /// file with a bundled preset's id wins), while malformed files never remove a valid one.
+    /// Missing directories are simply empty: a fresh profile has no installed definitions yet.
+    pub fn load_in(directories: &[std::path::PathBuf]) -> Self {
+        let mut catalog = ProviderDefinitionCatalog::default();
+        for (index, directory) in directories.iter().enumerate() {
+            let bundled = index == 0;
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            let mut paths: Vec<std::path::PathBuf> = entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| {
+                    path.extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+                })
+                .collect();
+            paths.sort();
+            for path in paths {
+                let file = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("definition.json")
+                    .to_string();
+                let parsed = std::fs::read_to_string(&path)
+                    .map_err(|error| error.to_string())
+                    .and_then(|text| {
+                        parse(&text, &BTreeMap::new()).map_err(|error| error.to_string())
+                    });
+                match parsed {
+                    Ok(definition) => {
+                        catalog
+                            .definitions
+                            .retain(|loaded| loaded.definition.id != definition.id);
+                        catalog.definitions.push(LoadedDefinition {
+                            definition,
+                            path,
+                            bundled,
+                        });
+                    }
+                    Err(reason) => catalog
+                        .problems
+                        .push(DefinitionProblem { path, file, reason }),
+                }
+            }
+        }
+        catalog
+    }
+
+    /// One loaded definition by its stable id.
+    pub fn find(&self, id: &str) -> Option<&LoadedDefinition> {
+        self.definitions
+            .iter()
+            .find(|loaded| loaded.definition.id == id)
+    }
+
+    /// Definitions that can be turned into a connection right now.
+    pub fn usable(&self) -> impl Iterator<Item = &LoadedDefinition> {
+        self.definitions
+            .iter()
+            .filter(|loaded| integration(&loaded.definition).is_usable())
+    }
 }
 
 /// A connection id derived from `base` that the catalogue does not already hold.
@@ -703,8 +829,14 @@ mod tests {
         );
         let openai = definition("openai", "https://api.example.test");
         let connection = connection_from(&openai, &catalogueless()).unwrap();
-        assert_eq!(connection.kind.label(), "strata");
+        assert_eq!(connection.kind.label(), "openai-compatible");
         assert_eq!(connection.base_url, "https://api.example.test");
+        assert_eq!(connection.definition_id.as_deref(), Some("example"));
+        assert_eq!(connection.requires_auth, Some(true));
+        assert_eq!(
+            connection.manual_model_ids(),
+            vec!["example-model".to_string()]
+        );
         // The owner's declarations stay empty: a definition is data, and data does not decide which
         // account it bills to or which allowance it draws on.
         assert!(connection.account.is_none());

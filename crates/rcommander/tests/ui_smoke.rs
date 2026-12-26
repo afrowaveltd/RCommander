@@ -4725,6 +4725,80 @@ fn the_models_page_offers_an_optional_strata_preset() {
 }
 
 #[test]
+fn the_models_page_offers_generic_and_declarative_provider_connections() {
+    use rc_core::providers::ProviderKind;
+
+    let (left, right) = fixture();
+    let mut harness = harness(app(left.path(), right.path()));
+    harness
+        .state_mut()
+        .model
+        .open_options_on(rcommander::model::dialogs::OptionsTab::Models);
+    harness.run();
+    // The generic section and its definition picker are visible even with no owner profile yet.
+    for key in [
+        "ai.generic.heading",
+        "ai.generic.add_connection",
+        "ai.generic.add_from_definition",
+    ] {
+        assert!(
+            harness.root().query_all_by_label_contains(key).count() > 0,
+            "the models page shows {key}"
+        );
+    }
+    harness
+        .get_by_label_contains("ai.generic.add_connection")
+        .click();
+    harness.run();
+    let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    else {
+        panic!("the options dialog is open");
+    };
+    let draft = &state.draft.agent.model_catalog.connections[0];
+    assert_eq!(draft.kind, ProviderKind::OpenAiCompatible);
+    assert_eq!(draft.base_url, ProviderKind::OpenAiCompatible.default_url());
+    assert!(draft.definition_id.is_none());
+    // The generic row exposes test, manual model entry and the advanced options without
+    // overwhelming the ordinary controls: advanced is collapsed by default.
+    for key in [
+        "ai.generic.test_connection",
+        "ai.generic.add_model",
+        "ai.generic.advanced",
+    ] {
+        assert!(
+            harness.root().query_all_by_label_contains(key).count() > 0,
+            "the generic row shows {key}"
+        );
+    }
+    // A bundled declarative preset creates its own connection in the same draft.
+    harness
+        .get_by_label_contains("ai.generic.add_from_definition")
+        .click();
+    harness.run();
+    let Some(rcommander::model::Dialog::Options(state)) =
+        harness.state_mut().model.top_dialog_mut()
+    else {
+        panic!("the options dialog is open");
+    };
+    assert_eq!(state.draft.agent.model_catalog.connections.len(), 2);
+    let from_definition = &state.draft.agent.model_catalog.connections[1];
+    assert_eq!(from_definition.kind, ProviderKind::OpenAiCompatible);
+    assert!(from_definition.definition_id.is_some());
+    assert!(
+        harness
+            .state()
+            .model
+            .settings
+            .agent
+            .model_catalog
+            .connections
+            .is_empty(),
+        "the draft has not touched the live settings"
+    );
+}
+
+#[test]
 fn the_route_editor_keeps_a_duplicate_out() {
     let (left, right) = fixture();
     let app = app(left.path(), right.path());

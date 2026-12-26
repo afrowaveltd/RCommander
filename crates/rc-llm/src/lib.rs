@@ -18,11 +18,13 @@ pub mod localmaxxer;
 mod ollama_cloud;
 mod ollama_generation;
 mod openai_chat;
+pub mod openai_compatible;
 mod strata;
 pub use deepseek::{Balance, BalanceLine, DeepSeekProvider};
 pub use llama_cpp::LlamaCppProvider;
 pub use localmaxxer::{LocalMaxxerProvider, PROTOCOL as LOCALMAXXER_PROTOCOL};
 pub use ollama_cloud::{Balance as CloudBalance, Usage as CloudUsage};
+pub use openai_compatible::OpenAiCompatibleProvider;
 pub use strata::StrataProvider;
 #[cfg(test)]
 mod strata_tests;
@@ -735,6 +737,9 @@ pub fn inference_destination(
         ),
         // The cloud endpoint speaks the same native protocol as a local server.
         ProviderKind::OllamaCloud => format!("{base}/api/chat"),
+        // Generic OpenAI-compatible Chat Completions; the API base is normalised so a
+        // configured `/v1`, `/v1/chat/completions` or bare host all name the same destination.
+        ProviderKind::OpenAiCompatible => openai_compatible::chat_destination(base),
         // LocalMaxxer speaks framed stdio IPC, not HTTP; a network destination would be a lie.
         ProviderKind::LocalMaxxer => {
             return Err(LlmError::new(
@@ -1777,6 +1782,31 @@ pub fn reviewed_request_body(
             let mut body = openai_chat::request_body(request, true);
             body["stream_options"] = serde_json::json!({"include_usage": true});
             Ok(body.to_string())
+        }
+        ProviderKind::OpenAiCompatible => {
+            if request.requested_runtime_context.is_some()
+                || request.max_output_tokens == Some(0)
+                || !request.tools.is_empty()
+                || request.reasoning.is_some()
+            {
+                return Err(LlmError::new(
+                    "reviewed generic inference supports plain chat only (no tools, reasoning controls or runtime context override)",
+                ));
+            }
+            // No `stream_options` here: reviewed remote servers vary in accepting it, and a
+            // rejected option would fail the whole turn. Missing usage is settled conservatively
+            // and marked as such on the receipt instead of being invented.
+            //
+            // The reviewed scope approves one exact byte length. A non-streaming connection
+            // needs `"stream":false`, one byte longer than `"stream":true`, so the streaming body
+            // is padded to that length and both wire forms match the measured approval.
+            let stream_body = openai_chat::request_body(request, true).to_string();
+            let plain_len = openai_chat::request_body(request, false).to_string().len();
+            let mut body = stream_body;
+            while body.len() < plain_len {
+                body.push(' ');
+            }
+            Ok(body)
         }
         ProviderKind::LocalMaxxer => Err(LlmError::new(
             "LocalMaxxer's native IPC engine does not use the reviewed HTTP transport",

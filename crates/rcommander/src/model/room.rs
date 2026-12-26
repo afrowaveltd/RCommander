@@ -1729,6 +1729,9 @@ fn service_class(
                 ServiceClass::Other
             }
         }
+        // A generic OpenAI-compatible endpoint has no engine identity of its own; even with
+        // local weights it is classified as an unclassified service, never as a named engine.
+        ProviderKind::OpenAiCompatible => ServiceClass::Other,
     }
 }
 

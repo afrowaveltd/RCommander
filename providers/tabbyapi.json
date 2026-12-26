@@ -1,0 +1,12 @@
+{
+  "name": "tabbyapi",
+  "engine": "openai",
+  "display_name": "TabbyAPI",
+  "description": "TabbyAPI's OpenAI-compatible server (default port 5000). TabbyAPI normally requires its API key unless api_key disabled it at startup; store the key on the connection. Fixture-tested protocol shape; not live-verified in this build.",
+  "base_url": "http://127.0.0.1:5000/v1",
+  "requires_auth": true,
+  "supports_streaming": true,
+  "dynamic_models": true,
+  "timeout_seconds": 120,
+  "setup": {"docs_url": "https://github.com/theroyallab/tabbyAPI"}
+}

@@ -1259,6 +1259,32 @@ pub mod builtin {
         )
     }
 
+    /// Generic OpenAI-compatible Chat Completions.
+    ///
+    /// Only operations the shared adapter actually performs are claimed. Context limits,
+    /// tools, reasoning controls and model lifecycle remain unconfirmed because they differ
+    /// between compatible servers.
+    pub fn openai_compatible() -> CapabilitySource {
+        use ProviderOperation::*;
+        source(
+            ProviderKind::OpenAiCompatible,
+            &[
+                (ListModels, true),
+                (Generate, true),
+                (Stream, true),
+                (Cancel, true),
+                (GetUsage, true),
+                (Diagnose, true),
+                (TestConnection, true),
+                (TestInference, true),
+                (GetContextLimit, false),
+                (SetContextSize, false),
+                (LoadModel, false),
+                (UnloadModel, false),
+            ],
+        )
+    }
+
     /// The built-in source for a provider kind.
     pub fn for_kind(kind: ProviderKind) -> CapabilitySource {
         match kind {
@@ -1268,6 +1294,7 @@ pub mod builtin {
             ProviderKind::DeepSeek => deepseek(),
             ProviderKind::OllamaCloud => ollama_cloud(),
             ProviderKind::LocalMaxxer => localmaxxer(),
+            ProviderKind::OpenAiCompatible => openai_compatible(),
         }
     }
 }

@@ -58,10 +58,25 @@ pub(super) struct Completion {
     /// The reasoning text the provider sent as its own field, if it sent any.
     reasoning: Option<String>,
     ended: bool,
+    /// Require the response's `model` field to match the requested id.
+    ///
+    /// Built-in providers keep this check; generic OpenAI-compatible servers often report a
+    /// resolved alias or path and the owner selected the connection's model id, so the generic
+    /// adapter opts out while still keeping the requested id as the accounting identity.
+    check_model: bool,
 }
 
 impl Completion {
     pub(super) fn new(model: &str) -> Self {
+        Self::with_model_check(model, true)
+    }
+
+    /// A completion that tolerates a server-reported model alias.
+    pub(super) fn new_lenient(model: &str) -> Self {
+        Self::with_model_check(model, false)
+    }
+
+    fn with_model_check(model: &str, check_model: bool) -> Self {
         Self {
             reasoning: None,
             reply: ChatReply {
@@ -75,6 +90,7 @@ impl Completion {
             },
             calls: BTreeMap::new(),
             ended: false,
+            check_model,
         }
     }
 
@@ -122,9 +138,10 @@ impl Completion {
                 "the provider terminated the completion with an error",
             ));
         }
-        if record["model"]
-            .as_str()
-            .is_some_and(|model| model != self.reply.model)
+        if self.check_model
+            && record["model"]
+                .as_str()
+                .is_some_and(|model| model != self.reply.model)
         {
             return Err(LlmError::new(
                 "the answering model differs from the selected loaded model",

@@ -774,13 +774,7 @@ mod tests {
                 } else {
                     "https://api.deepseek.com".into()
                 },
-                executable: None,
-                models_dir: None,
-                startup: None,
-                account: None,
-                quota_group: None,
-                account_group: None,
-                enabled: true,
+                ..ProviderConnection::default()
             }],
             quotas: vec![TokenQuota {
                 id: "pool".into(),

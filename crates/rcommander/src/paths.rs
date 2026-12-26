@@ -80,6 +80,11 @@ pub fn prompts_dir() -> PathBuf {
     find_data_dir("prompts").unwrap_or_else(|| PathBuf::from("prompts"))
 }
 
+/// Directory holding bundled declarative provider definitions (presets).
+pub fn providers_dir() -> PathBuf {
+    find_data_dir("providers").unwrap_or_else(|| PathBuf::from("providers"))
+}
+
 /// Directory holding the in-app help.
 pub fn docs_dir() -> PathBuf {
     find_data_dir("Docs").unwrap_or_else(|| PathBuf::from("Docs"))

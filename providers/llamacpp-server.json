@@ -1,0 +1,12 @@
+{
+  "name": "llamacpp-server",
+  "engine": "openai",
+  "display_name": "llama.cpp server",
+  "description": "llama-server's OpenAI-compatible endpoint. Ports vary by build: older documentation used 8080, newer builds may default to 9931; edit the base URL to the port your server prints. Fixture-tested protocol shape; not live-verified in this build.",
+  "base_url": "http://127.0.0.1:8080/v1",
+  "requires_auth": false,
+  "supports_streaming": true,
+  "dynamic_models": true,
+  "timeout_seconds": 120,
+  "setup": {"docs_url": "https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md"}
+}

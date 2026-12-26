@@ -1,0 +1,12 @@
+{
+  "name": "localai",
+  "engine": "openai",
+  "display_name": "LocalAI",
+  "description": "LocalAI's OpenAI-compatible API (default port 8080). Authentication is optional on a default local installation; enter a key if your server requires one. Fixture-tested protocol shape; not live-verified in this build.",
+  "base_url": "http://127.0.0.1:8080/v1",
+  "requires_auth": false,
+  "supports_streaming": true,
+  "dynamic_models": true,
+  "timeout_seconds": 120,
+  "setup": {"docs_url": "https://localai.io/client-examples/openai-compatible-api/"}
+}

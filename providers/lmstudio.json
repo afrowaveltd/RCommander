@@ -1,0 +1,12 @@
+{
+  "name": "lm-studio",
+  "engine": "openai",
+  "display_name": "LM Studio",
+  "description": "LM Studio's local OpenAI-compatible server (default port 1234). Fixture-tested against the standard OpenAI-compatible shape; not live-verified with LM Studio in this build.",
+  "base_url": "http://127.0.0.1:1234/v1",
+  "requires_auth": false,
+  "supports_streaming": true,
+  "dynamic_models": true,
+  "timeout_seconds": 120,
+  "setup": {"docs_url": "https://lmstudio.ai/docs/app/api/endpoints/openai"}
+}

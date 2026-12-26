@@ -464,13 +464,7 @@ impl ModelCatalog {
             id: "default".into(),
             kind,
             base_url: url,
-            executable: None,
-            models_dir: None,
-            startup: None,
-            account: None,
-            quota_group: None,
-            account_group: None,
-            enabled: true,
+            ..ProviderConnection::default()
         };
         connection
             .validate()
@@ -867,10 +861,10 @@ mod tests {
         assert!(catalog.connections[0].enabled);
         assert_eq!(catalog.validate(), Ok(()));
         // A kind with no adapter is refused, and nothing is invented in its place.
-        let mut unknown = ModelCatalog::with_legacy_connection("openai-compatible", "http://x");
+        let mut unknown = ModelCatalog::with_legacy_connection("unknown-provider", "http://x");
         assert!(matches!(
             unknown,
-            Err(CatalogError::InvalidConnection(kind)) if kind == "openai-compatible"
+            Err(CatalogError::InvalidConnection(kind)) if kind == "unknown-provider"
         ));
         unknown = ModelCatalog::with_legacy_connection("ollama", "http://user:secret@host");
         assert!(matches!(unknown, Err(CatalogError::InvalidConnection(_))));
@@ -884,13 +878,8 @@ mod tests {
                 id: "default".into(),
                 kind: crate::providers::ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
-                executable: None,
-                models_dir: None,
-                startup: None,
                 account: Some("home".into()),
-                quota_group: None,
-                account_group: None,
-                enabled: true,
+                ..crate::providers::ProviderConnection::default()
             }],
             models: vec![ModelProfile {
                 id: "default:tiny:1b".into(),

@@ -44,7 +44,8 @@ impl LocalEngine {
             ProviderKind::LlamaCpp
             | ProviderKind::DeepSeek
             | ProviderKind::OllamaCloud
-            | ProviderKind::LocalMaxxer => None,
+            | ProviderKind::LocalMaxxer
+            | ProviderKind::OpenAiCompatible => None,
         }
     }
 

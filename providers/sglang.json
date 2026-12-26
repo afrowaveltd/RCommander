@@ -1,0 +1,12 @@
+{
+  "name": "sglang",
+  "engine": "openai",
+  "display_name": "SGLang",
+  "description": "SGLang's OpenAI-compatible server (default port 30000). Fixture-tested protocol shape; not live-verified in this build.",
+  "base_url": "http://127.0.0.1:30000/v1",
+  "requires_auth": false,
+  "supports_streaming": true,
+  "dynamic_models": true,
+  "timeout_seconds": 120,
+  "setup": {"docs_url": "https://docs.sglang.ai/backend/openai_api_completions.html"}
+}

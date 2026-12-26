@@ -1,0 +1,12 @@
+{
+  "name": "koboldcpp",
+  "engine": "openai",
+  "display_name": "KoboldCpp",
+  "description": "KoboldCpp's OpenAI-compatible endpoint (default port 5001). Older builds may not implement /v1/models; add the model identifier manually if discovery is unavailable. Fixture-tested protocol shape; not live-verified in this build.",
+  "base_url": "http://127.0.0.1:5001/v1",
+  "requires_auth": false,
+  "supports_streaming": true,
+  "dynamic_models": true,
+  "timeout_seconds": 120,
+  "setup": {"docs_url": "https://github.com/LostRuins/koboldcpp"}
+}

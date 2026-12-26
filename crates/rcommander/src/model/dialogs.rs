@@ -2329,6 +2329,10 @@ pub struct OptionsState {
     pub provider_key_statuses: std::collections::BTreeMap<String, super::ProviderKeyStatus>,
     pub provider_key_generation: u64,
     pub provider_key_slots: Vec<(String, String)>,
+    /// Selected declarative definition in the "add from definition" picker.
+    pub provider_definition_choice: String,
+    /// Per-connection model identifier being typed in the manual-add row.
+    pub manual_model_inputs: std::collections::BTreeMap<String, String>,
     /// Proxy selection being edited; committed into `draft.proxy` on OK.
     pub proxy_mode: ProxyMode,
     pub proxy_endpoint: String,
@@ -2394,6 +2398,8 @@ impl OptionsState {
             provider_key_statuses: std::collections::BTreeMap::new(),
             provider_key_generation: u64::MAX,
             provider_key_slots: Vec::new(),
+            provider_definition_choice: String::new(),
+            manual_model_inputs: std::collections::BTreeMap::new(),
             proxy_mode,
             proxy_endpoint,
             proxy_bypass,

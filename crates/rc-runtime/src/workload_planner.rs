@@ -853,13 +853,7 @@ mod tests {
                 id: "default".into(),
                 kind: ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
-                executable: None,
-                models_dir: None,
-                startup: None,
-                account: None,
-                quota_group: None,
-                account_group: None,
-                enabled: true,
+                ..ProviderConnection::default()
             }],
             quotas: vec![TokenQuota {
                 id: "pool".into(),

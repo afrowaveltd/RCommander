@@ -3112,8 +3112,29 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
         model.t("ai.route.discover"),
         model.t("ai.route.remove"),
     ];
+    let definition_catalog = model.provider_definitions();
+    let generic_labels = [
+        model.t("ai.generic.display_name"),
+        model.t("ai.generic.test_connection"),
+        model.t("ai.generic.advanced"),
+        model.t("ai.generic.model_id"),
+        model.t("ai.generic.manual_models_hint"),
+        model.t("ai.generic.add_model"),
+        model.t("ai.generic.timeout"),
+        model.t("ai.generic.generation_timeout"),
+        model.t("ai.generic.dynamic_models"),
+        model.t("ai.generic.supports_streaming"),
+        model.t("ai.generic.requires_auth"),
+        model.t("ai.generic.manual_models"),
+        model.t("ai.generic.definition_missing"),
+        model.t("ai.generic.definition_disabled"),
+        model.t("ai.generic.definition_incompatible"),
+    ];
     let mut remove: Option<String> = None;
     let mut discover: Option<String> = None;
+    let mut test_connection: Option<rc_core::providers::ProviderConnection> = None;
+    let mut add_manual_model: Option<(String, String)> = None;
+    let mut add_definition: Option<String> = None;
     use rc_core::providers::ProviderKind;
     let mut add = None;
     let mut remember_key = None;
@@ -3200,9 +3221,173 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
                 );
             });
         }
+        if connection.kind == ProviderKind::OpenAiCompatible {
+            ui.horizontal_wrapped(|ui| {
+                let mut display_name = connection.display_name.clone().unwrap_or_default();
+                ui.label(egui::RichText::new(generic_labels[0].clone()).small());
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut display_name)
+                            .desired_width(150.0)
+                            .id_salt(format!("conn-display-name-{index}")),
+                    )
+                    .changed()
+                {
+                    connection.display_name =
+                        Some(display_name).filter(|text| !text.trim().is_empty());
+                }
+                if let Some(definition_id) = &connection.definition_id {
+                    match definition_catalog.find(definition_id) {
+                        None => {
+                            ui.label(
+                                egui::RichText::new(
+                                    model.tf(
+                                        "ai.generic.definition_missing",
+                                        &[("id", definition_id)],
+                                    ),
+                                )
+                                .small()
+                                .color(palette.warning),
+                            );
+                        }
+                        Some(loaded)
+                            if !rc_core::provider_definition::integration(&loaded.definition)
+                                .is_usable() =>
+                        {
+                            ui.label(
+                                egui::RichText::new(model.tf(
+                                    "ai.generic.definition_incompatible",
+                                    &[("id", definition_id)],
+                                ))
+                                .small()
+                                .color(palette.warning),
+                            );
+                        }
+                        Some(_) => {
+                            if !state.draft.plugins.is_enabled(
+                                &rc_core::provider_definition::definition_plugin_id(definition_id),
+                            ) {
+                                ui.label(
+                                    egui::RichText::new(model.tf(
+                                        "ai.generic.definition_disabled",
+                                        &[("id", definition_id)],
+                                    ))
+                                    .small()
+                                    .color(palette.warning),
+                                );
+                            } else {
+                                ui.label(
+                                    egui::RichText::new(format!("· {definition_id}"))
+                                        .small()
+                                        .color(palette.hidden),
+                                );
+                            }
+                        }
+                    }
+                }
+                if ui.small_button(&generic_labels[1]).clicked() {
+                    test_connection = Some(connection.clone());
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(generic_labels[3].clone()).small());
+                let mut manual = state
+                    .manual_model_inputs
+                    .get(&connection.id)
+                    .cloned()
+                    .unwrap_or_default();
+                if ui
+                    .add(
+                        egui::TextEdit::singleline(&mut manual)
+                            .hint_text(&generic_labels[4])
+                            .desired_width(200.0)
+                            .id_salt(format!("conn-manual-model-{index}")),
+                    )
+                    .changed()
+                {
+                    state
+                        .manual_model_inputs
+                        .insert(connection.id.clone(), manual.clone());
+                }
+                if ui
+                    .add_enabled(
+                        !manual.trim().is_empty(),
+                        egui::Button::new(&generic_labels[5]),
+                    )
+                    .clicked()
+                {
+                    add_manual_model = Some((connection.id.clone(), manual.trim().to_string()));
+                }
+            });
+            egui::CollapsingHeader::new(&generic_labels[2])
+                .id_salt(format!("generic-advanced-{index}"))
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let mut timeout = connection.timeout_seconds.unwrap_or(0);
+                        ui.label(egui::RichText::new(generic_labels[6].clone()).small());
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut timeout)
+                                    .range(0..=3600)
+                                    .suffix(" s"),
+                            )
+                            .changed()
+                        {
+                            connection.timeout_seconds = (timeout > 0).then_some(timeout);
+                        }
+                        let mut generation = connection.generation_timeout_seconds.unwrap_or(0);
+                        ui.label(egui::RichText::new(generic_labels[7].clone()).small());
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut generation)
+                                    .range(0..=7200)
+                                    .suffix(" s"),
+                            )
+                            .changed()
+                        {
+                            connection.generation_timeout_seconds =
+                                (generation > 0).then_some(generation);
+                        }
+                    });
+                    let mut dynamic = connection.dynamic_model_discovery();
+                    if ui.checkbox(&mut dynamic, &generic_labels[8]).changed() {
+                        connection.dynamic_models = Some(dynamic);
+                    }
+                    let mut streaming = connection.streaming_enabled();
+                    if ui.checkbox(&mut streaming, &generic_labels[9]).changed() {
+                        connection.supports_streaming = Some(streaming);
+                    }
+                    let mut requires_auth = connection.requires_auth.unwrap_or(false);
+                    if ui
+                        .checkbox(&mut requires_auth, &generic_labels[10])
+                        .changed()
+                    {
+                        connection.requires_auth = Some(requires_auth);
+                    }
+                    let mut manual_models = connection.manual_models.join(", ");
+                    ui.label(egui::RichText::new(generic_labels[11].clone()).small());
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut manual_models)
+                                .hint_text(&generic_labels[4])
+                                .desired_width(360.0)
+                                .id_salt(format!("conn-manual-models-{index}")),
+                        )
+                        .changed()
+                    {
+                        connection.manual_models = manual_models
+                            .split([',', '\n'])
+                            .map(str::trim)
+                            .filter(|id| !id.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                    }
+                });
+        }
         let wants_key = (connection.kind == ProviderKind::Strata && connection.looks_local())
             || connection.kind == ProviderKind::DeepSeek
-            || connection.kind == ProviderKind::OllamaCloud;
+            || connection.kind == ProviderKind::OllamaCloud
+            || connection.kind == ProviderKind::OpenAiCompatible;
         if wants_key {
             ui.horizontal_wrapped(|ui| {
                 let key_slot = ui.make_persistent_id((
@@ -3337,6 +3522,26 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
             wallet_reason = Some("wallet.reason.provider_key");
         }
     }
+    if let Some(connection) = test_connection {
+        state.routing_status = match model.test_provider_connection(&connection) {
+            Ok(count) => model.tf("ai.generic.connection_ok", &[("count", &count.to_string())]),
+            Err(message) => message,
+        };
+    }
+    if let Some((connection_id, model_id)) = add_manual_model {
+        state.routing_status = match model.add_manual_model_to(
+            &mut state.draft.agent.model_catalog,
+            &connection_id,
+            &model_id,
+            true,
+        ) {
+            Ok(id) => {
+                state.manual_model_inputs.remove(&connection_id);
+                model.tf("ai.generic.model_added", &[("model", &id)])
+            }
+            Err(message) => message,
+        };
+    }
     if had_rebound {
         refresh_provider_key_statuses(model, state);
     }
@@ -3366,6 +3571,104 @@ fn models_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) -
             add = Some(ProviderKind::LocalMaxxer);
         }
     });
+    ui.add_space(4.0);
+    ui.label(
+        egui::RichText::new(model.t("ai.generic.heading"))
+            .strong()
+            .color(palette.accent),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("ai.generic.add_connection")).clicked() {
+            add = Some(ProviderKind::OpenAiCompatible);
+        }
+        let usable_definitions: Vec<&rc_core::provider_definition::LoadedDefinition> =
+            definition_catalog
+                .definitions
+                .iter()
+                .filter(|loaded| {
+                    rc_core::provider_definition::integration(&loaded.definition).is_usable()
+                        && state.draft.plugins.is_enabled(
+                            &rc_core::provider_definition::definition_plugin_id(
+                                &loaded.definition.id,
+                            ),
+                        )
+                })
+                .collect();
+        if usable_definitions.is_empty() {
+            ui.label(
+                egui::RichText::new(model.t("ai.generic.no_definitions"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        } else {
+            if !usable_definitions
+                .iter()
+                .any(|loaded| loaded.definition.id == state.provider_definition_choice)
+            {
+                state.provider_definition_choice = usable_definitions[0].definition.id.clone();
+            }
+            let selected = definition_catalog
+                .find(&state.provider_definition_choice)
+                .map(|loaded| loaded.definition.display_name.clone())
+                .unwrap_or_default();
+            egui::ComboBox::from_label(model.t("ai.generic.definition_choice"))
+                .selected_text(selected)
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for loaded in &usable_definitions {
+                        let definition = &loaded.definition;
+                        let current = state.provider_definition_choice == definition.id;
+                        if ui
+                            .selectable_label(current, &definition.display_name)
+                            .on_hover_text(
+                                definition
+                                    .description
+                                    .clone()
+                                    .unwrap_or_else(|| definition.base_url.clone()),
+                            )
+                            .clicked()
+                        {
+                            state.provider_definition_choice = definition.id.clone();
+                        }
+                    }
+                });
+            if ui
+                .button(model.t("ai.generic.add_from_definition"))
+                .clicked()
+            {
+                add_definition = Some(state.provider_definition_choice.clone());
+            }
+        }
+    });
+    for problem in &definition_catalog.problems {
+        ui.label(
+            egui::RichText::new(model.tf(
+                "ai.generic.definition_problem",
+                &[("file", &problem.file), ("reason", &problem.reason)],
+            ))
+            .small()
+            .color(palette.warning),
+        );
+    }
+    if let Some(id) = add_definition {
+        let outcome = definition_catalog
+            .find(&id)
+            .cloned()
+            .ok_or_else(|| model.tf("ai.generic.definition_missing", &[("id", &id)]))
+            .and_then(|loaded| {
+                model.add_definition_connection(
+                    &mut state.draft.agent.model_catalog,
+                    &loaded.definition,
+                )
+            });
+        state.routing_status = match outcome {
+            Ok(connection) => model.tf(
+                "ai.generic.connection_added",
+                &[("name", connection.label())],
+            ),
+            Err(message) => message,
+        };
+    }
     ui.horizontal_wrapped(|ui| {
         ui.label(model.t("ai.hf.source"));
         if ui.button(model.t("ai.hf.open_browser")).clicked() {

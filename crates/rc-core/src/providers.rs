@@ -58,6 +58,12 @@ pub enum ProviderKind {
     /// This provider has no HTTP URL: its identity is the owner-approved engine executable
     /// and the model directory, kept in dedicated fields instead of pretending to be a URL.
     LocalMaxxer,
+    /// Generic OpenAI-compatible Chat Completions (`/v1/models`, `/v1/chat/completions`).
+    ///
+    /// The protocol family is implemented once; a declarative provider definition, a
+    /// built-in preset or an owner-entered base URL turns it into a configured connection.
+    /// `definition_id` on the connection records which definition created it, if any.
+    OpenAiCompatible,
 }
 
 /// What a provider kind can be asked to do about its models.
@@ -102,6 +108,7 @@ impl ProviderKind {
             ProviderKind::DeepSeek => "deepseek",
             ProviderKind::OllamaCloud => "ollama-cloud",
             ProviderKind::LocalMaxxer => "localmaxxer",
+            ProviderKind::OpenAiCompatible => "openai-compatible",
         }
     }
 
@@ -116,6 +123,8 @@ impl ProviderKind {
             Self::OllamaCloud => "https://ollama.com",
             // Native executable provider: it has no URL; the executable field is its endpoint.
             Self::LocalMaxxer => "",
+            // Common local OpenAI-compatible server default (llama.cpp server, LocalAI).
+            Self::OpenAiCompatible => "http://127.0.0.1:8080/v1",
         }
     }
 
@@ -134,6 +143,8 @@ impl ProviderKind {
                 | ProviderKind::LlamaCpp
                 | ProviderKind::LocalMaxxer
         )
+        // `OpenAiCompatible` deliberately stays out: a loopback OpenAI-compatible socket may
+        // forward to a cloud model, so a bare loopback address is not proof of local inference.
     }
 
     /// Which model-management operations this provider kind actually implements.
@@ -185,10 +196,12 @@ impl ProviderKind {
                 update: false,
                 storage: false,
             },
-            ProviderKind::DeepSeek | ProviderKind::OllamaCloud => ModelManagement {
-                discover: true,
-                ..ModelManagement::none()
-            },
+            ProviderKind::DeepSeek | ProviderKind::OllamaCloud | ProviderKind::OpenAiCompatible => {
+                ModelManagement {
+                    discover: true,
+                    ..ModelManagement::none()
+                }
+            }
         }
     }
 
@@ -199,7 +212,9 @@ impl ProviderKind {
                 configured.strip_suffix(":latest").unwrap_or(configured)
                     == observed.strip_suffix(":latest").unwrap_or(observed)
             }
-            Self::Strata | Self::LlamaCpp | Self::LocalMaxxer => configured == observed,
+            Self::Strata | Self::LlamaCpp | Self::LocalMaxxer | Self::OpenAiCompatible => {
+                configured == observed
+            }
             // A hosted provider's model identifiers are exact: `deepseek-chat` and
             // `deepseek-reasoner` are different deployments, and so is every later revision.
             Self::DeepSeek => configured == observed,
@@ -230,6 +245,8 @@ impl ProviderKind {
             "localmaxxer" | "local-maxxer" | "local_maxxer" | "lmx" => {
                 Some(ProviderKind::LocalMaxxer)
             }
+            "openai-compatible" | "openai_compatible" | "openai" | "generic-openai"
+            | "openai-chat" | "openai_chat" => Some(ProviderKind::OpenAiCompatible),
             _ => None,
         }
     }
@@ -353,6 +370,52 @@ pub struct ProviderConnection {
     /// build records separately and only when the provider officially states one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_group: Option<String>,
+    /// Owner-facing name for a generic connection (falls back to the id when absent).
+    ///
+    /// Only a label for the picker and settings header: identity, routing and credential slots
+    /// keep using the stable [`ProviderConnection::id`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// The declarative provider definition that created this connection, when it came from one.
+    ///
+    /// Purely provenance for the picker and diagnostics: inference never needs the definition
+    /// file to exist, so removing or disabling a definition cannot break an already configured
+    /// connection or silently redirect it to another provider.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_id: Option<String>,
+    /// Whether this connection needs a stored credential, when the owner or definition says so.
+    ///
+    /// `None` keeps the legacy kind-based rule (built-in providers), while a generic
+    /// OpenAI-compatible connection states it explicitly instead of guessing from its URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_auth: Option<bool>,
+    /// Whether streaming Chat Completions was confirmed for this connection.
+    ///
+    /// `None` means "not verified yet": the generic adapter tries streaming because it is the
+    /// normal path, but a definition or owner can switch it off for servers that only implement
+    /// non-streaming responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supports_streaming: Option<bool>,
+    /// Whether `GET /v1/models` discovery is enabled for this connection.
+    ///
+    /// `Some(false)` skips discovery altogether and relies on [`manual_models`] plus models
+    /// added by the owner, which is how servers without model listing stay usable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_models: Option<bool>,
+    /// Timeout in seconds for connection tests, discovery and non-streaming requests.
+    ///
+    /// Zero is treated as unset. The adapter falls back to its own conservative defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    /// Timeout in seconds for a generation (including an open stream).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation_timeout_seconds: Option<u64>,
+    /// Model identifiers the owner entered, or static models declared by a definition.
+    ///
+    /// These stay usable when the server does not implement `/v1/models`; discovery merges them
+    /// with any models the server reports.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub manual_models: Vec<String>,
     pub enabled: bool,
 }
 
@@ -368,6 +431,14 @@ impl Default for ProviderConnection {
             account: None,
             quota_group: None,
             account_group: None,
+            display_name: None,
+            definition_id: None,
+            requires_auth: None,
+            supports_streaming: None,
+            dynamic_models: None,
+            timeout_seconds: None,
+            generation_timeout_seconds: None,
+            manual_models: Vec::new(),
             // A connection the owner just configured is meant to be used; switching it off is an
             // explicit act.
             enabled: true,
@@ -471,11 +542,49 @@ impl ProviderConnection {
     }
 
     /// True when this connection kind authenticates with a stored credential.
+    ///
+    /// Built-in hosted kinds always do. A generic OpenAI-compatible connection only requires one
+    /// when its definition or owner says so; the credential slot is still usable either way, so
+    /// servers that accept an optional key can be configured without forcing the question.
     pub fn needs_credential(&self) -> bool {
-        matches!(
-            self.kind,
-            ProviderKind::Strata | ProviderKind::DeepSeek | ProviderKind::OllamaCloud
-        )
+        match self.kind {
+            ProviderKind::Strata | ProviderKind::DeepSeek | ProviderKind::OllamaCloud => true,
+            ProviderKind::OpenAiCompatible => self.requires_auth.unwrap_or(false),
+            _ => false,
+        }
+    }
+
+    /// Owner-facing label: the display name when set, otherwise the stable id.
+    pub fn label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.id)
+    }
+
+    /// Model identifiers configured by hand (or declared statically), cleaned and deduplicated.
+    pub fn manual_model_ids(&self) -> Vec<String> {
+        let mut models: Vec<String> = Vec::new();
+        for raw in &self.manual_models {
+            for piece in raw.split([',', '\n']) {
+                let id = piece.trim();
+                if !id.is_empty() && !models.iter().any(|known| known == id) {
+                    models.push(id.to_string());
+                }
+            }
+        }
+        models
+    }
+
+    /// True when this connection should attempt server-side model discovery.
+    pub fn dynamic_model_discovery(&self) -> bool {
+        self.dynamic_models.unwrap_or(true)
+    }
+
+    /// True when streaming responses are expected to work.
+    pub fn streaming_enabled(&self) -> bool {
+        self.supports_streaming.unwrap_or(true)
     }
 
     /// True when the URL points at this machine, which is a *hint* for the first-run wizard.
@@ -650,6 +759,12 @@ pub struct ResolvedModel {
     /// Where inference for this model actually runs, and on what evidence.
     pub locality: crate::locality::LocalityEvidence,
     pub quota_ids: Vec<String>,
+    /// Connection-specific timeout for requests, when the owner configured one.
+    pub timeout_seconds: Option<u64>,
+    /// Connection-specific generation timeout, when the owner configured one.
+    pub generation_timeout_seconds: Option<u64>,
+    /// Whether the connection expects streamed responses (defaults to true).
+    pub streaming: bool,
 }
 
 impl ResolvedModel {
@@ -791,6 +906,11 @@ pub fn resolve(catalog: &ModelCatalog, model_id: &str) -> Result<ResolvedModel, 
         local: locality.locality.is_on_device(),
         locality,
         quota_ids: model.quota_ids.clone(),
+        timeout_seconds: connection.timeout_seconds.filter(|seconds| *seconds > 0),
+        generation_timeout_seconds: connection
+            .generation_timeout_seconds
+            .filter(|seconds| *seconds > 0),
+        streaming: connection.streaming_enabled(),
     })
 }
 
@@ -1261,13 +1381,8 @@ mod tests {
                     id: "remote".into(),
                     kind: ProviderKind::Ollama,
                     base_url: "http://models.example.com:11434".into(),
-                    executable: None,
-                    models_dir: None,
-                    startup: None,
                     account: Some("work".into()),
-                    quota_group: None,
-                    account_group: None,
-                    enabled: true,
+                    ..ProviderConnection::default()
                 },
             ],
             quotas: vec![TokenQuota {
@@ -1352,6 +1467,11 @@ mod tests {
         assert_eq!(ProviderKind::parse(""), Some(ProviderKind::Ollama));
         assert_eq!(
             ProviderKind::parse("openai-compatible"),
+            Some(ProviderKind::OpenAiCompatible),
+            "the generic OpenAI-compatible adapter is a first-class kind"
+        );
+        assert_eq!(
+            ProviderKind::parse("unknown-provider"),
             None,
             "a kind with no adapter is not invented"
         );

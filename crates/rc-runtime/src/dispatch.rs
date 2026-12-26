@@ -350,7 +350,43 @@ impl LlmBackend {
                 resolved.models_dir.as_deref().map(std::path::Path::new),
             );
         }
-        self.build_provider(resolved.kind, &resolved.connection_id, &resolved.base_url)
+        let timeout = resolved
+            .timeout_seconds
+            .map(std::time::Duration::from_secs)
+            .or(self.timeout);
+        let generation_timeout = resolved
+            .generation_timeout_seconds
+            .map(std::time::Duration::from_secs)
+            .or(self.generation_timeout);
+        if resolved.kind == ProviderKind::OpenAiCompatible {
+            let mut provider = rc_llm::OpenAiCompatibleProvider::new(&resolved.base_url)
+                .with_proxy(self.proxy.clone())
+                .with_streaming(resolved.streaming)
+                // Inference never needs discovery or manual lists; those belong to connection
+                // management. The connection identity and credential slot are unchanged.
+                .with_dynamic_models(false);
+            if let Some(timeout) = timeout {
+                provider = provider.with_timeout(timeout);
+            }
+            if let Some(timeout) = generation_timeout {
+                provider = provider.with_generation_timeout(timeout);
+            }
+            if let Some(key) = self.credentials.0.get(&providers::provider_secret_id(
+                resolved.kind,
+                &resolved.connection_id,
+                &resolved.base_url,
+            )) {
+                provider = provider.with_api_key(key);
+            }
+            return Box::new(provider);
+        }
+        self.build_provider(
+            resolved.kind,
+            &resolved.connection_id,
+            &resolved.base_url,
+            timeout,
+            generation_timeout,
+        )
     }
 
     pub fn provider_for_connection(
@@ -365,7 +401,44 @@ impl LlmBackend {
         }
         let endpoint = providers::normalize_base_url(&connection.base_url)
             .unwrap_or_else(|_| connection.base_url.clone());
-        self.build_provider(connection.kind, &connection.id, &endpoint)
+        if connection.kind == ProviderKind::OpenAiCompatible {
+            let timeout = connection
+                .timeout_seconds
+                .filter(|seconds| *seconds > 0)
+                .map(std::time::Duration::from_secs)
+                .or(self.timeout);
+            let generation_timeout = connection
+                .generation_timeout_seconds
+                .filter(|seconds| *seconds > 0)
+                .map(std::time::Duration::from_secs)
+                .or(self.generation_timeout);
+            let mut provider = rc_llm::OpenAiCompatibleProvider::new(&endpoint)
+                .with_proxy(self.proxy.clone())
+                .with_dynamic_models(connection.dynamic_model_discovery())
+                .with_manual_models(connection.manual_model_ids())
+                .with_streaming(connection.streaming_enabled());
+            if let Some(timeout) = timeout {
+                provider = provider.with_timeout(timeout);
+            }
+            if let Some(timeout) = generation_timeout {
+                provider = provider.with_generation_timeout(timeout);
+            }
+            if let Some(key) = self.credentials.0.get(&providers::provider_secret_id(
+                connection.kind,
+                &connection.id,
+                &endpoint,
+            )) {
+                provider = provider.with_api_key(key);
+            }
+            return Box::new(provider);
+        }
+        self.build_provider(
+            connection.kind,
+            &connection.id,
+            &endpoint,
+            self.timeout,
+            self.generation_timeout,
+        )
     }
 
     fn build_provider(
@@ -373,15 +446,17 @@ impl LlmBackend {
         kind: ProviderKind,
         id: &str,
         base_url: &str,
+        timeout: Option<std::time::Duration>,
+        generation_timeout: Option<std::time::Duration>,
     ) -> Box<dyn rc_llm::Provider> {
         match kind {
             ProviderKind::Ollama => {
                 let mut provider =
                     rc_llm::OllamaProvider::new(base_url).with_proxy(self.proxy.clone());
-                if let Some(timeout) = self.timeout {
+                if let Some(timeout) = timeout {
                     provider = provider.with_timeout(timeout);
                 }
-                if let Some(timeout) = self.generation_timeout {
+                if let Some(timeout) = generation_timeout {
                     provider = provider.with_generation_timeout(timeout);
                 }
                 Box::new(provider)
@@ -389,10 +464,10 @@ impl LlmBackend {
             ProviderKind::LlamaCpp => {
                 let mut provider =
                     rc_llm::LlamaCppProvider::new(base_url).with_proxy(self.proxy.clone());
-                if let Some(timeout) = self.timeout {
+                if let Some(timeout) = timeout {
                     provider = provider.with_timeout(timeout);
                 }
-                if let Some(timeout) = self.generation_timeout {
+                if let Some(timeout) = generation_timeout {
                     provider = provider.with_generation_timeout(timeout);
                 }
                 Box::new(provider)
@@ -400,10 +475,28 @@ impl LlmBackend {
             ProviderKind::Strata => {
                 let mut provider =
                     rc_llm::StrataProvider::new(base_url).with_proxy(self.proxy.clone());
-                if let Some(timeout) = self.timeout {
+                if let Some(timeout) = timeout {
                     provider = provider.with_timeout(timeout);
                 }
-                if let Some(timeout) = self.generation_timeout {
+                if let Some(timeout) = generation_timeout {
+                    provider = provider.with_generation_timeout(timeout);
+                }
+                if let Some(key) = self
+                    .credentials
+                    .0
+                    .get(&providers::provider_secret_id(kind, id, base_url))
+                {
+                    provider = provider.with_api_key(key);
+                }
+                Box::new(provider)
+            }
+            ProviderKind::OpenAiCompatible => {
+                let mut provider =
+                    rc_llm::OpenAiCompatibleProvider::new(base_url).with_proxy(self.proxy.clone());
+                if let Some(timeout) = timeout {
+                    provider = provider.with_timeout(timeout);
+                }
+                if let Some(timeout) = generation_timeout {
                     provider = provider.with_generation_timeout(timeout);
                 }
                 if let Some(key) = self
@@ -420,10 +513,10 @@ impl LlmBackend {
                 // credential and a hosted endpoint instead of a second implementation.
                 let mut provider =
                     rc_llm::OllamaProvider::new(base_url).with_proxy(self.proxy.clone());
-                if let Some(timeout) = self.timeout {
+                if let Some(timeout) = timeout {
                     provider = provider.with_timeout(timeout);
                 }
-                if let Some(timeout) = self.generation_timeout {
+                if let Some(timeout) = generation_timeout {
                     provider = provider.with_generation_timeout(timeout);
                 }
                 if let Some(key) = self
@@ -442,10 +535,10 @@ impl LlmBackend {
             ProviderKind::DeepSeek => {
                 let mut provider =
                     rc_llm::DeepSeekProvider::new(base_url).with_proxy(self.proxy.clone());
-                if let Some(timeout) = self.timeout {
+                if let Some(timeout) = timeout {
                     provider = provider.with_timeout(timeout);
                 }
-                if let Some(timeout) = self.generation_timeout {
+                if let Some(timeout) = generation_timeout {
                     provider = provider.with_generation_timeout(timeout);
                 }
                 // The credential comes from the owner's encrypted store, keyed by kind, connection

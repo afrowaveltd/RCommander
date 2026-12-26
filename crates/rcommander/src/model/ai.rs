@@ -95,6 +95,7 @@ pub fn provider_name(kind: ProviderKind) -> String {
         ProviderKind::DeepSeek => "DeepSeek".to_string(),
         ProviderKind::OllamaCloud => "Ollama Cloud".to_string(),
         ProviderKind::LocalMaxxer => "LocalMaxxer".to_string(),
+        ProviderKind::OpenAiCompatible => "OpenAI-compatible".to_string(),
     }
 }
 

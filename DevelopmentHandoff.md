@@ -9033,3 +9033,58 @@ VRAM telemetry, Strata desktop real credential verification, release build/launc
   as PID 33188 (responding, left running).
 - CI for `eda4b23f`: Linux UI regressions `success`; Quality gates in progress
   at note time. Run 51944121177 for `f2a0d98d` concluded `cancelled`.
+
+## 2026-12-26 — Generic Provider Integration — OpenAI-compatible end-to-end
+
+**Original goal:** connect a previously unknown OpenAI-compatible Chat Completions server
+from a declarative definition installed after the binary exists through configuration,
+discovery, model selection, routing, inference, cancellation and accounting, as a usable
+desktop feature without expanding into later milestones.
+
+**Branch:** `main` (commit immediately following `d3c1ea44`; exact SHA and hosted CI run
+recorded in the follow-up status note after push).
+
+**Deliverables / changed files (summary; details in
+[Docs/GenericProviderIntegration-2026-12-26.md](Docs/GenericProviderIntegration-2026-12-26.md)):**
+- New: `crates/rc-llm/src/openai_compatible.rs`, `crates/rcommander/tests/generic_provider_acceptance.rs`,
+  `providers/{lmstudio,localai,jan,vllm,sglang,llamacpp-server,tabbyapi,koboldcpp}.json`,
+  `Docs/GenericProviderIntegration-2026-12-26.md`.
+- Changed: `rc-core/{providers,provider_definition,provider_operations,model_catalog,routing}.rs`;
+  `rc-llm/{lib,openai_chat,openai_compatible}.rs`; `rc-runtime/{dispatch,dispatch/tests,provider_view,local_service/engines,agent_provider,workload_planner}.rs`;
+  `rcommander/src/{paths,diagnostics_cli,ui/dialogs,model/{routing,ai,chat,chat_recovery,dialogs,room,chat/tests/chat_window}}.rs`;
+  `rcommander/tests/ui_smoke.rs`; both locale trees (`locales/`, `crates/rc-i18n/locales/`)
+  for `ai.generic.*` keys in English/Czech/Arabic; `ImplementationStatus.md` and this handoff.
+
+**Decisions:** new `ProviderKind::OpenAiCompatible` instead of overloading `Strata`; declarative
+definitions are data-only and disable through the existing `plugins.disabled` list; no new HTTP
+client, registry, credential store or ledger—reused `rc-network` transport, `LlmBackend`,
+`Dispatcher`/`QuotaLedger`, `ProviderDefinition` parser and plugin/capability registries;
+loopback generic endpoints remain unknown locality; credential requirement is per connection;
+reviewed generic requests omit `stream_options` to avoid breaking strict servers (usage may be
+estimated); non-streaming reviewed generic body padded to the exact approved byte length;
+unverified tools/reasoning/context overrides refused.
+
+**Verification (Windows, 2026-12-26, isolated temporary profiles, no live provider):**
+- `cargo fmt --all --check` clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0.
+- `cargo test --locked --workspace --no-fail-fast` exit 0: 4462 passed, 0 failed, 45 ignored
+  (65 test binaries + 14 doc-test targets). New focused: `rc-llm openai_compatible` 4/4;
+  `rcommander --test generic_provider_acceptance` 3/3; new `ui_smoke` generic/definition test
+  passes (full `ui_smoke` 137 passed/0 failed/1 ignored); `i18n_keys` 5/5; `provider_definition`
+  15/15; existing provider/isolation/config/ledger tests all pass in the full run.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0 (4m06s); release binary
+  `target/release/rcommander.exe` version `20261226-184400-0.1.0-alpha-local+dirty (commit
+  d3c1ea442683)` built from the verified slice before commit; isolated-profile CLI
+  `providers definitions --json` -> 8 bundled presets, 0 problems, all `fixture_tested`/usable;
+  `config history --json` -> `{"entries":[],"ok":true}`; owner `settings.toml` SHA-256 unchanged.
+- Fixture-tested, **not live-tested**: LM Studio, LocalAI, Jan, vLLM, SGLang, llama.cpp server,
+  TabbyAPI, KoboldCpp. No paid inference, downloads, releases, tags or owner profile changes.
+
+**Risks / unverified:** reviewed generic chats may show `usage_missing` when a server omits usage
+without `stream_options`; tools/reasoning/images/embeddings/structured output/model lifecycle are
+unclaimed; `providers/` presets need packaging with installers; no live endpoint compatibility
+proof yet. No blockers.
+
+**Integration state / next step:** local gates green; commit and push to `origin/main`, then verify
+hosted Quality Gates and record the result. Next proposed milestone remains capability inspection
+in the GUI + Setup Guide chapters + authorized agent tools, subject to owner confirmation.

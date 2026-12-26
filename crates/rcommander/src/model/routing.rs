@@ -16,6 +16,20 @@
 use super::{CommandOutcome, Model};
 use rc_core::providers::{self, ObservedModel, ProviderConnection};
 use rc_llm::Provider;
+use std::collections::BTreeSet;
+
+/// Whether an installed declarative provider definition can currently be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DefinitionAvailability {
+    /// Parsed, compatible with a protocol adapter, and not disabled by the owner.
+    Available,
+    /// Installed but switched off through the existing disabled-plugin list.
+    Disabled,
+    /// No definition with this id is installed or bundled.
+    Missing,
+    /// Parsed but its protocol has no adapter in this build.
+    Incompatible(String),
+}
 
 /// Local wallet presence for one provider connection's API key. It never contains key
 /// material: presence, a locked wallet and an unavailable wallet are separate states.
@@ -125,6 +139,160 @@ impl Model {
         }
     }
 
+    /// Definitions discovered from bundled presets and the owner's profile directory.
+    ///
+    /// Reads only small JSON files; no definition is executed and no provider is contacted.
+    pub fn provider_definitions(&self) -> rc_core::provider_definition::ProviderDefinitionCatalog {
+        rc_core::provider_definition::ProviderDefinitionCatalog::load_in(&[
+            crate::paths::providers_dir(),
+            self.config_dir().join("providers"),
+        ])
+    }
+
+    /// Whether `definition_id` can currently be used to create a connection.
+    pub fn definition_availability(&self, definition_id: &str) -> DefinitionAvailability {
+        let catalog = self.provider_definitions();
+        let Some(loaded) = catalog.find(definition_id) else {
+            return DefinitionAvailability::Missing;
+        };
+        if !self
+            .settings
+            .plugins
+            .is_enabled(&rc_core::provider_definition::definition_plugin_id(
+                definition_id,
+            ))
+        {
+            return DefinitionAvailability::Disabled;
+        }
+        let integration = rc_core::provider_definition::integration(&loaded.definition);
+        if integration.is_usable() {
+            DefinitionAvailability::Available
+        } else {
+            DefinitionAvailability::Incompatible(integration.as_str().to_string())
+        }
+    }
+
+    /// Add a connection from one declarative definition to a catalogue draft.
+    ///
+    /// The definition stays data: the owner still decides credentials, pricing and locality.
+    /// A duplicate connection id is disambiguated by `connection_from`, never replaced.
+    pub fn add_definition_connection(
+        &self,
+        catalogue: &mut rc_core::model_catalog::ModelCatalog,
+        definition: &rc_core::provider_definition::ProviderDefinition,
+    ) -> Result<ProviderConnection, String> {
+        if !rc_core::provider_definition::integration(definition).is_usable() {
+            return Err(self.tf(
+                "ai.generic.definition_incompatible",
+                &[
+                    ("id", &definition.id),
+                    (
+                        "reason",
+                        rc_core::provider_definition::integration(definition).as_str(),
+                    ),
+                ],
+            ));
+        }
+        let connection = rc_core::provider_definition::connection_from(definition, catalogue)
+            .map_err(|error| error.to_string())?;
+        self.add_connection_to(catalogue, connection.clone())?;
+        Ok(connection)
+    }
+
+    /// Add a manually specified model identifier to a connection.
+    ///
+    /// The identifier is remembered on the connection (so discovery keeps offering it when
+    /// `/v1/models` is unavailable) and becomes a catalogue model the owner can select. If the
+    /// binding already exists it is reused and enabled rather than duplicated.
+    pub fn add_manual_model_to(
+        &self,
+        catalogue: &mut rc_core::model_catalog::ModelCatalog,
+        connection_id: &str,
+        model_id: &str,
+        enabled: bool,
+    ) -> Result<String, String> {
+        let model_id = model_id.trim();
+        if model_id.is_empty() {
+            return Err(self.t("ai.generic.model_id_required"));
+        }
+        if !catalogue
+            .connections
+            .iter()
+            .any(|connection| connection.id == connection_id)
+        {
+            return Err(self.tf("ai.route.unknown_connection", &[("id", connection_id)]));
+        }
+        if let Some(existing) = catalogue
+            .models
+            .iter()
+            .find(|model| model.connection_id == connection_id && model.model_id == model_id)
+        {
+            let id = existing.id.clone();
+            self.edit_catalogue(catalogue, |catalogue| {
+                if let Some(model) = catalogue.models.iter_mut().find(|m| m.id == id) {
+                    model.enabled = enabled;
+                }
+                remember_manual_model(catalogue, connection_id, model_id);
+            })?;
+            return Ok(id);
+        }
+        let mut id = format!("{connection_id}:{model_id}");
+        let mut suffix = 2;
+        while catalogue.models.iter().any(|model| model.id == id) {
+            id = format!("{connection_id}:{model_id}#{suffix}");
+            suffix += 1;
+        }
+        self.edit_catalogue(catalogue, |catalogue| {
+            remember_manual_model(catalogue, connection_id, model_id);
+            catalogue.models.push(rc_core::model_catalog::ModelProfile {
+                id: id.clone(),
+                connection_id: connection_id.to_string(),
+                model_id: model_id.to_string(),
+                enabled,
+                capabilities: BTreeSet::from([rc_core::model_catalog::Capability::Text]),
+                ..rc_core::model_catalog::ModelProfile::default()
+            });
+        })?;
+        Ok(id)
+    }
+
+    /// Check one connection without changing the catalogue: validates, lists models when the
+    /// server supports it, and returns how many identifiers are usable.
+    ///
+    /// Returns an owner-readable error for the common failure modes (server not running,
+    /// rejected credentials, missing endpoint, incompatible response).
+    pub fn test_provider_connection(
+        &self,
+        connection: &ProviderConnection,
+    ) -> Result<usize, String> {
+        if connection.kind != providers::ProviderKind::LocalMaxxer
+            && self.connection_reaches_remote(connection)
+            && !self.settings.agent.allow_remote_models
+        {
+            return Err(self.t("ai.strata.remote_denied"));
+        }
+        let provider = self.provider_for_connection(connection)?;
+        let models = provider.list_models().map_err(|error| {
+            self.tf(
+                "ai.route.discover_failed",
+                &[("id", &connection.id), ("reason", &error.to_string())],
+            )
+        })?;
+        Ok(models.len())
+    }
+
+    /// True when a connection sends metadata requests off this machine.
+    fn connection_reaches_remote(&self, connection: &ProviderConnection) -> bool {
+        !connection.looks_local()
+            && matches!(
+                connection.kind,
+                providers::ProviderKind::Strata
+                    | providers::ProviderKind::DeepSeek
+                    | providers::ProviderKind::OllamaCloud
+                    | providers::ProviderKind::OpenAiCompatible
+            )
+    }
+
     /// Remove a connection; models that pointed at it keep their evidence and stop resolving.
     ///
     /// The models are deliberately left in place: deleting a connection must not silently delete
@@ -201,13 +369,7 @@ impl Model {
         };
         // A discovery request to a provider this device does not host is a disclosure like any
         // other, whether the provider is a local Strata server on another machine or a hosted API.
-        let reaches_remote = !connection.looks_local()
-            && matches!(
-                connection.kind,
-                providers::ProviderKind::Strata
-                    | providers::ProviderKind::DeepSeek
-                    | providers::ProviderKind::OllamaCloud
-            );
+        let reaches_remote = self.connection_reaches_remote(&connection);
         if reaches_remote && !self.settings.agent.allow_remote_models {
             return Err(self.t("ai.strata.remote_denied"));
         }
@@ -342,6 +504,7 @@ impl Model {
                 providers::ProviderKind::Strata
                     | providers::ProviderKind::DeepSeek
                     | providers::ProviderKind::OllamaCloud
+                    | providers::ProviderKind::OpenAiCompatible
             );
             if authenticates
                 && let Ok(slot) = connection.provider_secret_id()
@@ -436,8 +599,13 @@ impl Model {
         // transport refuses to send a bearer token anywhere else, so accepting it here would only
         // store a credential that could never be used.
         let transport_ok = connection.looks_local()
-            || (connection.is_hosted_kind()
-                && connection.base_url.trim_start().starts_with("https://"));
+            || (matches!(
+                connection.kind,
+                providers::ProviderKind::Strata
+                    | providers::ProviderKind::DeepSeek
+                    | providers::ProviderKind::OllamaCloud
+                    | providers::ProviderKind::OpenAiCompatible
+            ) && connection.base_url.trim_start().starts_with("https://"));
         if !transport_ok || key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(self.t("ai.strata.key_invalid"));
         }
@@ -515,6 +683,27 @@ impl Model {
             .validate()
             .err()
             .map(|error| format!("{error:?}"))
+    }
+}
+
+/// Remember a manually specified model id on the connection, without duplicating it.
+fn remember_manual_model(
+    catalogue: &mut rc_core::model_catalog::ModelCatalog,
+    connection_id: &str,
+    model_id: &str,
+) {
+    if let Some(connection) = catalogue
+        .connections
+        .iter_mut()
+        .find(|connection| connection.id == connection_id)
+    {
+        let already = connection
+            .manual_models
+            .iter()
+            .any(|known| known.trim() == model_id);
+        if !already {
+            connection.manual_models.push(model_id.to_string());
+        }
     }
 }
 

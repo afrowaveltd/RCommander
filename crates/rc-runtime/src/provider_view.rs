@@ -254,7 +254,7 @@ fn row(
         .collect();
     let enabled_models = models.iter().filter(|model| model.enabled).count();
     let credential = match (
-        needs_credential(connection.kind),
+        connection.needs_credential(),
         connection
             .credential_slot()
             .is_some_and(|slot| has_secret(&slot)),

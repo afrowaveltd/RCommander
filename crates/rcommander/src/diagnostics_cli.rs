@@ -65,11 +65,12 @@ pub fn run(args: &[String]) -> Option<i32> {
             providers_operations(&options)
         }
         ("providers", Some("plugins"), None) => providers_plugins(&options),
+        ("providers", Some("definitions"), None) => providers_definitions(&options),
         ("models", Some("list"), None) => models_list(&options),
         ("resources", Some("status"), None) => resources_status(&options),
         _ => {
             eprintln!(
-                "usage: rcommander providers list|inspect <id>|test <id>|diagnose <id>|operations <id>|plugins [--json] [--allow-remote]\n\
+                "usage: rcommander providers list|inspect <id>|test <id>|diagnose <id>|operations <id>|plugins|definitions [--json] [--allow-remote]\n\
                  \x20      rcommander models list [--json]\n\
                  \x20      rcommander resources status [--json]"
             );
@@ -176,7 +177,9 @@ fn endpoint_text(connection: &ProviderConnection) -> String {
 fn connection_json(connection: &ProviderConnection) -> Value {
     json!({
         "id": connection.id,
+        "display_name": connection.label(),
         "kind": connection.kind.label(),
+        "definition_id": connection.definition_id,
         "enabled": connection.enabled,
         "endpoint": endpoint_text(connection),
         "native_process": connection.is_native_process(),
@@ -184,6 +187,12 @@ fn connection_json(connection: &ProviderConnection) -> Value {
         "models_dir": connection.models_dir,
         "local": connection.looks_local(),
         "requires_credential": connection.needs_credential(),
+        "requires_auth": connection.requires_auth,
+        "supports_streaming": connection.supports_streaming,
+        "dynamic_models": connection.dynamic_models,
+        "manual_models": connection.manual_model_ids(),
+        "timeout_seconds": connection.timeout_seconds,
+        "generation_timeout_seconds": connection.generation_timeout_seconds,
     })
 }
 
@@ -332,6 +341,88 @@ fn providers_operations(options: &Options) -> Result<(), Failure> {
                 resolution.provenance.code(),
                 resolution.verified
             );
+        }
+    }
+    Ok(())
+}
+
+/// List bundled presets and owner-installed declarative provider definitions.
+///
+/// Reads small JSON files only: never executes a definition and never contacts a provider.
+fn providers_definitions(options: &Options) -> Result<(), Failure> {
+    let model = load_model()?;
+    let catalog = model.provider_definitions();
+    if options.json {
+        let definitions: Vec<Value> = catalog
+            .definitions
+            .iter()
+            .map(|loaded| {
+                let definition = &loaded.definition;
+                let integration = rc_core::provider_definition::integration(definition);
+                let enabled = model.settings.plugins.is_enabled(
+                    &rc_core::provider_definition::definition_plugin_id(&definition.id),
+                );
+                json!({
+                    "id": definition.id,
+                    "display_name": definition.display_name,
+                    "description": definition.description,
+                    "engine": definition.engine.as_str(),
+                    "base_url": definition.base_url,
+                    "requires_auth": definition.requires_auth,
+                    "supports_streaming": definition.supports_streaming,
+                    "dynamic_models": definition.dynamic_models,
+                    "timeout_seconds": definition.timeout_seconds,
+                    "models": definition.models.iter().map(|model| model.name.clone()).collect::<Vec<_>>(),
+                    "docs_url": definition.docs_url,
+                    "bundled": loaded.bundled,
+                    "path": loaded.path.to_string_lossy(),
+                    "owner_enabled": enabled,
+                    "integration": integration.as_str(),
+                    "usable": integration.is_usable() && enabled,
+                })
+            })
+            .collect();
+        let problems: Vec<Value> = catalog
+            .problems
+            .iter()
+            .map(|problem| {
+                json!({
+                    "file": problem.file,
+                    "path": problem.path.to_string_lossy(),
+                    "reason": problem.reason,
+                })
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "definitions": definitions,
+                "problems": problems,
+            }))
+            .unwrap()
+        );
+    } else {
+        if catalog.definitions.is_empty() {
+            println!("No provider definitions are installed.");
+        }
+        for loaded in &catalog.definitions {
+            let definition = &loaded.definition;
+            let integration = rc_core::provider_definition::integration(definition);
+            let enabled = model.settings.plugins.is_enabled(
+                &rc_core::provider_definition::definition_plugin_id(&definition.id),
+            );
+            println!(
+                "{}\t{}\t{}\t{}\t{}",
+                definition.id,
+                definition.engine.as_str(),
+                definition.base_url,
+                integration.as_str(),
+                if enabled { "enabled" } else { "disabled" }
+            );
+        }
+        for problem in &catalog.problems {
+            eprintln!("{}: {}", problem.file, problem.reason);
         }
     }
     Ok(())

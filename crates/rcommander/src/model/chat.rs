@@ -8706,13 +8706,7 @@ mod tests {
                 id: "default".into(),
                 kind: rc_core::providers::ProviderKind::Ollama,
                 base_url: "http://127.0.0.1:11434".into(),
-                executable: None,
-                models_dir: None,
-                startup: None,
-                account: None,
-                quota_group: None,
-                account_group: None,
-                enabled: true,
+                ..rc_core::providers::ProviderConnection::default()
             }],
             quotas: vec![rc_core::model_catalog::TokenQuota {
                 id: "pool".into(),
