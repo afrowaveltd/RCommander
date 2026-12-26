@@ -13,6 +13,7 @@ pub mod admission;
 pub mod agent_soul;
 pub mod ai_configuration;
 pub mod artifacts;
+pub mod atomic_file;
 pub mod audit;
 pub mod auth_guard;
 pub mod backups;

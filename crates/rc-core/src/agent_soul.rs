@@ -182,25 +182,33 @@ impl SoulFile {
 pub struct AgentSoulStore {
     path: PathBuf,
     state: SoulFile,
+    /// Last state known to be on disk (or the state just loaded); used to merge concurrent
+    /// updates from another store instance without silently discarding them.
+    baseline: SoulFile,
 }
 
 impl AgentSoulStore {
     pub fn new(path: impl Into<PathBuf>) -> Result<Self, String> {
         let path = path.into();
-        let state = match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                let mut state: SoulFile =
-                    serde_json::from_str(&text).map_err(|error| error.to_string())?;
-                state.ensure_version();
-                state
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => SoulFile {
-                version: SOUL_VERSION,
-                ..SoulFile::default()
-            },
-            Err(error) => return Err(error.to_string()),
-        };
-        Ok(Self { path, state })
+        let state =
+            match crate::atomic_file::read_existing(&path).map_err(|error| error.to_string())? {
+                Some(bytes) => {
+                    let mut state: SoulFile =
+                        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+                    state.ensure_version();
+                    state
+                }
+                None => SoulFile {
+                    version: SOUL_VERSION,
+                    ..SoulFile::default()
+                },
+            };
+        let baseline = state.clone();
+        Ok(Self {
+            path,
+            state,
+            baseline,
+        })
     }
 
     pub fn for_profile(profile: impl AsRef<Path>) -> Result<Self, String> {
@@ -211,17 +219,37 @@ impl AgentSoulStore {
         &self.path
     }
 
-    fn save(&self) -> Result<(), String> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    /// Persist safely: take a short cross-process lock, merge any concurrent changes made
+    /// by another store instance, validate serialized bytes, then atomically replace the
+    /// file without ever deleting the last valid configuration on failure.
+    fn save(&mut self) -> Result<(), String> {
+        let _lock = crate::atomic_file::StoreLock::acquire(&self.path)
+            .map_err(|error| error.to_string())?;
+        if let Some(bytes) =
+            crate::atomic_file::read_existing(&self.path).map_err(|error| error.to_string())?
+        {
+            let mut disk: SoulFile =
+                serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            disk.ensure_version();
+            if disk.version != SOUL_VERSION {
+                return Err(format!("unsupported soul store version {}", disk.version));
+            }
+            self.state = merge_concurrent_changes(&self.state, &self.baseline, &disk);
         }
         let encoded = serde_json::to_vec_pretty(&self.state).map_err(|error| error.to_string())?;
-        let temporary = self.path.with_extension("json.tmp");
-        std::fs::write(&temporary, encoded).map_err(|error| error.to_string())?;
-        if let Err(first) = std::fs::rename(&temporary, &self.path) {
-            let _ = std::fs::remove_file(&self.path);
-            std::fs::rename(&temporary, &self.path).map_err(|_| first.to_string())?;
-        }
+        crate::atomic_file::write_validated_atomic(&self.path, &encoded, |bytes| {
+            let decoded: SoulFile =
+                serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+            if decoded.version != SOUL_VERSION {
+                return Err(format!(
+                    "unsupported soul store version {}",
+                    decoded.version
+                ));
+            }
+            Ok(())
+        })
+        .map_err(|error| error.to_string())?;
+        self.baseline = self.state.clone();
         Ok(())
     }
 
@@ -533,6 +561,79 @@ impl AgentSoulStore {
     }
 }
 
+fn merge_concurrent_changes(ours: &SoulFile, baseline: &SoulFile, disk: &SoulFile) -> SoulFile {
+    let mut merged = ours.clone();
+    // Profiles: a profile created/updated by another store is preserved unless this store
+    // also changed the same profile; a conflicting update keeps ours and stores the disk
+    // version in history so it is recoverable.
+    for disk_profile in &disk.profiles {
+        let ours_profile = merged.profiles.iter().position(|profile| {
+            profile.id == disk_profile.id && profile.owner == disk_profile.owner
+        });
+        let baseline_profile = baseline
+            .profiles
+            .iter()
+            .find(|profile| profile.id == disk_profile.id && profile.owner == disk_profile.owner);
+        match ours_profile {
+            None => merged.profiles.push(disk_profile.clone()),
+            Some(index) => {
+                let ours = &merged.profiles[index];
+                let we_changed = baseline_profile.is_none_or(|previous| previous != ours);
+                let disk_changed = baseline_profile.is_none_or(|previous| previous != disk_profile);
+                if disk_changed && !we_changed {
+                    merged.profiles[index] = disk_profile.clone();
+                } else if disk_changed && we_changed && ours != disk_profile {
+                    let history = merged.history.entry(disk_profile.id.clone()).or_default();
+                    if !history.contains(disk_profile) {
+                        history.push(disk_profile.clone());
+                        if history.len() > SOUL_HISTORY_LIMIT {
+                            let remove = history.len() - SOUL_HISTORY_LIMIT;
+                            history.drain(0..remove);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (id, disk_history) in &disk.history {
+        let history = merged.history.entry(id.clone()).or_default();
+        for revision in disk_history {
+            if !history.contains(revision) {
+                history.push(revision.clone());
+            }
+        }
+        if history.len() > SOUL_HISTORY_LIMIT {
+            let remove = history.len() - SOUL_HISTORY_LIMIT;
+            history.drain(0..remove);
+        }
+    }
+    for (key, value) in &disk.selections {
+        match merged.selections.get(key) {
+            None => {
+                merged.selections.insert(key.clone(), value.clone());
+            }
+            Some(ours) => {
+                if baseline.selections.get(key) == Some(ours) && ours != value {
+                    merged.selections.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    for (key, value) in &disk.defaults {
+        match merged.defaults.get(key) {
+            None => {
+                merged.defaults.insert(key.clone(), value.clone());
+            }
+            Some(ours) => {
+                if baseline.defaults.get(key) == Some(ours) && ours != value {
+                    merged.defaults.insert(key.clone(), value.clone());
+                }
+            }
+        }
+    }
+    merged
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SoulPromptCost {
     pub full_chars: usize,
@@ -768,5 +869,80 @@ mod tests {
         );
         // Another owner still has no explicit choice.
         assert!(store.resolve_explicit("bob", "chat").is_none());
+    }
+    #[test]
+    fn corrupted_store_is_reported_and_never_silently_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent_souls.json");
+        std::fs::write(&path, b"{this is not valid json").unwrap();
+        let error = AgentSoulStore::new(&path).unwrap_err();
+        assert!(!error.is_empty());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"{this is not valid json",
+            "loading a corrupt store must not overwrite or reset it"
+        );
+    }
+
+    #[test]
+    fn concurrent_updates_from_two_store_instances_are_merged_without_loss() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent_souls.json");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = ["First", "Second"]
+            .into_iter()
+            .map(|name| {
+                let path = path.clone();
+                let barrier = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    let mut store = AgentSoulStore::new(&path).unwrap();
+                    barrier.wait();
+                    store
+                        .duplicate("alice", FACTORY_SOUL_ID, name, 100)
+                        .unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        let reopened = AgentSoulStore::new(&path).unwrap();
+        let names: Vec<String> = reopened
+            .list("alice")
+            .into_iter()
+            .filter(|profile| !profile.is_factory())
+            .map(|profile| profile.name)
+            .collect();
+        assert_eq!(
+            names.len(),
+            2,
+            "both concurrent profiles survive: {names:?}"
+        );
+        assert!(names.iter().any(|name| name == "First"));
+        assert!(names.iter().any(|name| name == "Second"));
+    }
+
+    #[test]
+    fn save_uses_a_unique_validated_replace_and_keeps_a_valid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent_souls.json");
+        let mut store = AgentSoulStore::new(&path).unwrap();
+        let copy = store
+            .duplicate("alice", FACTORY_SOUL_ID, "Safe persistence", 100)
+            .unwrap();
+        store.select("alice", "chat", &copy.id).unwrap();
+        // The file parses as a complete SoulFile and no lock/temp artifacts remain.
+        let bytes = std::fs::read(&path).unwrap();
+        let parsed: SoulFile = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed.selections.len(), 1);
+        let leftovers: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .filter(|name| {
+                name.ends_with(".tmp") || name.ends_with(".lock") || name.ends_with(".bak")
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 }
