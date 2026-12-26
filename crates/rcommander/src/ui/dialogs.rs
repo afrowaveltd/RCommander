@@ -2392,6 +2392,161 @@ fn set_family(fonts: &mut rc_core::config::Fonts, role: &str, family: String) {
 /// starts by copying it into the user's own file under the same id, which makes the copy an
 /// *override*. *Reset* deletes that override and the shipped text applies again. That is the whole
 /// trick: one mechanism for "change a system prompt" and for "change it back".
+fn soul_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
+    use rc_core::agent_soul::{FACTORY_SOUL_ID, SOUL_BOUNDARY};
+    let palette = crate::theme::Palette::for_model(model);
+    model.soul_editor_ensure_loaded(&mut state.soul);
+    ui.separator();
+    ui.heading(model.t("soul.heading"));
+    ui.label(
+        egui::RichText::new(model.t("soul.page.help"))
+            .small()
+            .color(palette.hidden),
+    );
+    let profiles = model.soul_profiles(&state.soul.owner);
+    let selected_label = profiles
+        .iter()
+        .find(|profile| profile.id == state.soul.profile_id)
+        .map(|profile| format!("{} ({})", profile.name, profile.id))
+        .unwrap_or_else(|| state.soul.profile_id.clone());
+    let mut chosen: Option<String> = None;
+    egui::ComboBox::from_id_salt("soul_profile_select")
+        .selected_text(selected_label)
+        .width(320.0)
+        .show_ui(ui, |ui| {
+            for profile in &profiles {
+                let label = if profile.is_factory() {
+                    format!("{} [factory]", profile.name)
+                } else {
+                    profile.name.clone()
+                };
+                if ui
+                    .selectable_label(profile.id == state.soul.profile_id, label)
+                    .clicked()
+                {
+                    chosen = Some(profile.id.clone());
+                }
+            }
+        });
+    if let Some(id) = chosen {
+        model.soul_editor_select(&mut state.soul, &id);
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(model.t("soul.owner"));
+        ui.monospace(state.soul.owner.clone());
+        ui.label(model.t("soul.agent"));
+        ui.add(
+            egui::TextEdit::singleline(&mut state.soul.agent)
+                .desired_width(160.0)
+                .hint_text("chat"),
+        );
+        if state.soul.profile_id == FACTORY_SOUL_ID {
+            ui.label(
+                egui::RichText::new(model.t("soul.factory_badge"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+    });
+    ui.label(model.t("soul.name"));
+    ui.add(egui::TextEdit::singleline(&mut state.soul.name).desired_width(380.0));
+    ui.label(model.t("soul.role"));
+    ui.add(
+        egui::TextEdit::multiline(&mut state.soul.professional_role)
+            .desired_rows(2)
+            .desired_width(f32::INFINITY),
+    );
+    ui.label(model.t("soul.personality"));
+    ui.add(
+        egui::TextEdit::multiline(&mut state.soul.personality)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY),
+    );
+    ui.label(model.t("soul.values"));
+    ui.add(
+        egui::TextEdit::multiline(&mut state.soul.values)
+            .desired_rows(5)
+            .desired_width(f32::INFINITY),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("soul.duplicate")).clicked() {
+            model.soul_editor_duplicate(&mut state.soul);
+        }
+        if ui.button(model.t("soul.save")).clicked() {
+            model.soul_editor_save(&mut state.soul);
+        }
+        if ui.button(model.t("soul.set_default")).clicked() {
+            model.soul_editor_set_default(&mut state.soul);
+        }
+        if ui.button(model.t("soul.select_agent")).clicked() {
+            model.soul_editor_select_for_agent(&mut state.soul);
+        }
+        if ui.button(model.t("soul.restore_selection")).clicked() {
+            model.soul_editor_restore_factory(&mut state.soul);
+        }
+        if ui.button(model.t("soul.reset_values")).clicked() {
+            model.soul_editor_reset_values(&mut state.soul);
+        }
+        if state.soul.profile_id != FACTORY_SOUL_ID && ui.button(model.t("soul.delete")).clicked() {
+            model.soul_editor_delete(&mut state.soul);
+        }
+    });
+    if !state.soul.status.is_empty() {
+        let color = if state.soul.status_ok {
+            palette.foreground
+        } else {
+            palette.warning
+        };
+        ui.label(
+            egui::RichText::new(state.soul.status.clone())
+                .small()
+                .color(color),
+        );
+    }
+    ui.checkbox(
+        &mut state.soul.compact_preview,
+        model.t("soul.compact_preview"),
+    );
+    let draft = state.soul.draft_profile();
+    let preview = draft.render(state.soul.compact_preview);
+    let cost = rc_core::agent_soul::SoulPromptCost {
+        full_chars: draft.render(false).chars().count(),
+        full_estimated_tokens: draft.estimated_tokens(false),
+        compact_chars: draft.render(true).chars().count(),
+        compact_estimated_tokens: draft.estimated_tokens(true),
+        memory_scope: rc_core::agent_soul::AgentSoulStore::memory_scope(
+            &state.soul.owner,
+            state.soul.agent.trim(),
+        ),
+    };
+    ui.label(model.t("soul.effective_prompt"));
+    ui.label(
+        egui::RichText::new(format!(
+            "{} {} · {} {} / {} {}",
+            model.t("soul.cost.full"),
+            cost.full_estimated_tokens,
+            model.t("soul.cost.compact"),
+            cost.compact_estimated_tokens,
+            model.t("soul.cost.chars"),
+            cost.full_chars
+        ))
+        .small()
+        .color(palette.hidden),
+    );
+    egui::ScrollArea::vertical()
+        .max_height(170.0)
+        .id_salt("soul_effective_preview")
+        .show(ui, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new(preview).monospace().small()).wrap());
+        });
+    ui.label(
+        egui::RichText::new(model.t("soul.memory_note"))
+            .small()
+            .color(palette.hidden),
+    );
+    let _ = SOUL_BOUNDARY;
+}
+
 fn prompts_page(ui: &mut egui::Ui, model: &mut Model) {
     use rc_core::prompt::Category;
     let palette = crate::theme::Palette::for_model(model);
@@ -5284,6 +5439,7 @@ fn options(
                             .range(0..=65535)
                             .prefix(format!("{} ", model.t("ftp.port"))),
                     );
+                    soul_page(ui, model, state);
                 }
                 OptionsTab::Proxy => {
                     proxy_page(ui, model, state);

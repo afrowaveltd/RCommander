@@ -20284,3 +20284,21 @@ large download not authorized), production transport wiring into the admitted pr
 path is not completed, visible standalone browser window/owner takeover UI is outstanding,
 and arbitrary secrets rendered in pixels outside masked form/text regions cannot be
 guaranteed masked (iframes refused).
+
+
+## Agent SOUL profiles (2026-12-26)
+
+Implemented headless SOUL profile store (`rc-core::agent_soul`), scheduler/regeneration
+binding and desktop Settings ▸ Agent editor (see `Docs/AgentSoulProfiles-2026-12-26.md`):
+separate values/personality/role/private-memory scope, owner+agent binding independent of
+provider/model, immutable factory profile, duplicate/edit with bounded history, per-agent
+selection, personal default, factory restoration without destroying custom versions,
+full/compact prompt with protocol preserved once and explicit non-authority boundary,
+EN/CS/AR controls and prompt-cost preview. Desktop chat and scheduler both consume the
+selected profile; existing chats remain migration-safe until an explicit selection/default
+is made.
+
+Evidence: `rc-core` agent_soul 6/6; rc-runtime context_regeneration 7/7, scheduler SOUL
+tests pass; `ui_smoke::soul_personality_editor_is_available_in_agent_settings_and_duplicates_safely`
+passes; i18n key/parity tests pass (both locale trees); Clippy `-D warnings` clean for
+rc-core/rc-runtime/rcommander.

@@ -6387,3 +6387,43 @@ fn the_security_page_shows_which_gateway_an_approval_belongs_to() {
     );
     harness.root().get_by_label("craft-scratch");
 }
+
+#[test]
+fn soul_personality_editor_is_available_in_agent_settings_and_duplicates_safely() {
+    use rcommander::model::dialogs::OptionsTab;
+    let (left, right) = fixture();
+    let config = tempfile::tempdir().unwrap();
+    let mut app = app(left.path(), right.path());
+    app.model.config_dir_override = Some(config.path().to_path_buf());
+    let mut harness = harness(app);
+    harness.state_mut().model.open_options_on(OptionsTab::Agent);
+    harness.run();
+    harness.root().get_by_label("soul.heading");
+    harness.root().get_by_label("soul.effective_prompt");
+    harness.root().get_by_label("soul.duplicate");
+    harness.root().get_by_label("soul.save");
+    let mut soul = match harness.state().dialog().expect("options dialog") {
+        rcommander::model::Dialog::Options(state) => state.soul.clone(),
+        _ => panic!("options dialog expected"),
+    };
+    // The editor shows the effective personality preview and estimated costs.
+    assert!(
+        soul.draft_profile()
+            .render(false)
+            .contains("[AGENT PERSONALITY]")
+    );
+    assert!(soul.draft_profile().estimated_tokens(false) > 0);
+    // Duplicating the factory creates a custom editable profile and keeps factory listed.
+    harness.state_mut().model.soul_editor_duplicate(&mut soul);
+    assert!(
+        soul.profile_id.starts_with("custom-"),
+        "duplicating the factory profile creates a custom editable profile: {}",
+        soul.profile_id
+    );
+    let profiles = harness.state().model.soul_profiles(&soul.owner);
+    assert!(profiles.iter().any(|profile| profile.is_factory()));
+    assert!(profiles.iter().any(|profile| profile.id == soul.profile_id));
+    // Saving the custom profile persists it; the store lives under the isolated config dir.
+    harness.state_mut().model.soul_editor_save(&mut soul);
+    assert!(config.path().join("agent_souls.json").exists());
+}

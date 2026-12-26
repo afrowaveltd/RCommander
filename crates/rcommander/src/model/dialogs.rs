@@ -2239,10 +2239,74 @@ impl ProxyMode {
     }
 }
 
+/// Draft state for the Agent personality (SOUL) section of Settings > Agent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SoulOptionsState {
+    pub loaded: bool,
+    pub owner: String,
+    pub agent: String,
+    pub profile_id: String,
+    pub name: String,
+    pub values: String,
+    pub personality: String,
+    pub professional_role: String,
+    pub status: String,
+    pub status_ok: bool,
+    pub compact_preview: bool,
+}
+
+impl Default for SoulOptionsState {
+    fn default() -> Self {
+        Self {
+            loaded: false,
+            owner: String::new(),
+            agent: "chat".into(),
+            profile_id: rc_core::agent_soul::FACTORY_SOUL_ID.into(),
+            name: String::new(),
+            values: String::new(),
+            personality: String::new(),
+            professional_role: String::new(),
+            status: String::new(),
+            status_ok: true,
+            compact_preview: false,
+        }
+    }
+}
+
+impl SoulOptionsState {
+    pub(crate) fn load_profile(&mut self, profile: &rc_core::agent_soul::SoulProfile) {
+        self.profile_id = profile.id.clone();
+        self.name = profile.name.clone();
+        self.values = profile.values.clone();
+        self.personality = profile.personality.clone();
+        self.professional_role = profile.professional_role.clone();
+    }
+
+    /// Unsaved editor view of the current draft (for preview and cost estimation).
+    pub fn draft_profile(&self) -> rc_core::agent_soul::SoulProfile {
+        rc_core::agent_soul::SoulProfile {
+            id: self.profile_id.clone(),
+            name: self.name.clone(),
+            owner: if self.profile_id == rc_core::agent_soul::FACTORY_SOUL_ID {
+                None
+            } else {
+                Some(self.owner.clone())
+            },
+            values: self.values.clone(),
+            personality: self.personality.clone(),
+            professional_role: self.professional_role.clone(),
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+}
+
 /// Options dialog state: the settings are edited in a copy so Cancel works.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionsState {
     pub tab: OptionsTab,
+    /// Agent personality editor draft; loaded lazily on the Agent settings page.
+    pub soul: SoulOptionsState,
     pub draft: rc_core::config::Settings,
     pub language_choice: String,
     pub shortcuts_edit: Vec<(String, String)>,
@@ -2317,6 +2381,7 @@ impl OptionsState {
             .collect();
         OptionsState {
             tab,
+            soul: SoulOptionsState::default(),
             draft: settings.clone(),
             language_choice: settings.language.clone(),
             shortcuts_edit,

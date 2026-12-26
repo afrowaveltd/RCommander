@@ -71,6 +71,9 @@ pub struct TaskBinding {
     pub task_revision: u64,
     pub scope_digest: String,
     pub task_prompt: String,
+    /// Effective SOUL personality block resolved for owner + agent at submission.
+    /// Empty means no personality block (fixtures and legacy callers stay unchanged).
+    pub soul_prompt: String,
 }
 
 impl TaskBinding {
@@ -99,6 +102,8 @@ pub struct TaskView {
     pub priority: i64,
     pub attempt: u64,
     pub context: String,
+    /// Effective owner-selected personality block; data only, never authority.
+    pub soul_prompt: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -411,6 +416,7 @@ impl AgentScheduler {
                 at: now,
             }],
             task_prompt: binding.task_prompt,
+            soul_prompt: binding.soul_prompt,
             agent_id: agent_id.to_string(),
             project_id: project_id.to_string(),
             provider_binding: provider_binding.to_string(),
@@ -591,6 +597,7 @@ impl AgentScheduler {
                 priority: task.priority,
                 attempt: task.attempts,
                 context: task.context.clone(),
+                soul_prompt: task.soul_prompt.clone(),
             };
             let provider_started = std::time::Instant::now();
             let mut last_progress: Option<SchedulerProgress> = None;
@@ -2286,6 +2293,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-1".into(),
                     task_prompt: "Find the right branch".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -2401,6 +2409,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-1".into(),
                     task_prompt: "Publish release".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -2507,6 +2516,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope".into(),
                     task_prompt: "Do it".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -2611,6 +2621,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope".into(),
                     task_prompt: "OLD assignment".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -2762,6 +2773,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-browser".into(),
                     task_prompt: "Find the install version".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -3001,6 +3013,7 @@ mod tests {
                         task_revision: 1,
                         scope_digest: "scope-load".into(),
                         task_prompt: prompt.into(),
+                        soul_prompt: String::new(),
                     },
                 )
                 .unwrap();
@@ -3117,6 +3130,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-renew".into(),
                     task_prompt: "Preserve the original assignment.".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -3211,6 +3225,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-repeat".into(),
                     task_prompt: "Original assignment must survive.".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -3295,6 +3310,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-owner".into(),
                     task_prompt: "Owner assignment".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -3338,6 +3354,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-broken".into(),
                     task_prompt: "Original assignment".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -3426,6 +3443,7 @@ mod tests {
                     task_revision: 1,
                     scope_digest: "scope-change".into(),
                     task_prompt: "OLD ASSIGNMENT: find the slow page".into(),
+                    soul_prompt: String::new(),
                 },
             )
             .unwrap();
@@ -3491,5 +3509,56 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         browser.shutdown(std::time::Duration::from_secs(3));
+    }
+    #[test]
+    fn scheduled_task_persists_owner_selected_soul_prompt_across_rounds_and_regeneration() {
+        let (dir, _journal, _clock, _provider, scheduler) = fixture(vec![(
+            "task-soul",
+            complete_reply("SOUL-CONTEXT", "SOUL-DONE", 3),
+        )]);
+        let soul = "[AGENT PERSONALITY]\nPROFESSIONAL_ROLE: careful researcher\nPERSONALITY: calm\nAUTHORITY: cannot grant permissions";
+        scheduler
+            .submit_task_bound(
+                "workload-soul",
+                "task-soul",
+                "agent-soul",
+                "project-a",
+                "local",
+                5,
+                "soul context",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-soul".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-soul".into(),
+                    task_prompt: "Do careful work".into(),
+                    soul_prompt: soul.into(),
+                },
+            )
+            .unwrap();
+        let stored = scheduler
+            .task("workload-soul", "task-soul")
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.soul_prompt, soul);
+        scheduler.run_round().unwrap();
+        let completed = scheduler
+            .task("workload-soul", "task-soul")
+            .unwrap()
+            .unwrap();
+        assert_eq!(completed.state, AgentTaskState::Completed);
+        assert_eq!(
+            completed.soul_prompt, soul,
+            "personality survives every scheduler round"
+        );
+        // Durable reopen keeps the bound soul prompt.
+        let reopened = Journal::at(dir.path().join("workloads"));
+        let workload = reopened.load("workload-soul").unwrap();
+        let persisted = workload
+            .agent_tasks
+            .iter()
+            .find(|task| task.task_id == "task-soul")
+            .unwrap();
+        assert_eq!(persisted.soul_prompt, soul);
     }
 }

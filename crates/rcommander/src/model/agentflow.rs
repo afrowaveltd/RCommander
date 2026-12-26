@@ -212,6 +212,25 @@ impl Model {
         self.agent_ui.reads
     }
 
+    /// Explicit SOUL prompt for desktop chat: owner+chat selection, else explicit personal
+    /// default. Returns None when the owner has configured nothing (migration-safe).
+    pub(crate) fn effective_soul_prompt_explicit(&self) -> Option<String> {
+        let owner = super::github_connections::profile_owner();
+        let store = rc_core::agent_soul::AgentSoulStore::for_profile(self.config_dir()).ok()?;
+        store
+            .resolve_explicit(&owner, "chat")
+            .map(|profile| profile.render(false))
+    }
+
+    /// Effective SOUL prompt for an owner + agent bound to this profile. The store is
+    /// independent of provider/model and never changes permissions or tool policy.
+    fn effective_soul_prompt(&self, owner: &str, agent: &str) -> String {
+        match rc_core::agent_soul::AgentSoulStore::for_profile(self.config_dir()) {
+            Ok(store) => store.resolve(owner, agent).render(false),
+            Err(_) => rc_core::agent_soul::SoulProfile::factory().render(false),
+        }
+    }
+
     fn agent_bindings(&self) -> BTreeMap<String, ModelBinding> {
         let mut bindings = BTreeMap::new();
         for profile in &self.settings.agent.model_catalog.models {
@@ -523,6 +542,7 @@ impl Model {
             return CommandOutcome::Failed(self.t("agent.task.error_missing"));
         }
         let owner = super::github_connections::profile_owner();
+        let soul_prompt = self.effective_soul_prompt(&owner, agent_id);
         let scope_digest = format!("agent-task:{workload_id}:{provider_binding}");
         let context = format!("ASSIGNMENT: {prompt}");
         let result = {
@@ -544,6 +564,7 @@ impl Model {
                     task_revision: 1,
                     scope_digest,
                     task_prompt: prompt.to_string(),
+                    soul_prompt,
                 },
             )
         };

@@ -10,6 +10,7 @@
 //! app, the Android front-end and the MCP server.
 
 pub mod admission;
+pub mod agent_soul;
 pub mod ai_configuration;
 pub mod artifacts;
 pub mod audit;

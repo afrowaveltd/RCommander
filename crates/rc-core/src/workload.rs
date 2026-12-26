@@ -799,6 +799,9 @@ pub struct AgentTaskRecord {
     /// provider does not report image usage). Kept separate from measured provider tokens.
     #[serde(default)]
     pub estimated_tokens: u64,
+    /// Owner-selected personality block for this task (data only; never authority).
+    #[serde(default)]
+    pub soul_prompt: String,
     /// Real durable telemetry: first provider step start, accumulated active and
     /// waiting milliseconds, and the last measured step speed in hundredths tok/s.
     #[serde(default, skip_serializing_if = "Option::is_none")]

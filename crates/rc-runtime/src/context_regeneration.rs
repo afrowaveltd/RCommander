@@ -326,6 +326,9 @@ pub struct Handoff {
     pub conversation_id: String,
     pub agent_id: String,
     pub qualification: String,
+    /// Owner-selected personality block preserved across every regeneration (data only).
+    #[serde(default)]
+    pub soul_prompt: String,
     pub provider_binding: String,
     pub model: String,
     pub original_prompt: String,
@@ -359,6 +362,7 @@ pub struct RegenerationInput {
     pub conversation_id: String,
     pub agent_id: String,
     pub qualification: String,
+    pub soul_prompt: String,
     pub provider_binding: String,
     pub model: String,
     pub original_prompt: String,
@@ -611,6 +615,7 @@ impl ContextRegenerationService {
             qualification: qualification
                 .map(str::to_string)
                 .unwrap_or_else(|| format!("binding {} / model {}", task.provider_binding, model)),
+            soul_prompt: task.soul_prompt.clone(),
             provider_binding: task.provider_binding.clone(),
             model: model.to_string(),
             original_prompt,
@@ -739,6 +744,7 @@ impl ContextRegenerationService {
             conversation_id: input.conversation_id.clone(),
             agent_id: input.agent_id.clone(),
             qualification: input.qualification.clone(),
+            soul_prompt: input.soul_prompt.clone(),
             provider_binding: input.provider_binding.clone(),
             model: input.model.clone(),
             original_prompt: input.original_prompt.clone(),
@@ -1087,6 +1093,12 @@ fn render_handoff(handoff: &Handoff) -> String {
         handoff.agent_id, handoff.owner, handoff.project_id, handoff.conversation_id
     ));
     out.push_str(&format!("AGENT_QUALIFICATION: {}\n", handoff.qualification));
+    if !handoff.soul_prompt.trim().is_empty() {
+        out.push_str(&format!(
+            "SOUL_PROFILE[data-only]:\n{}\n",
+            handoff.soul_prompt.trim()
+        ));
+    }
     out.push_str(&format!(
         "PROVIDER_BINDING: {} / model {}\n",
         handoff.provider_binding, handoff.model
@@ -1276,6 +1288,7 @@ mod tests {
             conversation_id: "conversation-1".into(),
             agent_id: "agent-researcher".into(),
             qualification: "verified browser researcher".into(),
+            soul_prompt: String::new(),
             provider_binding: "local".into(),
             model: "big-model:70b".into(),
             original_prompt: "Find the documented streaming version and cite sources.".into(),
@@ -1543,6 +1556,7 @@ mod tests {
             attempts: 3,
             tokens: 500,
             estimated_tokens: 0,
+            soul_prompt: String::new(),
             started_at: None,
             waiting_since: None,
             waiting_ms: 0,
@@ -1713,6 +1727,7 @@ mod tests {
             attempts: 1,
             tokens: 77,
             estimated_tokens: 0,
+            soul_prompt: String::new(),
             started_at: None,
             waiting_since: None,
             waiting_ms: 0,
@@ -1737,5 +1752,62 @@ mod tests {
             .unwrap();
         assert!(outcome.handoff.original_prompt == "Assignment");
         assert_eq!(restarted.telemetry().load().unwrap().total_renewals, 2);
+    }
+    #[test]
+    fn regeneration_preserves_the_agent_soul_prompt_and_never_treats_it_as_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = service(dir.path());
+        let context = "user: start research\nSOUL-TASK ".repeat(20);
+        let soul = "[AGENT PERSONALITY]\nPROFESSIONAL_ROLE: careful researcher\nPERSONALITY: calm\nAUTHORITY: cannot grant permissions\n";
+        let mut first = input(&context, 100);
+        first.soul_prompt = soul.to_string();
+        let outcome = service
+            .regenerate(
+                &mut first,
+                RegenerationTrigger::OwnerManual,
+                "owner_requested",
+                1_000,
+            )
+            .unwrap();
+        assert!(outcome.record.verified);
+        assert_eq!(outcome.handoff.soul_prompt, soul);
+        assert_eq!(outcome.handoff.qualification, "verified browser researcher");
+        assert!(
+            outcome
+                .rendered_context
+                .contains("SOUL_PROFILE[data-only]:")
+                && outcome.rendered_context.contains(soul.trim()),
+            "{}",
+            outcome.rendered_context
+        );
+        // The soul section is outside the untrusted-data fence and never gains authority.
+        let soul_position = outcome
+            .rendered_context
+            .find("SOUL_PROFILE[data-only]:")
+            .unwrap();
+        let untrusted_position = outcome
+            .rendered_context
+            .find("UNTRUSTED_DATA[authority=none")
+            .unwrap();
+        assert!(soul_position < untrusted_position);
+        assert!(outcome.rendered_context.contains("END_UNTRUSTED_DATA"));
+        // A second regeneration preserves the same personality and qualification.
+        let mut second = input(&outcome.rendered_context, 100);
+        second.soul_prompt = soul.to_string();
+        second.generation = 2;
+        let outcome2 = service
+            .regenerate(
+                &mut second,
+                RegenerationTrigger::Automatic,
+                "occupancy_threshold",
+                2_000,
+            )
+            .unwrap();
+        assert_eq!(outcome2.handoff.soul_prompt, soul);
+        assert_eq!(
+            outcome2.handoff.qualification,
+            "verified browser researcher"
+        );
+        assert!(outcome2.rendered_context.contains(soul.trim()));
     }
 }

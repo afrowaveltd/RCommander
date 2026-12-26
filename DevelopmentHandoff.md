@@ -8770,3 +8770,27 @@ UI outstanding; pixel masking relies on form-field/keyword overlays and refuses 
 **Next recommended step:** investigate the 4 proxy/browser_egress Windows failures, then
 continue with Priority 3 personality files and Priority 6 continuity (unverified hypotheses
 and self-assessment), followed by Priority 4 context-capacity investigation.
+
+
+## 2026-12-26 — Agent SOUL profiles, scheduler/regeneration binding and Settings editor
+
+**Commits:** `321213aa` (visual observation/masking/evidence), `3b0b9c24` (network test
+isolation/tunnel stabilization), plus the SOUL commit on `main`
+(`feat(agent): owner/agent-bound SOUL profiles with scheduler and desktop integration`).
+
+**New/changed:** `crates/rc-core/src/agent_soul.rs`, `crates/rc-core/src/workload.rs`,
+`crates/rcommander/src/model/souls.rs`, `crates/rcommander/src/model/{dialogs.rs,chat.rs,agentflow.rs,mod.rs}`,
+`crates/rcommander/src/ui/dialogs.rs`, `crates/rc-runtime/src/{agent_scheduler.rs,agent_provider.rs,context_regeneration.rs,lib.rs}?`,
+both `locales/` and `crates/rc-i18n/locales/` (soul.* in EN/CS/AR), `crates/rcommander/tests/ui_smoke.rs`,
+`Docs/AgentSoulProfiles-2026-12-26.md`, status/handoff.
+
+**Verification:** RC-runtime lib with real Edge Chromium 591 passed, 0 failed; agentflow
+lib tests 15 passed; agent_soul 6/6; context_regeneration 7/7; new UI smoke test passes;
+i18n keys/parity tests pass; Clippy `-D warnings` clean for rc-core/rc-runtime/rcommander.
+
+**Known gaps:** no bulk migration of existing chats (new turns use explicit selection or
+default); desktop task board lacks a dedicated per-agent SOUL picker (Settings editor +
+resolution covers it); MolmoWeb2 live model untested.
+
+**Next:** Priority 4 small-model context-capacity investigation, Priority 5 chat activity
+readability, Priority 6 continuity (unverified hypotheses/constraints/self-assessment).

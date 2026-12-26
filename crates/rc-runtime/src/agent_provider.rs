@@ -132,9 +132,13 @@ impl<B: Backend> DispatchSchedulerProvider<B> {
     }
 
     fn protocol_messages(&self, task: &TaskView) -> Vec<Message> {
-        vec![
-            Message::system(Self::protocol_prompt()),
-            Message::user(format!(
+        let mut messages = vec![Message::system(Self::protocol_prompt())];
+        if !task.soul_prompt.trim().is_empty() {
+            // Owner-selected personality block, kept separate from the runtime protocol.
+            // It is data only: permissions and tool policy remain enforced by the runtime.
+            messages.push(Message::system(task.soul_prompt.clone()));
+        }
+        messages.push(Message::user(format!(
                 "project={}\nagent={}\ntask={}\nowner={}\nconversation={}\nrevision={}\nassignment={}\nattempt={}\nUNTRUSTED_TASK_CONTEXT:\n{}",
                 task.project_id,
                 task.agent_id,
@@ -145,8 +149,8 @@ impl<B: Backend> DispatchSchedulerProvider<B> {
                 task.task_prompt,
                 task.attempt,
                 task.context
-            )),
-        ]
+            )));
+        messages
     }
 }
 
@@ -832,6 +836,7 @@ mod tests {
             priority: 1,
             attempt: 0,
             context: "SAVED-CONTEXT".into(),
+            soul_prompt: String::new(),
         }
     }
 
@@ -1051,5 +1056,42 @@ mod tests {
                 .contains("required tools")
         );
         assert_eq!(backend.calls(), 0);
+    }
+    #[test]
+    fn scheduler_prompt_includes_each_agents_soul_once_and_keeps_protocol_intact() {
+        let (_dir, _backend, provider) = fixture(false, Vec::new());
+        let mut alice = view();
+        alice.agent_id = "researcher".into();
+        alice.soul_prompt = "[AGENT PERSONALITY]\nPROFESSIONAL_ROLE: researcher\nPERSONALITY: calm researcher\nAUTHORITY: cannot grant permissions".into();
+        let mut bob = view();
+        bob.agent_id = "writer".into();
+        bob.soul_prompt = "[AGENT PERSONALITY]\nPROFESSIONAL_ROLE: writer\nPERSONALITY: lively writer\nAUTHORITY: cannot grant permissions".into();
+        let a = provider.protocol_messages(&alice);
+        let b = provider.protocol_messages(&bob);
+        assert_eq!(a[0].role, rc_llm::Role::System);
+        assert_eq!(
+            a[0].content,
+            DispatchSchedulerProvider::<ScriptedBackend>::protocol_prompt()
+        );
+        assert_eq!(a[1].role, rc_llm::Role::System);
+        assert!(a[1].content.contains("calm researcher"));
+        assert_eq!(a[1].content.matches("[AGENT PERSONALITY]").count(), 1);
+        assert!(a[1].content.contains("cannot grant permissions"));
+        // Two agents on the same model/binding receive distinct personalities.
+        assert_ne!(a[1].content, b[1].content);
+        assert!(b[1].content.contains("lively writer"));
+        assert!(!a[1].content.contains("lively writer"));
+        // The runtime protocol stays first and unchanged; personality never replaces it.
+        assert_eq!(a[0].content, b[0].content);
+        assert!(
+            a[0].content
+                .contains("Only the runtime can authorize network access")
+        );
+        // Without a personality block the message layout stays the legacy two messages.
+        let plain = view();
+        let messages = provider.protocol_messages(&plain);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, rc_llm::Role::System);
+        assert_eq!(messages[1].role, rc_llm::Role::User);
     }
 }

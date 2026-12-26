@@ -60,6 +60,7 @@ pub mod reveal;
 pub mod routing;
 pub mod search;
 pub mod sessions;
+pub mod souls;
 pub mod sources;
 pub mod surfaces;
 pub mod workloadpane;
