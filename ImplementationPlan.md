@@ -11,6 +11,9 @@ test.
 
 ---
 
+**Next provider assignment (planned).** [2B.1 — Background discovery and resource-aware verification](Docs/ProviderJobs-2026-12-27.md).
+The full scope and separate P2 / PCX.4 follow-ups follow the 2B record at the end of this plan.
+
 ## Provider capability modules, shared model library and FamilyHouse (owner direction, 2026-12-26)
 
 Owner direction: RCommander must support potentially hundreds of AI providers without growing
@@ -16069,3 +16072,58 @@ Delivered contract:
 Deferred/partial: executable/process plugin management, LocalMaxxer distribution/auto-download,
 background model discovery, full resource-admission wait/defer flow for inference verification,
 Guide-inline connection creation, and per-model active context in Guide.
+
+## Milestone 2B.1 — Background discovery and resource-aware verification (planned 2026-12-27)
+
+Next bounded implementation before 2C. See the [implementation brief and acceptance matrix](Docs/ProviderJobs-2026-12-27.md).
+Extend 2B, SG.3, PCX.4 and the existing coordinator. Keep new work separate from the 2B
+verification record. The following roadmap also records the longer-term owner direction.
+
+| Stage | Goal and acceptance boundary |
+| --- | --- |
+| 2B.1 | Interactive provider discovery runs off the UI thread. Only the current attempt can apply observations. Guide and verification share reservation state. A blocked test can wait, defer or cancel. Demonstrate zero requests while waiting and at most one valid dispatch on wake. |
+| 2C | Expose existing provider inspection, diagnosis and typed proposals through scoped agent tools. Test identical results across callers, denial without effects, stale proposals, audit and revocation. |
+| 2D | Contextual Guide assistant uses those tools with manual recovery always available. Separate authorization for temporary remote assistance. Verify local recovery and return control to the user. |
+
+### P2 and HERM.3 follow-up — durable tasks and accountable handoff
+
+The owner observed Hermes return with final CI results after a visible pause. This motivates
+an explicit status in RC. The observation alone does not establish how the installed client
+scheduled the return. See [Hermes collaboration and recovery tests](Docs/HermesInteroperability-2026-12-27.md).
+
+- Record the task, stable identity, parent, worker, revision, checkpoint, result route and wake
+  policy before announcing creation. A parent retains responsibility and the latest accepted
+  state. The active child has one scoped write lease. Multiple authorized readers may inspect
+  completed output. A child may in turn supervise a subtask.
+- Permit parent-mediated reassignment at a verified checkpoint. Fence the previous attempt,
+  reconcile unresolved effects and recheck access for the successor. A missing child does
+  not lose the task. Sharing a workspace never confers permissions. A stale completion cannot
+  override a revised task.
+- Use existing process/event waits, composite waits, continuation and acknowledgement.
+  Release the model slot during external waits. Batch compatible notifications and use
+  deterministic continuations where possible. If polling is necessary, let a worker do it.
+  Timings inform estimates and stall checks. An elapsed estimate cannot certify completion.
+- Show the awaited event, last observation, current owner, whether automatic resume is armed,
+  and whether input or manual recovery is needed. Distinguish cancellation of observation,
+  inference and the external job. Test early, duplicate, missing and late events, restart
+  and controlled transfer to a different qualified worker.
+- Keep optional peer trials under PEER.2/4. ACP can carry assignments to Hermes and MCP
+  can expose scoped RC tools to Hermes. Test each direction separately before combining them.
+
+### PCX.4 and RCHarness follow-up — local model residency
+
+- Separate resident-model count from active inference count. Support a configurable ceiling
+  such as two distinct local models on one service, subject to tighter engine and host limits.
+  Preserve the existing single-active-inference workstation policy unless the owner changes it.
+  Several agents may reuse compatible weights with isolated context and per-request memory.
+- Exclude confirmed cloud execution from local weight slots even through a local service.
+  Enforce remote concurrency, authorization, privacy, quotas and spend independently.
+- For a model on rotational storage, offer an owner-selected one-hour idle preference for
+  the last used model. An incoming request may need the space sooner. Prefer reuse when it
+  fits, protect active users, and consider observed cold-load time when choosing an idle
+  candidate. Defer to the engine's supported eviction and keep-alive controls. Treat the
+  interval as a preference, never a residency guarantee. Do not silently change shared server
+  defaults, unload externally owned jobs or confuse memory eviction with file removal.
+- Test contention across providers on one card, a third model with both slots busy, warm
+  reuse, early pressure, idle expiry, CPU-only operation, unknown capacity and a remote model
+  behind a local endpoint. Verify no model file moves or deletes during ordinary operation.

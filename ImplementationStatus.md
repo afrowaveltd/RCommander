@@ -1,5 +1,19 @@
 # Implementation Status
 
+## 2026-12-27 — 2B closeout and 2B.1 planning
+
+Both [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/52020128777)
+and [Linux UI regressions](https://github.com/afrowaveltd/RCommander/actions/runs/52020128723)
+succeeded on `e85e84fde8af877582ac8e957afd33162957561b`. Earlier outcomes below remain
+historical evidence, including the single Windows workspace failure that passed separately.
+
+The owner observed that Hermes returned with a final CI report while a background process had
+been visible. The mechanism on that installation was not independently inspected.
+[2B.1 scope and acceptance tests](Docs/ProviderJobs-2026-12-27.md) are planned. Reviewed
+discovery, cancellation, Guide inventory and resource checks at `4b17fe22`. Documentation only.
+No runtime tests, live service checks or configuration changes in this planning commit.
+Hosted checks for this documentation revision are pending at publication.
+
 ## 2026-12-27 — Hermes Agent and RC collaboration research (HERM.3/8, PEER.2/4)
 
 [Research and acceptance scenarios](Docs/HermesInteroperability-2026-12-27.md) compare Hermes

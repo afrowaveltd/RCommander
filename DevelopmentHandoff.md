@@ -1,7 +1,16 @@
+## 2026-12-27 — Next assignment, 2B.1 (planning only)
+
+Use [the 2B.1 brief](Docs/ProviderJobs-2026-12-27.md) for the next implementation. Start from
+the current remote main, including [Hermes interoperability research](Docs/HermesInteroperability-2026-12-27.md).
+Do not repeat or republish 2B. Its final hosted checks on `e85e84fd` both succeeded. The full
+local Windows 2B run still records one isolated-pass loopback failure. Preserve that distinction.
+The next slice covers interactive discovery and resource-aware Test inference. Full cross-agent
+handoff, residency policy, live Hermes interoperability and 2C/2D remain separate follow-ups.
+
 ## 2026-12-26 — Milestone 2B: Dynamic Provider Setup Guide, Diagnostics and Verification
 
-Status: implemented and fixture-verified; ready for release build/CLI smoke/commit/push/CI.
-Detailed evidence: [ImplementationStatus.md](ImplementationStatus.md) top section and
+Status updated 2026-12-27. Release build and CLI smoke completed. Both final hosted checks
+passed on `e85e84fd`. See the 2B entry in [ImplementationStatus.md](ImplementationStatus.md) and
 [Docs/DynamicProviderSetupGuide-2026-12-26.md](Docs/DynamicProviderSetupGuide-2026-12-26.md).
 
 Changed:
@@ -37,7 +46,7 @@ Known limits / next actions:
    (4m 36s). Release CLI smoke on isolated scratch profile: `--version`,
    `providers guide-tree --json` (`ok`, `passive`), `providers list --json`,
    `config list --level=simple --json` exit 0; owner `settings.toml` SHA-256 unchanged.
-2. Commit and push to `main`; verify hosted CI for the actual SHA.
+2. Pushed to `main`. Final [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/52020128777) and [Linux UI regressions](https://github.com/afrowaveltd/RCommander/actions/runs/52020128723) passed on `e85e84fd`.
 3. Deferred: background model discovery, full resource-admission wait/defer flow for generation
    verification, persistence of observed Strata surface, Guide-inline connection creation,
    active consumed-context measurement in Guide, executable/process plugins and LocalMaxxer
