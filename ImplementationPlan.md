@@ -5022,6 +5022,9 @@ and owner-approved workload boundaries.
 
 #### SELF.1 — Agent-accessible localization methods
 
+See [translation batch research notes](Docs/TranslationWorkload-2026-12-26.md) for optional dedicated GPU scheduling,
+translation tools and evaluation ideas outside the active milestone.
+
 Expose the existing localization/translation services through narrow,
 typed, discoverable native agent tools. Suggested operations (names may
 follow the established tool namespace): list languages and resource packs,

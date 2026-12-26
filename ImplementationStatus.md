@@ -86,6 +86,12 @@ agent-facing provider tools, shared storage, automatic optimization, FamilyHouse
 qualification or community profiles in this milestone. Hosted CI results for this milestone are
 pending push; record them in the follow-up status commit after checking the run for the exact SHA.
 
+## 2026-12-26 — Translation workload research
+
+[Batch translation notes](Docs/TranslationWorkload-2026-12-26.md) record the optional dedicated Radeon window,
+tools to compare alongside Argos and quality checks. Documentation only. No engines or models
+were installed or benchmarked for this note.
+
 ## 2026-12-26 — Generic Provider Integration — OpenAI-compatible end-to-end
 
 Detailed reference: [Docs/GenericProviderIntegration-2026-12-26.md](Docs/GenericProviderIntegration-2026-12-26.md)
