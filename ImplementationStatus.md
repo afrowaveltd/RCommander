@@ -17,6 +17,8 @@
   visual loopback tests, plus the new visible Chrome toggle. Remaining work is listed in
   `Docs/VisualBrowserPlan-2026-12-26.md`.
 
+- Windows host verification after the three commits: `cargo build --locked --release --target x86_64-pc-windows-msvc -p rcommander` exit 0 (3m 59s, commit `2826f3d2`), GUI relaunched with the new binary (pid 26620). Hosted CI and full workspace test suite were not run in this session; targeted suites and Clippy/fmt are green. GUI hand test of the new Renew context / visible Chrome controls remains for the owner.
+
 ## 2026-12-26 — Automatic working-context regeneration (Priority 2)
 
 Full notes: [Docs/ContextRegeneration-2026-12-26.md](Docs/ContextRegeneration-2026-12-26.md).
