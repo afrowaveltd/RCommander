@@ -261,6 +261,7 @@ impl Model {
             self.agent_bindings(),
             "rcommander-desktop",
         )
+        .with_browser(self.scheduler_browser()?)
         .with_regeneration(regeneration))
     }
 
@@ -788,6 +789,21 @@ mod tests {
         model.config_dir_override = Some(fixture.to_path_buf());
         model.ai_backend = Some(backend);
         model
+    }
+
+    #[test]
+    fn scheduler_reuses_browser_only_inside_one_profile() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let backend = Arc::new(ScriptedBackend::new(vec![]));
+        let mut model = model(first.path(), backend);
+        model.build_agent_scheduler().unwrap();
+        let service = model.scheduler_browser().unwrap();
+        model.build_agent_scheduler().unwrap();
+        assert!(Arc::ptr_eq(&service, &model.scheduler_browser().unwrap()));
+        model.config_dir_override = Some(second.path().to_path_buf());
+        assert!(!Arc::ptr_eq(&service, &model.scheduler_browser().unwrap()));
+        assert!(model.shutdown_browser_workers(Duration::from_secs(1)));
     }
 
     fn wait_agent(model: &mut Model) {

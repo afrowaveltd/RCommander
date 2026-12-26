@@ -1241,11 +1241,11 @@ impl AgentScheduler {
         if request.status != InboxRequestStatus::Answered {
             return Ok(());
         }
-        let approved = request
-            .answer
-            .as_ref()
-            .is_some_and(|answer| !matches!(answer.kind, InboxAnswerKind::Reject));
-        if !approved {
+        if !browser_approved(
+            request.kind,
+            &request.expected,
+            request.answer.as_ref().map(|answer| answer.kind),
+        ) {
             return Ok(());
         }
         let origins: Vec<String> = request
@@ -1715,6 +1715,16 @@ fn record_provider_step(
     task.waiting_ms = task.waiting_ms.saturating_add(waiting_ms);
     task.speed_basis_points = Some(speed_basis_points);
     task.attempts = task.attempts.saturating_add(1);
+}
+
+fn browser_approved(
+    kind: InboxRequestKind,
+    expected: &InboxExpected,
+    answer: Option<InboxAnswerKind>,
+) -> bool {
+    kind == InboxRequestKind::Access
+        && matches!(expected, InboxExpected::Confirmation)
+        && answer == Some(InboxAnswerKind::Approve)
 }
 
 fn settle_waiting(task: &mut AgentTaskRecord, now: i64) {
@@ -2616,6 +2626,20 @@ mod tests {
             tokens: 3,
             action: ProviderAction::Browser { action },
         }
+    }
+
+    #[test]
+    fn browser_scope_needs_explicit_access_confirmation() {
+        use InboxAnswerKind::{Approve, Choice, Defer, Reject, Text};
+        let access = InboxRequestKind::Access;
+        let confirm = &InboxExpected::Confirmation;
+        assert!(browser_approved(access, confirm, Some(Approve)));
+        for answer in [None, Some(Text), Some(Choice), Some(Defer), Some(Reject)] {
+            assert!(!browser_approved(access, confirm, answer));
+        }
+        let question = InboxRequestKind::Question;
+        assert!(!browser_approved(question, confirm, Some(Approve)));
+        assert!(!browser_approved(access, &InboxExpected::Text, Some(Approve)));
     }
 
     fn access_ask_reply(context: &str, origin: &str) -> ProviderReply {
