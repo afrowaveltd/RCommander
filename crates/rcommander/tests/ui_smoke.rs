@@ -65,6 +65,20 @@ fn harness_allowing_tofu(mut app: RCommanderApp) -> egui_kittest::Harness<'stati
     let profile = tempfile::tempdir().unwrap();
     if app.model.config_dir_override.is_none() {
         app.model.config_dir_override = Some(profile.path().to_path_buf());
+        app.model.load_sessions();
+    }
+    if app.model.audit().path() == rcommander::paths::audit_path() {
+        let enabled = app.model.audit().enabled();
+        app.model.set_audit(rc_core::audit::AuditLog::new(
+            app.model.config_dir().join("audit.log"),
+            enabled,
+        ));
+    }
+    if app.settings_writer.path() == rcommander::paths::settings_path() {
+        app.settings_writer = SettingsWriter::with_current(
+            app.model.config_dir().join("settings.toml"),
+            &app.model.settings,
+        );
     }
     let mut harness = egui_kittest::Harness::builder()
         .with_accessibility_check(false)
@@ -6428,4 +6442,54 @@ fn soul_personality_editor_is_available_in_agent_settings_and_duplicates_safely(
     // Saving the custom profile persists it; the store lives under the isolated config dir.
     harness.state_mut().model.soul_editor_save(&mut soul);
     assert!(config.path().join("agent_souls.json").exists());
+}
+
+#[test]
+fn the_setup_guide_opens_language_first_and_renders_tree_and_step_detail() {
+    use rc_runtime::configuration::ConfigValue;
+
+    let (left, right) = fixture();
+    let application = app(left.path(), right.path());
+    let mut harness = harness_allowing_tofu(application);
+    harness.state_mut().model.open_setup_guide(true, None);
+    harness.run();
+    // The first screen is the welcome screen with language choices in their own scripts.
+    let _ = harness.get_by_label("setup.welcome.title");
+    assert!(harness.query_all_by_label("English").count() >= 1);
+    assert!(harness.query_all_by_label("Čeština").count() >= 1);
+    assert!(harness.query_all_by_label("العربية").count() >= 1);
+    harness.get_by_label("setup.welcome.first_setup").click();
+    harness.run();
+    assert!(!harness.state().model.setup_guide.welcome);
+    // The two-panel guide is visible with the title and the left tree / right detail.
+    let _ = harness.get_by_label("setup.title");
+    let _ = harness.get_by_label("setup.step.language");
+    let _ = harness.get_by_label("setup.current");
+    // Jump to AI text and preview an independent font size through the Guide controls.
+    harness
+        .state_mut()
+        .model
+        .setup_guide_select("appearance.fonts.ai.text");
+    harness.run();
+    let _ = harness.get_by_label("setup.step.fonts.ai.text");
+    let _ = harness.get_by_label("fonts.sample.ai");
+    harness.state_mut().model.setup_guide.edit_value = ConfigValue::font("", Some(21.0));
+    harness.state_mut().model.setup_guide_preview().unwrap();
+    harness.run();
+    let _ = harness.get_by_label("setup.proposal");
+    // The detail pane is a scroll area, so use the same model action the button dispatches;
+    // the next frame must still paint the applied value through the ordinary Guide path.
+    harness.state_mut().model.setup_guide_apply().unwrap();
+    harness.run();
+    assert_eq!(
+        harness.state().model.settings.fonts.ai.text_size,
+        Some(21.0)
+    );
+    // File panel font size is untouched.
+    assert_eq!(harness.state().model.settings.display.font_size, 14.0);
+    harness.get_by_label("setup.return_files").click();
+    harness.run();
+    assert!(!harness.state().model.setup_guide.open);
+    // Ordinary file panels are back with their files.
+    let _ = harness.get_by_label("alpha.txt");
 }

@@ -60,6 +60,7 @@ pub mod reveal;
 pub mod routing;
 pub mod search;
 pub mod sessions;
+pub mod setup_guide;
 pub mod souls;
 pub mod sources;
 pub mod surfaces;
@@ -868,6 +869,10 @@ pub struct Model {
     pub fonts_scanned: bool,
     /// Font choices that could not be loaded, so the options page can say which one failed.
     pub font_problems: Vec<String>,
+    /// Custom font roles installed on the egui context in the last theme pass.
+    pub installed_font_roles: Vec<String>,
+    /// The two-panel Setup Guide state (POL.0c.2), inactive until opened.
+    pub setup_guide: setup_guide::SetupGuideState,
     /// The prompt catalogue: built-in prompts plus the user's own (Phase 16.16).
     pub prompts: rc_core::prompt::Catalogue,
     /// Whether the catalogue has been read yet.
@@ -1171,6 +1176,8 @@ impl Model {
             fonts: Vec::new(),
             fonts_scanned: false,
             font_problems: Vec::new(),
+            installed_font_roles: Vec::new(),
+            setup_guide: setup_guide::SetupGuideState::default(),
             prompts: rc_core::prompt::Catalogue::default(),
             prompts_loaded: false,
             prompt_picker: prompts::PromptPicker::default(),

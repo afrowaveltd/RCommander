@@ -2270,6 +2270,136 @@ fn fonts_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
         model.report(text);
     }
 
+    // Independent AI workspace typography: never changes the file panels above.
+    ui.separator();
+    ui.label(egui::RichText::new(model.t("fonts.ai.title")).strong());
+    ui.label(
+        egui::RichText::new(model.t("fonts.ai.help"))
+            .small()
+            .color(palette.hidden),
+    );
+    for (role, label_key, size_label) in [
+        ("ai-text", "fonts.ai.text", "fonts.ai.text.size"),
+        ("ai-code", "fonts.ai.code", "fonts.ai.code.size"),
+        ("ai-activity", "fonts.ai.activity", "fonts.ai.activity.size"),
+    ] {
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(model.t(label_key)).strong());
+            let choices: &[rc_core::font::FontFile] = if role == "ai-text" {
+                &all_choices
+            } else {
+                &mono_choices
+            };
+            let (current_family, inherited_family, current_size, inherited_size, effective) =
+                match role {
+                    "ai-text" => (
+                        state.draft.fonts.ai.text_family.clone(),
+                        state.draft.fonts.body_family.clone(),
+                        state.draft.fonts.ai.text_size,
+                        state.draft.display.font_size,
+                        state
+                            .draft
+                            .fonts
+                            .ai
+                            .effective_text_size(state.draft.display.font_size),
+                    ),
+                    "ai-code" => (
+                        state.draft.fonts.ai.code_family.clone(),
+                        state.draft.fonts.mono_family.clone(),
+                        state.draft.fonts.ai.code_size,
+                        state.draft.fonts.mono_size,
+                        state
+                            .draft
+                            .fonts
+                            .ai
+                            .effective_code_size(state.draft.fonts.mono_size),
+                    ),
+                    _ => (
+                        state.draft.fonts.ai.activity_family.clone(),
+                        state.draft.fonts.ai.code_family.clone(),
+                        state.draft.fonts.ai.activity_size,
+                        state.draft.fonts.mono_size,
+                        state
+                            .draft
+                            .fonts
+                            .ai
+                            .effective_activity_size(state.draft.fonts.mono_size),
+                    ),
+                };
+            let shown = if current_family.trim().is_empty() {
+                format!(
+                    "{} ({})",
+                    model.t("fonts.ai.inherit"),
+                    if inherited_family.trim().is_empty() {
+                        model.t("fonts.default.body")
+                    } else {
+                        inherited_family.clone()
+                    }
+                )
+            } else {
+                current_family.clone()
+            };
+            egui::ComboBox::from_id_salt(("font-ai", role))
+                .selected_text(shown)
+                .width(240.0)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(
+                            current_family.trim().is_empty(),
+                            model.t("fonts.ai.inherit"),
+                        )
+                        .clicked()
+                    {
+                        set_ai_family(&mut state.draft.fonts, role, String::new());
+                    }
+                    for font in choices {
+                        if ui
+                            .selectable_label(current_family == font.family, font.label())
+                            .clicked()
+                        {
+                            set_ai_family(&mut state.draft.fonts, role, font.family.clone());
+                        }
+                    }
+                });
+            let mut inherit_size = current_size.is_none();
+            if ui
+                .checkbox(&mut inherit_size, model.t("fonts.ai.inherit_size"))
+                .changed()
+            {
+                set_ai_size(
+                    &mut state.draft.fonts,
+                    role,
+                    if inherit_size { None } else { Some(effective) },
+                );
+            }
+            if let Some(size) = match role {
+                "ai-text" => state.draft.fonts.ai.text_size.as_mut(),
+                "ai-code" => state.draft.fonts.ai.code_size.as_mut(),
+                _ => state.draft.fonts.ai.activity_size.as_mut(),
+            } {
+                ui.add(egui::DragValue::new(size).range(8.0..=48.0).suffix(" pt"));
+            } else {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "fonts.ai.inherited_size",
+                        &[("size", &inherited_size.to_string())],
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+            }
+            if ui.small_button(model.t("fonts.ai.reset")).clicked() {
+                set_ai_family(&mut state.draft.fonts, role, String::new());
+                set_ai_size(&mut state.draft.fonts, role, None);
+            }
+            ui.label(
+                egui::RichText::new(model.t(size_label))
+                    .small()
+                    .color(palette.hidden),
+            );
+        });
+    }
+
     // One row per role: family picker, then the size that belongs to it.
     for (role, label_key) in [
         ("body", "fonts.body"),
@@ -2364,6 +2494,34 @@ fn fonts_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             .monospace()
             .size(state.draft.fonts.mono_size.clamp(8.0, 48.0)),
     );
+    ui.separator();
+    ui.label(
+        egui::RichText::new(model.t("fonts.sample.ai"))
+            .small()
+            .color(palette.hidden),
+    );
+    let ai_size = state
+        .draft
+        .fonts
+        .ai
+        .effective_text_size(state.draft.display.font_size);
+    let ai_code = state
+        .draft
+        .fonts
+        .ai
+        .effective_code_size(state.draft.fonts.mono_size);
+    ui.label(egui::RichText::new(model.t("fonts.sample.ai.text")).size(ai_size));
+    ui.label(
+        egui::RichText::new("fn main() { println!(\"Ahoj\\n\"); }")
+            .monospace()
+            .size(ai_code),
+    );
+    ui.label(
+        egui::RichText::new(model.t("fonts.ai.note"))
+            .small()
+            .italics()
+            .color(palette.hidden),
+    );
     if !model.font_problems.is_empty() {
         ui.separator();
         for problem in &model.font_problems {
@@ -2376,6 +2534,22 @@ fn fonts_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState) {
             .italics()
             .color(palette.hidden),
     );
+}
+
+fn set_ai_family(fonts: &mut rc_core::config::Fonts, role: &str, family: String) {
+    match role {
+        "ai-text" => fonts.ai.text_family = family,
+        "ai-code" => fonts.ai.code_family = family,
+        _ => fonts.ai.activity_family = family,
+    }
+}
+
+fn set_ai_size(fonts: &mut rc_core::config::Fonts, role: &str, size: Option<f32>) {
+    match role {
+        "ai-text" => fonts.ai.text_size = size,
+        "ai-code" => fonts.ai.code_size = size,
+        _ => fonts.ai.activity_size = size,
+    }
 }
 
 fn set_family(fonts: &mut rc_core::config::Fonts, role: &str, family: String) {

@@ -418,6 +418,39 @@ pub fn shutdown_all() -> usize {
     count
 }
 
+/// Read-only ownership view for diagnostics: only engines RCommander itself started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedEngine {
+    pub executable: String,
+    pub models_dir: Option<String>,
+    pub engine_version: Option<String>,
+    pub loaded_model: Option<String>,
+    pub loaded_context: Option<u64>,
+}
+
+pub fn owned_engines() -> Vec<OwnedEngine> {
+    let map = SHARED_ENGINES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    map.as_ref()
+        .map(|engines| {
+            engines
+                .values()
+                .map(|provider| {
+                    let (loaded_model, loaded_context) = provider.loaded_state();
+                    OwnedEngine {
+                        executable: provider.executable.to_string_lossy().to_string(),
+                        models_dir: provider.models_dir_string(),
+                        engine_version: provider.engine_version(),
+                        loaded_model,
+                        loaded_context,
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Explicit detect/discovery for a configured engine without loading a model.
 pub fn inspect_engine(
     executable: &Path,

@@ -362,6 +362,9 @@ pub fn icon_text(icon: crate::icons::Icon) -> String {
 pub const FAMILY_BODY: &str = "rc-body";
 pub const FAMILY_HEADING: &str = "rc-heading";
 pub const FAMILY_MONO: &str = "rc-mono";
+pub const FAMILY_AI_TEXT: &str = "rc-ai-text";
+pub const FAMILY_AI_CODE: &str = "rc-ai-code";
+pub const FAMILY_AI_ACTIVITY: &str = "rc-ai-activity";
 
 /// Load the user's chosen font files and register them as families.
 ///
@@ -380,6 +383,13 @@ pub fn install_user_fonts(
         (FAMILY_BODY, "body", fonts.body_family.as_str()),
         (FAMILY_HEADING, "heading", fonts.heading_family.as_str()),
         (FAMILY_MONO, "mono", fonts.mono_family.as_str()),
+        (FAMILY_AI_TEXT, "ai-text", fonts.ai.text_family.as_str()),
+        (FAMILY_AI_CODE, "ai-code", fonts.ai.code_family.as_str()),
+        (
+            FAMILY_AI_ACTIVITY,
+            "ai-activity",
+            fonts.ai.activity_family.as_str(),
+        ),
     ] {
         if chosen.trim().is_empty() {
             continue;
@@ -600,7 +610,9 @@ fn install_bytes(
 /// The egui family of a text role, falling back to the built-in face.
 pub fn family(role: &str) -> egui::FontFamily {
     match role {
-        "body" | "heading" | "mono" => egui::FontFamily::Name(role_family(role).into()),
+        "body" | "heading" | "mono" | "ai-text" | "ai-code" | "ai-activity" => {
+            egui::FontFamily::Name(role_family(role).into())
+        }
         _ => egui::FontFamily::Proportional,
     }
 }
@@ -609,7 +621,57 @@ fn role_family(role: &str) -> &'static str {
     match role {
         "heading" => FAMILY_HEADING,
         "mono" => FAMILY_MONO,
+        "ai-text" => FAMILY_AI_TEXT,
+        "ai-code" => FAMILY_AI_CODE,
+        "ai-activity" => FAMILY_AI_ACTIVITY,
         _ => FAMILY_BODY,
+    }
+}
+
+/// The effective font for one AI workspace role, falling back to the inherited general face
+/// and finally the built-in face. A missing custom file never breaks the saved preference: the
+/// app simply renders this frame with the next readable fallback.
+pub fn ai_font_id(
+    fonts: &rc_core::config::Fonts,
+    display_size: f32,
+    role: &str,
+    installed: &[String],
+) -> egui::FontId {
+    let has = |role: &str| installed.iter().any(|entry| entry == role);
+    let name = |role: &str| egui::FontFamily::Name(role_family(role).into());
+    match role {
+        "text" => {
+            let size = fonts.ai.effective_text_size(display_size);
+            if !fonts.ai.text_family.trim().is_empty() && has("ai-text") {
+                egui::FontId::new(size, name("ai-text"))
+            } else if !fonts.body_family.trim().is_empty() && has("body") {
+                egui::FontId::new(size, name("body"))
+            } else {
+                egui::FontId::proportional(size)
+            }
+        }
+        "activity" => {
+            let size = fonts.ai.effective_activity_size(fonts.mono_size);
+            if !fonts.ai.activity_family.trim().is_empty() && has("ai-activity") {
+                egui::FontId::new(size, name("ai-activity"))
+            } else if !fonts.ai.code_family.trim().is_empty() && has("ai-code") {
+                egui::FontId::new(size, name("ai-code"))
+            } else if !fonts.mono_family.trim().is_empty() && has("mono") {
+                egui::FontId::new(size, name("mono"))
+            } else {
+                egui::FontId::monospace(size)
+            }
+        }
+        _ => {
+            let size = fonts.ai.effective_code_size(fonts.mono_size);
+            if !fonts.ai.code_family.trim().is_empty() && has("ai-code") {
+                egui::FontId::new(size, name("ai-code"))
+            } else if !fonts.mono_family.trim().is_empty() && has("mono") {
+                egui::FontId::new(size, name("mono"))
+            } else {
+                egui::FontId::monospace(size)
+            }
+        }
     }
 }
 
@@ -671,13 +733,19 @@ fn pick(installed: &[&'static str], role: &str, fallback: egui::FontId, size: f3
 /// A key that changes whenever the font settings change, so the theme can be reinstalled.
 pub fn font_signature(fonts: &rc_core::config::Fonts, body_size: f32) -> String {
     format!(
-        "{}|{}|{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}|{}|ai={}|{:?}|{}|{:?}|{}|{:?}",
         fonts.body_family,
         fonts.heading_family,
         fonts.mono_family,
         fonts.heading_size,
         fonts.mono_size,
-        body_size
+        body_size,
+        fonts.ai.text_family,
+        fonts.ai.text_size,
+        fonts.ai.code_family,
+        fonts.ai.code_size,
+        fonts.ai.activity_family,
+        fonts.ai.activity_size
     )
 }
 

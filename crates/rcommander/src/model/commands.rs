@@ -587,6 +587,10 @@ impl Model {
                 self.open_language_picker();
                 CommandOutcome::Ok
             }
+            "cm_setupguide" => {
+                self.open_setup_guide(false, None);
+                CommandOutcome::Ok
+            }
             "cm_config" => self.open_options_on(OptionsTab::Display),
             // The options pages that grew into features of their own deserve a way in that does
             // not make the user find the page first.

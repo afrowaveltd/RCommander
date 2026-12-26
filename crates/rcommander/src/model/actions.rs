@@ -172,6 +172,7 @@ pub const ACTION_GROUPS: &[(&str, &[(&str, &str)])] = &[
         "menu.configuration",
         &[
             ("cm_Config", "cmd.config"),
+            ("cm_SetupGuide", "cmd.setup_guide"),
             // Every account, network and wallet page has its own way in, matching the page title.
             ("cm_ProxySettings", "cmd.menu.proxy"),
             ("cm_GitHubSettings", "cmd.menu.github"),

@@ -229,6 +229,107 @@ pub struct Fonts {
     pub heading_size: f32,
     /// Size of monospaced text, in points.
     pub mono_size: f32,
+    /// Independent AI workspace typography (POL.0c.2). Older profiles inherit the general
+    /// file-manager appearance unless the owner sets these fields.
+    #[serde(default)]
+    pub ai: AiFonts,
+}
+
+/// Independent typography for the AI workspace: transcript, code blocks and technical activity.
+///
+/// Empty families and `None` sizes mean *inherit*: AI text follows the general body/mono faces,
+/// code follows the monospace face, and activity follows code. A change here never changes the
+/// file manager lists; the owner may set each role independently and reset it to inherit.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiFonts {
+    /// Family for assistant prose, user prompts and the composer; empty = body family.
+    pub text_family: String,
+    /// Point size for assistant prose; `None` = the file manager body size.
+    pub text_size: Option<f32>,
+    /// Family for fenced code and inline code in answers; empty = mono family.
+    pub code_family: String,
+    /// Point size for AI code; `None` = the monospaced size.
+    pub code_size: Option<f32>,
+    /// Family for tool/activity details in the AI workspace; empty = code family.
+    pub activity_family: String,
+    /// Point size for technical activity; `None` = the monospaced size.
+    pub activity_size: Option<f32>,
+}
+
+impl AiFonts {
+    /// True when every AI role inherits the general appearance.
+    pub fn all_inherited(&self) -> bool {
+        self.text_family.trim().is_empty()
+            && self.text_size.is_none()
+            && self.code_family.trim().is_empty()
+            && self.code_size.is_none()
+            && self.activity_family.trim().is_empty()
+            && self.activity_size.is_none()
+    }
+
+    /// Effective family for AI prose: explicit AI choice, then the file body face, then built-in.
+    pub fn effective_text_family<'a>(&'a self, body_family: &'a str) -> &'a str {
+        if self.text_family.trim().is_empty() {
+            body_family
+        } else {
+            self.text_family.as_str()
+        }
+    }
+
+    /// Effective family for AI code: explicit AI code choice, then the monospace face.
+    pub fn effective_code_family<'a>(&'a self, mono_family: &'a str) -> &'a str {
+        if self.code_family.trim().is_empty() {
+            mono_family
+        } else {
+            self.code_family.as_str()
+        }
+    }
+
+    /// Effective family for technical activity: explicit activity, then AI code, then mono.
+    pub fn effective_activity_family<'a>(&'a self, mono_family: &'a str) -> &'a str {
+        if !self.activity_family.trim().is_empty() {
+            self.activity_family.as_str()
+        } else {
+            self.effective_code_family(mono_family)
+        }
+    }
+
+    pub fn effective_text_size(&self, body_size: f32) -> f32 {
+        self.text_size.unwrap_or(body_size).clamp(8.0, 48.0)
+    }
+
+    pub fn effective_code_size(&self, mono_size: f32) -> f32 {
+        self.code_size.unwrap_or(mono_size).clamp(8.0, 48.0)
+    }
+
+    pub fn effective_activity_size(&self, mono_size: f32) -> f32 {
+        self.activity_size.unwrap_or(mono_size).clamp(8.0, 48.0)
+    }
+
+    pub fn families(&self) -> Vec<&str> {
+        [
+            self.text_family.as_str(),
+            self.code_family.as_str(),
+            self.activity_family.as_str(),
+        ]
+        .into_iter()
+        .filter(|family| !family.trim().is_empty())
+        .collect()
+    }
+
+    pub fn sanitise(&mut self) {
+        for value in [
+            &mut self.text_size,
+            &mut self.code_size,
+            &mut self.activity_size,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            *value = value.clamp(8.0, 48.0);
+        }
+    }
 }
 
 impl Default for Fonts {
@@ -239,6 +340,7 @@ impl Default for Fonts {
             mono_family: String::new(),
             heading_size: 18.0,
             mono_size: 14.0,
+            ai: AiFonts::default(),
         }
     }
 }
@@ -249,24 +351,28 @@ impl Fonts {
         self.body_family.trim().is_empty()
             && self.heading_family.trim().is_empty()
             && self.mono_family.trim().is_empty()
+            && self.ai.families().is_empty()
     }
 
-    /// Every family name the settings ask for.
+    /// Every family name the settings ask for (general roles and the independent AI roles).
     pub fn families(&self) -> Vec<&str> {
-        [
+        let mut families: Vec<&str> = [
             self.body_family.as_str(),
             self.heading_family.as_str(),
             self.mono_family.as_str(),
         ]
         .into_iter()
         .filter(|family| !family.trim().is_empty())
-        .collect()
+        .collect();
+        families.extend(self.ai.families());
+        families
     }
 
     /// Clamp sizes into a range that stays readable and cannot break a layout.
     pub fn sanitise(&mut self) {
         self.heading_size = self.heading_size.clamp(8.0, 48.0);
         self.mono_size = self.mono_size.clamp(8.0, 48.0);
+        self.ai.sanitise();
     }
 }
 

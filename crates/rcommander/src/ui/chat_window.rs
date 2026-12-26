@@ -258,6 +258,29 @@ pub fn pane(
     actions
 }
 
+/// Apply the independent AI typography to one chat surface without touching the file manager.
+/// Call inside a child scope so the global style and both file panels stay unchanged.
+pub fn apply_ai_typography(ui: &mut egui::Ui, model: &Model) {
+    let fonts = &model.settings.fonts;
+    let display = model.settings.display.font_size;
+    let installed = &model.installed_font_roles;
+    let text = crate::theme::ai_font_id(fonts, display, "text", installed);
+    let code = crate::theme::ai_font_id(fonts, display, "code", installed);
+    let activity = crate::theme::ai_font_id(fonts, display, "activity", installed);
+    let small = egui::FontId::new((text.size - 2.0).max(8.0), text.family.clone());
+    let style = ui.style_mut();
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, text.clone());
+    style.text_styles.insert(egui::TextStyle::Button, text);
+    style.text_styles.insert(egui::TextStyle::Small, small);
+    style.text_styles.insert(egui::TextStyle::Monospace, code);
+    style
+        .text_styles
+        .entry(egui::TextStyle::Name("ai-activity".into()))
+        .or_insert(activity);
+}
+
 /// The transcript and the input row, shared by the window and the panel.
 fn body(
     ui: &mut egui::Ui,
@@ -489,6 +512,7 @@ fn body(
     egui::Panel::bottom(("chat_input_row", compact))
         .resizable(false)
         .show(ui, |ui| {
+            apply_ai_typography(ui, model);
             // The prompt picker, when it is open, sits above the input so the choice is visible
             // while the text lands in the box below it.
             if model.prompt_picker.open {
@@ -631,6 +655,7 @@ fn body(
         transcript = transcript.vertical_scroll_offset(previous.offset);
     }
     let scroll = transcript.show(ui, |ui| {
+        apply_ai_typography(ui, model);
         // A read-only borrow: rendering needs the transcript, not the session.
         let lines = &model.chat_session.lines;
         if lines.is_empty() {

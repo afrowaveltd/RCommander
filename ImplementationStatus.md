@@ -20552,3 +20552,76 @@ wired into `ProviderKind`/Settings UI/dispatch or benchmark database. Commit
 - Hosted CI for `eda4b23f` at note time: Linux UI regressions run 51949882408
   **success**; Quality gates run 51949882372 **in_progress**. Previous run
   51944121177 (`f2a0d98d`) final conclusion: **cancelled**.
+
+
+### Setup Guide foundations slice (2026-12-26, after 31e08b92)
+
+- Added headless `rc_runtime::configuration` typed configuration registry (29 steps / 8 categories;
+  SG.1/SG.2/SG.5 foundation), `rcommander` Guide model (`model/setup_guide.rs`), two-panel UI view
+  (`ui/setup_guide_view.rs`), `--setup` startup flag and first-profile language-first welcome,
+  Guide menu door, `cm_setupguide`/`cm_setup` command, Guide LocalMaxxer actions and read-only
+  resource/diagnostic overview, independent AI font fields + scoped chat typography (uncommitted
+  prior slice in theme/chat_window completed in this commit), and `rcommander config ...` CLI.
+- Focused verification (Windows, 2026-12-26): `cargo fmt --all --check` clean;
+  `cargo clippy --locked -p rc-core -p rc-llm -p rc-runtime -p rcommander --all-targets -- -D warnings`
+  clean; `rc-runtime configuration::tests` 8 passed; `rcommander setup_guide::tests` 9 passed;
+  `rcommander --test i18n_keys` 5 passed; `rcommander --test ui_smoke the_setup_guide_opens_language_first...`
+  1 passed; isolated-profile CLI `config list --json`, `inspect appearance.theme --json`,
+  `preview/apply` JSON `ConfigValue` persisted `theme = "dark"` under temp profile,
+  `config search "local model" --json`, `config diagnose ai.localmaxxer --json`.
+- **Incident and recovery (must be read with the claim above):** the new UI smoke test originally
+  opened the Guide and applied a font before `harness_allowing_tofu` isolated the profile; the
+  harness helper had not redirected `SettingsWriter`, so the test wrote `Settings::default()` +
+  `fonts.ai.text_size = 21` to the owner's real `%APPDATA%\RCommander\settings.toml` and created
+  `setup-guide.json` there. `harness_allowing_tofu` was fixed like `harness_with_max_steps` to
+  redirect audit/settings writer and load sessions; rerun confirmed owner settings hash unchanged
+  during the test. Owner settings were restored from archived evidence: `connection-1` (Strata
+  `http://127.0.0.1:47831/v1`, enabled), `ollama-local-1` (`http://127.0.0.1:11434`, enabled),
+  model `ollama-local-1:ornith-1.5:9b` (observed metadata 9.0B / 6550813657 bytes, capabilities
+  text/reasoning/tool_calling/image_input) and chat route to that model; test-created
+  `setup-guide.json` removed and `fonts.ai` block removed (AI text size default again). `secrets.enc`,
+  `quota-ledger.toml`, `audit.log` and `chat-recovery/` were not modified. A previously present
+  `[proxy]` table (and any other non-default appearance/custom settings the owner had set after
+  the archived snapshot) could not be recovered from archived evidence; owner must re-check/reapply
+  those values. This is an honest data-loss note, not a clean handoff.
+- Open after this slice: full workspace test at this revision (running at handoff), release build,
+  commit/push and hosted CI check; SG.3–SG.6 and remaining Priority 7–10 items as listed in
+  Docs/SetupGuide-2026-12-26.md.
+
+
+### Follow-up verification and failures observed at this revision
+
+- First full `cargo test --locked --workspace --no-fail-fast` run after the slice: all 76 targets
+  ran; `rcommander --lib` 1298 passed/4 failed/13 ignored, `ui_smoke` 135/1 failed/1 ignored,
+  `command_inventory` 4/1, `rc-core --lib` 1007/1. Fixed real regressions: hardcoded Arabic preview
+  in the ordinary Settings Fonts page (now localized `fonts.sample.ai.text`; strict kittest glyph
+  check passes) and `cm_setupguide` orphan (added `cm_SetupGuide` to the Configuration action group
+  and localized `cmd.setup_guide`; menu button executes the command). The remaining failures were
+  non-deterministic under full-suite parallel load: `agent_soul` concurrent Windows file-sharing
+  os error 5, `hf_download` recovery timing, `clipboard_advisor_flow` copy timing,
+  `research_host` loopback accept/10053, and `mcpservers` non-blocking accept WouldBlock; each
+  passed when rerun individually (`research_host` passed on second attempt; `mcpservers` passed
+  individually after the second full run).
+- Second full workspace run: all targets green except `rcommander --lib` 1301 passed/1 failed/13
+  ignored (`model::mcpservers::tests::the_application_connector_never_falls_back_after_broker_denial`,
+  server-side nonblocking accept race); that test passed individually afterwards.
+- After the fixes: `ui_smoke` 136 passed/0 failed/1 ignored; `i18n_keys` 5 passed;
+  `setup_guide::tests` 9 passed; `rc-runtime configuration::tests` 8 passed; focused Clippy
+  `-p rc-core -p rc-llm -p rc-runtime -p rcommander --all-targets -- -D warnings` clean;
+  owner `settings.toml` SHA-256 unchanged across the isolated UI smoke and CLI runs.
+
+
+### Release build verification for the Setup Guide slice
+
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` -> EXIT=0 (3m51s);
+  `target/release/rcommander.exe` rebuilt 49,575,936 bytes at 2026-12-26 15:27.
+- Release CLI smoke on isolated profile
+  `C:/Users/mukwano/AppData/Local/hermes/cache/scratch/rc-setup-release-profile`:
+  `--version` -> `rcommander 20261226-142346-0.1.0-alpha-local+dirty (commit 31e08b924d16)`;
+  `config inspect appearance.fonts.ai.text --json` ok; `config list --level=simple --json` returned
+  15 simple-level steps; `config apply appearance.fonts.ai.text '{"kind":"font_style","family":"","size":22.0}' --json`
+  succeeded and persisted `text_size = 22.0` in the isolated settings file; `--help` shows `--setup`
+  and `config ...`; help footer reports the isolated settings path. Owner profile was not written
+  by these commands (SHA-256 check after UI/CLI runs: OK).
+- Hosted CI for the resulting commit is not yet verified at the time of writing; no release tag or
+  publish was made.

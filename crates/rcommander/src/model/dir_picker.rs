@@ -15,6 +15,7 @@ pub enum DirPickerTarget {
     HfStorageReattach,
     RuntimePackage,
     BootstrapStorage,
+    SetupLocalMaxxerModels,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -357,6 +358,13 @@ impl Model {
                 ..
             } => {
                 self.bootstrap_runtime_apply_picker_outcome(outcome);
+            }
+            DirPickerOutcome::Chosen {
+                target: DirPickerTarget::SetupLocalMaxxerModels,
+                path,
+            } => {
+                self.setup_guide_localmaxxer_edit("models_dir", path.to_string_lossy().to_string());
+                self.setup_guide.message = self.t("setup.localmaxxer.models_dir_set").to_string();
             }
             DirPickerOutcome::Chosen { .. } => {
                 self.hf_storage_apply_picker_outcome(outcome);

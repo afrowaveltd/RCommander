@@ -256,6 +256,8 @@ impl RCommanderApp {
         self.font_signature = signature;
         self.fonts_installed = true;
         self.model.font_problems = failures;
+        self.model.installed_font_roles =
+            installed.iter().map(|role| (*role).to_string()).collect();
     }
 
     /// Name of the theme currently applied to the window.
@@ -879,6 +881,14 @@ impl RCommanderApp {
                     }
                 });
             }
+            ui.separator();
+            if ui
+                .button(self.model.t("setup.menu"))
+                .on_hover_text(self.model.t("setup.menu.hint"))
+                .clicked()
+            {
+                self.model.execute("cm_setupguide");
+            }
             let pending = self.model.agent_inbox_pending_count();
             if pending > 0 {
                 ui.separator();
@@ -988,6 +998,13 @@ impl RCommanderApp {
         // The area the panels are about to fill; a maximized or pinned window covers exactly this.
         self.workspace_rect = ui.max_rect();
         let palette = self.palette.clone();
+        if self.model.setup_guide.open {
+            // The Guide borrows the central workspace; both file panels keep every tab, path,
+            // selection and scroll position untouched behind it.
+            self.panel_rects = [None, None];
+            crate::ui::setup_guide_view::show(ui, &mut self.model, &palette);
+            return;
+        }
         use crate::model::DocumentPlacement;
         if self
             .model

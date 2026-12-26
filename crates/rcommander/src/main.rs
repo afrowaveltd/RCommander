@@ -15,11 +15,12 @@ const HELP: &str = "\
 RCommander — a cross-platform dual-pane file manager
 
 USAGE:
-    rcommander [--chat | --chat-pane] [--room] [--task-board] [--ai-setup] [--hf-storage] [LEFT_DIR] [RIGHT_DIR]
+    rcommander [--chat | --chat-pane] [--room] [--task-board] [--ai-setup] [--hf-storage] [--setup] [LEFT_DIR] [RIGHT_DIR]
     rcommander mcp [--ask | --yes | --no-ask]
     rcommander providers list|inspect <id>|test <id>|diagnose <id> [--json] [--allow-remote]
     rcommander models list [--json]
     rcommander resources status [--json]
+    rcommander config list|search <intent>|inspect <step>|diagnose <step>|preview <step> <json>|apply <step> <json> [--json]
     rcommander --help | --version
 
 OPTIONS:
@@ -29,6 +30,7 @@ OPTIONS:
     --task-board      open the Agent Task Board and Agent Browser controls on startup
     --ai-setup        open the First AI Setup / Hugging Face browser on startup
     --hf-storage      open the model storage manager on startup
+    --setup           open the two-panel Setup Guide (language first on a fresh profile)
     -h, --help        show this help
     -V, --version     print the version
     mcp               run as a Model Context Protocol server on stdio
@@ -84,6 +86,7 @@ fn main() {
         task_board: args.iter().any(|a| a == "--task-board"),
         ai_setup: args.iter().any(|a| a == "--ai-setup"),
         hf_storage: args.iter().any(|a| a == "--hf-storage"),
+        setup: args.iter().any(|a| a == "--setup"),
     };
     if let Err(e) = run_gui(left, right, startup) {
         eprintln!("rcommander: {e}");
@@ -99,6 +102,7 @@ struct Startup {
     task_board: bool,
     ai_setup: bool,
     hf_storage: bool,
+    setup: bool,
 }
 
 fn run_gui(
@@ -106,7 +110,13 @@ fn run_gui(
     right: Option<Location>,
     startup: Startup,
 ) -> Result<(), String> {
+    // Existing profiles keep ordinary startup; a fresh interactive profile opens the language-first
+    // welcome screen, and `--setup` opens the Guide on demand for any profile.
+    let first_profile = !rcommander::paths::settings_path().exists();
     let mut app = RCommanderApp::boot(left, right);
+    if startup.setup || first_profile {
+        app.model.open_setup_guide(first_profile, None);
+    }
     if startup.chat {
         app.model.show_chat_panel = true;
     }

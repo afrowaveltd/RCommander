@@ -29,6 +29,9 @@ struct Options {
 /// Run a diagnostics subcommand. Returns `None` when `args` is not a diagnostics command.
 pub fn run(args: &[String]) -> Option<i32> {
     let first = args.first()?.as_str();
+    if first == "config" {
+        return Some(run_config(&args[1..]));
+    }
     if !matches!(first, "providers" | "models" | "resources") {
         return None;
     }
@@ -464,4 +467,284 @@ fn resources_status(options: &Options) -> Result<(), Failure> {
         println!("  active reservations: {}", overview.active_reservations);
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Typed configuration contract CLI (POL.0c.2) — same registry as Guide/Settings
+// ---------------------------------------------------------------------------
+
+fn run_config(args: &[String]) -> i32 {
+    let mut json = false;
+    let mut level = rc_runtime::configuration::ConfigLevel::Simple;
+    let mut target: Option<String> = None;
+    let mut positional = Vec::new();
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else if let Some(value) = arg.strip_prefix("--level=") {
+            level = match value {
+                "advanced" => rc_runtime::configuration::ConfigLevel::Advanced,
+                "full" => rc_runtime::configuration::ConfigLevel::Full,
+                _ => rc_runtime::configuration::ConfigLevel::Simple,
+            };
+        } else if let Some(value) = arg.strip_prefix("--target=") {
+            target = Some(value.to_string());
+        } else if arg.starts_with('-') {
+            eprintln!("rcommander config: unknown option {arg}");
+            return EXIT_USAGE;
+        } else {
+            positional.push(arg.clone());
+        }
+    }
+    let model = match load_model() {
+        Ok(model) => model,
+        Err(failure) => {
+            eprintln!("rcommander config: {}", failure.message);
+            return failure.exit;
+        }
+    };
+    let step = positional.get(1).map(String::as_str);
+    let value_text = positional.get(2).map(String::as_str);
+    let result = match positional.first().map(String::as_str) {
+        Some("list") => {
+            if json {
+                let categories: Vec<Value> = rc_runtime::configuration::categories()
+                    .iter()
+                    .map(|category| {
+                        let steps: Vec<Value> =
+                            rc_runtime::configuration::steps_for_category(category.id, level)
+                                .into_iter()
+                                .map(|step| {
+                                    json!({
+                                        "id": step.id,
+                                        "title_key": step.title_key,
+                                        "help_key": step.help_key,
+                                        "level": format!("{:?}", step.level).to_lowercase(),
+                                        "owner": step.owner,
+                                        "manual_only": step.manual_only,
+                                        "agent_access": step.agent_access,
+                                        "destination": step.destination.code(),
+                                        "goal_aliases": step.goal_aliases,
+                                        "prerequisites": step.prerequisites,
+                                        "dependents": step.dependents,
+                                    })
+                                })
+                                .collect();
+                        json!({
+                            "id": category.id,
+                            "title_key": category.title_key,
+                            "description_key": category.description_key,
+                            "steps": steps,
+                        })
+                    })
+                    .collect();
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({"ok": true, "categories": categories}))
+                        .unwrap()
+                );
+            } else {
+                for category in rc_runtime::configuration::categories() {
+                    println!("{} ({})", category.id, category.title_key);
+                    for step in rc_runtime::configuration::steps_for_category(category.id, level) {
+                        println!(
+                            "  {}\t{}\t{}\t{}",
+                            step.id,
+                            step.title_key,
+                            step.destination.code(),
+                            if step.manual_only {
+                                "manual"
+                            } else if step.agent_access {
+                                "typed+agent"
+                            } else {
+                                "typed"
+                            }
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        Some("search") => {
+            let query = positional.get(1).map(String::as_str).unwrap_or("");
+            let found = rc_runtime::configuration::search(query, level);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "ok": true,
+                        "query": query,
+                        "steps": found.iter().map(|step| json!({
+                            "id": step.id, "title_key": step.title_key,
+                            "destination": step.destination.code(),
+                            "goal_aliases": step.goal_aliases,
+                        })).collect::<Vec<_>>()
+                    }))
+                    .unwrap()
+                );
+            } else if found.is_empty() {
+                println!("No configuration step matches {query:?}.");
+            } else {
+                for step in found {
+                    println!(
+                        "{}\t{}\t{}",
+                        step.id,
+                        step.title_key,
+                        step.destination.code()
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("inspect") => {
+            let Some(step) = step else {
+                return EXIT_USAGE;
+            };
+            match rc_runtime::configuration::inspect(&model.settings, step, target.as_deref(), &[])
+            {
+                Ok(state) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({"ok": true, "state": state}))
+                                .unwrap()
+                        );
+                    } else {
+                        println!("{}: {}", state.step_id, state.status.key());
+                        println!("  current: {:?}", state.current);
+                        println!("  effective: {:?}", state.effective);
+                        for line in state.evidence {
+                            println!("  - {line}");
+                        }
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(Failure::failed(error.to_string(), "config.invalid")),
+            }
+        }
+        Some("diagnose") => {
+            let Some(step) = step else {
+                return EXIT_USAGE;
+            };
+            let diagnosis =
+                rc_runtime::configuration::diagnose(&model.settings, step, target.as_deref());
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({"ok": true, "diagnosis": diagnosis}))
+                        .unwrap()
+                );
+            } else {
+                println!("{}: {}", diagnosis.step_id, diagnosis.status.key());
+                for finding in &diagnosis.findings {
+                    println!("  - {finding}");
+                }
+            }
+            Ok(())
+        }
+        Some("preview") | Some("apply") => {
+            let (Some(step), Some(text)) = (step, value_text) else {
+                return EXIT_USAGE;
+            };
+            let value: rc_runtime::configuration::ConfigValue = match serde_json::from_str(text) {
+                Ok(value) => value,
+                Err(error) => {
+                    eprintln!("rcommander config: value must be a JSON ConfigValue: {error}");
+                    return EXIT_USAGE;
+                }
+            };
+            let patch = rc_runtime::configuration::ConfigPatch {
+                step_id: step.to_string(),
+                target: target.clone(),
+                value,
+            };
+            let revision = rc_runtime::configuration::revision(&model.settings);
+            match rc_runtime::configuration::propose(&model.settings, patch, revision) {
+                Ok(proposal) => {
+                    if positional.first().map(String::as_str) == Some("preview") {
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(
+                                    &json!({"ok": true, "proposal": proposal})
+                                )
+                                .unwrap()
+                            );
+                        } else {
+                            println!(
+                                "Proposal {} ({} change(s))",
+                                proposal.id,
+                                proposal.changes.len()
+                            );
+                            for change in &proposal.changes {
+                                println!(
+                                    "  {}: {:?} -> {:?}",
+                                    change.step_id, change.before, change.after
+                                );
+                            }
+                            for warning in &proposal.warnings {
+                                println!("  warning: {} — {}", warning.code, warning.detail);
+                            }
+                        }
+                        Ok(())
+                    } else {
+                        let mut settings = model.settings.clone();
+                        match rc_runtime::configuration::apply(&mut settings, &proposal) {
+                            Ok(receipt) => {
+                                let path = crate::paths::settings_path();
+                                if let Err(error) = settings.save(&path) {
+                                    Err(Failure::failed(
+                                        format!("settings save failed: {error}"),
+                                        "config.save",
+                                    ))
+                                } else if json {
+                                    println!(
+                                        "{}",
+                                        serde_json::to_string_pretty(
+                                            &json!({"ok": true, "receipt": receipt})
+                                        )
+                                        .unwrap()
+                                    );
+                                    Ok(())
+                                } else {
+                                    println!(
+                                        "Applied {} change(s); revision {:x} -> {:x}",
+                                        receipt.changes.len(),
+                                        receipt.before_revision,
+                                        receipt.after_revision
+                                    );
+                                    Ok(())
+                                }
+                            }
+                            Err(error) => Err(Failure::failed(error.to_string(), "config.stale")),
+                        }
+                    }
+                }
+                Err(error) => Err(Failure::failed(error.to_string(), "config.proposal")),
+            }
+        }
+        _ => {
+            eprintln!(
+                "usage: rcommander config list|search <intent>|inspect <step>|diagnose <step>|preview <step> <json-value>|apply <step> <json-value> [--target=<id>] [--level=simple|advanced|full] [--json]"
+            );
+            return EXIT_USAGE;
+        }
+    };
+    match result {
+        Ok(()) => EXIT_OK,
+        Err(failure) => {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &json!({"ok": false, "error": failure.message, "code": failure.code})
+                    )
+                    .unwrap()
+                );
+            } else {
+                eprintln!("rcommander config: {}", failure.message);
+            }
+            failure.exit
+        }
+    }
 }

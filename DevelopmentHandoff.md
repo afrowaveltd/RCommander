@@ -1,3 +1,38 @@
+## 2026-12-26 — Setup Guide foundations (POL.0c.2 / SG.1–SG.2 partial)
+
+Status: implementation written; focused tests/clippy green; full workspace run showed only a known
+nonblocking-accept flake in `model::mcpservers` (passes individually), plus fixed fonts/command
+inventory regressions. Release build started at handoff; verify its log before merge. No release
+tag/publish. Read the new
+`## Implementation evidence` section in [Docs/SetupGuide-2026-12-26.md](Docs/SetupGuide-2026-12-26.md)
+and the incident note in [ImplementationStatus.md](ImplementationStatus.md).
+
+Implemented:
+- `crates/rc-runtime/src/configuration.rs`: typed categories/steps, `list/search/inspect/propose/
+  apply/revert/diagnose`, atomic non-secret `SetupProgress`, every `OptionsTab` destination covered
+  (wallet page + read-only secret status added).
+- `crates/rcommander/src/model/setup_guide.rs` + `ui/setup_guide_view.rs`: Guide model and two-panel
+  view, welcome/language-first for fresh profile, `--setup`, menu/`cm_setupguide`, level and
+  assistance choices, Back/Next/Skip/Save/Cancel/Return, preview/apply/revert, options/wallet
+  jumps, LocalMaxxer fields/detect/discover/use, resource/diagnostic overview, RTL pane order.
+- `rc-core` AiFonts (independent AI family/size, inherit, sanitise) + `theme.rs`/`chat_window.rs`
+  scoped AI typography; `rcommander config ...` CLI and diagnostics wording; EN/CS/AR keys in both
+  locale copies; tests `setup_guide::tests` (9), `configuration::tests` (8), i18n (5), ui smoke (1).
+
+Known incident: UI smoke initially wrote the owner settings due to missing settings-writer
+isolation; helper fixed, owner settings restored from archived provider/model/route evidence.
+Proxy/custom appearance not recoverable; see ImplementationStatus. Never open/write a real profile
+from tests; always redirect model config dir **and** `SettingsWriter`/audit before the first frame.
+
+Next actions:
+1. Check the release build log (`$TMPDIR/release-setup.log`), commit/push `main` and verify hosted CI;
+   re-run the `mcpservers` flake or fix its nonblocking accept race if it recurs.
+2. Complete SG.3: Ollama installation/start, HF download/register, LocalMaxxer browse-executable,
+   test inference, startup/idle-unload controls, Strata wallet repair; then SG.4 bounded contextual
+   assistant and temporary approved remote rescue; SG.6 transcript/tool grouping; agent typed
+   operations parity.
+3. Do not launch heavy inference while the owner's LocalMaxxer/Qwen is active.
+
 ## 2026-12-26 — Next integration work · POL.0c.2 Setup Guide
 
 Use [the Setup Guide contract](Docs/SetupGuide-2026-12-26.md) and its

@@ -367,3 +367,79 @@ native Windows, native Linux, live integration and manual verification separatel
 in [Implementation Status](../ImplementationStatus.md). Publish help only for
 entry points that work. A Windows binary that starts is not evidence that a
 user completed the Guide.
+
+
+## Implementation evidence — 2026-12-26 (headless, Guide model/UI and CLI)
+
+This section records what is actually implemented and verified. It does not change the SG.1–SG.6
+target contract above.
+
+### Available
+
+- `rc_runtime::configuration` (new, headless, single owner of the typed contract): stable category,
+  step, value and destination identities; list/describe/search-by-intent (`search`), inspect
+  current/effective/source/dependencies, `propose` with baseline revision and readable change list
+  (including derived changes), `apply` at the same revision, `revert` when nothing else changed,
+  `diagnose` (read-only, no network or model load), non-secret `SetupProgress` save/load/resume in
+  `setup-guide.json` with schema version and atomic write. Corrupt progress is reported and left
+  untouched. No second configuration store: apply mutates the existing `Settings` owner through
+  the same serialisation and `revision()` fingerprints it.
+- Step coverage maps every `OptionsTab::all()` tab (`dialog.config.*`) to at least one stable step
+  destination; `wallet.page` and `wallet.credentials` open the existing native wallet dialog.
+  `system.reset` is deliberately `manual_only` and not agent-accessible; credentials are
+  `SecretStatus` only (never editable or emitted).
+- Independent AI typography fields in `rc_core::config::Settings` (`fonts.ai.text/code/activity`
+  family and optional size; inherit by default; sanitised 8–48 pt; old files load unchanged). The
+  AI chat workspace applies them only inside its own child scope; file-panel fonts stay untouched.
+- `rcommander --setup` opens the Guide on demand; a fresh interactive profile (no existing
+  `settings.toml`) opens the language-first welcome screen; an existing profile keeps ordinary
+  startup. Welcome offers first setup, full guide, continue, or open files. The Guide is an
+  additional workspace over the two panels: Save for later / Cancel / Return to files do not
+  alter the panels' tabs, paths, cursor, history or scroll positions.
+- Two-panel Guide view: left expandable category/subcategory/step tree with search, status markers
+  and selection; right step description, current/effective/source, prerequisites, evidence,
+  editable typed controls, live AI font sample (Czech diacritics, Arabic RTL, code), preview /
+  apply / revert, related Settings/wallet destination, Back/Next/Skip/Save/Cancel/Return, level and
+  assistance selectors (Simple/Advanced/Full; Manual/Help/Delegate), RTL-aware pane order. Opening
+  the Guide does not stop background operations.
+- LocalMaxxer chapter in the Guide: edit executable / models directory, browse models directory
+  through the existing directory picker, Detect engine (bounded handshake, no model load), Discover
+  models, Use this model in chat, RCommander-owned engine count/state. Independently started
+  LocalMaxxer applications are never attached to, unloaded or terminated. `Detect engine` and
+  `Discover models` go through the existing routing/owner methods. No duplicate model copies.
+- Diagnostics: `rcommander config list|search|inspect|diagnose|preview|apply` (JSON and text,
+  `--level`, `--target`, `--json`) shares the same registry and proposal/apply path as the Guide;
+  `rcommander resources status` remains the CLI resource view and the Guide shows the same
+  measured overview (`guide_resource_lines`), including the explicit unknown-VRAM explanation
+  and RCommander-owned engines. `rcommander config apply` writes through `Settings::save` and
+  prints no secrets.
+- Localization keys added in EN/CS/AR (both repository copies), including RTL and Arabic welcome
+  labels; i18n key test passes. Keyboard focus follows egui controls; Escape/Return to files and
+  all actions are ordinary buttons/widgets.
+
+### Coverage by Guide category (verified on Windows fixtures only; Linux not run this slice)
+
+| Category | State | Manual | Automated/config typed | AI-assisted | Verified Windows | Remaining limitation |
+| --- | --- | --- | --- | --- | --- | --- |
+| Language | Available | Yes | Yes — choice, immediate direction/labels | No assistant yet | Unit + UI + CLI | Linux native run pending |
+| Appearance/theme | Partial | Yes | Yes — theme choice preview/apply/revert | No | Unit + UI | Colors editor stays in Settings; high-contrast visual check manual |
+| AI fonts | Available | Yes | Yes — independent family/size, sample, apply/revert | No | Unit + UI | Full font-discovery edge cases (missing file recovery) not all re-exercised |
+| File/editor/packer/network/FTP/GitHub/wallet/security/shortcuts/maintenance | Manual instructions + Settings jumps | Yes | Typed for proxy/theme/fonts/model settings; others destination-only | No | Registry destination coverage test | Not every page rewritten; destructive reset manual-only |
+| AI providers (Ollama/Strata/DeepSeek/etc.) | Partial | Yes (Settings) | Connection enable typed; diagnostics read-only | No contextual assistant or guided installer yet | Unit/CLI | Ollama install/start, HF download/register, Strata wallet repair and temporary remote rescue not implemented in this slice |
+| LocalMaxxer | Partial–Available | Yes | Detect/discover/use/edit fields; no Test inference button | No | Live engine evidence from earlier slice; typed Guide model tests | Browse-executable file picker, explicit startup/idle-unload controls, test-inference button and live Guide GUI run not yet done |
+| Models/context/routing/agents/plugins/MCP/wallet/resources | Manual/diagnostic | Yes | Model context/enable typed; diagnostics/resources read-only summary | No | Unit/CLI | Agent runtime exposure of typed operations not yet verified; full resource admission in scheduler/verification pending |
+
+### Acceptance scenarios (SG.1–SG.6) status
+
+- Partially verified by unit model tests and one `egui_kittest` smoke: fresh profile language first
+  (including `ar` RTL switch), first setup, theme apply, skip AI step honest status, AI font
+  preview/apply/revert and file font unchanged, stale proposal rejection, save/resume/restart,
+  corrupt progress untouched, return to files with panel state, Options destination coverage,
+  provider-disable derived changes, LocalMaxxer bad-binary detection and field editing, secret
+  step read-only and wallet jump. CLI smoke on an isolated temp profile verified `config list`,
+  `inspect`, `preview`, `apply`, `search`, `diagnose` and persisted theme=dark.
+- Not yet verified/implemented: real Guide keyboard traversal end-to-end, full first-run GUI
+  launch, missing-font recovery, concurrent manual edit via UI while proposal pending, Ollama
+  install path, HF download/registration, Strata repair/temporary assistant, SG.4 contextual
+  assistant, SG.6 transcript changes, and all Linux runs. These remain open in the backlog; do not
+  read this slice as SG.1–SG.6 closure.
