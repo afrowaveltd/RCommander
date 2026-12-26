@@ -2639,7 +2639,11 @@ mod tests {
         }
         let question = InboxRequestKind::Question;
         assert!(!browser_approved(question, confirm, Some(Approve)));
-        assert!(!browser_approved(access, &InboxExpected::Text, Some(Approve)));
+        assert!(!browser_approved(
+            access,
+            &InboxExpected::Text,
+            Some(Approve)
+        ));
     }
 
     fn access_ask_reply(context: &str, origin: &str) -> ProviderReply {
