@@ -810,8 +810,18 @@ impl Model {
             "cm_exit" => CommandOutcome::Quit,
             "cm_minimize" => CommandOutcome::Minimize,
             "cm_configsavesettings" | "cm_savesettings" => {
-                match self.settings.save(&rc_core::config::default_config_path()) {
-                    Ok(()) => CommandOutcome::Ok,
+                let path = self.config_file("settings.toml");
+                let history =
+                    rc_core::config_history::SettingsHistory::in_profile(&self.config_dir());
+                let baseline = rc_core::config_history::file_digest(&path);
+                match history.save(
+                    &path,
+                    &self.settings,
+                    "command.save_settings",
+                    rc_core::config_history::unix_now(),
+                    baseline.as_deref(),
+                ) {
+                    Ok(_) => CommandOutcome::Ok,
                     Err(e) => CommandOutcome::Failed(e.to_string()),
                 }
             }

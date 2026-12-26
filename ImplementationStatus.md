@@ -1,5 +1,98 @@
 # Implementation Status
 
+## 2026-12-26 — Provider capability modules, test isolation, config history and CI green slice
+
+Implemented and verified on this Windows host (revision on `main` after `b12a3af4`; hosted CI
+check pending at the time of writing this entry — see below):
+
+- **Priority 0A — centralized test-profile isolation.** New
+  `rc_core::profile_dir::TemporaryProfile` (owned unique temp profile removed on drop, two
+  unit tests). `Model::boot` automatically uses an isolated temporary profile in unit tests
+  (`cfg(test)`), `Model::boot_isolated` / `Model::boot_in_profile` for integration fixtures;
+  `RCommanderApp::with_strings` isolates before any store resolves; `RCommanderApp::new`
+  always derives the `SettingsWriter` path from the model profile (`config_file("settings.toml")`)
+  instead of the ambient production path; `Model` boot audit/egress placeholders derive from
+  the resolved profile; `commands.rs` save command no longer uses `default_config_path()`;
+  `ui_smoke` harness re-points audit/writer whenever a test changes the profile after
+  construction. New integration test `rcommander --test test_profile_isolation` (2 passed)
+  drives init, a settings save, Setup Guide progress, audit write and drop, and asserts the
+  ambient profile files (settings/audit/sessions/setup-guide/hotlist) are byte-for-byte
+  unchanged (and the ambient profile dir is not created when absent).
+- **Priority 0B — versioned configuration backup and recovery.** New
+  `rc_core::config_history` (8 unit tests): validated atomic writes via `atomic_file`,
+  `StoreLock`, bounded history (default 12, configurable, pruning tested), stored sanitized
+  `Settings` TOML only (password fields never serialized; corrupt-file copies have
+  credential-looking lines redacted), digest verification, stale-baseline rejection, refusal to
+  overwrite a corrupt settings file, recovery of the newest valid backup with redacted corrupt
+  copy and explicit `LoadSource::Recovered`, unrecoverable case left untouched, origin
+  tracking, leaf-key diff and selective rollback (`restore_keys`) plus full rollback.
+  `SettingsWriter` now saves through history with `origin = settings.auto`, stale guard and
+  digest tracking (8 settings_writer tests pass); `RCommanderApp::boot` and CLI `load_model`
+  load through `load_or_recover` and report recovery/corruption on the status line/stderr;
+  `rcommander config history|inspect-history|rollback [--keys=...]` added; `config apply`
+  writes with origin `cli.config.apply:<step>` and stale baseline; policy preapproval saves
+  use history with `agent.preapproval*` origins. Not done: GUI history browser/rollback
+  controls (CLI only), localized recovery message keys.
+- **Priority 0B backup investigation (read-only).** `%APPDATA%/RCommander` contains only
+  `settings.toml`, `secrets.enc`, `quota-ledger.toml`, `audit.log` and `chat-recovery/` — no
+  `.bak`, no `settings-history/`, no second copy. `%LOCALAPPDATA%/RCommander` is empty. No
+  `settings*.toml` exists in the repository or git history. The untracked
+  `hermes-backup-2026-12-26-012521-ad77c0a0.zip` in the repo root is a Hermes profile backup
+  (skills/config/state) and contains no RCommander configuration. No additional recoverable
+  settings were found; the owner profile was not modified during this investigation.
+- **Priority 0C — deterministic LocalMaxxer inspection + flaky MCP test.**
+  `rc_runtime::configuration` now takes an explicit `InspectionEnvironment` (plain data,
+  passive file-existence check only) via `inspect_with_environment` / `diagnose_with_environment`;
+  `inspect`/`diagnose` delegate to the host probe for production. `configuration::tests` 8
+  passed: missing executable -> "not found", installed fixture executable -> "found (passive
+  check, not started)" with a probe script asserting its marker file is never created and the
+  file is unmodified, dangling path -> "not found", connection executable present/missing
+  cases, `diagnose_with_environment`. `mcpservers::tests::the_application_connector_never_falls_back_after_broker_denial`
+  replaced its single non-blocking `accept` kind assertion with a bounded 200 ms quiet-listener
+  poll that treats Windows transient `ConnectionAborted`/`Reset`/`Interrupted` as quiet but
+  fails on any accepted connection; passed locally (1 passed).
+- **Priority 1 — architecture direction + verified vertical slice.** Added plan section with
+  PROV.1–PROV.5, LIB.1–LIB.4, HOM.1–HOM.5, COM.1–COM.3, SG.3–SG.6 and six architecture docs:
+  `Docs/ProviderCapabilityArchitecture-2026-12-26.md`,
+  `Docs/LocalMaxxerEngineOnly-2026-12-26.md`, `Docs/SharedModelLibrary-2026-12-26.md`,
+  `Docs/FamilyHouse-2026-12-26.md`, `Docs/CommunityHardwareProfiles-2026-12-26.md`,
+  `Docs/ArchitectureReview-2026-12-26.md` (12 review answers), plus a Setup Guide update note.
+  New `rc_core::provider_operations` (11 tests): 51-operation versioned catalogue,
+  availability states, provenance, declaration vs host `verified`, `CapabilitySource`,
+  `CapabilityRegistry` deterministic resolution (owner preference > built-in > extensions by
+  priority/id/version), no implicit takeover, `suppliers`, authorization gate,
+  `ContextFacts`, built-in sources for all existing `ProviderKind`s plus generic OpenAI
+  protocol. New `rc_core::provider_plugin` (5 tests): `plugins/providers/<id>/provider.toml`
+  discovery as data (never executes), compatibility limits (API/app version/provider
+  protocol), declarative/process kind, operations with optional `requires_authorization`,
+  credits, broken/duplicate/unknown-operation problems reported not fatal. Integration test
+  `rcommander --test provider_capability_plugin` (1 passed) proves a synthetic package
+  installed after build is discovered, inactive while disabled, enabled to supply
+  `set_context_size` with `PluginReported` provenance/`verified=false` while built-in
+  `generate` wins, authorization-gated repair refuses without approval, incompatible version
+  rejected, removal preserves saved config and inference, reinstall recovers capability.
+- **Verification commands (Windows, 2026-12-26):** `cargo fmt --all --check` clean; `cargo clippy
+  --locked -p rc-core -p rc-runtime -p rcommander --all-targets -- -D warnings` clean;
+  `rc-core --lib config_history` 8/8; `rc-core --lib provider_operations` 11/11;
+  `rc-core --lib provider_plugin` 5/5; `rc-core --lib profile_dir` 2/2;
+  `rc-runtime --lib configuration::tests` 8/8; `rcommander --lib settings_writer` 9/9;
+  `rcommander --lib mcpservers::tests::the_application_connector_never_falls_back_after_broker_denial`
+  1/1; `rcommander --test test_profile_isolation` 2/2; `rcommander --test provider_capability_plugin`
+  2/2; `rcommander --test ui_smoke` 136 passed / 0 failed / 1 ignored; `rcommander --test i18n_keys`
+  5/5; `rcommander --test command_inventory` 5/5. Full workspace suite, release build and hosted
+  Linux CI were not yet run at this entry; see handoff for the post-push CI check.
+- **Not implemented / planned only (honest status):** Priority 1 live wiring of declarative
+  definitions into routing/chat and process-plugin worker protocol execution; Priority 2
+  LocalMaxxer management operations and engine-only install path (upstream source/build/
+  licence verification was NOT performed — no network/upstream access used; existing
+  integration untouched and not live-tested this session); Priority 3 StorageCoordinator;
+  Priority 4 FamilyHouse analysis/qualification; Priority 5 additional ResourceCoordinator
+  telemetry beyond existing service; Priority 6 SG.3–SG.6 flows and Guide catalogue chapters;
+  Priority 7 community profiles/AutoPlugin; Priority 8 backlog items unchanged. No release
+  tag, no publish, no model downloads, no live inference engines started, no changes to the
+  owner's real profile or models.
+
+
 ## 2026-12-26 — POL.0c.2 Setup Guide (planned, documentation only)
 
 [SG.1–SG.6 design and tests](Docs/SetupGuide-2026-12-26.md) connect the

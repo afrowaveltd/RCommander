@@ -51,13 +51,13 @@ fn a_localmaxxer_model_is_configured_discovered_selected_and_answers_in_chat() {
     settings.agent.allow_remote_models = false;
     let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
     let strings = rcommander::i18n::TranslatorStrings::discover(&locale_dir, "en");
-    let mut model = Model::boot(
+    let mut model = Model::boot_in_profile(
+        profile_dir.path(),
         settings,
         Box::new(strings),
         Location::local(workspace.path()),
         Location::local(workspace.path()),
     );
-    model.config_dir_override = Some(profile_dir.path().to_path_buf());
 
     // 1-4. Add LocalMaxxer, detect the installed engine and discover its models.
     let mut connection = model.new_connection_of_kind(

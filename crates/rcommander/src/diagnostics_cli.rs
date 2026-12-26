@@ -7,9 +7,10 @@
 
 use crate::i18n::TranslatorStrings;
 use crate::model::Model;
-use rc_core::config::Settings;
 use rc_core::location::Location;
 use rc_core::model_catalog::{Capability, ModelCatalog, ModelProfile};
+use rc_core::provider_operations::{CapabilityRegistry, SourceState, builtin};
+use rc_core::provider_plugin::{CompatibilityVerdict, HostCompatibility, ProviderPluginCatalog};
 use rc_core::providers::{ProviderConnection, ProviderKind};
 use rc_runtime::resource_coordination::{ResourceCoordinator, ResourcePolicy, ResourceSnapshot};
 use serde_json::{Value, json};
@@ -56,11 +57,19 @@ pub fn run(args: &[String]) -> Option<i32> {
         }
         ("providers", Some("test"), Some(_)) => providers_probe(&options, ProbeKind::Test),
         ("providers", Some("diagnose"), Some(_)) => providers_probe(&options, ProbeKind::Diagnose),
+        ("providers", Some("operations"), Some(id)) => {
+            let options = Options {
+                connection: Some(id.clone()),
+                ..options
+            };
+            providers_operations(&options)
+        }
+        ("providers", Some("plugins"), None) => providers_plugins(&options),
         ("models", Some("list"), None) => models_list(&options),
         ("resources", Some("status"), None) => resources_status(&options),
         _ => {
             eprintln!(
-                "usage: rcommander providers list|inspect <id>|test <id>|diagnose <id> [--json] [--allow-remote]\n\
+                "usage: rcommander providers list|inspect <id>|test <id>|diagnose <id>|operations <id>|plugins [--json] [--allow-remote]\n\
                  \x20      rcommander models list [--json]\n\
                  \x20      rcommander resources status [--json]"
             );
@@ -128,19 +137,20 @@ enum ProbeKind {
 }
 
 fn load_model() -> Result<Model, Failure> {
-    let settings = match Settings::load(&crate::paths::settings_path()) {
-        Ok(settings) => settings,
-        Err(error) if !crate::paths::settings_path().exists() => {
-            let _ = error;
-            Settings::default()
+    let path = crate::paths::settings_path();
+    let history =
+        rc_core::config_history::SettingsHistory::in_profile(&rc_core::config::config_dir());
+    let loaded = history.load_or_recover(&path);
+    match &loaded.source {
+        rc_core::config_history::LoadSource::Recovered { version, .. } => eprintln!(
+            "rcommander: settings.toml was invalid; restored configuration history version {version}"
+        ),
+        rc_core::config_history::LoadSource::Unrecoverable { problem } => {
+            eprintln!("rcommander: settings.toml could not be loaded: {problem}");
         }
-        Err(error) => {
-            return Err(Failure::failed(
-                format!("cannot read settings: {error}"),
-                "settings.invalid",
-            ));
-        }
-    };
+        _ => {}
+    }
+    let settings = loaded.settings;
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let strings = TranslatorStrings::discover(&crate::paths::locales_dir(), &settings.language);
     let model = Model::boot(
@@ -231,6 +241,181 @@ fn providers_list(options: &Options) -> Result<(), Failure> {
                     "disabled"
                 }
             );
+        }
+    }
+    Ok(())
+}
+
+/// Build the capability registry for one configured connection: its built-in adapter source
+/// plus any compatible/incompatible/disabled provider plugin packages targeting that
+/// definition id. Discovery reads manifests only; nothing is executed.
+fn connection_capability_registry(
+    model: &Model,
+    connection: &ProviderConnection,
+) -> (CapabilityRegistry, ProviderPluginCatalog, HostCompatibility) {
+    let builtin_source = builtin::for_kind(connection.kind);
+    let definition_id = builtin_source.id.clone();
+    let mut registry = CapabilityRegistry::new(connection.id.clone(), definition_id.clone());
+    let _ = registry.add_builtin(builtin_source);
+    let host = HostCompatibility::new(crate::VERSION);
+    let catalog = ProviderPluginCatalog::discover_in(&model.plugin_dir());
+    for plugin in catalog.for_definition(&definition_id) {
+        if plugin.compatibility.api_version != host.api_version {
+            continue;
+        }
+        let verdict = plugin.compatibility_against(&host);
+        let state = match verdict {
+            CompatibilityVerdict::Incompatible(reason) => SourceState::Incompatible(reason),
+            CompatibilityVerdict::Compatible if model.settings.plugins.is_enabled(&plugin.id) => {
+                SourceState::Active
+            }
+            CompatibilityVerdict::Compatible => SourceState::Disabled,
+        };
+        let _ = registry.add_source(plugin.capability_source(), state);
+    }
+    (registry, catalog, host)
+}
+
+fn providers_operations(options: &Options) -> Result<(), Failure> {
+    let model = load_model()?;
+    let id = options
+        .connection
+        .as_deref()
+        .ok_or_else(|| Failure::failed("providers operations needs a connection id", "usage"))?;
+    let connection = find_connection(&model, id)?;
+    let (registry, _catalog, _host) = connection_capability_registry(&model, connection);
+    let resolutions = registry.inspect_all();
+    if options.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "ok": true,
+                "connection": connection.id,
+                "kind": connection.kind.label(),
+                "definition": registry.definition_id(),
+                "catalogue_version": rc_core::provider_operations::CATALOGUE_VERSION,
+                "operations": resolutions,
+            }))
+            .unwrap()
+        );
+    } else {
+        println!(
+            "{} ({}): provider operations catalogue v{}",
+            registry.connection_id(),
+            registry.definition_id(),
+            rc_core::provider_operations::CATALOGUE_VERSION
+        );
+        for resolution in &resolutions {
+            if matches!(
+                resolution.availability,
+                rc_core::provider_operations::Availability::Unknown
+            ) && resolution.supplier.is_none()
+            {
+                continue;
+            }
+            let supplier = resolution
+                .supplier
+                .as_ref()
+                .map(|supplier| supplier.source_id.as_str())
+                .unwrap_or("-");
+            let detail = resolution
+                .availability
+                .detail()
+                .map(|detail| format!(" ({detail})"))
+                .unwrap_or_default();
+            println!(
+                "{}\t{}{}\tsupplier={}\tprovenance={}\tverified={}",
+                resolution.operation.as_str(),
+                resolution.availability.code(),
+                detail,
+                supplier,
+                resolution.provenance.code(),
+                resolution.verified
+            );
+        }
+    }
+    Ok(())
+}
+
+fn providers_plugins(options: &Options) -> Result<(), Failure> {
+    let model = load_model()?;
+    let host = HostCompatibility::new(crate::VERSION);
+    let catalog = ProviderPluginCatalog::discover_in(&model.plugin_dir());
+    let rows: Vec<Value> = catalog
+        .plugins
+        .iter()
+        .map(|plugin| {
+            let verdict = plugin.compatibility_against(&host);
+            json!({
+                "id": plugin.id,
+                "source_id": plugin.source_id(),
+                "name": plugin.name,
+                "version": plugin.version,
+                "kind": plugin.kind.code(),
+                "definition_id": plugin.definition.id,
+                "protocol": plugin.definition.protocol.as_str(),
+                "endpoint": plugin.definition.base_url,
+                "loopback": plugin.definition.is_loopback(),
+                "enabled": model.settings.plugins.is_enabled(&plugin.id),
+                "compatible": verdict.is_compatible(),
+                "compatibility_detail": match &verdict {
+                    CompatibilityVerdict::Compatible => Value::Null,
+                    CompatibilityVerdict::Incompatible(reason) => json!(reason),
+                },
+                "operations": plugin.operations.iter().map(|entry| entry.operation.as_str()).collect::<Vec<_>>(),
+                "credits": plugin.credits.iter().map(|credit| json!({
+                    "name": credit.name,
+                    "author": credit.author,
+                    "url": credit.url,
+                    "license": credit.license,
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect();
+    let problems: Vec<Value> = catalog
+        .problems
+        .iter()
+        .map(
+            |problem| json!({"path": problem.path.display().to_string(), "reason": problem.reason}),
+        )
+        .collect();
+    if options.json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &json!({"ok": true, "plugins": rows, "problems": problems})
+            )
+            .unwrap()
+        );
+    } else {
+        if rows.is_empty() {
+            println!(
+                "No provider plugins installed in {}.",
+                model.plugin_dir().display()
+            );
+        }
+        for plugin in &catalog.plugins {
+            let verdict = plugin.compatibility_against(&host);
+            println!(
+                "{}\tv{}\t{}\tdefinition={}\tprotocol={}\t{}\t{}",
+                plugin.source_id(),
+                plugin.version,
+                plugin.kind.code(),
+                plugin.definition.id,
+                plugin.definition.protocol.as_str(),
+                if model.settings.plugins.is_enabled(&plugin.id) {
+                    "enabled"
+                } else {
+                    "disabled"
+                },
+                match verdict {
+                    CompatibilityVerdict::Compatible => "compatible".to_string(),
+                    CompatibilityVerdict::Incompatible(reason) => format!("INCOMPATIBLE: {reason}"),
+                }
+            );
+        }
+        for problem in &catalog.problems {
+            println!("problem in {}: {}", problem.path.display(), problem.reason);
         }
     }
     Ok(())
@@ -477,10 +662,20 @@ fn run_config(args: &[String]) -> i32 {
     let mut json = false;
     let mut level = rc_runtime::configuration::ConfigLevel::Simple;
     let mut target: Option<String> = None;
+    let mut rollback_keys: Option<Vec<String>> = None;
     let mut positional = Vec::new();
     for arg in args {
         if arg == "--json" {
             json = true;
+        } else if let Some(value) = arg.strip_prefix("--keys=") {
+            rollback_keys = Some(
+                value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                    .map(str::to_string)
+                    .collect(),
+            );
         } else if let Some(value) = arg.strip_prefix("--level=") {
             level = match value {
                 "advanced" => rc_runtime::configuration::ConfigLevel::Advanced,
@@ -505,7 +700,121 @@ fn run_config(args: &[String]) -> i32 {
     };
     let step = positional.get(1).map(String::as_str);
     let value_text = positional.get(2).map(String::as_str);
+    let settings_path = crate::paths::settings_path();
+    let config_history =
+        rc_core::config_history::SettingsHistory::in_profile(&rc_core::config::config_dir());
+    let baseline_digest = rc_core::config_history::file_digest(&settings_path);
     let result = match positional.first().map(String::as_str) {
+        Some("history") => {
+            let entries = config_history.entries();
+            let rows: Vec<Value> = entries
+                .iter()
+                .map(|entry| {
+                    json!({
+                        "version": entry.version,
+                        "created_unix": entry.created_unix,
+                        "origin": entry.origin,
+                        "digest": entry.digest,
+                        "bytes": entry.bytes,
+                        "verified": config_history.verify_entry(entry),
+                    })
+                })
+                .collect();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({"ok": true, "entries": rows})).unwrap()
+                );
+            } else if entries.is_empty() {
+                println!("No configuration history yet.");
+            } else {
+                for entry in &entries {
+                    println!(
+                        "v{}\t{}\torigin={}\t{} bytes\t{}",
+                        entry.version,
+                        entry.created_unix,
+                        entry.origin,
+                        entry.bytes,
+                        if config_history.verify_entry(entry) {
+                            "verified"
+                        } else {
+                            "DAMAGED"
+                        }
+                    );
+                }
+            }
+            Ok(())
+        }
+        Some("inspect-history") => {
+            let Some(version) = step.and_then(|text| text.parse::<u32>().ok()) else {
+                return EXIT_USAGE;
+            };
+            match config_history.load_version(version) {
+                Ok((restored, entry)) => {
+                    let changed = rc_core::config_history::diff_keys(&restored, &model.settings);
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": true,
+                                "entry": entry,
+                                "changed_keys": changed,
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        println!(
+                            "History version {} (superseded by {}) differs from current settings in {} key(s):",
+                            entry.version,
+                            entry.origin,
+                            changed.len()
+                        );
+                        for key in &changed {
+                            println!("  {key}");
+                        }
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(Failure::failed(error.to_string(), "config.history")),
+            }
+        }
+        Some("rollback") => {
+            let Some(version) = step.and_then(|text| text.parse::<u32>().ok()) else {
+                return EXIT_USAGE;
+            };
+            let now = rc_core::config_history::unix_now();
+            let outcome = if let Some(keys) = &rollback_keys {
+                config_history.restore_keys(&settings_path, version, keys, "cli", now)
+            } else {
+                config_history.restore_version(&settings_path, version, "cli", now)
+            };
+            match outcome {
+                Ok(receipt) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&json!({
+                                "ok": true,
+                                "restored_version": version,
+                                "backup_version": receipt.backup_version,
+                                "digest": receipt.digest,
+                            }))
+                            .unwrap()
+                        );
+                    } else {
+                        println!(
+                            "Restored version {version} ({})",
+                            rollback_keys
+                                .as_ref()
+                                .map(|keys| format!("keys: {}", keys.join(", ")))
+                                .unwrap_or_else(|| "full configuration".to_string())
+                        );
+                    }
+                    Ok(())
+                }
+                Err(error) => Err(Failure::failed(error.to_string(), "config.history")),
+            }
+        }
         Some("list") => {
             if json {
                 let categories: Vec<Value> = rc_runtime::configuration::categories()
@@ -691,8 +1000,17 @@ fn run_config(args: &[String]) -> i32 {
                         let mut settings = model.settings.clone();
                         match rc_runtime::configuration::apply(&mut settings, &proposal) {
                             Ok(receipt) => {
-                                let path = crate::paths::settings_path();
-                                if let Err(error) = settings.save(&path) {
+                                let path = &settings_path;
+                                if let Err(error) = config_history.save(
+                                    path,
+                                    &settings,
+                                    &format!(
+                                        "cli.config.apply:{}",
+                                        positional.get(1).map(String::as_str).unwrap_or("config")
+                                    ),
+                                    rc_core::config_history::unix_now(),
+                                    baseline_digest.as_deref(),
+                                ) {
                                     Err(Failure::failed(
                                         format!("settings save failed: {error}"),
                                         "config.save",
@@ -725,7 +1043,7 @@ fn run_config(args: &[String]) -> i32 {
         }
         _ => {
             eprintln!(
-                "usage: rcommander config list|search <intent>|inspect <step>|diagnose <step>|preview <step> <json-value>|apply <step> <json-value> [--target=<id>] [--level=simple|advanced|full] [--json]"
+                "usage: rcommander config list|search <intent>|inspect <step>|diagnose <step>|preview <step> <json-value>|apply <step> <json-value> [--target=<id>] [--level=simple|advanced|full] [--json] | history [--json] | inspect-history <version> [--json] | rollback <version> [--keys=key1,key2] [--json]"
             );
             return EXIT_USAGE;
         }

@@ -443,3 +443,20 @@ target contract above.
   install path, HF download/registration, Strata repair/temporary assistant, SG.4 contextual
   assistant, SG.6 transcript changes, and all Linux runs. These remain open in the backlog; do not
   read this slice as SG.1–SG.6 closure.
+
+### Update 2026-12-26 — provider capability catalogue and configuration history (POL.0c.2 / PROV.1–PROV.4)
+
+- The headless provider operation catalogue (`rc-core::provider_operations`) and declarative
+  provider plugin manifests (`rc-core::provider_plugin`) now exist as a verified slice; see
+  [ProviderCapabilityArchitecture](ProviderCapabilityArchitecture-2026-12-26.md). SG.3–SG.6
+  Guide chapters do not yet consume them: no Guide UI chapter contribution, no contextual
+  assistant and no installation flows were added by this slice. The operation catalogue is
+  ready for a future `setup.chapter` contribution in a plugin manifest once SG.3 begins.
+- `rcommander config apply` no longer writes through raw `Settings::save`: it saves through
+  `rc_core::config_history::SettingsHistory` with origin `cli.config.apply:<step>` and a
+  stale-baseline guard; `rcommander config history [--json]`,
+  `rcommander config inspect-history <version> [--json]` and
+  `rcommander config rollback <version> [--keys=key1,key2] [--json]` inspect and restore
+  previous configuration versions. Startup (`RCommanderApp::boot`) and the CLI recover an
+  invalid `settings.toml` from the newest valid history backup and report what happened.
+- Manual instructions remain first; nothing here changes the Guide's offline usability.

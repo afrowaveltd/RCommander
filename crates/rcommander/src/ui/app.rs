@@ -111,10 +111,13 @@ impl RCommanderApp {
     }
 
     /// Create the application from an already built model.
+    ///
+    /// The settings writer always targets the profile the model itself resolves, so an
+    /// isolated or portable model can never persist into the ambient user profile.
     pub fn new(model: Model) -> Self {
         let palette = Palette::for_model(&model);
         let settings_writer =
-            SettingsWriter::with_current(crate::paths::settings_path(), &model.settings);
+            SettingsWriter::with_current(model.config_file("settings.toml"), &model.settings);
         let mut app = RCommanderApp {
             model,
             palette,
@@ -180,9 +183,13 @@ impl RCommanderApp {
 
     /// Build a model from disk: settings, translator, help and two panels.
     pub fn boot(left: Option<Location>, right: Option<Location>) -> Self {
-        let settings = Settings::load(&paths::settings_path()).unwrap_or_default();
+        let config_dir = rc_core::config::config_dir();
+        let settings_path = paths::settings_path();
+        let history = rc_core::config_history::SettingsHistory::in_profile(&config_dir);
+        let loaded = history.load_or_recover(&settings_path);
+        let settings = loaded.settings.clone();
         // Leave an editable file behind on the very first start.
-        crate::settings_writer::ensure_settings_file(paths::settings_path(), &settings);
+        crate::settings_writer::ensure_settings_file(&settings_path, &settings);
         let strings = Box::new(TranslatorStrings::discover(
             &paths::locales_dir(),
             &settings.language,
@@ -193,6 +200,17 @@ impl RCommanderApp {
         let left = left.unwrap_or_else(|| home.clone());
         let right = right.unwrap_or(home);
         let mut model = Model::boot(settings, strings, left, right);
+        match loaded.source {
+            rc_core::config_history::LoadSource::Recovered { version, .. } => {
+                model.report_error(format!(
+                    "settings.toml was invalid; restored configuration history version {version}"
+                ));
+            }
+            rc_core::config_history::LoadSource::Unrecoverable { problem } => {
+                model.report_error(format!("settings.toml could not be loaded: {problem}"));
+            }
+            _ => {}
+        }
         // One rolling recovery point per conversation (CHAT.2). A record from the previous run is
         // restored for review, never re-sent: a remote turn goes back through its ordinary review.
         model.attach_chat_recovery();
@@ -2033,14 +2051,18 @@ impl RCommanderApp {
             .unwrap_or_default()
     }
 
-    /// Build a model with an explicit translator (tests).
+    /// Build a model with an explicit translator and an isolated temporary profile (tests).
+    ///
+    /// The temporary profile is created before the model resolves any store and is owned by
+    /// the model, so a test cannot read or write the production profile even if it forgets
+    /// to redirect a service.
     pub fn with_strings(
         settings: Settings,
         strings: Box<dyn Strings>,
         left: Location,
         right: Location,
     ) -> Self {
-        RCommanderApp::new(Model::boot(settings, strings, left, right))
+        RCommanderApp::new(Model::boot_isolated(settings, strings, left, right))
     }
 
     /// Convenience wrapper for tests: run a command and return the outcome.

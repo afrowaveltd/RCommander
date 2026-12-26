@@ -67,18 +67,30 @@ fn harness_allowing_tofu(mut app: RCommanderApp) -> egui_kittest::Harness<'stati
         app.model.config_dir_override = Some(profile.path().to_path_buf());
         app.model.load_sessions();
     }
-    if app.model.audit().path() == rcommander::paths::audit_path() {
+    let auto_profile = app
+        .model
+        .profile_guard
+        .as_ref()
+        .map(|guard| guard.path().to_path_buf());
+    if auto_profile
+        .as_ref()
+        .is_some_and(|guard| app.model.audit().path().starts_with(guard))
+        && app.model.audit().path() != app.model.config_dir().join("audit.log")
+    {
         let enabled = app.model.audit().enabled();
         app.model.set_audit(rc_core::audit::AuditLog::new(
             app.model.config_dir().join("audit.log"),
             enabled,
         ));
     }
-    if app.settings_writer.path() == rcommander::paths::settings_path() {
-        app.settings_writer = SettingsWriter::with_current(
-            app.model.config_dir().join("settings.toml"),
-            &app.model.settings,
-        );
+    let profile_dir = app.model.config_dir();
+    if auto_profile
+        .as_ref()
+        .is_some_and(|guard| app.settings_writer.path().starts_with(guard))
+        && !app.settings_writer.path().starts_with(&profile_dir)
+    {
+        app.settings_writer =
+            SettingsWriter::with_current(profile_dir.join("settings.toml"), &app.model.settings);
     }
     let mut harness = egui_kittest::Harness::builder()
         .with_accessibility_check(false)
@@ -110,18 +122,30 @@ fn harness_with_max_steps(
         app.model.config_dir_override = Some(profile.path().to_path_buf());
         app.model.load_sessions();
     }
-    if app.model.audit().path() == rcommander::paths::audit_path() {
+    let auto_profile = app
+        .model
+        .profile_guard
+        .as_ref()
+        .map(|guard| guard.path().to_path_buf());
+    if auto_profile
+        .as_ref()
+        .is_some_and(|guard| app.model.audit().path().starts_with(guard))
+        && app.model.audit().path() != app.model.config_dir().join("audit.log")
+    {
         let enabled = app.model.audit().enabled();
         app.model.set_audit(rc_core::audit::AuditLog::new(
             app.model.config_dir().join("audit.log"),
             enabled,
         ));
     }
-    if app.settings_writer.path() == rcommander::paths::settings_path() {
-        app.settings_writer = SettingsWriter::with_current(
-            app.model.config_dir().join("settings.toml"),
-            &app.model.settings,
-        );
+    let profile_dir = app.model.config_dir();
+    if auto_profile
+        .as_ref()
+        .is_some_and(|guard| app.settings_writer.path().starts_with(guard))
+        && !app.settings_writer.path().starts_with(&profile_dir)
+    {
+        app.settings_writer =
+            SettingsWriter::with_current(profile_dir.join("settings.toml"), &app.model.settings);
     }
 
     let mut harness = egui_kittest::Harness::builder()

@@ -16,7 +16,7 @@
 use rc_core::config::{Fonts, Settings};
 use rc_core::providers::{ProviderKind, default_localmaxxer_executable};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// How much detail the Guide shows. Independent from who performs the work.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1561,12 +1561,59 @@ pub fn validate_value(
     Ok(())
 }
 
+/// Host facts an inspection may consult.
+///
+/// This is deliberately plain data: an inspection that receives this record cannot start a
+/// process, download anything or open a socket. The host probe is a passive file-existence
+/// check only, and tests supply their own record so the result is deterministic on machines
+/// with and without an installed engine.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InspectionEnvironment {
+    /// The LocalMaxxer engine executable proposed for this host, when one was found on disk.
+    pub localmaxxer_executable: Option<PathBuf>,
+}
+
+impl InspectionEnvironment {
+    /// Read the real host facts. Only checks whether the proposed engine path exists as a file;
+    /// it never executes, spawns or contacts the engine.
+    pub fn probe_host() -> Self {
+        Self {
+            localmaxxer_executable: default_localmaxxer_executable(),
+        }
+    }
+
+    /// True when the proposed LocalMaxxer engine file is present, checked passively on disk.
+    pub fn localmaxxer_installed(&self) -> bool {
+        self.localmaxxer_executable
+            .as_ref()
+            .is_some_and(|path| path.is_file())
+    }
+}
+
 /// Inspect current state, effective value and deterministic prerequisites/evidence.
 pub fn inspect(
     settings: &Settings,
     step_id: &str,
     target: Option<&str>,
     skipped: &[String],
+) -> Result<StepState, ConfigError> {
+    inspect_with_environment(
+        settings,
+        step_id,
+        target,
+        skipped,
+        &InspectionEnvironment::probe_host(),
+    )
+}
+
+/// Inspect one step against an explicit environment record (fixtures, tests and callers that
+/// already hold a passive probe result).
+pub fn inspect_with_environment(
+    settings: &Settings,
+    step_id: &str,
+    target: Option<&str>,
+    skipped: &[String],
+    environment: &InspectionEnvironment,
 ) -> Result<StepState, ConfigError> {
     let step = find_step(step_id).ok_or_else(|| ConfigError::UnknownStep(step_id.into()))?;
     let current = read_value(settings, step_id, target)?;
@@ -1673,7 +1720,7 @@ pub fn inspect(
                 evidence.push("ai.localmaxxer.not_configured".into());
                 evidence.push(format!(
                     "detected executable: {}",
-                    if default_localmaxxer_executable().is_some() {
+                    if environment.localmaxxer_installed() {
                         "found (passive check, not started)"
                     } else {
                         "not found"
@@ -2163,21 +2210,38 @@ pub struct StepDiagnosis {
 }
 
 pub fn diagnose(settings: &Settings, step_id: &str, target: Option<&str>) -> StepDiagnosis {
-    let state = inspect(settings, step_id, target, &[]).unwrap_or(StepState {
-        step_id: step_id.to_string(),
-        title_key: String::new(),
-        current: ConfigValue::ActionOnly,
-        effective: ConfigValue::ActionOnly,
-        source: ValueSource::Default,
-        status: StepStatus::Unavailable,
-        can_edit: false,
-        manual_only: true,
-        agent_access: false,
-        destination: String::new(),
-        prerequisites: Vec::new(),
-        dependents: Vec::new(),
-        evidence: vec!["unknown-step".into()],
-    });
+    diagnose_with_environment(
+        settings,
+        step_id,
+        target,
+        &InspectionEnvironment::probe_host(),
+    )
+}
+
+/// Diagnose one step against an explicit environment record.
+pub fn diagnose_with_environment(
+    settings: &Settings,
+    step_id: &str,
+    target: Option<&str>,
+    environment: &InspectionEnvironment,
+) -> StepDiagnosis {
+    let state = inspect_with_environment(settings, step_id, target, &[], environment).unwrap_or(
+        StepState {
+            step_id: step_id.to_string(),
+            title_key: String::new(),
+            current: ConfigValue::ActionOnly,
+            effective: ConfigValue::ActionOnly,
+            source: ValueSource::Default,
+            status: StepStatus::Unavailable,
+            can_edit: false,
+            manual_only: true,
+            agent_access: false,
+            destination: String::new(),
+            prerequisites: Vec::new(),
+            dependents: Vec::new(),
+            evidence: vec!["unknown-step".into()],
+        },
+    );
     let mut suggested_step = None;
     let mut suggested_value = None;
     if state.status == StepStatus::NeedsInput {
@@ -2658,15 +2722,79 @@ mod tests {
     fn localmaxxer_inspection_is_passive_and_reports_missing_or_ready_parts() {
         let mut settings = ai_settings();
         settings.agent.model_catalog.connections.clear();
-        let empty = inspect(&settings, "ai.localmaxxer", None, &[]).unwrap();
+        // Missing executable: deterministic on a clean machine with explicit environment.
+        let missing = InspectionEnvironment::default();
+        let empty =
+            inspect_with_environment(&settings, "ai.localmaxxer", None, &[], &missing).unwrap();
         assert_eq!(empty.status, StepStatus::NeedsInput);
         assert!(
             empty
                 .evidence
                 .iter()
-                .any(|line| line.contains("passive check, not started"))
+                .any(|line| line.contains("detected executable: not found"))
         );
-        let state = inspect(&settings, "ai.localmaxxer", None, &[]).unwrap();
+        // Installed executable: the fixture file is only inspected on disk, never executed.
+        let dir = tempfile::tempdir().unwrap();
+        let fake_engine = dir.path().join(if cfg!(windows) {
+            "lmx-engine.exe"
+        } else {
+            "lmx-engine"
+        });
+        let marker = dir.path().join("engine-was-started.marker");
+        let probe_script = format!(
+            "{}\n{}\n",
+            if cfg!(windows) {
+                "@echo off"
+            } else {
+                "#!/bin/sh"
+            },
+            if cfg!(windows) {
+                format!("echo started > \"{}\"", marker.display())
+            } else {
+                format!("touch '{}'", marker.display())
+            }
+        );
+        std::fs::write(&fake_engine, &probe_script).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake_engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let installed = InspectionEnvironment {
+            localmaxxer_executable: Some(fake_engine.clone()),
+        };
+        let found =
+            inspect_with_environment(&settings, "ai.localmaxxer", None, &[], &installed).unwrap();
+        assert_eq!(found.status, StepStatus::NeedsInput);
+        assert!(
+            found
+                .evidence
+                .iter()
+                .any(|line| line.contains("found (passive check, not started)"))
+        );
+        assert!(
+            !marker.exists(),
+            "passive inspection must never execute the engine"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&fake_engine).unwrap(),
+            probe_script,
+            "inspection must not modify the executable"
+        );
+        // A proposed path that is not a file is still reported as missing.
+        let dangling = InspectionEnvironment {
+            localmaxxer_executable: Some(dir.path().join("absent-engine")),
+        };
+        let absent =
+            inspect_with_environment(&settings, "ai.localmaxxer", None, &[], &dangling).unwrap();
+        assert!(
+            absent
+                .evidence
+                .iter()
+                .any(|line| line.contains("detected executable: not found"))
+        );
+        let state =
+            inspect_with_environment(&settings, "ai.localmaxxer", None, &[], &missing).unwrap();
         assert_eq!(state.evidence.len(), 2);
         assert!(
             state
@@ -2684,7 +2812,8 @@ mod tests {
                 executable: Some("C:/tools/lmx-engine.exe".into()),
                 ..ProviderConnection::default()
             });
-        let with_bad_path = inspect(&settings, "ai.localmaxxer", None, &[]).unwrap();
+        let with_bad_path =
+            inspect_with_environment(&settings, "ai.localmaxxer", None, &[], &missing).unwrap();
         assert_eq!(with_bad_path.status, StepStatus::Warning);
         assert!(
             with_bad_path
@@ -2692,8 +2821,22 @@ mod tests {
                 .iter()
                 .any(|line| line.contains("executable missing on disk"))
         );
-        let diagnostic = diagnose(&settings, "ai.localmaxxer", None);
+        let diagnostic = diagnose_with_environment(&settings, "ai.localmaxxer", None, &missing);
         assert_eq!(diagnostic.status, StepStatus::Warning);
+        // An explicit fixture executable present on disk is reported as present.
+        let mut with_good_path = settings.clone();
+        with_good_path.agent.model_catalog.connections[0].executable =
+            Some(fake_engine.to_string_lossy().into_owned());
+        let ready =
+            inspect_with_environment(&with_good_path, "ai.localmaxxer", None, &[], &installed)
+                .unwrap();
+        assert!(
+            ready
+                .evidence
+                .iter()
+                .any(|line| line.contains("executable file present"))
+        );
+        assert!(!marker.exists(), "inspection still never starts the engine");
     }
 
     #[test]

@@ -463,11 +463,19 @@ impl Model {
             .retain(|existing| existing.operation != entry.operation);
         self.settings.agent.preapproved.push(entry);
         self.settings_dirty = true;
-        if let Some(path) = self.writable_settings_path()
-            && let Err(error) = self.settings.save(&path)
-        {
-            let message = error.to_string();
-            self.report_error(format!("settings not saved: {message}"));
+        if let Some(path) = self.writable_settings_path() {
+            let history = rc_core::config_history::SettingsHistory::in_profile(&self.config_dir());
+            let baseline = rc_core::config_history::file_digest(&path);
+            if let Err(error) = history.save(
+                &path,
+                &self.settings,
+                "agent.preapproval",
+                rc_core::config_history::unix_now(),
+                baseline.as_deref(),
+            ) {
+                let message = error.to_string();
+                self.report_error(format!("settings not saved: {message}"));
+            }
         }
         self.audit().record(
             &request.origin,
@@ -496,11 +504,20 @@ impl Model {
         if removed_policy || removed_settings {
             self.chat_stop();
             self.settings_dirty = true;
-            if let Some(path) = self.writable_settings_path()
-                && let Err(error) = self.settings.save(&path)
-            {
-                let message = error.to_string();
-                self.report_error(format!("settings not saved: {message}"));
+            if let Some(path) = self.writable_settings_path() {
+                let history =
+                    rc_core::config_history::SettingsHistory::in_profile(&self.config_dir());
+                let baseline = rc_core::config_history::file_digest(&path);
+                if let Err(error) = history.save(
+                    &path,
+                    &self.settings,
+                    "agent.preapproval.revoke",
+                    rc_core::config_history::unix_now(),
+                    baseline.as_deref(),
+                ) {
+                    let message = error.to_string();
+                    self.report_error(format!("settings not saved: {message}"));
+                }
             }
             let name = self.t(operation.key());
             self.report(self.tf("agent.always.revoked", &[("operation", &name)]));

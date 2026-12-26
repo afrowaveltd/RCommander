@@ -453,6 +453,40 @@ mod tests {
     use rc_core::location::Location;
     use rc_core::mcptools::ToolTrust;
 
+    /// Fail when the loopback fixture listener accepted any connection.
+    ///
+    /// A non-blocking `accept` may report transient platform errors instead of `WouldBlock`
+    /// (Windows resets a queued connection with `ConnectionAborted`, or the call is
+    /// interrupted). Polling a short bounded window separates those transients from a genuine
+    /// unexpected inbound connection without weakening the assertion.
+    fn assert_no_connection_accepted(listener: &std::net::TcpListener) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        loop {
+            match listener.accept() {
+                Ok((_stream, address)) => {
+                    panic!("unexpected inbound connection from {address}")
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::Interrupted
+                            | std::io::ErrorKind::ConnectionAborted
+                            | std::io::ErrorKind::ConnectionReset
+                    ) =>
+                {
+                    if std::time::Instant::now() >= deadline {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(error) => {
+                    panic!("unexpected accept error while checking quiet listener: {error}")
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_application_connector_never_falls_back_after_broker_denial() {
         use rc_network::egress::{EgressGrant, WebOperation};
@@ -511,10 +545,7 @@ mod tests {
                 assert!(matches!(cancelled, rc_agent::McpError::Cancelled));
                 let error = connector.connect("fixture").err().unwrap();
                 assert!(error.contains(expected), "{error}");
-                assert_eq!(
-                    listener.accept().unwrap_err().kind(),
-                    std::io::ErrorKind::WouldBlock
-                );
+                assert_no_connection_accepted(&listener);
                 continue;
             }
             let (remaining, wait_remaining) = std::sync::mpsc::channel();
@@ -566,10 +597,7 @@ mod tests {
                 wait_remaining
                     .recv_timeout(Duration::from_secs(30))
                     .unwrap();
-                assert_eq!(
-                    listener.accept().unwrap_err().kind(),
-                    std::io::ErrorKind::WouldBlock
-                );
+                assert_no_connection_accepted(&listener);
             });
             let mut client = connector.connect("fixture").unwrap();
             if limit > 3 {

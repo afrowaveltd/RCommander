@@ -174,14 +174,13 @@ impl Fixture {
         let locale_dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
         let strings = rcommander::i18n::TranslatorStrings::discover(&locale_dir, "en");
-        let mut model = Model::boot(
+        Model::boot_in_profile(
+            self.profile.path(),
             settings,
             Box::new(strings),
             Location::local(self.workspace.path()),
             Location::local(self.workspace.path()),
-        );
-        model.config_dir_override = Some(self.profile.path().to_path_buf());
-        model
+        )
     }
 
     fn journal(&self) -> Journal {

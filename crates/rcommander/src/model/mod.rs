@@ -761,6 +761,10 @@ pub struct Model {
     pub secrets_path_override: Option<std::path::PathBuf>,
     /// Override of the per-user config directory (tests, portable installs).
     pub config_dir_override: Option<std::path::PathBuf>,
+    /// Owns the isolated temporary profile created by test constructors, so every store
+    /// resolves inside it for the whole lifetime of the model and the directory is removed
+    /// when the model is dropped. `None` for a real user profile.
+    pub profile_guard: Option<std::sync::Arc<rc_core::profile_dir::TemporaryProfile>>,
     /// Saved connection profiles (`sessions.toml`), loaded lazily.
     pub sessions_store: rc_core::sessions::SessionStore,
     /// The session store changed on disk since it was loaded.
@@ -1009,12 +1013,72 @@ pub struct HelpState {
 
 impl Model {
     /// Cold start with a settings record, a translator and two directories.
+    ///
+    /// Production uses the ambient user profile (`cfg(not(test))`). Unit tests compiled into
+    /// this crate automatically receive an isolated temporary profile before any store is
+    /// resolved, so no individual test has to remember the redirection; integration-test and
+    /// explicit fixtures use [`Model::boot_isolated`] or [`Model::boot_in_profile`].
     pub fn boot(
         settings: Settings,
         strings: Box<dyn Strings>,
         left: Location,
         right: Location,
     ) -> Self {
+        #[cfg(test)]
+        {
+            Model::boot_isolated(settings, strings, left, right)
+        }
+        #[cfg(not(test))]
+        {
+            Model::boot_in(None, settings, strings, left, right)
+        }
+    }
+
+    /// Cold start with an owned, automatically removed temporary profile.
+    ///
+    /// Intended for tests and isolated fixtures: the production profile is never read or
+    /// written. The guard stays owned by the model and is removed on drop.
+    pub fn boot_isolated(
+        settings: Settings,
+        strings: Box<dyn Strings>,
+        left: Location,
+        right: Location,
+    ) -> Self {
+        let profile = std::sync::Arc::new(rc_core::profile_dir::TemporaryProfile::new());
+        let mut model = Model::boot_in(
+            Some(profile.path().to_path_buf()),
+            settings,
+            strings,
+            left,
+            right,
+        );
+        model.profile_guard = Some(profile);
+        model
+    }
+
+    /// Cold start with an explicit profile directory supplied by the caller (portable
+    /// installs, isolated acceptance runs, tests).
+    pub fn boot_in_profile(
+        config_dir: impl Into<std::path::PathBuf>,
+        settings: Settings,
+        strings: Box<dyn Strings>,
+        left: Location,
+        right: Location,
+    ) -> Self {
+        Model::boot_in(Some(config_dir.into()), settings, strings, left, right)
+    }
+
+    fn boot_in(
+        config_dir: Option<std::path::PathBuf>,
+        settings: Settings,
+        strings: Box<dyn Strings>,
+        left: Location,
+        right: Location,
+    ) -> Self {
+        let effective_config_dir = config_dir
+            .clone()
+            .unwrap_or_else(rc_core::config::config_dir);
+        let audit_file = effective_config_dir.join("audit.log");
         let keymap = {
             let mut km = KeyMap::defaults();
             km.apply_overrides(&settings.shortcuts);
@@ -1118,7 +1182,8 @@ impl Model {
             secret_passphrase: None,
             pending_secrets: Vec::new(),
             secrets_path_override: None,
-            config_dir_override: None,
+            config_dir_override: config_dir,
+            profile_guard: None,
             sessions_store: rc_core::sessions::SessionStore::new(),
             sessions_dirty: false,
             connect_job: None,
@@ -1147,15 +1212,9 @@ impl Model {
             ai_test_job: None,
             verification_gate: Default::default(),
             policy: rc_core::policy::Policy::restrictive(),
-            audit: rc_core::audit::shared(rc_core::audit::AuditLog::new(
-                crate::paths::audit_path(),
-                false,
-            )),
+            audit: rc_core::audit::shared(rc_core::audit::AuditLog::new(&audit_file, false)),
             egress: std::sync::Arc::new(crate::model::egress::AppEgress::new(
-                rc_core::audit::shared(rc_core::audit::AuditLog::new(
-                    crate::paths::audit_path(),
-                    false,
-                )),
+                rc_core::audit::shared(rc_core::audit::AuditLog::new(&audit_file, false)),
             )),
             git_push_job: None,
             theme_set: rc_core::theme::ThemeSet::with_builtins(),
@@ -1211,9 +1270,10 @@ impl Model {
         model
     }
 
-    /// Convenience constructor used by tests: two panels in temp directories.
+    /// Convenience constructor used by tests: two panels in temp directories and an
+    /// isolated temporary profile.
     pub fn for_test(settings: Settings, left: Location, right: Location) -> Self {
-        Model::boot(
+        Model::boot_isolated(
             settings,
             Box::new(crate::i18n::KeyEchoStrings::default()),
             left,

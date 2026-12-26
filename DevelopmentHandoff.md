@@ -1,3 +1,40 @@
+## 2026-12-26 — Priority 0 complete + provider capability vertical slice (PROV.1–PROV.4 partial)
+
+Status: implemented, focused tests and Clippy/fmt green on Windows; hosted CI result pending
+at handoff. Full detailed evidence is the top section of
+[ImplementationStatus.md](ImplementationStatus.md).
+
+Done:
+- **Test isolation:** `rc-core/src/profile_dir.rs` (`TemporaryProfile`), `Model::boot` isolates
+  automatically in unit tests (`cfg(test)`), `Model::boot_isolated` / `Model::boot_in_profile`,
+  `with_strings` isolated, `RCommanderApp::new` uses `model.config_file("settings.toml")`,
+  commands save uses model profile; `ui_smoke` harness re-points writer/audit on late profile
+  change; `tests/test_profile_isolation.rs` sentinel regression (2 passed).
+- **Config history/recovery:** `rc-core/src/config_history.rs` (8 tests), SettingsWriter
+  integration, boot/CLI recovery, `rcommander config history|inspect-history|rollback`.
+  Backup investigation found no extra RCommander config backups (details in status).
+- **CI failures:** deterministic LocalMaxxer inspection via `InspectionEnvironment`
+  (`configuration::tests` 8/8 incl. installed/missing/passive proof); mcpservers quiet-listener
+  helper (1/1). Linux CI not yet observed after push.
+- **Architecture + slice:** plan section (PROV/LIB/HOM/COM/SG) and six docs in `Docs/`
+  (`ProviderCapabilityArchitecture`, `LocalMaxxerEngineOnly`, `SharedModelLibrary`,
+  `FamilyHouse`, `CommunityHardwareProfiles`, `ArchitectureReview`). New
+  `rc-core/src/provider_operations.rs` (11 tests) and `provider_plugin.rs` (5 tests);
+  `tests/provider_capability_plugin.rs` synthetic external package acceptance (1 passed).
+
+Next actions:
+1. Check hosted GitHub CI for the pushed commit (Quality gates + Linux UI regressions); fix
+   any Linux-only fallout (especially the changed `ui_smoke` harness and profile isolation)
+   and record results in ImplementationStatus.
+2. Priority 1 next slice: connect `provider_definition`/plugin manifests to the live
+   `ModelCatalog`/routing path and expose `CapabilityRegistry` through
+   `rcommander providers operations <connection> --json` + Providers view; implement the
+   process-plugin stdio hello/cancel/shutdown handshake with a synthetic external worker.
+3. Then (needs network/upstream access, not done here): verify LocalMaxxer upstream source at a
+   pinned revision before implementing any management operations or engine-only installation.
+4. Keep the owner's real profile and running LocalMaxxer untouched during tests; use isolated
+   profiles and synthetic fixtures.
+
 ## 2026-12-26 — Setup Guide foundations (POL.0c.2 / SG.1–SG.2 partial)
 
 Status: implementation written; focused tests/clippy green; full workspace run showed only a known
