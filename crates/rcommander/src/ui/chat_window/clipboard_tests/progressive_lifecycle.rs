@@ -515,18 +515,53 @@ fn cancelled_or_changed_evidence_stops_the_running_synthesis() {
         // dispatch settle the already sent request before checking the call count.
         // The dispatcher is a separate worker; the full parallel suite can starve it
         // for long stretches, so the bound is generous but still finite.
-        let deadline = Instant::now() + Duration::from_secs(90);
+        // Generation itself is bounded above; this only waits for a settlement that has
+        // already happened on the worker, so a short bound is honest and fails loudly.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let started = Instant::now();
+        let mut reported = false;
         loop {
             let ledger = rc_core::quota::QuotaLedger::load_in(
                 model.config_dir(),
                 &model.settings.agent.model_catalog,
             )
             .unwrap();
-            if ledger.outstanding().is_empty() {
+            let outstanding = ledger.outstanding();
+            if outstanding.is_empty() {
                 assert_eq!(ledger.charges("analysis").len(), before + 1);
                 break;
             }
-            assert!(Instant::now() < deadline);
+            if !reported && started.elapsed() > Duration::from_secs(5) {
+                reported = true;
+                let memory = model
+                    .quota_ledger
+                    .as_ref()
+                    .map(|shared| {
+                        let guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+                        (
+                            guard.outstanding().len(),
+                            guard.is_dirty(),
+                            guard.charges("analysis").len(),
+                        )
+                    });
+                eprintln!(
+                    "branch_cleanup={:?}; outstanding after {:?}: {:?}; running={}; calls={}; disk_charges={}; memory={:?}; receipt={:?}",
+                    cancel,
+                    started.elapsed(),
+                    outstanding,
+                    model.chat_is_running(),
+                    backend.requests.lock().unwrap().len(),
+                    ledger.charges("analysis").len(),
+                    memory,
+                    model.chat_session.last_receipt.as_ref().map(|r| (r.charged, r.save_error.clone()))
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "outstanding reservations before timeout: {outstanding:?}; running={}; calls={}",
+                model.chat_is_running(),
+                backend.requests.lock().unwrap().len()
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(backend.requests.lock().unwrap().len(), before + 1);

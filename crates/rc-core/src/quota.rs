@@ -31,7 +31,6 @@ use crate::model_catalog::{QuotaPeriod, QuotaWindow, TokenQuota};
 use chrono::{DateTime, Datelike, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// Version of the on-disk state. A newer file is refused instead of guessed at.
@@ -395,6 +394,15 @@ impl QuotaLedger {
                 "the ledger has no path to be saved to".into(),
             ));
         };
+        if path.is_dir() {
+            return Err(CoreError::Io {
+                path: path.clone(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "the ledger path is a directory",
+                ),
+            });
+        }
         let parent = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -403,17 +411,65 @@ impl QuotaLedger {
         std::fs::create_dir_all(&parent).map_err(|error| CoreError::io(&parent, error))?;
         let text = toml::to_string_pretty(&self.state)
             .map_err(|error| CoreError::Invalid(format!("cannot encode the ledger: {error}")))?;
-        let mut temp = tempfile::NamedTempFile::new_in(&parent)
-            .map_err(|error| CoreError::io(&parent, error))?;
-        temp.write_all(text.as_bytes())
-            .map_err(|error| CoreError::io(&path, error))?;
-        temp.as_file()
-            .sync_all()
-            .map_err(|error| CoreError::io(&path, error))?;
-        temp.persist(&path)
-            .map_err(|error| CoreError::io(&path, error.error))?;
-        self.dirty = false;
-        Ok(())
+        // A concurrent reader (a UI poll, diagnostics, another process) can briefly hold the
+        // ledger on Windows; a single failed replace must not silently leave a settled
+        // reservation on disk. Replace through the shared validated atomic writer and retry
+        // only transient Windows sharing/access failures, without ever deleting the last
+        // valid ledger.
+        let mut transient = None;
+        for attempt in 0..25u32 {
+            let result = crate::atomic_file::write_validated_atomic(&path, text.as_bytes(), |bytes| {
+                let candidate = std::str::from_utf8(bytes)
+                    .map_err(|error| format!("the ledger is not UTF-8: {error}"))?;
+                let state: StoredState = toml::from_str(candidate)
+                    .map_err(|error| format!("the ledger cannot be read back: {error}"))?;
+                if state.version > STATE_VERSION {
+                    return Err(format!(
+                        "the ledger version {} is newer than this build understands",
+                        state.version
+                    ));
+                }
+                Ok(())
+            });
+            match result {
+                Ok(()) => {
+                    self.dirty = false;
+                    return Ok(());
+                }
+                Err(crate::atomic_file::AtomicWriteError::Validation(reason)) => {
+                    return Err(CoreError::Invalid(format!(
+                        "cannot encode the ledger at {}: {reason}",
+                        path.display()
+                    )));
+                }
+                Err(crate::atomic_file::AtomicWriteError::RecoveryRequired {
+                    backup,
+                    error,
+                }) => {
+                    return Err(CoreError::Invalid(format!(
+                        "ledger replacement failed ({error}); last valid copy is at {}",
+                        backup.display()
+                    )));
+                }
+                Err(crate::atomic_file::AtomicWriteError::Io(error)) => {
+                    let transient_error = error.kind() == std::io::ErrorKind::PermissionDenied
+                        || error.kind() == std::io::ErrorKind::WouldBlock
+                        || matches!(error.raw_os_error(), Some(5 | 32 | 33));
+                    if transient_error && attempt < 24 {
+                        transient = Some(error);
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                        continue;
+                    }
+                    return Err(CoreError::io(&path, error));
+                }
+            }
+        }
+        Err(CoreError::io(
+            &path,
+            transient.unwrap_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::WouldBlock, "the ledger is busy")
+            }),
+        ))
     }
 
     /// The configured limit, when the catalogue still declares it.
@@ -1500,4 +1556,50 @@ mod tests {
         // The refused set did not replace the working one.
         assert_eq!(known(ledger.remaining("hour", NOON)).0, 1_900);
     }
+    #[test]
+    fn a_settled_reservation_is_durable_while_another_thread_reads_the_ledger() {
+        let dir = tempfile::tempdir().unwrap();
+        let quotas = [hourly(1_000), monthly(10_000)];
+        let catalog = crate::model_catalog::ModelCatalog {
+            quotas: quotas.to_vec(),
+            ..Default::default()
+        };
+        let mut writer = QuotaLedger::load_in(dir.path(), &catalog).unwrap();
+        writer.reserve("job", &ids(&["hour"]), 400, NOON).unwrap();
+        writer.save().unwrap();
+        let read_dir = dir.path().to_path_buf();
+        let reader_catalog = catalog.clone();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reader_stop = stop.clone();
+        let reader = std::thread::spawn(move || {
+            let mut reads = 0usize;
+            while !reader_stop.load(std::sync::atomic::Ordering::Acquire) {
+                let loaded = QuotaLedger::load_in(&read_dir, &reader_catalog).unwrap();
+                assert!(loaded.outstanding().is_empty() || loaded.outstanding().len() == 1);
+                reads += 1;
+            }
+            reads
+        });
+        for _ in 0..20 {
+            writer.save().unwrap();
+        }
+        writer.settle("job", Some(250)).unwrap();
+        writer.save().unwrap();
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        assert!(reader.join().unwrap() > 0);
+        let reopened = QuotaLedger::load_in(dir.path(), &catalog).unwrap();
+        assert!(reopened.outstanding().is_empty(), "settlement must be durable");
+        assert_eq!(reopened.charges("hour").len(), 1);
+        assert_eq!(known(reopened.remaining("hour", NOON)).0, 750);
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect();
+        assert!(
+            leftovers.iter().all(|name| !name.ends_with(".tmp") && !name.ends_with(".bak")),
+            "no atomic-write leftovers: {leftovers:?}"
+        );
+    }
+
 }
