@@ -1,5 +1,34 @@
 ## 2026-12-26 — Settings grouping, menu doors and the shared surface bar
 
+## 2026-12-26 — Agent Browser multi-session runtime, background worker and scheduler tool
+
+Full notes: [Docs/AgentBrowserMultiSession-2026-12-26.md](Docs/AgentBrowserMultiSession-2026-12-26.md).
+
+- **Session registry + lease fencing** (`rc-runtime/src/browser_sessions.rs`): stable identity
+  per session, durable record (`browser_sessions.json`), live-holder/epoch lease verification,
+  expired-lease takeover with epoch bump, restart recovery (`Interrupted`, lease cleared) and
+  cleanup acknowledgement before record removal. New `BrowserWorker` runs each session on its own
+  thread; UI/scheduler only queue commands and read immutable snapshots + events.
+- **Task Board multi-session** (`rcommander/src/model/browser_board.rs`): sessions map keyed by
+  identity, independent workers/queues/sources, session selector and restart cleanup in the view,
+  `agent_browser_navigate`/controls queue commands instead of blocking the UI thread, shutdown
+  cleanup hook, 7 model tests including real Chrome load/revoke/Inbox-restore and two concurrent
+  sessions. New i18n keys `agent.browser.{sessions,recovered,cleanup,cleanup_done,worker_failed,starting}`,
+  `agent.browser.error.{active,takeover}` in en/cs/ar and both locale trees.
+- **Scheduler browser tool** (`rc-runtime/src/browser_tool.rs`, `agent_scheduler.rs`,
+  `agent_provider.rs`): `ProviderAction::Browser` + JSON `browser` action (open/navigate/click/
+  type/scroll/back/observe/close); independent identity-bound session per task; origin allowance
+  only via explicit owner-approved origins (Inbox Access with `browser.origin:<origin>`);
+  every action is a durable `WaitKind::Event` so the inference slot is released while a page
+  loads; bounded `BROWSER_RESULT` appendix with untrusted-data boundary; `SOURCES:` appended on
+  completion; cleanup on finish/fail/restart. Tests: 4 browser_tool + 2 scheduler (fixture
+  permission flow, real Chrome slow-page slot release).
+- Verified on Windows: browser_sessions 3/3, browser_tool 4/4, scheduler browser 2/2,
+  browser_board 7/7 (real Chrome), i18n_keys 5/5, Clippy `-D warnings` clean for rc-runtime and
+  rcommander all-targets, fmt clean. Remaining: wire desktop `build_agent_scheduler` to the
+  shared BrowserToolService/EgressBroker; three unrelated `browser_egress` proxy tests fail on
+  this host when filtering `browser`.
+
 `f44894e2` on `main` (pushed). Full notes: `Docs/SettingsAndSurfaceBar-2026-12-25.md`.
 Options now has a task-grouped sidebar with a Credential wallet page (state/action +
 links to Models, GitHub, FTP, HF) and wallet state visible from every page; every

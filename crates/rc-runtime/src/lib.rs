@@ -40,6 +40,8 @@ pub mod bootstrap_run;
 pub mod broker;
 pub mod browser_chrome;
 pub mod browser_egress;
+pub mod browser_sessions;
+pub mod browser_tool;
 pub mod capacity;
 pub mod chat_context;
 pub mod context_budget;

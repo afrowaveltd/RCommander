@@ -140,10 +140,10 @@ impl Model {
                         }
                     }
                 }
-                if let Some(entry) = self.browser_board.entry.as_mut()
-                    && entry.workload_id == workload_id
-                    && entry.request_id.as_deref() == Some(request_id)
-                {
+                if let Some(entry) = self.browser_board.sessions.values_mut().find(|entry| {
+                    entry.workload_id == workload_id
+                        && entry.request_id.as_deref() == Some(request_id)
+                }) {
                     entry.request_id = None;
                 }
                 let text = self.t("inbox.answered");

@@ -680,6 +680,8 @@ enum BrowserBoardAction {
     RequestRestore,
     Answer(String, String),
     Navigate(String),
+    Select(String),
+    Cleanup,
 }
 
 fn browser_board_now_ms() -> u64 {
@@ -703,6 +705,7 @@ fn browser_state_key(state: rc_runtime::agent_browser::SessionState) -> &'static
 fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
     let now = browser_board_now_ms();
     let view = model.browser_board_view(now);
+    let mut action: Option<BrowserBoardAction> = None;
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(model.t("agent.browser.title")).strong());
         if !view.chrome_available {
@@ -710,6 +713,13 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
                 RichText::new(model.t("agent.browser.chrome_missing"))
                     .small()
                     .color(palette.warning),
+            );
+        }
+        if view.starting {
+            ui.label(
+                RichText::new(model.t("agent.browser.starting"))
+                    .small()
+                    .color(palette.hidden),
             );
         }
         if let Some(grant) = &view.active_grant_id {
@@ -728,6 +738,40 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
             }
         }
     });
+    if view.sessions.len() > 1 {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(model.t("agent.browser.sessions"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            for summary in &view.sessions {
+                let state = match summary.state {
+                    Some(state) => model.t(browser_state_key(state)),
+                    None => "…".to_string(),
+                };
+                let label = format!("{} · {} — {}", summary.agent_id, summary.task_id, state);
+                if ui.selectable_label(summary.selected, label).clicked() {
+                    action = Some(BrowserBoardAction::Select(summary.session_id.clone()));
+                }
+            }
+        });
+    }
+    if view.interrupted > 0 {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(model.tf(
+                    "agent.browser.recovered",
+                    &[("count", &view.interrupted.to_string())],
+                ))
+                .small()
+                .color(palette.warning),
+            );
+            if ui.button(model.t("agent.browser.cleanup")).clicked() {
+                action = Some(BrowserBoardAction::Cleanup);
+            }
+        });
+    }
     ui.horizontal_wrapped(|ui| {
         let grant_label = model.t("agent.browser.grant_id");
         let origins_label = model.t("agent.browser.origins");
@@ -744,7 +788,6 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
                 .desired_width(240.0),
         );
     });
-    let mut action: Option<BrowserBoardAction> = None;
     ui.horizontal_wrapped(|ui| {
         if ui.button(model.t("agent.browser.grant")).clicked() {
             let origins: Vec<String> = model
@@ -915,6 +958,10 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
             BrowserBoardAction::Navigate(url) => {
                 model.agent_browser_navigate(&url, browser_board_now_ms())
             }
+            BrowserBoardAction::Select(session_id) => {
+                model.agent_browser_select_session(&session_id)
+            }
+            BrowserBoardAction::Cleanup => model.agent_browser_cleanup_interrupted(),
         };
         if let crate::model::CommandOutcome::Failed(message) = outcome {
             model.report_error(message);

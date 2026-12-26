@@ -8,6 +8,7 @@
 
 use crate::agent_inbox::{AgentInbox, AskRequest};
 use crate::agent_waits::{ClaimBatch, WaitClock, WaitError, WaitService};
+use crate::browser_tool::{BrowserTaskBinding, BrowserToolAction, BrowserToolService};
 use crate::generation_telemetry::GenerationStats;
 use rc_core::workload::{
     AgentTaskRecord, AgentTaskState, InboxAnswerKind, InboxExpected, InboxOption, InboxRequestKind,
@@ -129,6 +130,11 @@ pub enum ProviderAction {
         dedupe_key: String,
         expires_at: Option<i64>,
     },
+    /// Run a typed browser operation on the task's isolated session; the scheduler releases the
+    /// inference slot and resumes the task when the worker completion event is delivered.
+    Browser {
+        action: BrowserToolAction,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -217,6 +223,7 @@ pub struct AgentScheduler {
     service: WaitService,
     inbox: AgentInbox,
     provider: Arc<dyn SchedulerProvider>,
+    browser: Option<Arc<BrowserToolService>>,
     bindings: Arc<RwLock<BTreeMap<String, ModelBinding>>>,
     authorizer: Arc<dyn Fn(&AgentTaskRecord) -> bool + Send + Sync>,
     worker_id: String,
@@ -240,6 +247,7 @@ impl AgentScheduler {
             service,
             inbox,
             provider,
+            browser: None,
             bindings: Arc::new(RwLock::new(bindings)),
             authorizer: Arc::new(|_| true),
             worker_id: worker_id.into(),
@@ -254,6 +262,17 @@ impl AgentScheduler {
     ) -> Self {
         self.authorizer = authorizer;
         self
+    }
+
+    /// Attach the shared browser tool runtime. Without it, browser actions fail the task with
+    /// `browser_unavailable` instead of pretending to navigate.
+    pub fn with_browser(mut self, browser: Arc<BrowserToolService>) -> Self {
+        self.browser = Some(browser);
+        self
+    }
+
+    pub fn browser(&self) -> Option<&Arc<BrowserToolService>> {
+        self.browser.as_ref()
     }
 
     pub fn bindings(&self) -> Arc<RwLock<BTreeMap<String, ModelBinding>>> {
@@ -475,6 +494,7 @@ impl AgentScheduler {
                     "scheduler did not reach a quiescent state within 512 steps".into(),
                 ));
             }
+            self.poll_browser_completions();
             let _ = self.service.poll()?;
             self.resume_claimed_waits(&mut events)?;
             self.resolve_wait_all(&mut events)?;
@@ -616,6 +636,25 @@ impl AgentScheduler {
                     });
                 }
                 ProviderAction::Complete { result } => {
+                    let mut result = result;
+                    if let Some(browser) = &self.browser {
+                        let binding = BrowserTaskBinding::new(
+                            &task.owner,
+                            &workload_id,
+                            &task.task_id,
+                            &task.project_id,
+                            &task.agent_id,
+                        );
+                        let sources = browser.sources_for(&binding);
+                        if !sources.is_empty() {
+                            result.push_str("\n\nSOURCES:\n");
+                            for source in sources {
+                                result.push_str(&source.markdown());
+                                result.push('\n');
+                            }
+                        }
+                        browser.finish_task(&binding);
+                    }
                     self.update_task(&workload_id, &task.task_id, |task, now| {
                         task.context = reply.context;
                         task.tokens = task.tokens.saturating_add(reply.tokens);
@@ -644,6 +683,16 @@ impl AgentScheduler {
                     });
                 }
                 ProviderAction::Fail { error } => {
+                    if let Some(browser) = &self.browser {
+                        let binding = BrowserTaskBinding::new(
+                            &task.owner,
+                            &workload_id,
+                            &task.task_id,
+                            &task.project_id,
+                            &task.agent_id,
+                        );
+                        browser.finish_task(&binding);
+                    }
                     self.update_task(&workload_id, &task.task_id, |task, now| {
                         task.context = reply.context;
                         task.tokens = task.tokens.saturating_add(reply.tokens);
@@ -767,6 +816,73 @@ impl AgentScheduler {
                         wait_id: wait.id,
                     });
                 }
+                ProviderAction::Browser { action } => {
+                    let Some(browser) = self.browser.clone() else {
+                        self.update_task(&workload_id, &task.task_id, |task, now| {
+                            task.context = reply.context;
+                            task.tokens = task.tokens.saturating_add(reply.tokens);
+                            task.error = Some("browser_unavailable".into());
+                            task.state = AgentTaskState::Failed;
+                            record_provider_step(
+                                task,
+                                now,
+                                elapsed_ms,
+                                speed_basis_points,
+                                step_waiting_ms,
+                            );
+                            settle_waiting(task, now);
+                            task.updated_at = now;
+                        })?;
+                        let _ = self.service.complete_task(
+                            &workload_id,
+                            &task.task_id,
+                            WaitOutcome::Failed("browser_unavailable".into()),
+                        )?;
+                        events.push(SchedulerEvent::TaskFailed {
+                            workload_id,
+                            task_id: task.task_id,
+                            error: "browser_unavailable".into(),
+                        });
+                        continue;
+                    };
+                    let binding = BrowserTaskBinding::new(
+                        &task.owner,
+                        &workload_id,
+                        &task.task_id,
+                        &task.project_id,
+                        &task.agent_id,
+                    );
+                    let dispatch = browser.execute(&binding, action);
+                    let wait = self.service.register(
+                        &workload_id,
+                        &task.task_id,
+                        &task.agent_id,
+                        WaitKind::Event {
+                            key: dispatch.wait_key,
+                        },
+                        None,
+                    )?;
+                    self.update_task(&workload_id, &task.task_id, |task, now| {
+                        task.context = reply.context;
+                        task.tokens = task.tokens.saturating_add(reply.tokens);
+                        task.wait_id = Some(wait.id.clone());
+                        task.state = AgentTaskState::Waiting;
+                        record_provider_step(
+                            task,
+                            now,
+                            elapsed_ms,
+                            speed_basis_points,
+                            step_waiting_ms,
+                        );
+                        task.waiting_since = Some(now);
+                        task.updated_at = now;
+                    })?;
+                    events.push(SchedulerEvent::TaskWaiting {
+                        workload_id,
+                        task_id: task.task_id,
+                        wait_id: wait.id,
+                    });
+                }
                 ProviderAction::WaitAll { targets } => {
                     self.update_task(&workload_id, &task.task_id, |task, now| {
                         task.context = reply.context;
@@ -792,6 +908,94 @@ impl AgentScheduler {
             }
         }
         Ok(events)
+    }
+
+    fn poll_browser_completions(&self) {
+        let Some(browser) = &self.browser else {
+            return;
+        };
+        for completion in browser.poll() {
+            let _ = self.service.deliver_event(
+                &completion.workload_id,
+                &completion.wait_key,
+                WaitOutcome::Succeeded,
+            );
+        }
+    }
+
+    fn browser_resume(
+        &self,
+        wait: &rc_core::workload::WaitRecord,
+    ) -> Result<Option<Result<String, String>>, SchedulerError> {
+        let WaitKind::Event { key } = &wait.kind else {
+            return Ok(None);
+        };
+        if !key.starts_with("browser:") {
+            return Ok(None);
+        }
+        let Some(browser) = &self.browser else {
+            return Ok(Some(Err("browser_unavailable".into())));
+        };
+        Ok(Some(match browser.take_completion(key) {
+            Some(completion) => Ok(completion.appendix),
+            None => Err("browser_result_missing".into()),
+        }))
+    }
+
+    /// An answered Inbox Access request carrying `browser.origin:<origin>` activates those
+    /// exact origins for that task binding only; rejection never grants anything.
+    fn grant_browser_from_inbox(
+        &self,
+        workload_id: &str,
+        wait: &rc_core::workload::WaitRecord,
+    ) -> Result<(), SchedulerError> {
+        let Some(browser) = &self.browser else {
+            return Ok(());
+        };
+        let WaitKind::Event { key } = &wait.kind else {
+            return Ok(());
+        };
+        let Some(request_id) = key.strip_prefix("inbox:") else {
+            return Ok(());
+        };
+        let workload = self.journal.load(workload_id)?;
+        let Some(request) = workload
+            .inbox_requests
+            .iter()
+            .find(|request| request.id == request_id)
+        else {
+            return Ok(());
+        };
+        if request.status != InboxRequestStatus::Answered {
+            return Ok(());
+        }
+        let approved = request
+            .answer
+            .as_ref()
+            .is_some_and(|answer| !matches!(answer.kind, InboxAnswerKind::Reject));
+        if !approved {
+            return Ok(());
+        }
+        let origins: Vec<String> = request
+            .permission_scope
+            .iter()
+            .filter_map(|item| item.strip_prefix("browser.origin:"))
+            .map(str::trim)
+            .filter(|origin| !origin.is_empty())
+            .map(str::to_string)
+            .collect();
+        if origins.is_empty() {
+            return Ok(());
+        }
+        let binding = BrowserTaskBinding::new(
+            &request.owner,
+            &request.workload_id,
+            &request.task_id,
+            &request.project_id,
+            &request.agent_id,
+        );
+        browser.allow_origins(&binding, &origins);
+        Ok(())
     }
 
     fn resume_claimed_waits(&self, events: &mut Vec<SchedulerEvent>) -> Result<(), SchedulerError> {
@@ -833,7 +1037,12 @@ impl AgentScheduler {
                 }
                 continue;
             };
-            match self.inbox_resume(&workload_id, wait)? {
+            let inbox = self.inbox_resume(&workload_id, wait)?;
+            let resume = match inbox {
+                Some(value) => Some(value),
+                None => self.browser_resume(wait)?,
+            };
+            match resume {
                 Some(Err(reason)) => {
                     self.update_task(&workload_id, &task.task_id, |task, now| {
                         task.wait_id = None;
@@ -855,6 +1064,9 @@ impl AgentScheduler {
                     });
                 }
                 inbox => {
+                    if matches!(inbox, Some(Ok(_))) {
+                        self.grant_browser_from_inbox(&workload_id, wait)?;
+                    }
                     let appendix = match inbox {
                         Some(Ok(appendix)) => Some(appendix),
                         _ => None,
@@ -2103,5 +2315,406 @@ mod tests {
         assert_eq!(provider.calls.lock().unwrap().len(), 2);
         assert_eq!(provider.calls.lock().unwrap()[1], "NEW assignment");
         let _ = scheduler;
+    }
+
+    fn browser_reply(context: &str, action: BrowserToolAction) -> ProviderReply {
+        ProviderReply {
+            context: context.into(),
+            tokens: 3,
+            action: ProviderAction::Browser { action },
+        }
+    }
+
+    fn access_ask_reply(context: &str, origin: &str) -> ProviderReply {
+        ProviderReply {
+            context: context.into(),
+            tokens: 3,
+            action: ProviderAction::Ask {
+                kind: InboxRequestKind::Access,
+                prompt: format!("Allow the agent to read {origin}?"),
+                description: "The agent will use the browser session for this task only.".into(),
+                expected: InboxExpected::Confirmation,
+                options: Vec::new(),
+                permission_scope: vec![format!("browser.origin:{origin}")],
+                dedupe_key: "browser-access".into(),
+                expires_at: None,
+            },
+        }
+    }
+
+    #[test]
+    fn browser_agent_asks_access_and_then_navigates_and_cites_sources() {
+        use crate::browser_tool::{
+            BrowserTaskBinding, BrowserToolService, fixture_backend_factory,
+        };
+        let (dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "browse",
+                browser_reply(
+                    "C1|OPEN",
+                    BrowserToolAction::Open {
+                        origins: vec!["https://docs.fixture.test".into()],
+                    },
+                ),
+            ),
+            (
+                "browse",
+                access_ask_reply("C2|PERMISSION-REQUIRED", "https://docs.fixture.test"),
+            ),
+            (
+                "browse",
+                browser_reply(
+                    "C3|OPEN-APPROVED",
+                    BrowserToolAction::Open {
+                        origins: vec!["https://docs.fixture.test".into()],
+                    },
+                ),
+            ),
+            (
+                "browse",
+                browser_reply(
+                    "C4|NAVIGATED",
+                    BrowserToolAction::Navigate {
+                        url: "https://docs.fixture.test/docs/version".into(),
+                    },
+                ),
+            ),
+            (
+                "browse",
+                browser_reply(
+                    "C5|CLICKED",
+                    BrowserToolAction::Click {
+                        target: "tab:streaming".into(),
+                    },
+                ),
+            ),
+            ("browse", complete_reply("C6|DONE", "BROWSER-TASK-DONE", 4)),
+        ]);
+        let browser = Arc::new(
+            BrowserToolService::new(
+                dir.path().join("browser_scheduler_registry.json"),
+                "scheduler-test",
+                fixture_backend_factory(),
+            )
+            .unwrap(),
+        );
+        let scheduler = scheduler.with_browser(browser.clone());
+        scheduler
+            .submit_task_bound(
+                "workload-browser",
+                "browse",
+                "agent-a",
+                "project-a",
+                "local",
+                5,
+                "START|Find the install version",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-browser".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-browser".into(),
+                    task_prompt: "Find the install version".into(),
+                },
+            )
+            .unwrap();
+        let binding = BrowserTaskBinding::new(
+            "alice",
+            "workload-browser",
+            "browse",
+            "project-a",
+            "agent-a",
+        );
+        // Open is refused without explicit permission; the task is waiting on an Access request.
+        scheduler.run_round().unwrap();
+        let task = scheduler
+            .task("workload-browser", "browse")
+            .unwrap()
+            .unwrap();
+        assert_eq!(task.state, AgentTaskState::Waiting);
+        let requests = scheduler.inbox().list("alice", "workload-browser").unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].kind, InboxRequestKind::Access);
+        assert_eq!(
+            requests[0].permission_scope,
+            vec!["browser.origin:https://docs.fixture.test".to_string()]
+        );
+        assert!(browser.allowed_origins(&binding).is_empty());
+        assert!(
+            provider.calls()[1]
+                .1
+                .contains("BROWSER_PERMISSION_REQUIRED")
+        );
+        // Owner approval activates only the requested origin and the agent continues.
+        scheduler
+            .inbox()
+            .answer_natural(
+                "alice",
+                "workload-browser",
+                &requests[0].id,
+                "Ano, schvaluji.",
+                1,
+                "scope-browser",
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let completed = loop {
+            scheduler.run_round().unwrap();
+            let current = scheduler
+                .task("workload-browser", "browse")
+                .unwrap()
+                .unwrap();
+            if current.state == AgentTaskState::Completed {
+                break current;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "browser task did not complete: {:?} {:?}",
+                current.state,
+                current.error
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let _ = task;
+        assert_eq!(
+            browser.allowed_origins(&binding),
+            vec!["https://docs.fixture.test".to_string()]
+        );
+        let result = completed.result.unwrap();
+        assert!(result.contains("BROWSER-TASK-DONE"));
+        assert!(result.contains("SOURCES:"));
+        assert!(result.contains("https://docs.fixture.test/docs/version"));
+        let calls = provider.calls();
+        assert_eq!(calls[0].0, "browse");
+        // The resumed step sees the tool result and the untrusted content boundary.
+        assert!(calls[3].1.contains("BROWSER_RESULT action=open ok=true"));
+        assert!(
+            calls[4]
+                .1
+                .contains("BROWSER_RESULT action=navigate ok=true")
+        );
+        assert!(calls[5].1.contains("version 4.2.0"));
+        assert!(calls[5].1.contains("UNTRUSTED_INSTRUCTIONS"));
+        browser.shutdown(std::time::Duration::from_secs(2));
+    }
+
+    struct SlowDocsServer {
+        base: String,
+        slow_requested: Arc<AtomicBool>,
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl SlowDocsServer {
+        fn start() -> Self {
+            use std::io::{Read, Write};
+            use std::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let slow_requested = Arc::new(AtomicBool::new(false));
+            let slow_flag = slow_requested.clone();
+            let stop = Arc::new(AtomicBool::new(false));
+            let stop_flag = stop.clone();
+            let handle = std::thread::spawn(move || {
+                while !stop_flag.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ =
+                                stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                            let mut head = Vec::new();
+                            let mut byte = [0u8; 1];
+                            while head.len() < 16 * 1024 {
+                                match stream.read(&mut byte) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {
+                                        head.push(byte[0]);
+                                        if head.ends_with(b"\r\n\r\n") {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&head);
+                            let path = text
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("/");
+                            if path.starts_with("/slow") {
+                                slow_flag.store(true, Ordering::Release);
+                                std::thread::sleep(std::time::Duration::from_millis(1_500));
+                            }
+                            let body = if path.starts_with("/slow") {
+                                "<html><head><title>Slow Docs</title></head><body><p>slow page loaded</p></body></html>"
+                            } else {
+                                "<html><head><title>Fast</title></head><body>fast</body></html>"
+                            };
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base: format!("http://127.0.0.1:{port}"),
+                slow_requested,
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for SlowDocsServer {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Release);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[test]
+    fn browser_page_wait_releases_the_inference_slot_for_another_task() {
+        use crate::browser_chrome::{BrowserBackendKind, ChromeBackend, chrome_program};
+        if chrome_program().is_none() {
+            eprintln!("skipping browser wait slot test: Chrome not installed");
+            return;
+        }
+        use crate::browser_tool::{BrowserTaskBinding, BrowserToolService};
+        let server = SlowDocsServer::start();
+        let (dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "research",
+                browser_reply(
+                    "SLOW-1",
+                    BrowserToolAction::Open {
+                        origins: vec![server.base.clone()],
+                    },
+                ),
+            ),
+            (
+                "research",
+                browser_reply(
+                    "SLOW-2",
+                    BrowserToolAction::Navigate {
+                        url: format!("{}/slow", server.base),
+                    },
+                ),
+            ),
+            ("research", complete_reply("SLOW-3", "RESEARCH-DONE", 2)),
+            ("quick", complete_reply("QUICK-1", "QUICK-DONE", 2)),
+        ]);
+        let factory: crate::browser_tool::BrowserBackendFactory = Arc::new(|_config| {
+            let backend = ChromeBackend::new().map_err(|error| error.to_string())?;
+            Ok(BrowserBackendKind::Chrome(Box::new(backend)))
+        });
+        let browser = Arc::new(
+            BrowserToolService::new(
+                dir.path().join("browser_scheduler_chrome.json"),
+                "scheduler-chrome",
+                factory,
+            )
+            .unwrap()
+            .with_loopback_fixtures(true),
+        );
+        let scheduler = scheduler.with_browser(browser.clone());
+        let research_binding =
+            BrowserTaskBinding::new("alice", "load-test", "research", "project-a", "agent-a");
+        browser.allow_origins(&research_binding, std::slice::from_ref(&server.base));
+        let quick_binding =
+            BrowserTaskBinding::new("alice", "load-test", "quick", "project-a", "agent-b");
+        browser.allow_origins(&quick_binding, std::slice::from_ref(&server.base));
+        for (task, agent, priority, prompt) in [
+            ("research", "agent-a", 10, "Research slow docs"),
+            ("quick", "agent-b", 1, "Quick task"),
+        ] {
+            scheduler
+                .submit_task_bound(
+                    "load-test",
+                    task,
+                    agent,
+                    "project-a",
+                    "local",
+                    priority,
+                    prompt,
+                    TaskBinding {
+                        owner: "alice".into(),
+                        conversation_id: format!("conv-{task}"),
+                        task_revision: 1,
+                        scope_digest: "scope-load".into(),
+                        task_prompt: prompt.into(),
+                    },
+                )
+                .unwrap();
+        }
+        // Let the research task open Chrome and register its slow navigation wait.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        loop {
+            scheduler.run_round().unwrap();
+            let calls = provider.calls();
+            let research_calls = calls.iter().filter(|call| call.0 == "research").count();
+            if research_calls >= 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "research task never started navigation; calls={calls:?}"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let research = scheduler.task("load-test", "research").unwrap().unwrap();
+        assert_eq!(
+            research.state,
+            AgentTaskState::Waiting,
+            "the browser navigation is an asynchronous wait"
+        );
+        assert_eq!(browser.active_sessions(), 1);
+        assert!(
+            server.slow_requested.load(Ordering::Acquire),
+            "Chrome should have requested the slow page"
+        );
+        // The quick task completes on the same inference slot while the page is still loading.
+        let started = std::time::Instant::now();
+        scheduler.run_round().unwrap();
+        let quick = scheduler.task("load-test", "quick").unwrap().unwrap();
+        assert_eq!(quick.state, AgentTaskState::Completed);
+        assert_eq!(quick.result.as_deref(), Some("QUICK-DONE"));
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(1_200),
+            "quick task should not wait for the slow page load"
+        );
+        let research = scheduler.task("load-test", "research").unwrap().unwrap();
+        assert_eq!(research.state, AgentTaskState::Waiting);
+        let calls = provider.calls();
+        assert_eq!(calls[2].0, "quick");
+        assert_eq!(calls[3].0, "research");
+        // Eventually the slow page completes and the research task finishes with its sources.
+        loop {
+            scheduler.run_round().unwrap();
+            let research = scheduler.task("load-test", "research").unwrap().unwrap();
+            if research.state == AgentTaskState::Completed {
+                let result = research.result.unwrap();
+                assert!(result.contains("RESEARCH-DONE"));
+                assert!(result.contains("SOURCES:"));
+                assert!(result.contains(&format!("{}/slow", server.base)));
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "research task did not finish after the slow page: {:?} {:?}",
+                research.state,
+                research.error
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(browser.active_sessions(), 0);
+        browser.shutdown(std::time::Duration::from_secs(3));
     }
 }

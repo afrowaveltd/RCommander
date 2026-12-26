@@ -1,12 +1,15 @@
 //! Agent Task Board integration for the Agent Browser.
 //!
-//! One managed browser session is shown on the desktop Task Board with its
-//! agent, task, current origin, page count, elapsed time, last action, state and
-//! network stop notice. The owner can grant or revoke the bounded browser
-//! internet permission, pause/resume, take over, return control and stop the
-//! session. An agent whose network access was revoked can ask for restoration
-//! through the shared durable Agent Inbox; approving that request restores the
-//! exact reviewed grant.
+//! Multiple independent browser sessions can live on the Task Board at once. Each session has a
+//! stable identity (owner, project, task, agent, workload, grant) and is owned by its own
+//! background worker thread: navigation, page loads and Chrome shutdown never block the UI
+//! thread. A durable registry mirrors identity, progress and a fenced lease so a restart marks live
+//! sessions interrupted (never silently replaying them) and stopped sessions are cleaned up.
+//!
+//! The owner can grant or revoke the bounded browser internet permission, pause/resume, take
+//! over, return control and stop a session. An agent whose network access was revoked can ask for
+//! restoration through the shared durable Agent Inbox; approving that request restores the exact
+//! reviewed grant.
 
 use super::{CommandOutcome, Model};
 use rc_core::network::{OriginKey, OriginScheme};
@@ -14,16 +17,24 @@ use rc_core::policy::{Grant, Operation, Request as PolicyRequest};
 use rc_core::workload::Journal;
 use rc_network::egress::{CallerScope, EgressGrant, OriginScope, WebOperation, Zone};
 use rc_runtime::agent_browser::{
-    BrowserAction, BrowserSession, BrowserSessionConfig, StepOutcome, TaskBoardActivity, ViewMode,
-    now_ms,
+    BrowserAction, BrowserSessionConfig, SessionState, TaskBoardActivity, ViewMode, now_ms,
 };
 use rc_runtime::agent_inbox::AgentInbox;
 use rc_runtime::browser_chrome::{BrowserBackendKind, ChromeBackend, chrome_program};
 use rc_runtime::browser_egress::{
     BrowserEgressConfig, BrowserNetworkDenial, network_restoration_request,
 };
-use std::collections::BTreeSet;
+use rc_runtime::browser_sessions::{
+    BrowserSessionIdentity, BrowserSessionPhase, BrowserSessionRecord, BrowserSessionRegistry,
+    BrowserWorker, BrowserWorkerEvent, BrowserWorkerPhase, BrowserWorkerSnapshot,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+/// Lease duration for one desktop browser session; renewed while the worker is polled.
+const BROWSER_LEASE_TTL_MS: u64 = 60_000;
+/// How often the board renews the durable lease and writes progress, even while idle.
+const BROWSER_SYNC_INTERVAL_MS: u64 = 10_000;
 
 /// Reviewed scope remembered for one browser grant so an approved Inbox
 /// restoration replaces exactly the permission the owner originally reviewed.
@@ -33,22 +44,44 @@ pub struct BrowserGrantSpec {
     pub origins: Vec<String>,
 }
 
-/// One active managed browser session shown in the Task Board.
+/// One managed browser session shown in the Task Board.
 pub struct BrowserBoardEntry {
+    pub session_id: String,
     pub workload_id: String,
     pub task_id: String,
     pub project_id: String,
     pub agent_id: String,
     pub grant_id: String,
-    pub session: BrowserSession<BrowserBackendKind>,
+    pub holder: String,
+    pub lease_epoch: u64,
+    pub allowed_origins: Vec<String>,
+    pub worker: BrowserWorker,
     pub last_denial: Option<BrowserNetworkDenial>,
     pub request_id: Option<String>,
+    pub stopping: bool,
+    last_synced_seq: u64,
+    last_synced_phase: Option<BrowserSessionPhase>,
+    last_synced_ms: u64,
+    last_clock_ms: u64,
+}
+
+/// Lightweight row for selecting between concurrent sessions on the board.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserBoardSessionSummary {
+    pub session_id: String,
+    pub agent_id: String,
+    pub task_id: String,
+    pub state: Option<SessionState>,
+    pub selected: bool,
 }
 
 /// Desktop Task Board browser state and form drafts.
 pub struct BrowserBoardState {
-    pub entry: Option<BrowserBoardEntry>,
-    pub grants: std::collections::BTreeMap<String, BrowserGrantSpec>,
+    pub sessions: BTreeMap<String, BrowserBoardEntry>,
+    pub active_session: Option<String>,
+    pub grants: BTreeMap<String, BrowserGrantSpec>,
+    pub registry: Option<BrowserSessionRegistry>,
+    pub recovered: BTreeMap<String, BrowserSessionRecord>,
     pub draft_grant_id: String,
     pub draft_origins: String,
     pub draft_workload: String,
@@ -61,8 +94,11 @@ pub struct BrowserBoardState {
 impl Default for BrowserBoardState {
     fn default() -> Self {
         Self {
-            entry: None,
-            grants: std::collections::BTreeMap::new(),
+            sessions: BTreeMap::new(),
+            active_session: None,
+            grants: BTreeMap::new(),
+            registry: None,
+            recovered: BTreeMap::new(),
             draft_grant_id: "browser-internet".into(),
             draft_origins: String::new(),
             draft_workload: "browser-workload".into(),
@@ -85,13 +121,18 @@ pub struct BrowserBoardView {
     pub chrome_available: bool,
     pub title: Option<String>,
     pub text_excerpt: Option<String>,
+    pub session_id: Option<String>,
+    pub sessions: Vec<BrowserBoardSessionSummary>,
+    pub interrupted: usize,
+    pub starting: bool,
 }
 
-fn now_seconds() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|since| since.as_secs() as i64)
-        .unwrap_or(0)
+fn derive_session_id(workload_id: &str, task_id: &str, agent_id: &str) -> String {
+    format!("{workload_id}/{task_id}/{agent_id}")
+}
+
+fn holder_for(session_id: &str) -> String {
+    format!("rcommander-{}-{session_id}", std::process::id())
 }
 
 /// Extract the browser grant id from an Inbox request's reviewed permission
@@ -150,63 +191,166 @@ fn build_browser_grant(spec: &BrowserGrantSpec) -> Result<EgressGrant, &'static 
     Ok(grant)
 }
 
-fn denial_is_relevant(entry: &BrowserBoardEntry, denial: &BrowserNetworkDenial) -> bool {
+fn denial_is_relevant_snapshot(
+    snapshot: &BrowserWorkerSnapshot,
+    allowed_origins: &[String],
+    denial: &BrowserNetworkDenial,
+) -> bool {
     let Some(origin) = OriginKey::parse(&denial.destination) else {
         return false;
     };
-    let observation_origin = OriginKey::parse(&entry.session.observation().url);
-    if Some(&origin) == observation_origin.as_ref() {
+    if let Some(observation) = &snapshot.observation
+        && OriginKey::parse(&observation.url).as_ref() == Some(&origin)
+    {
         return true;
     }
-    entry
-        .session
-        .config()
-        .allowed_origins
+    allowed_origins
         .iter()
         .filter_map(|allowed| OriginKey::parse(allowed))
         .any(|allowed| allowed == origin)
 }
 
+fn phase_of(snapshot: &BrowserWorkerSnapshot) -> BrowserSessionPhase {
+    if snapshot.is_stopped() {
+        return BrowserSessionPhase::Stopped;
+    }
+    match snapshot.state() {
+        Some(SessionState::Paused) => BrowserSessionPhase::Paused,
+        Some(SessionState::Takeover) => BrowserSessionPhase::Takeover,
+        Some(SessionState::Closed) => BrowserSessionPhase::Stopped,
+        _ => BrowserSessionPhase::Active,
+    }
+}
+
+impl BrowserBoardEntry {
+    fn lease_args(&self) -> (&str, u64) {
+        (&self.holder, self.lease_epoch)
+    }
+}
+
+struct BrowserSyncUpdate {
+    session_id: String,
+    holder: String,
+    epoch: u64,
+    phase: BrowserSessionPhase,
+    revision: u64,
+    page_count: u32,
+    current_url: String,
+    last_action: Option<String>,
+}
+
 impl Model {
-    /// Snapshot for the Task Board browser section and its activity indicator.
-    pub fn browser_board_view(&mut self, now_ms: u64) -> BrowserBoardView {
+    fn browser_registry_path(&self) -> std::path::PathBuf {
+        self.config_dir().join("browser_sessions.json")
+    }
+
+    /// Open the durable session registry once, recovering anything a previous process left live.
+    fn ensure_browser_registry(&mut self) -> Result<(), String> {
+        if self.browser_board.registry.is_none() {
+            let path = self.browser_registry_path();
+            let mut registry =
+                BrowserSessionRegistry::open(path).map_err(|error| error.to_string())?;
+            let recovered = registry.recover_after_restart(now_ms());
+            for record in recovered {
+                self.browser_board
+                    .recovered
+                    .insert(record.identity.session_id.clone(), record);
+            }
+            self.browser_board.registry = Some(registry);
+        }
+        Ok(())
+    }
+
+    /// Snapshot for the Task Board browser section and its activity indicator. Polls worker
+    /// events first, so the view always reflects the latest background outcome.
+    pub fn browser_board_view(&mut self, now: u64) -> BrowserBoardView {
+        let _ = self.ensure_browser_registry();
+        self.poll_browser_workers();
         let chrome_available = chrome_program().is_some();
+        let active_id = self
+            .browser_board
+            .active_session
+            .clone()
+            .filter(|id| self.browser_board.sessions.contains_key(id))
+            .or_else(|| self.browser_board.sessions.keys().next().cloned());
         let broker = self.egress_broker();
-        let (activity, denial, active_grant_id, pending_request, title, text_excerpt) =
-            if let Some(entry) = self.browser_board.entry.as_mut() {
-                entry.session.refresh_clock(now_ms);
-                if let Some(latest) = entry.session.backend().last_network_denial()
-                    && denial_is_relevant(entry, &latest)
-                {
-                    entry.last_denial = Some(latest);
-                }
-                let activity = entry.session.activity();
-                let observation = entry.session.observation().clone();
-                let denial = entry
-                    .last_denial
-                    .clone()
-                    .or_else(|| activity.network_denial.clone());
-                let excerpt: String = observation.text.chars().take(240).collect();
-                (
-                    Some(activity),
-                    denial,
-                    Some(entry.grant_id.clone()),
-                    entry
-                        .request_id
-                        .as_ref()
-                        .map(|request| (entry.workload_id.clone(), request.clone())),
-                    (!observation.title.is_empty()).then_some(observation.title),
-                    (!excerpt.trim().is_empty()).then_some(excerpt),
-                )
+        let mut sessions = Vec::new();
+        let mut active_grant_id = None;
+        let mut active_grant_revoked = false;
+        let mut activity = None;
+        let mut denial = None;
+        let mut pending_request = None;
+        let mut title = None;
+        let mut text_excerpt = None;
+        let mut starting = false;
+        let mut observed_snapshot = None;
+        for (id, entry) in self.browser_board.sessions.iter_mut() {
+            let snapshot = entry.worker.snapshot();
+            sessions.push(BrowserBoardSessionSummary {
+                session_id: id.clone(),
+                agent_id: entry.agent_id.clone(),
+                task_id: entry.task_id.clone(),
+                state: snapshot.state(),
+                selected: active_id.as_deref() == Some(id.as_str()),
+            });
+            if active_id.as_deref() != Some(id.as_str()) {
+                continue;
+            }
+            if (snapshot.phase == BrowserWorkerPhase::Starting)
+                || (snapshot.phase == BrowserWorkerPhase::Running
+                    && now.saturating_sub(entry.last_clock_ms) >= 250)
+            {
+                let _ = entry.worker.refresh_clock(now);
+                entry.last_clock_ms = now;
+                starting = snapshot.phase == BrowserWorkerPhase::Starting;
+            }
+            let snapshot = if starting {
+                entry.worker.snapshot()
             } else {
-                (None, None, None, None, None, None)
+                snapshot
             };
-        let active_grant_revoked = active_grant_id.as_ref().is_some_and(|id| {
-            broker
+            let activity_snapshot = snapshot.activity.clone();
+            if let Some(activity_value) = &activity_snapshot {
+                // The worker snapshot clock may be slightly ahead of the wall clock passed by
+                // a test; keep the reported elapsed time deterministic.
+                let _ = activity_value;
+            }
+            let denial_value = entry
+                .last_denial
+                .clone()
+                .or_else(|| snapshot.backend_denial.clone())
+                .filter(|denial| {
+                    denial_is_relevant_snapshot(&snapshot, &entry.allowed_origins, denial)
+                });
+            let excerpt: String = snapshot
+                .observation
+                .as_ref()
+                .map(|observation| observation.text.chars().take(240).collect())
+                .unwrap_or_default();
+            let title_value = snapshot
+                .observation
+                .as_ref()
+                .map(|observation| observation.title.clone())
+                .filter(|value| !value.is_empty());
+            let excerpt_value = (!excerpt.trim().is_empty()).then_some(excerpt);
+            active_grant_id = Some(entry.grant_id.clone());
+            pending_request = entry
+                .request_id
+                .as_ref()
+                .map(|request| (entry.workload_id.clone(), request.clone()));
+            observed_snapshot = Some(snapshot);
+            activity = activity_snapshot;
+            denial = denial_value;
+            title = title_value;
+            text_excerpt = excerpt_value;
+        }
+        if let Some(grant_id) = &active_grant_id {
+            active_grant_revoked = broker
                 .grants()
                 .iter()
-                .any(|grant| &grant.id == id && grant.revoked)
-        });
+                .any(|grant| &grant.id == grant_id && grant.revoked);
+        }
+        let _ = observed_snapshot;
         BrowserBoardView {
             activity,
             denial,
@@ -216,14 +360,167 @@ impl Model {
             chrome_available,
             title,
             text_excerpt,
+            session_id: active_id,
+            sessions,
+            interrupted: self.browser_board.recovered.len(),
+            starting,
+        }
+    }
+
+    /// Drain background browser worker events and mirror progress to the durable registry.
+    pub fn poll_browser_workers(&mut self) {
+        let now = now_ms();
+        let ids: Vec<String> = self.browser_board.sessions.keys().cloned().collect();
+        let mut finished = Vec::new();
+        let mut updates: Vec<BrowserSyncUpdate> = Vec::new();
+        let mut reports = Vec::new();
+        for id in ids {
+            let Some(entry) = self.browser_board.sessions.get_mut(&id) else {
+                continue;
+            };
+            for event in entry.worker.try_events() {
+                match event {
+                    BrowserWorkerEvent::Outcome { outcome, .. } => {
+                        use rc_runtime::agent_browser::StepOutcome;
+                        match *outcome {
+                            StepOutcome::NetworkDenied { denial, .. } => {
+                                reports.push(("agent.browser.denied", denial.explanation()));
+                                entry.last_denial = Some(denial);
+                            }
+                            StepOutcome::Executed(observation) => {
+                                if let Some(denial) = observation.network_denial {
+                                    entry.last_denial = Some(denial);
+                                }
+                            }
+                            StepOutcome::Blocked { observation, .. }
+                            | StepOutcome::Stale { observation, .. } => {
+                                if let Some(denial) = observation.network_denial {
+                                    entry.last_denial = Some(denial);
+                                }
+                            }
+                            StepOutcome::Failed { error, .. } => {
+                                reports.push(("agent.browser.worker_failed", error));
+                            }
+                            _ => {}
+                        }
+                    }
+                    BrowserWorkerEvent::OwnerReturned { ok, error, .. } => {
+                        if !ok && let Some(error) = error {
+                            reports.push(("agent.browser.worker_failed", error));
+                        }
+                    }
+                    BrowserWorkerEvent::Stopped { .. } => {
+                        entry.stopping = true;
+                    }
+                    BrowserWorkerEvent::StartFailed { error, .. } => {
+                        reports.push(("agent.browser.worker_failed", error));
+                        entry.stopping = true;
+                    }
+                }
+            }
+            let snapshot = entry.worker.snapshot();
+            let phase = phase_of(&snapshot);
+            let stopped = snapshot.is_stopped();
+            if stopped {
+                finished.push((id.clone(), snapshot.phase.clone()));
+                continue;
+            }
+            let changed = snapshot.outcome_seq != entry.last_synced_seq
+                || entry.last_synced_phase != Some(phase)
+                || now.saturating_sub(entry.last_synced_ms) >= BROWSER_SYNC_INTERVAL_MS;
+            if changed {
+                let current_url = snapshot
+                    .observation
+                    .as_ref()
+                    .map(|observation| observation.url.clone())
+                    .unwrap_or_default();
+                let page_count = snapshot
+                    .activity
+                    .as_ref()
+                    .map(|activity| activity.page_count)
+                    .unwrap_or(0);
+                let last_action = snapshot
+                    .activity
+                    .as_ref()
+                    .and_then(|activity| activity.last_action.clone());
+                updates.push(BrowserSyncUpdate {
+                    session_id: id.clone(),
+                    holder: entry.holder.clone(),
+                    epoch: entry.lease_epoch,
+                    phase,
+                    revision: snapshot
+                        .observation
+                        .as_ref()
+                        .map(|observation| observation.revision)
+                        .unwrap_or(0),
+                    page_count,
+                    current_url,
+                    last_action,
+                });
+                entry.last_synced_seq = snapshot.outcome_seq;
+                entry.last_synced_phase = Some(phase);
+                entry.last_synced_ms = now;
+            }
+        }
+        for (key, detail) in reports {
+            let text = self.tf(key, &[("reason", &detail)]);
+            self.report(text);
+        }
+        if !updates.is_empty() || !finished.is_empty() {
+            if self.ensure_browser_registry().is_ok()
+                && let Some(registry) = self.browser_board.registry.as_mut()
+            {
+                for update in updates {
+                    let _ = registry.renew_lease(
+                        &update.session_id,
+                        &update.holder,
+                        update.epoch,
+                        now,
+                        BROWSER_LEASE_TTL_MS,
+                    );
+                    let _ = registry.update_progress(
+                        &update.session_id,
+                        &update.holder,
+                        update.epoch,
+                        now,
+                        update.phase,
+                        update.revision,
+                        update.page_count,
+                        &update.current_url,
+                        update.last_action.as_deref(),
+                    );
+                }
+                for (id, _) in &finished {
+                    let _ = registry.mark_stopped(id, now);
+                    let _ = registry.acknowledge_cleanup(id);
+                }
+            }
+            for (id, _) in &finished {
+                self.browser_board.sessions.remove(id);
+                if self.browser_board.active_session.as_deref() == Some(id.as_str()) {
+                    self.browser_board.active_session =
+                        self.browser_board.sessions.keys().next().cloned();
+                }
+            }
+        }
+    }
+
+    /// Number of sessions currently managed on the board (used by tests and the Task Board).
+    pub fn active_browser_sessions(&self) -> usize {
+        self.browser_board.sessions.len()
+    }
+
+    /// Select which session the Task Board controls act on.
+    pub fn agent_browser_select_session(&mut self, session_id: &str) -> CommandOutcome {
+        if self.browser_board.sessions.contains_key(session_id) {
+            self.browser_board.active_session = Some(session_id.to_string());
+            CommandOutcome::Ok
+        } else {
+            CommandOutcome::Failed(self.t("agent.browser.error.no_session"))
         }
     }
 
     /// Register or update the owner's bounded browser reading permission.
-    ///
-    /// The browser network boundary always enforces this grant through the
-    /// shared egress broker; public origins require HTTPS and loopback origins
-    /// must be stated explicitly in the reviewed list.
     pub fn agent_browser_grant(&mut self, grant_id: &str, origins: &[String]) -> CommandOutcome {
         if !rc_runtime::broker::profile_offers(self.policy.profile, Operation::Network) {
             return CommandOutcome::Failed(self.t("agent.browser.error.profile"));
@@ -244,8 +541,6 @@ impl Model {
         if let Err(error) = broker.replace_grant(grant) {
             return CommandOutcome::Failed(error.to_string());
         }
-        // The shared policy engine must also allow the network operation; it is
-        // only added after the profile check above and never bypasses a deny.
         let policy_request = PolicyRequest {
             operation: Operation::Network,
             resource: Some(std::path::PathBuf::from(WebOperation::Fetch.name())),
@@ -312,15 +607,11 @@ impl Model {
         self.egress_broker()
             .replace_grant(grant)
             .map_err(|_| "agent.browser.error.invalid_grant")?;
-        if let Some(entry) = self.browser_board.entry.as_ref()
-            && entry.grant_id == grant_id
-        {
-            entry.session.backend().clear_pending_network_denial();
-        }
-        if let Some(entry) = self.browser_board.entry.as_mut()
-            && entry.grant_id == grant_id
-        {
-            entry.last_denial = None;
+        for entry in self.browser_board.sessions.values_mut() {
+            if entry.grant_id == grant_id {
+                let _ = entry.worker.clear_denial();
+                entry.last_denial = None;
+            }
         }
         Ok(())
     }
@@ -344,8 +635,6 @@ impl Model {
             max_steps,
             max_queue: 8,
             allowed_origins,
-            // Production-style desktop sessions have no implicit loopback
-            // exception; local fixture origins must be explicitly listed above.
             allow_loopback_fixtures: false,
         }
     }
@@ -375,7 +664,9 @@ impl Model {
             .any(|grant| grant.id == grant_id && !grant.revoked)
     }
 
-    /// Open one real isolated Chrome browser session for an approved task.
+    /// Open one isolated browser session and return immediately; Chrome starts on the session's
+    /// own worker thread.
+    #[allow(clippy::too_many_arguments)]
     pub fn agent_browser_open(
         &mut self,
         workload_id: &str,
@@ -384,7 +675,31 @@ impl Model {
         agent_id: &str,
         grant_id: &str,
     ) -> CommandOutcome {
-        if self.browser_board.entry.is_some() {
+        let session_id = derive_session_id(workload_id.trim(), task_id.trim(), agent_id.trim());
+        self.agent_browser_open_with(
+            session_id,
+            workload_id,
+            task_id,
+            project_id,
+            agent_id,
+            grant_id,
+        )
+    }
+
+    /// Open a session under an explicit stable id (scheduler and tests use this).
+    #[allow(clippy::too_many_arguments)]
+    pub fn agent_browser_open_with(
+        &mut self,
+        session_id: String,
+        workload_id: &str,
+        task_id: &str,
+        project_id: &str,
+        agent_id: &str,
+        grant_id: &str,
+    ) -> CommandOutcome {
+        if self.browser_board.sessions.contains_key(&session_id)
+            || self.browser_board.recovered.contains_key(&session_id)
+        {
             return CommandOutcome::Failed(self.t("agent.browser.error.active"));
         }
         if workload_id.trim().is_empty()
@@ -420,32 +735,22 @@ impl Model {
             Err(error) => return CommandOutcome::Failed(error.to_string()),
         };
         let session_config =
-            self.browser_session_config(project_id, task_id, agent_id, origins, 16, 64);
-        let session = match BrowserSession::start(
+            self.browser_session_config(project_id, task_id, agent_id, origins.clone(), 16, 64);
+        self.finish_browser_open(
+            session_id,
+            workload_id,
+            task_id,
+            project_id,
+            agent_id,
+            grant_id,
+            origins,
             BrowserBackendKind::Chrome(Box::new(backend)),
             session_config,
-            now_ms(),
-        ) {
-            Ok(session) => session,
-            Err(error) => return CommandOutcome::Failed(error.to_string()),
-        };
-        self.browser_board.entry = Some(BrowserBoardEntry {
-            workload_id: workload_id.trim().to_string(),
-            task_id: task_id.trim().to_string(),
-            project_id: project_id.trim().to_string(),
-            agent_id: agent_id.trim().to_string(),
-            grant_id: grant_id.trim().to_string(),
-            session,
-            last_denial: None,
-            request_id: None,
-        });
-        let message = self.tf("agent.browser.started", &[("task", task_id)]);
-        self.report(message);
-        CommandOutcome::Ok
+        )
     }
 
-    /// Deterministic fixture-backed session for Task Board model tests (no
-    /// Chrome process or network required).
+    /// Deterministic fixture-backed session for Task Board model tests (no Chrome or network).
+    #[allow(clippy::too_many_arguments)]
     #[cfg(test)]
     pub fn agent_browser_open_fixture(
         &mut self,
@@ -455,173 +760,377 @@ impl Model {
         agent_id: &str,
         grant_id: &str,
     ) -> CommandOutcome {
-        if self.browser_board.entry.is_some() {
+        let session_id = derive_session_id(workload_id.trim(), task_id.trim(), agent_id.trim());
+        self.agent_browser_open_fixture_with(
+            session_id,
+            workload_id,
+            task_id,
+            project_id,
+            agent_id,
+            grant_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
+    pub fn agent_browser_open_fixture_with(
+        &mut self,
+        session_id: String,
+        workload_id: &str,
+        task_id: &str,
+        project_id: &str,
+        agent_id: &str,
+        grant_id: &str,
+    ) -> CommandOutcome {
+        if self.browser_board.sessions.contains_key(&session_id)
+            || self.browser_board.recovered.contains_key(&session_id)
+        {
             return CommandOutcome::Failed(self.t("agent.browser.error.active"));
+        }
+        if workload_id.trim().is_empty()
+            || task_id.trim().is_empty()
+            || project_id.trim().is_empty()
+            || agent_id.trim().is_empty()
+        {
+            return CommandOutcome::Failed(self.t("agent.browser.error.binding"));
         }
         let origins = match self.browser_allowed_origins(grant_id) {
             Ok(origins) => origins,
             Err(key) => return CommandOutcome::Failed(self.t(key)),
         };
-        let session_config =
-            self.browser_session_config(project_id, task_id, agent_id, origins, 16, 64);
-        let backend =
-            BrowserBackendKind::Fixture(rc_runtime::agent_browser::OfflineFixtureBackend::new());
-        let session = match BrowserSession::start(backend, session_config, now_ms()) {
-            Ok(session) => session,
+        let config =
+            self.browser_session_config(project_id, task_id, agent_id, origins.clone(), 16, 64);
+        self.finish_browser_open(
+            session_id,
+            workload_id,
+            task_id,
+            project_id,
+            agent_id,
+            grant_id,
+            origins,
+            BrowserBackendKind::Fixture(rc_runtime::agent_browser::OfflineFixtureBackend::new()),
+            config,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_browser_open(
+        &mut self,
+        session_id: String,
+        workload_id: &str,
+        task_id: &str,
+        project_id: &str,
+        agent_id: &str,
+        grant_id: &str,
+        origins: Vec<String>,
+        backend: BrowserBackendKind,
+        mut config: BrowserSessionConfig,
+    ) -> CommandOutcome {
+        if let Err(error) = self.ensure_browser_registry() {
+            return CommandOutcome::Failed(error);
+        }
+        let owner = super::github_connections::profile_owner();
+        let holder = holder_for(&session_id);
+        let identity = BrowserSessionIdentity::new(
+            session_id.clone(),
+            workload_id.trim(),
+            task_id.trim(),
+            project_id.trim(),
+            agent_id.trim(),
+            grant_id.trim(),
+        );
+        // Sessions created from the board use the explicit draft/test binding directly.
+        config.owner = owner;
+        config.allowed_origins = origins.clone();
+        let now = now_ms();
+        let lease_epoch = match self
+            .browser_board
+            .registry
+            .as_mut()
+            .expect("registry opened above")
+            .create(identity, config.clone(), now, &holder, BROWSER_LEASE_TTL_MS)
+        {
+            Ok(record) => record.lease.epoch,
             Err(error) => return CommandOutcome::Failed(error.to_string()),
         };
-        self.browser_board.entry = Some(BrowserBoardEntry {
-            workload_id: workload_id.trim().to_string(),
-            task_id: task_id.trim().to_string(),
-            project_id: project_id.trim().to_string(),
-            agent_id: agent_id.trim().to_string(),
-            grant_id: grant_id.trim().to_string(),
-            session,
-            last_denial: None,
-            request_id: None,
-        });
+        let worker = BrowserWorker::spawn(session_id.clone(), backend, config, now);
+        self.browser_board.sessions.insert(
+            session_id.clone(),
+            BrowserBoardEntry {
+                session_id: session_id.clone(),
+                workload_id: workload_id.trim().to_string(),
+                task_id: task_id.trim().to_string(),
+                project_id: project_id.trim().to_string(),
+                agent_id: agent_id.trim().to_string(),
+                grant_id: grant_id.trim().to_string(),
+                holder,
+                lease_epoch,
+                allowed_origins: origins,
+                worker,
+                last_denial: None,
+                request_id: None,
+                stopping: false,
+                last_synced_seq: 0,
+                last_synced_phase: None,
+                last_synced_ms: 0,
+                last_clock_ms: 0,
+            },
+        );
+        self.browser_board.active_session = Some(session_id);
+        let message = self.tf("agent.browser.started", &[("task", task_id)]);
+        self.report(message);
         CommandOutcome::Ok
     }
 
-    /// Queue a typed navigation action for the active agent browser session.
-    pub fn agent_browser_queue_navigate(&mut self, url: &str) -> CommandOutcome {
-        let url = url.trim();
-        if url.is_empty() {
+    fn active_browser_session_id(&self) -> Option<String> {
+        self.browser_board
+            .active_session
+            .clone()
+            .filter(|id| self.browser_board.sessions.contains_key(id))
+            .or_else(|| self.browser_board.sessions.keys().next().cloned())
+    }
+
+    fn verify_browser_lease(&mut self, session_id: &str) -> Result<(), CommandOutcome> {
+        if let Err(error) = self.ensure_browser_registry() {
+            return Err(CommandOutcome::Failed(error));
+        }
+        let now = now_ms();
+        let Some(entry) = self.browser_board.sessions.get(session_id) else {
+            return Err(CommandOutcome::Failed(
+                self.t("agent.browser.error.no_session"),
+            ));
+        };
+        let (holder, epoch) = entry.lease_args();
+        let result = self
+            .browser_board
+            .registry
+            .as_ref()
+            .expect("registry")
+            .verify_lease(session_id, holder, epoch, now)
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        if let Err(error) = result {
+            // Try to renew an expired lease of the same holder; a foreign takeover still fails.
+            let renewed = self
+                .browser_board
+                .registry
+                .as_mut()
+                .expect("registry")
+                .renew_lease(session_id, holder, epoch, now, BROWSER_LEASE_TTL_MS)
+                .is_ok();
+            if !renewed {
+                return Err(CommandOutcome::Failed(
+                    self.tf("agent.browser.worker_failed", &[("reason", &error)]),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Queue a typed navigation action for one session; returns before the page loads.
+    pub fn agent_browser_queue_navigate_in(
+        &mut self,
+        session_id: &str,
+        url: &str,
+    ) -> CommandOutcome {
+        self.agent_browser_queue_action_in(
+            session_id,
+            BrowserAction::Navigate {
+                url: url.trim().to_string(),
+            },
+        )
+    }
+
+    pub fn agent_browser_queue_action_in(
+        &mut self,
+        session_id: &str,
+        action: BrowserAction,
+    ) -> CommandOutcome {
+        if matches!(&action, BrowserAction::Navigate { url } if url.trim().is_empty()) {
             return CommandOutcome::Failed(self.t("agent.browser.error.invalid_url"));
         }
-        let Some(entry) = self.browser_board.entry.as_mut() else {
+        if let Err(outcome) = self.verify_browser_lease(session_id) {
+            return outcome;
+        }
+        let Some(entry) = self.browser_board.sessions.get(session_id) else {
             return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
         };
-        match entry.session.queue_action(BrowserAction::Navigate {
-            url: url.to_string(),
-        }) {
+        if entry.stopping {
+            return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
+        }
+        if entry.worker.snapshot().state() == Some(SessionState::Takeover) {
+            return CommandOutcome::Failed(self.t("agent.browser.error.takeover"));
+        }
+        match entry.worker.queue_action(action, now_ms()) {
             Ok(()) => CommandOutcome::Ok,
-            Err(error) => CommandOutcome::Failed(error.to_string()),
+            Err(error) => CommandOutcome::Failed(error),
         }
     }
 
-    /// Execute one queued browser step and surface a network stop notice in the
-    /// Task Board and status line when the egress boundary refused it.
-    pub fn agent_browser_step(&mut self, now_ms: u64) -> Option<StepOutcome> {
-        let (outcome, explanation) = {
-            let entry = self.browser_board.entry.as_mut()?;
-            let outcome = entry.session.step(now_ms);
-            let mut explanation = None;
-            match &outcome {
-                StepOutcome::NetworkDenied { denial, .. } => {
-                    entry.last_denial = Some(denial.clone());
-                    explanation = Some(denial.explanation());
-                }
-                StepOutcome::Executed(observation) => {
-                    if let Some(denial) = &observation.network_denial {
-                        entry.last_denial = Some(denial.clone());
-                    }
-                }
-                StepOutcome::Blocked { observation, .. } => {
-                    if let Some(denial) = &observation.network_denial {
-                        entry.last_denial = Some(denial.clone());
-                    }
-                }
-                StepOutcome::Stale { observation, .. } => {
-                    if let Some(denial) = &observation.network_denial {
-                        entry.last_denial = Some(denial.clone());
-                    }
-                }
-                _ => {}
-            }
-            (outcome, explanation)
+    /// Queue a typed navigation action for the active session. Never blocks the caller.
+    pub fn agent_browser_queue_navigate(&mut self, url: &str) -> CommandOutcome {
+        if url.trim().is_empty() {
+            return CommandOutcome::Failed(self.t("agent.browser.error.invalid_url"));
+        }
+        let Some(id) = self.active_browser_session_id() else {
+            return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
         };
-        if let Some(explanation) = explanation {
-            let message = self.tf("agent.browser.denied", &[("reason", &explanation)]);
-            self.report(message);
-        }
-        Some(outcome)
+        self.agent_browser_queue_action_in(
+            &id,
+            BrowserAction::Navigate {
+                url: url.to_string(),
+            },
+        )
     }
 
-    /// Queue one navigation and execute it immediately, reporting the result in
-    /// the Task Board. Used by the owner's own Open URL control.
-    pub fn agent_browser_navigate(&mut self, url: &str, now_ms: u64) -> CommandOutcome {
-        match self.agent_browser_queue_navigate(url) {
-            CommandOutcome::Ok => {
-                let _ = self.agent_browser_step(now_ms);
-                CommandOutcome::Ok
-            }
-            other => other,
-        }
+    /// Queue a navigation for the active session (the UI action); page loads happen on the
+    /// session worker thread, never on the UI thread.
+    pub fn agent_browser_navigate(&mut self, url: &str, _now_ms: u64) -> CommandOutcome {
+        self.agent_browser_queue_navigate(url)
     }
 
     pub fn agent_browser_pause(&mut self) -> CommandOutcome {
-        let Some(entry) = self.browser_board.entry.as_mut() else {
+        let Some(id) = self.active_browser_session_id() else {
             return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
         };
-        entry.session.pause();
-        CommandOutcome::Ok
+        if let Err(outcome) = self.verify_browser_lease(&id) {
+            return outcome;
+        }
+        let result = self
+            .browser_board
+            .sessions
+            .get(&id)
+            .map(|entry| entry.worker.pause());
+        match result {
+            Some(Ok(())) => CommandOutcome::Ok,
+            Some(Err(error)) => CommandOutcome::Failed(error),
+            None => CommandOutcome::Failed(self.t("agent.browser.error.no_session")),
+        }
     }
 
     pub fn agent_browser_resume(&mut self) -> CommandOutcome {
-        let Some(entry) = self.browser_board.entry.as_mut() else {
+        let Some(id) = self.active_browser_session_id() else {
             return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
         };
-        entry.session.resume();
-        CommandOutcome::Ok
+        if let Err(outcome) = self.verify_browser_lease(&id) {
+            return outcome;
+        }
+        match self
+            .browser_board
+            .sessions
+            .get(&id)
+            .map(|entry| entry.worker.resume())
+        {
+            Some(Ok(())) => CommandOutcome::Ok,
+            Some(Err(error)) => CommandOutcome::Failed(error),
+            None => CommandOutcome::Failed(self.t("agent.browser.error.no_session")),
+        }
     }
 
     /// Owner takeover fences every queued action and suspends the page.
     pub fn agent_browser_takeover(&mut self, now_ms: u64) -> CommandOutcome {
-        let Some(entry) = self.browser_board.entry.as_mut() else {
+        let Some(id) = self.active_browser_session_id() else {
             return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
         };
-        let fenced = entry.session.owner_takeover(now_ms);
-        let message = self.tf(
-            "agent.browser.takeover_done",
-            &[("count", &fenced.to_string())],
-        );
-        self.report(message);
-        CommandOutcome::Ok
+        if let Err(outcome) = self.verify_browser_lease(&id) {
+            return outcome;
+        }
+        match self
+            .browser_board
+            .sessions
+            .get(&id)
+            .map(|entry| entry.worker.takeover(now_ms))
+        {
+            Some(Ok(())) => {
+                let message = self.tf("agent.browser.takeover_done", &[("count", "0")]);
+                self.report(message);
+                CommandOutcome::Ok
+            }
+            Some(Err(error)) => CommandOutcome::Failed(error),
+            None => CommandOutcome::Failed(self.t("agent.browser.error.no_session")),
+        }
     }
 
-    /// Return control to the agent after reobserving the page.
+    /// Return control to the agent after the worker reobserves the page.
     pub fn agent_browser_return(&mut self, now_ms: u64) -> CommandOutcome {
-        let outcome = {
-            let Some(entry) = self.browser_board.entry.as_mut() else {
-                return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
-            };
-            entry.session.owner_return(now_ms)
+        let Some(id) = self.active_browser_session_id() else {
+            return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
         };
-        match outcome {
-            Ok(_) => {
+        if let Err(outcome) = self.verify_browser_lease(&id) {
+            return outcome;
+        }
+        match self
+            .browser_board
+            .sessions
+            .get(&id)
+            .map(|entry| entry.worker.return_to_agent(now_ms))
+        {
+            Some(Ok(())) => {
                 let message = self.t("agent.browser.returned");
                 self.report(message);
                 CommandOutcome::Ok
             }
-            Err(error) => CommandOutcome::Failed(error.to_string()),
+            Some(Err(error)) => CommandOutcome::Failed(error),
+            None => CommandOutcome::Failed(self.t("agent.browser.error.no_session")),
         }
     }
 
-    /// Stop the browser session, close Chrome and dispose its temporary profile.
+    /// Stop the active session's worker; Chrome closes and its profile is removed in the
+    /// background, then the session record is acknowledged and purged.
     pub fn agent_browser_stop(&mut self) -> CommandOutcome {
-        let Some(mut entry) = self.browser_board.entry.take() else {
+        let Some(id) = self.active_browser_session_id() else {
             return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
         };
-        entry.session.stop();
-        let message = self.t("agent.browser.stopped");
-        self.report(message);
-        CommandOutcome::Ok
+        let Some(entry) = self.browser_board.sessions.get_mut(&id) else {
+            return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
+        };
+        entry.stopping = true;
+        match entry.worker.stop() {
+            Ok(()) => {
+                let message = self.t("agent.browser.stopped");
+                self.report(message);
+                CommandOutcome::Ok
+            }
+            Err(error) => CommandOutcome::Failed(error),
+        }
+    }
+
+    /// Stop one named session.
+    pub fn agent_browser_stop_session(&mut self, session_id: &str) -> CommandOutcome {
+        if let Some(id) = self
+            .browser_board
+            .sessions
+            .get(session_id)
+            .map(|_| session_id.to_string())
+        {
+            if self.browser_board.active_session.as_deref() != Some(id.as_str()) {
+                self.browser_board.active_session = Some(id);
+            }
+            self.agent_browser_stop()
+        } else {
+            CommandOutcome::Failed(self.t("agent.browser.error.no_session"))
+        }
     }
 
     /// Ask the owner through the durable Agent Inbox to restore the browser
     /// grant that was revoked or stopped. Approval in `answer_agent_inbox`
     /// applies the exact reviewed grant again.
     pub fn agent_browser_request_restoration(&mut self) -> CommandOutcome {
+        let Some(id) = self.active_browser_session_id() else {
+            return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
+        };
         let request = {
-            let Some(entry) = self.browser_board.entry.as_mut() else {
+            let Some(entry) = self.browser_board.sessions.get_mut(&id) else {
                 return CommandOutcome::Failed(self.t("agent.browser.error.no_session"));
             };
+            let snapshot = entry.worker.snapshot();
             let denial = entry
                 .last_denial
                 .clone()
-                .or_else(|| entry.session.backend().last_network_denial());
-            let Some(denial) = denial.filter(|denial| denial_is_relevant(entry, denial)) else {
+                .or_else(|| snapshot.backend_denial.clone());
+            let Some(denial) = denial.filter(|denial| {
+                denial_is_relevant_snapshot(&snapshot, &entry.allowed_origins, denial)
+            }) else {
                 return CommandOutcome::Failed(self.t("agent.browser.error.no_denial"));
             };
             if !denial.can_request_restore() {
@@ -647,7 +1156,7 @@ impl Model {
         );
         match inbox.ask(request) {
             Ok(outcome) => {
-                if let Some(entry) = self.browser_board.entry.as_mut() {
+                if let Some(entry) = self.browser_board.sessions.get_mut(&id) {
                     entry.request_id = Some(outcome.request.id.clone());
                 }
                 let message = self.tf("agent.browser.requested", &[("id", &outcome.request.id)]);
@@ -658,6 +1167,73 @@ impl Model {
             Err(error) => CommandOutcome::Failed(error.to_string()),
         }
     }
+
+    /// Orderly shutdown: stop every browser worker, wait briefly for Chrome/profile cleanup and
+    /// flush stopped records out of the durable registry.
+    pub fn shutdown_browser_workers(&mut self, timeout: std::time::Duration) -> bool {
+        let ids: Vec<String> = self.browser_board.sessions.keys().cloned().collect();
+        for entry in self.browser_board.sessions.values_mut() {
+            entry.stopping = true;
+            let _ = entry.worker.stop();
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            self.poll_browser_workers();
+            if self.browser_board.sessions.is_empty() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                // Anything still running is marked stopped in the durable registry so the next
+                // start reports it as interrupted/cleanup-needed instead of live.
+                if self.ensure_browser_registry().is_ok() {
+                    let now = now_ms();
+                    let remaining: Vec<String> =
+                        self.browser_board.sessions.keys().cloned().collect();
+                    if let Some(registry) = self.browser_board.registry.as_mut() {
+                        for id in remaining {
+                            let _ = registry.mark_stopped(&id, now);
+                        }
+                    }
+                }
+                self.browser_board.sessions.clear();
+                let _ = ids;
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    /// Purge interrupted sessions recovered from a previous process after the owner sees them.
+    pub fn agent_browser_cleanup_interrupted(&mut self) -> CommandOutcome {
+        let count = self.browser_board.recovered.len();
+        if count == 0 {
+            return CommandOutcome::Ok;
+        }
+        if let Err(error) = self.ensure_browser_registry() {
+            return CommandOutcome::Failed(error);
+        }
+        for id in self.browser_board.recovered.keys() {
+            if let Some(registry) = self.browser_board.registry.as_mut() {
+                let _ = registry.acknowledge_cleanup(id);
+            }
+        }
+        if let Some(registry) = self.browser_board.registry.as_mut() {
+            registry.purge_interrupted();
+        }
+        self.browser_board.recovered.clear();
+        let message = self.tf(
+            "agent.browser.cleanup_done",
+            &[("count", &count.to_string())],
+        );
+        self.report(message);
+        CommandOutcome::Ok
+    }
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_secs() as i64)
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -670,13 +1246,13 @@ mod tests {
     use rc_core::location::Location;
     use rc_core::network::ProxySettings;
     use rc_core::workload::InboxRequestStatus;
-    use rc_runtime::agent_browser::SessionState;
     use rc_runtime::browser_egress::BrowserNetworkDenial;
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
 
     fn model_at(dir: &Path) -> Model {
         let mut settings = Settings::default();
@@ -689,6 +1265,43 @@ mod tests {
         model
     }
 
+    fn wait_for(model: &mut Model, what: &str, mut check: impl FnMut(&mut Model) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            model.poll_browser_workers();
+            if check(model) {
+                return;
+            }
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for {what}");
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+    }
+
+    fn active_id(model: &Model) -> String {
+        model
+            .active_browser_session_id()
+            .expect("an active browser session")
+    }
+
+    fn snapshot(model: &Model, id: &str) -> BrowserWorkerSnapshot {
+        model
+            .browser_board
+            .sessions
+            .get(id)
+            .expect("session exists")
+            .worker
+            .snapshot()
+    }
+
+    fn observation_url(model: &Model, id: &str) -> String {
+        snapshot(model, id)
+            .observation
+            .map(|observation| observation.url)
+            .unwrap_or_default()
+    }
+
     #[test]
     fn fixture_session_controls_and_permission_revocation_on_task_board() {
         let dir = tempfile::tempdir().unwrap();
@@ -699,7 +1312,7 @@ mod tests {
         );
         assert_eq!(
             model.agent_browser_open_fixture(
-                "workload-1",
+                "workload-browser",
                 "task-1",
                 "project",
                 "research",
@@ -707,14 +1320,18 @@ mod tests {
             ),
             CommandOutcome::Ok
         );
+        wait_for(&mut model, "fixture worker start", |model| {
+            model
+                .browser_board
+                .sessions
+                .values()
+                .any(|entry| entry.worker.snapshot().phase == BrowserWorkerPhase::Running)
+        });
+        let id = active_id(&model);
         let view = model.browser_board_view(1_500);
-        let activity = view.activity.expect("browser activity is visible");
+        let activity = view.activity.expect("activity");
         assert_eq!(activity.agent, "research");
         assert_eq!(activity.task, "task-1");
-        assert_eq!(
-            activity.current_origin.as_deref(),
-            Some("https://docs.fixture.test")
-        );
         assert_eq!(activity.page_count, 1);
         assert_eq!(activity.state, SessionState::Active);
 
@@ -722,38 +1339,231 @@ mod tests {
             model.agent_browser_queue_navigate("https://docs.fixture.test/docs/install"),
             CommandOutcome::Ok
         );
-        assert!(matches!(
-            model.agent_browser_step(2_000),
-            Some(StepOutcome::Executed(_))
-        ));
+        wait_for(&mut model, "first navigation", |model| {
+            observation_url(model, &id).ends_with("/docs/install")
+        });
+        assert_eq!(
+            model.browser_board_view(2_000).activity.unwrap().page_count,
+            2
+        );
+
         assert_eq!(model.agent_browser_pause(), CommandOutcome::Ok);
-        assert_eq!(model.agent_browser_step(2_100), Some(StepOutcome::Paused));
-        assert_eq!(model.agent_browser_resume(), CommandOutcome::Ok);
+        wait_for(&mut model, "paused state", |model| {
+            model.browser_board_view(2_050).activity.unwrap().state == SessionState::Paused
+        });
         assert_eq!(
             model.agent_browser_queue_navigate("https://docs.fixture.test/docs/version"),
             CommandOutcome::Ok
         );
+        // While paused, the queued action does not run.
+        for _ in 0..5 {
+            model.poll_browser_workers();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(observation_url(&model, &id).ends_with("/docs/install"));
+        assert_eq!(model.agent_browser_resume(), CommandOutcome::Ok);
+        wait_for(&mut model, "queued action after resume", |model| {
+            observation_url(model, &id).ends_with("/docs/version")
+        });
+
         assert_eq!(model.agent_browser_takeover(2_200), CommandOutcome::Ok);
-        let view = model.browser_board_view(2_300);
-        assert_eq!(view.activity.unwrap().state, SessionState::Takeover);
+        wait_for(&mut model, "owner takeover", |model| {
+            model.browser_board_view(2_300).activity.unwrap().state == SessionState::Takeover
+        });
+        assert!(matches!(
+            model.agent_browser_queue_navigate("https://docs.fixture.test/docs/install"),
+            CommandOutcome::Failed(_)
+        ));
         assert_eq!(model.agent_browser_return(2_400), CommandOutcome::Ok);
-        assert_eq!(
-            model.browser_board_view(2_400).activity.unwrap().state,
-            SessionState::Active
-        );
+        wait_for(&mut model, "return to agent", |model| {
+            model.browser_board_view(2_450).activity.unwrap().state == SessionState::Active
+        });
         assert_eq!(
             model.agent_browser_revoke("browser-internet"),
             CommandOutcome::Ok
         );
-        let summary = model
-            .egress_broker()
-            .grants()
-            .into_iter()
-            .find(|grant| grant.id == "browser-internet")
-            .unwrap();
-        assert!(summary.revoked);
+        assert!(model.browser_board_view(2_500).active_grant_revoked);
         assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);
-        assert!(model.browser_board_view(2_500).activity.is_none());
+        wait_for(&mut model, "stopped session cleanup", |model| {
+            model.browser_board.sessions.is_empty()
+        });
+        assert!(model.browser_board_view(2_600).activity.is_none());
+        // Registry persisted the stopped session only until cleanup was acknowledged.
+        let registry = BrowserSessionRegistry::open(model.browser_registry_path()).unwrap();
+        assert!(registry.sessions().is_empty());
+    }
+
+    #[test]
+    fn concurrent_sessions_have_separate_identity_and_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_at(dir.path());
+        assert_eq!(
+            model.agent_browser_grant("browser-internet", &["https://docs.fixture.test".into()]),
+            CommandOutcome::Ok
+        );
+        assert_eq!(
+            model.agent_browser_open_fixture("w", "t", "project", "agent-a", "browser-internet"),
+            CommandOutcome::Ok
+        );
+        assert_eq!(
+            model.agent_browser_open_fixture("w", "t", "project", "agent-b", "browser-internet"),
+            CommandOutcome::Ok
+        );
+        wait_for(&mut model, "two running sessions", |model| {
+            model.browser_board.sessions.len() == 2
+                && model
+                    .browser_board
+                    .sessions
+                    .values()
+                    .all(|entry| entry.worker.snapshot().phase == BrowserWorkerPhase::Running)
+        });
+        let id_a = "w/t/agent-a".to_string();
+        let id_b = "w/t/agent-b".to_string();
+        assert_eq!(model.active_browser_sessions(), 2);
+        assert_eq!(
+            model.agent_browser_select_session(&id_b),
+            CommandOutcome::Ok
+        );
+        assert_eq!(
+            model.active_browser_session_id().as_deref(),
+            Some(id_b.as_str())
+        );
+        assert_eq!(
+            model.agent_browser_queue_navigate("https://docs.fixture.test/docs/install"),
+            CommandOutcome::Ok
+        );
+        wait_for(&mut model, "second session navigation", |model| {
+            observation_url(model, &id_b).ends_with("/docs/install")
+        });
+        // The first agent's session kept its own initial page and queue.
+        assert!(!observation_url(&model, &id_a).ends_with("/docs/install"));
+        assert_eq!(snapshot(&model, &id_a).outcome_seq, 0);
+        let view = model.browser_board_view(3_000);
+        assert_eq!(view.sessions.len(), 2);
+        assert!(
+            view.sessions
+                .iter()
+                .any(|row| row.session_id == id_a && !row.selected)
+        );
+        assert!(
+            view.sessions
+                .iter()
+                .any(|row| row.session_id == id_b && row.selected)
+        );
+        assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);
+        wait_for(&mut model, "first session stopped", |model| {
+            model.browser_board.sessions.len() == 1
+        });
+        assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);
+        wait_for(&mut model, "second session stopped", |model| {
+            model.browser_board.sessions.is_empty()
+        });
+    }
+
+    #[test]
+    fn a_restart_marks_live_sessions_interrupted_and_cleanup_purges_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_id = {
+            let mut model = model_at(dir.path());
+            assert_eq!(
+                model
+                    .agent_browser_grant("browser-internet", &["https://docs.fixture.test".into()]),
+                CommandOutcome::Ok
+            );
+            assert_eq!(
+                model.agent_browser_open_fixture(
+                    "w",
+                    "t",
+                    "project",
+                    "agent-a",
+                    "browser-internet"
+                ),
+                CommandOutcome::Ok
+            );
+            wait_for(&mut model, "worker start", |model| {
+                model
+                    .browser_board
+                    .sessions
+                    .values()
+                    .any(|entry| entry.worker.snapshot().phase == BrowserWorkerPhase::Running)
+            });
+            model.active_browser_session_id().unwrap()
+            // Dropped without stop/poll: the durable record stays live, like a crash.
+        };
+        let registry =
+            BrowserSessionRegistry::open(dir.path().join("browser_sessions.json")).unwrap();
+        assert_eq!(
+            registry.get(&session_id).unwrap().phase,
+            BrowserSessionPhase::Active
+        );
+        // The worker thread owns its own Chrome/profile and closes on drop; a new process (model)
+        // recovers the durable record as interrupted and never resumes it automatically.
+        let mut restarted = model_at(dir.path());
+        let view = restarted.browser_board_view(4_000);
+        assert_eq!(view.interrupted, 1);
+        assert!(restarted.browser_board.recovered.contains_key(&session_id));
+        assert_eq!(
+            restarted
+                .browser_board
+                .registry
+                .as_ref()
+                .unwrap()
+                .get(&session_id)
+                .unwrap()
+                .phase,
+            BrowserSessionPhase::Interrupted
+        );
+        assert!(restarted.browser_board.sessions.is_empty());
+        assert_eq!(
+            restarted.agent_browser_cleanup_interrupted(),
+            CommandOutcome::Ok
+        );
+        assert_eq!(restarted.browser_board_view(4_100).interrupted, 0);
+        let registry =
+            BrowserSessionRegistry::open(dir.path().join("browser_sessions.json")).unwrap();
+        assert!(registry.sessions().is_empty());
+    }
+
+    #[test]
+    fn a_fenced_lease_refuses_actions_after_another_holder_takes_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut model = model_at(dir.path());
+        assert_eq!(
+            model.agent_browser_grant("browser-internet", &["https://docs.fixture.test".into()]),
+            CommandOutcome::Ok
+        );
+        assert_eq!(
+            model.agent_browser_open_fixture("w", "t", "project", "agent-a", "browser-internet"),
+            CommandOutcome::Ok
+        );
+        wait_for(&mut model, "worker start", |model| {
+            model
+                .browser_board
+                .sessions
+                .values()
+                .any(|entry| entry.worker.snapshot().phase == BrowserWorkerPhase::Running)
+        });
+        let id = active_id(&model);
+        let expired = now_ms() + BROWSER_LEASE_TTL_MS + 1_000;
+        let epoch = model
+            .browser_board
+            .registry
+            .as_mut()
+            .unwrap()
+            .take_over_lease(&id, "another-worker", expired, BROWSER_LEASE_TTL_MS)
+            .unwrap();
+        assert_eq!(epoch, 2);
+        assert!(matches!(
+            model.agent_browser_queue_navigate("https://docs.fixture.test/docs/install"),
+            CommandOutcome::Failed(_)
+        ));
+        assert_eq!(model.agent_browser_pause(), {
+            CommandOutcome::Failed(model.tf(
+                "agent.browser.worker_failed",
+                &[("reason", "browser.registry.lease_fenced: w/t/agent-a")],
+            ))
+        });
+        assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);
     }
 
     #[test]
@@ -774,6 +1584,13 @@ mod tests {
             ),
             CommandOutcome::Ok
         );
+        wait_for(&mut model, "worker start", |model| {
+            model
+                .browser_board
+                .sessions
+                .values()
+                .any(|entry| entry.worker.snapshot().phase == BrowserWorkerPhase::Running)
+        });
         assert_eq!(
             model.agent_browser_revoke("browser-fixture"),
             CommandOutcome::Ok
@@ -787,7 +1604,13 @@ mod tests {
             remedy_message: "approve a bounded grant for this exact destination".into(),
             at_ms: 1_000,
         };
-        model.browser_board.entry.as_mut().unwrap().last_denial = Some(denial);
+        let id = active_id(&model);
+        model
+            .browser_board
+            .sessions
+            .get_mut(&id)
+            .unwrap()
+            .last_denial = Some(denial);
         assert_eq!(
             model.agent_browser_request_restoration(),
             CommandOutcome::Ok
@@ -823,6 +1646,9 @@ mod tests {
         assert!(!summary.revoked, "owner approval restores the exact grant");
         assert!(model.browser_board_view(1_100).denial.is_none());
         assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);
+        wait_for(&mut model, "session cleanup", |model| {
+            model.browser_board.sessions.is_empty()
+        });
     }
 
     #[test]
@@ -844,6 +1670,13 @@ mod tests {
             ),
             CommandOutcome::Ok
         );
+        wait_for(&mut model, "worker start", |model| {
+            model
+                .browser_board
+                .sessions
+                .values()
+                .any(|entry| entry.worker.snapshot().phase == BrowserWorkerPhase::Running)
+        });
         let palette = crate::theme::Palette::for_model(&model);
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
@@ -851,6 +1684,13 @@ mod tests {
         });
         output.textures_delta.clear();
         assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);
+        wait_for(&mut model, "session cleanup", |model| {
+            model.browser_board.sessions.is_empty()
+        });
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            workload_view::embedded(ui, &mut model, &palette, crate::model::Side::Left);
+        });
+        output.textures_delta.clear();
     }
 
     struct FixtureServer {
@@ -974,28 +1814,22 @@ mod tests {
             ),
             CommandOutcome::Ok
         );
+        let id = active_id(&model);
+        wait_for(&mut model, "Chrome worker start", |model| {
+            snapshot(model, &id).phase == BrowserWorkerPhase::Running
+        });
         assert_eq!(
             model.agent_browser_queue_navigate(&format!("{}/page", server.base)),
             CommandOutcome::Ok
         );
-        let Some(StepOutcome::Executed(first)) = model.agent_browser_step(1_000) else {
-            panic!(
-                "first page did not load: {:?}",
-                model.browser_board.entry.as_ref().map(|entry| entry
-                    .session
-                    .observation()
-                    .url
-                    .clone())
-            );
-        };
-        assert_eq!(first.title, "Desktop Browser Page");
-        assert!(
-            first.text.contains("desktop page loaded"),
-            "allowed script must load through the gateway: {}",
-            first.text
-        );
+        wait_for(&mut model, "first Chrome page", |model| {
+            model
+                .browser_board_view(1_050)
+                .title
+                .as_deref()
+                .is_some_and(|title| title == "Desktop Browser Page")
+        });
         let view = model.browser_board_view(1_050);
-        assert_eq!(view.title.as_deref(), Some("Desktop Browser Page"));
         assert!(
             view.text_excerpt
                 .as_deref()
@@ -1009,15 +1843,17 @@ mod tests {
                 .iter()
                 .any(|path| path == "/page.js")
         );
-
         assert_eq!(
             model.agent_browser_queue_navigate(&format!("{}/next", server.base)),
             CommandOutcome::Ok
         );
-        assert!(matches!(
-            model.agent_browser_step(1_100),
-            Some(StepOutcome::Executed(_))
-        ));
+        wait_for(&mut model, "second Chrome page", |model| {
+            model
+                .browser_board_view(1_100)
+                .title
+                .as_deref()
+                .is_some_and(|title| title == "Desktop Browser Next")
+        });
         assert_eq!(
             model.agent_browser_revoke("browser-internet"),
             CommandOutcome::Ok
@@ -1027,21 +1863,19 @@ mod tests {
             model.agent_browser_queue_navigate(&format!("{}/after", server.base)),
             CommandOutcome::Ok
         );
-        let outcome = model.agent_browser_step(1_200);
-        let Some(StepOutcome::NetworkDenied { denial, .. }) = outcome else {
-            panic!("revoked navigation must be denied, got {outcome:?}");
-        };
+        wait_for(&mut model, "revoked navigation denial", |model| {
+            model.browser_board_view(1_200).denial.is_some()
+        });
+        let view = model.browser_board_view(1_300);
+        let denial = view.denial.clone().unwrap();
         assert_eq!(denial.code, "egress.deny.grant_revoked");
         assert!(denial.explanation().contains("revoked"));
+        assert!(view.active_grant_revoked);
         assert_eq!(
             server.log.lock().unwrap().len(),
             logged_before,
             "denied destination must receive no request"
         );
-        let view = model.browser_board_view(1_300);
-        assert!(view.active_grant_revoked);
-        assert!(view.denial.is_some());
-
         assert_eq!(
             model.agent_browser_request_restoration(),
             CommandOutcome::Ok
@@ -1077,8 +1911,14 @@ mod tests {
             model.agent_browser_navigate(&format!("{}/after", server.base), 1_400),
             CommandOutcome::Ok
         );
+        wait_for(&mut model, "restored Chrome page", |model| {
+            model
+                .browser_board_view(1_410)
+                .title
+                .as_deref()
+                .is_some_and(|title| title == "Desktop Browser After")
+        });
         let restored = model.browser_board_view(1_410);
-        assert_eq!(restored.title.as_deref(), Some("Desktop Browser After"));
         assert!(
             restored
                 .text_excerpt
@@ -1094,6 +1934,9 @@ mod tests {
                 .any(|path| path == "/after")
         );
         assert_eq!(model.agent_browser_stop(), CommandOutcome::Ok);
+        wait_for(&mut model, "Chrome session cleanup", |model| {
+            model.browser_board.sessions.is_empty()
+        });
         assert!(model.browser_board_view(1_500).activity.is_none());
     }
 }

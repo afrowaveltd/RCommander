@@ -1757,6 +1757,11 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_agent_jobs() || self.model.agent_worker_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // Browser sessions run on their own worker threads: events and progress come back here.
+        self.model.poll_browser_workers();
+        if self.model.active_browser_sessions() > 0 {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         self.model.poll_hf_bootstrap_run();
         if self.model.hf_bootstrap.run_running {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
@@ -1806,6 +1811,8 @@ impl eframe::App for RCommanderApp {
             // it so partial output/checkpoint is durable before the process exits.
             self.model
                 .shutdown_agent_worker(std::time::Duration::from_millis(2000));
+            self.model
+                .shutdown_browser_workers(std::time::Duration::from_millis(1500));
             // A local engine this application started is stopped here, because it is ours to stop:
             // leaving it running would hold its port and its model with no visible owner. An engine
             // the owner started is not reachable from this call at all (LIS.3).

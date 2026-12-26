@@ -9,6 +9,7 @@
 use crate::agent_scheduler::{
     ModelBinding, ProviderAction, ProviderReply, SchedulerProgress, SchedulerProvider, TaskView,
 };
+use crate::browser_tool::BrowserToolAction;
 use crate::context_budget::estimate_text_tokens;
 use crate::dispatch::{
     Backend, DEFAULT_MAX_OUTPUT_TOKENS, DispatchOutcome, DispatchRequest, Dispatcher,
@@ -357,6 +358,76 @@ fn parse_protocol_reply(reply: &ChatReply, previous_context: &str, tokens: u64) 
                 .unwrap_or("agent_reported_failure")
                 .to_string(),
         },
+        "browser" => {
+            let Some(browser) = value.get("browser") else {
+                return protocol_failure(&context, tokens, "provider_protocol_missing_browser");
+            };
+            let Some(kind) = browser.get("action").and_then(serde_json::Value::as_str) else {
+                return protocol_failure(&context, tokens, "provider_protocol_bad_browser");
+            };
+            let action = match kind {
+                "open" => {
+                    let origins = browser
+                        .get("origins")
+                        .and_then(serde_json::Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(|item| item.as_str().map(str::to_string))
+                                .collect::<Vec<_>>()
+                        })
+                        .unwrap_or_default();
+                    if origins.is_empty() {
+                        return protocol_failure(&context, tokens, "provider_protocol_bad_browser");
+                    }
+                    BrowserToolAction::Open { origins }
+                }
+                "navigate" => {
+                    let Some(url) = browser.get("url").and_then(serde_json::Value::as_str) else {
+                        return protocol_failure(&context, tokens, "provider_protocol_bad_browser");
+                    };
+                    BrowserToolAction::Navigate {
+                        url: url.to_string(),
+                    }
+                }
+                "click" => {
+                    let Some(target) = browser.get("target").and_then(serde_json::Value::as_str)
+                    else {
+                        return protocol_failure(&context, tokens, "provider_protocol_bad_browser");
+                    };
+                    BrowserToolAction::Click {
+                        target: target.to_string(),
+                    }
+                }
+                "type" => {
+                    let (Some(target), Some(text)) = (
+                        browser.get("target").and_then(serde_json::Value::as_str),
+                        browser.get("text").and_then(serde_json::Value::as_str),
+                    ) else {
+                        return protocol_failure(&context, tokens, "provider_protocol_bad_browser");
+                    };
+                    BrowserToolAction::Type {
+                        target: target.to_string(),
+                        text: text.to_string(),
+                    }
+                }
+                "scroll" => {
+                    let Some(delta) = browser
+                        .get("delta")
+                        .and_then(serde_json::Value::as_i64)
+                        .and_then(|value| i32::try_from(value).ok())
+                    else {
+                        return protocol_failure(&context, tokens, "provider_protocol_bad_browser");
+                    };
+                    BrowserToolAction::Scroll { delta }
+                }
+                "back" => BrowserToolAction::Back,
+                "observe" => BrowserToolAction::Observe,
+                "close" => BrowserToolAction::Close,
+                _ => return protocol_failure(&context, tokens, "provider_protocol_bad_browser"),
+            };
+            ProviderAction::Browser { action }
+        }
         "wait_all" => {
             let Some(targets) = value.get("targets").and_then(serde_json::Value::as_array) else {
                 return protocol_failure(&context, tokens, "provider_protocol_missing_targets");
