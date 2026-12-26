@@ -3291,4 +3291,136 @@ mod tests {
         assert_eq!(untouched.context, "ORIGINAL-BROKEN-CONTEXT");
         assert_eq!(untouched.state, AgentTaskState::Ready);
     }
+
+    #[test]
+    fn user_changes_the_assignment_while_a_browser_page_is_still_loading() {
+        use crate::browser_chrome::{BrowserBackendKind, ChromeBackend, chrome_program};
+        if chrome_program().is_none() {
+            eprintln!("skipping browser assignment-change test: Chrome not installed");
+            return;
+        }
+        use crate::browser_tool::{BrowserTaskBinding, BrowserToolService};
+        let server = SlowDocsServer::start();
+        let (dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "research",
+                browser_reply(
+                    "OLD-1",
+                    BrowserToolAction::Open {
+                        origins: vec![server.base.clone()],
+                    },
+                ),
+            ),
+            (
+                "research",
+                browser_reply(
+                    "OLD-2",
+                    BrowserToolAction::Navigate {
+                        url: format!("{}/slow", server.base),
+                    },
+                ),
+            ),
+            (
+                "research",
+                complete_reply("NEW-CONTEXT", "NEW-ASSIGNMENT-DONE", 2),
+            ),
+        ]);
+        let factory: crate::browser_tool::BrowserBackendFactory = Arc::new(|_config| {
+            let backend = ChromeBackend::new().map_err(|error| error.to_string())?;
+            Ok(BrowserBackendKind::Chrome(Box::new(backend)))
+        });
+        let browser = Arc::new(
+            BrowserToolService::new(
+                dir.path().join("browser_assignment_change.json"),
+                "scheduler-chrome",
+                factory,
+            )
+            .unwrap()
+            .with_loopback_fixtures(true),
+        );
+        let scheduler = scheduler.with_browser(browser.clone());
+        let binding =
+            BrowserTaskBinding::new("alice", "change-test", "research", "project-a", "agent-a");
+        browser.allow_origins(&binding, std::slice::from_ref(&server.base));
+        scheduler
+            .submit_task_bound(
+                "change-test",
+                "research",
+                "agent-a",
+                "project-a",
+                "local",
+                10,
+                "OLD ASSIGNMENT: find the slow page",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-change".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-change".into(),
+                    task_prompt: "OLD ASSIGNMENT: find the slow page".into(),
+                },
+            )
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
+        loop {
+            scheduler.run_round().unwrap();
+            let calls = provider
+                .calls()
+                .iter()
+                .filter(|call| call.0 == "research")
+                .count();
+            if calls >= 2 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "browser did not start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            scheduler
+                .task("change-test", "research")
+                .unwrap()
+                .unwrap()
+                .state,
+            AgentTaskState::Waiting
+        );
+        // The owner changes the assignment while the page is still loading.
+        scheduler
+            .revise_task(
+                "change-test",
+                "research",
+                "NEW ASSIGNMENT: ignore the old slow page and answer now",
+            )
+            .unwrap();
+        let events = scheduler.run_round().unwrap();
+        let task = scheduler.task("change-test", "research").unwrap().unwrap();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.result.as_deref(), Some("NEW-ASSIGNMENT-DONE"));
+        assert_eq!(task.task_revision, 2);
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls[2]
+                .1
+                .contains("NEW ASSIGNMENT: ignore the old slow page and answer now")
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, SchedulerEvent::TaskStaleResult { .. }))
+        );
+        // Let the slow page finish; its late result must not overwrite the completed new task.
+        for _ in 0..40 {
+            scheduler.run_round().unwrap();
+            let current = scheduler.task("change-test", "research").unwrap().unwrap();
+            assert_eq!(current.state, AgentTaskState::Completed);
+            assert_eq!(current.result.as_deref(), Some("NEW-ASSIGNMENT-DONE"));
+            if browser.active_sessions() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        browser.shutdown(std::time::Duration::from_secs(3));
+    }
 }

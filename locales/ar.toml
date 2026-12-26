@@ -3723,3 +3723,4 @@ authors = ["RCommander contributors"]
 "agent.notice.context_regenerated" = "استعاد الوكيل سياق العمل ويواصل العمل."
 "agent.board.renew_context" = "تجديد السياق"
 "agent.board.renew_context_hint" = "احفظ نقطة تحقق للمهمة واستبدل سياق العمل بتسليم مُتحقق منه."
+"agent.browser.visible_chrome" = "إظهار نافذة Chrome (المراقبة والتولي)"

@@ -850,6 +850,8 @@ fn draw_agent_browser_board(ui: &mut egui::Ui, model: &mut Model, palette: &Pale
             egui::TextEdit::singleline(&mut model.browser_board.draft_workload)
                 .desired_width(120.0),
         );
+        let visible_label = model.t("agent.browser.visible_chrome");
+        ui.checkbox(&mut model.browser_board.draft_visible, visible_label);
         if ui.button(start_label).clicked() {
             action = Some(BrowserBoardAction::Open {
                 workload: model.browser_board.draft_workload.trim().to_string(),

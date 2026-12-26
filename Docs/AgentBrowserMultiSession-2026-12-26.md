@@ -90,3 +90,19 @@ slice); see handoff.
   runtime tests.
 - Visual browser/MolmoWeb2 integration (Priority 3) and context regeneration (Priority 2) are not
   part of this slice.
+
+
+## Follow-up (same day): visible Chrome option and additional scenarios
+
+- Task Board browser form now has a **Show Chrome window** checkbox (`draft_visible`,
+  `agent.browser.visible_chrome` EN/CS/AR). A Chrome session opened with it starts headed
+  (`with_mode(false, None)`, `ViewMode::Visible`) so the owner can watch and use existing
+  Takeover / Return controls without losing context; sessions stay independent and keep the same
+  worker/lease/identity.
+- Added scheduler scenario test **user changes the assignment while a browser page is still
+  loading** (real Chrome + slow local page): `revise_task` cancels the pending browser wait, the
+  agent completes the revised assignment, and the late slow-page completion cannot overwrite the
+  completed task or its result.
+- Added context-regeneration restart test: a new service instance on the same profile reloads
+  telemetry, private handoff memory and original-history snapshot; the next renewal continues at
+  generation 2.

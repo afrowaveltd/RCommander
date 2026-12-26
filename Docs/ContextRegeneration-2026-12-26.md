@@ -82,3 +82,15 @@ verification refuses a handoff where an untrusted note appears in the trusted se
   (API/config struct is ready).
 - Visual browser/MolmoWeb2 (Priority 3) and further integration scenarios (D–G browser takeover
   UI, multi-session scheduler on desktop) remain follow-up work.
+
+
+## Follow-up test evidence (same day)
+
+- `regeneration_state_survives_service_restart_through_durable_stores` — telemetry, private
+  knowledge handoff memory and original-history snapshot remain readable after rebuilding the
+  service on the same profile; the next renewal continues at generation 2.
+- Scheduler test `user_changes_the_assignment_while_a_browser_page_is_still_loading` (real Chrome)
+  verifies the revised assignment wins while a browser wait is in flight and the late completion
+  never overwrites the completed task.
+- `agent_scheduler::tests` now 17 passed; `context_regeneration` 6 passed; `i18n_keys` 5 passed;
+  Clippy `-D warnings` clean.

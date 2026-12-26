@@ -3781,3 +3781,4 @@ authors = ["RCommander contributors"]
 "agent.notice.context_regenerated" = "Agent restored its working context and continues working."
 "agent.board.renew_context" = "Renew context"
 "agent.board.renew_context_hint" = "Checkpoint this task and replace its working context with a verified handoff."
+"agent.browser.visible_chrome" = "Show Chrome window (watch and take over)"

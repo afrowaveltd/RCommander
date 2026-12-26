@@ -1,5 +1,22 @@
 ## 2026-12-26 — Settings grouping, menu doors and the shared surface bar
 
+## 2026-12-26 — Browser visible option; scenario D/E evidence; Priority 3 status
+
+- Task Board browser form adds **Show Chrome window** (`agent.browser.visible_chrome`, draft_visible):
+  Chrome opens headed (`ViewMode::Visible`) for owner observation and Takeover/Return with unchanged
+  session identity/worker.
+- Scheduler tests: real-Chrome user assignment change while page is loading (revise_task cancels
+  wait, revised assignment completes, late browser result never overwrites) and context
+  regeneration service restart persists telemetry/handoff memory/original history and continues
+  at generation 2. `agent_scheduler::tests` 17/17; `context_regeneration` 6/6.
+- Priority 3 (visual provider ↔ real Chrome sessions: screenshots/DOM/AX, viewport/DPI/zoom/scroll,
+  stale-coordinate fence, pixel-level sensitive masking, automatic text/visual mode, real image
+  input billing, AB.4 retention, embedded visible session window) is **not completed** in this
+  slice. Existing foundations remain: `rc-runtime/src/visual.rs` (coordinate mapping, freshness,
+  mode choice, patch token estimates, recording provider), Chrome CDP capture/AX/frame fence and
+  visual loopback tests, plus the new visible Chrome toggle. Remaining work is listed in
+  `Docs/VisualBrowserPlan-2026-12-26.md`.
+
 ## 2026-12-26 — Automatic working-context regeneration (Priority 2)
 
 Full notes: [Docs/ContextRegeneration-2026-12-26.md](Docs/ContextRegeneration-2026-12-26.md).

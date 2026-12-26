@@ -1647,4 +1647,82 @@ mod tests {
         assert_eq!(telemetry.records.len(), 2);
         assert_eq!(telemetry.records[1].trigger.code(), "agent_initiative");
     }
+
+    #[test]
+    fn regeneration_state_survives_service_restart_through_durable_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let first_context = "ORIGINAL-CONTEXT\nFINDING: durable across restart".to_string();
+        {
+            let service = service(dir.path());
+            let mut value = input(&first_context, 77);
+            let outcome = service
+                .regenerate(
+                    &mut value,
+                    RegenerationTrigger::Automatic,
+                    "threshold",
+                    5_000,
+                )
+                .unwrap();
+            assert!(outcome.record.verified);
+        }
+        // A new service instance on the same profile reads telemetry, handoff memory and the
+        // original-history snapshot; nothing lives only in process memory.
+        let restarted = service(dir.path());
+        let telemetry = restarted.telemetry().load().unwrap();
+        assert_eq!(telemetry.total_renewals, 1);
+        assert_eq!(telemetry.records[0].tokens_used, 77);
+        let original = restarted
+            .original_history("conversation-1", "renewal-long-research-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(original, first_context);
+        let mut facts = restarted.config().facts_for_context(&first_context, 1_000);
+        facts.history_tokens = 10;
+        let task = AgentTaskRecord {
+            task_id: "long-research".into(),
+            owner: "alice".into(),
+            conversation_id: "conversation-1".into(),
+            task_revision: 1,
+            scope_digest: "scope".into(),
+            task_prompt: "Assignment".into(),
+            original_prompt: "Assignment".into(),
+            original_revision: 1,
+            assignment_history: Vec::new(),
+            agent_id: "agent-a".into(),
+            project_id: "project-a".into(),
+            provider_binding: "local".into(),
+            priority: 0,
+            state: rc_core::workload::AgentTaskState::Ready,
+            context: "FINDING: durable across restart".into(),
+            wait_id: None,
+            wait_targets: Vec::new(),
+            result: None,
+            error: None,
+            attempts: 1,
+            tokens: 77,
+            started_at: None,
+            waiting_since: None,
+            waiting_ms: 0,
+            active_ms: 0,
+            speed_basis_points: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+        };
+        let workload = Workload::new("workload", "objective", 1_000);
+        let mut next = restarted.build_input(&task, &workload, "small:1b", None, facts);
+        assert_eq!(
+            next.generation, 2,
+            "the next generation continues after restart"
+        );
+        let outcome = restarted
+            .regenerate(
+                &mut next,
+                RegenerationTrigger::OwnerManual,
+                "owner_requested",
+                5_100,
+            )
+            .unwrap();
+        assert!(outcome.handoff.original_prompt == "Assignment");
+        assert_eq!(restarted.telemetry().load().unwrap().total_renewals, 2);
+    }
 }

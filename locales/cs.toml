@@ -3776,3 +3776,4 @@ authors = ["RCommander contributors"]
 "agent.notice.context_regenerated" = "Agent obnovil pracovní kontext a pokračuje v práci."
 "agent.board.renew_context" = "Obnovit kontext"
 "agent.board.renew_context_hint" = "Uloží checkpoint úlohy a nahradí pracovní kontext ověřeným předáním."
+"agent.browser.visible_chrome" = "Zobrazit okno Chrome (sledování a převzetí)"

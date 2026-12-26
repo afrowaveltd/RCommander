@@ -89,6 +89,8 @@ pub struct BrowserBoardState {
     pub draft_project: String,
     pub draft_agent: String,
     pub draft_url: String,
+    /// Open Chrome visibly (a separate window the owner can watch and take over).
+    pub draft_visible: bool,
 }
 
 impl Default for BrowserBoardState {
@@ -106,6 +108,7 @@ impl Default for BrowserBoardState {
             draft_project: "project".into(),
             draft_agent: "agent-browser".into(),
             draft_url: "https://example.com/".into(),
+            draft_visible: false,
         }
     }
 }
@@ -730,12 +733,19 @@ impl Model {
             environment: None,
             ..BrowserEgressConfig::default()
         };
+        let visible = self.browser_board.draft_visible;
         let backend = match ChromeBackend::new() {
-            Ok(backend) => backend.with_egress(self.egress_broker(), caller, config),
+            Ok(backend) => match backend.with_mode(!visible, None) {
+                Ok(backend) => backend.with_egress(self.egress_broker(), caller, config),
+                Err(error) => return CommandOutcome::Failed(error.to_string()),
+            },
             Err(error) => return CommandOutcome::Failed(error.to_string()),
         };
-        let session_config =
+        let mut session_config =
             self.browser_session_config(project_id, task_id, agent_id, origins.clone(), 16, 64);
+        if visible {
+            session_config.mode = ViewMode::Visible;
+        }
         self.finish_browser_open(
             session_id,
             workload_id,
