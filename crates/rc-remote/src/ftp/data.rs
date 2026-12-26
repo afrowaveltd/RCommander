@@ -421,7 +421,7 @@ mod tests {
         let error = connect_tcp(
             &address.ip().to_string(),
             address.port(),
-            Duration::from_millis(500),
+            Duration::from_millis(3_000),
         )
         .unwrap_err();
         assert!(matches!(error, RemoteError::Connect { .. }), "{error:?}");

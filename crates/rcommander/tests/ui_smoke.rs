@@ -2536,8 +2536,10 @@ fn the_panel_offers_a_volume_selector() {
     for volume in &pickable {
         let label = rc_core::drive::selector_label(volume);
         assert!(!label.is_empty(), "{volume:?} shows nothing");
+        let root = volume.root.display().to_string();
+        let short_root = root.trim_end_matches(['\\', '/']);
         assert!(
-            label.contains(&volume.root.display().to_string()),
+            label.contains(&root) || (!short_root.is_empty() && label.contains(short_root)),
             "{label} must name where it goes"
         );
     }

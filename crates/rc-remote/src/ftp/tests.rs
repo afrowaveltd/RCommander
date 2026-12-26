@@ -411,7 +411,9 @@ fn a_closed_port_reports_a_connect_error() {
         host: "127.0.0.1".into(),
         port: address.port(),
         user: "anonymous".into(),
-        timeout: Duration::from_millis(800),
+        // Windows retries a refused loopback connection for about two seconds;
+        // allow the OS refusal to arrive so this still asserts a Connect error.
+        timeout: Duration::from_millis(3_000),
         ..ConnectionSpec::default()
     };
     let error = connect_error(&spec);

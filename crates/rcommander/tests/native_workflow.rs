@@ -140,16 +140,15 @@ fn a_person_finds_previews_edits_copies_and_verifies_one_file_without_ai() {
 
     // 1-2. Find the file. The mask names it, and the hits are the search's own answer.
     let hits = search_hits(&mut fixture.model, "report-2025.md");
+    let expected = fixture.left().join("archive").join("report-2025.md");
     assert_eq!(
-        hits,
-        vec![
-            fixture
-                .left()
-                .join("archive")
-                .join("report-2025.md")
-                .display()
-                .to_string()
-        ],
+        hits.len(),
+        1,
+        "the search returns the one file the mask names: {hits:?}"
+    );
+    assert_eq!(
+        std::path::Path::new(&hits[0]),
+        expected.as_path(),
         "the search returns the one file the mask names"
     );
     let target = PathBuf::from(&hits[0]);
