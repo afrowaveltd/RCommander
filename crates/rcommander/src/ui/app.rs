@@ -1759,7 +1759,7 @@ impl eframe::App for RCommanderApp {
         }
         // Browser sessions run on their own worker threads: events and progress come back here.
         self.model.poll_browser_workers();
-        if self.model.active_browser_sessions() > 0 {
+        if self.model.active_browser_sessions() > 0 || self.model.scheduler_browser_active() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         self.model.poll_hf_bootstrap_run();

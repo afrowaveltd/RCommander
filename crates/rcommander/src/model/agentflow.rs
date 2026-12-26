@@ -67,6 +67,7 @@ pub struct AgentUiState {
     pub draft_binding: String,
     pub draft_conversation: String,
     pub revision_prompt: String,
+    last_browser_wake: Option<Instant>,
 }
 
 impl Default for AgentUiState {
@@ -84,6 +85,7 @@ impl Default for AgentUiState {
             draft_binding: String::new(),
             draft_conversation: String::new(),
             revision_prompt: String::new(),
+            last_browser_wake: None,
         }
     }
 }
@@ -349,8 +351,45 @@ impl Model {
         }
     }
 
+    /// True while the shared scheduler browser service owns a live session. The desktop polls
+    /// this to keep repainting and to wake the scheduler after an asynchronous browser operation.
+    pub fn scheduler_browser_active(&self) -> bool {
+        self.scheduler_browser_service()
+            .is_some_and(|service| service.active_sessions() > 0)
+    }
+
+    /// A browser action is an asynchronous wait: the scheduler round ends while Chrome works and
+    /// a waiting task remains durable. Wake another round after a short throttle so a finished
+    /// open/navigation event is delivered without requiring unrelated owner action.
+    fn maybe_wake_scheduler_browser(&mut self) {
+        if self.agent_job.is_some() || self.agent_shutting_down || !self.scheduler_browser_active()
+        {
+            return;
+        }
+        let has_waiting = self.agent_ui.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .tasks
+                .iter()
+                .any(|row| row.task.state == AgentTaskState::Waiting)
+        });
+        if !has_waiting {
+            return;
+        }
+        let now = Instant::now();
+        if self
+            .agent_ui
+            .last_browser_wake
+            .is_some_and(|at| now.duration_since(at) < Duration::from_millis(120))
+        {
+            return;
+        }
+        self.agent_ui.last_browser_wake = Some(now);
+        let _ = self.run_agent_tasks();
+    }
+
     /// Poll the background scheduler worker; true when it delivered a result.
     pub fn poll_agent_jobs(&mut self) -> bool {
+        self.maybe_wake_scheduler_browser();
         let Some(job) = self.agent_job.as_ref() else {
             return false;
         };
@@ -1688,5 +1727,164 @@ mod tests {
         ) -> Result<rc_runtime::agent_scheduler::ProviderReply, String> {
             Err("unused".into())
         }
+    }
+
+    struct WakeSlowServer {
+        base: String,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl WakeSlowServer {
+        fn start() -> Self {
+            use std::io::{Read, Write};
+            use std::net::TcpListener;
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stop_thread = stop.clone();
+            let handle = std::thread::spawn(move || {
+                while !stop_thread.load(std::sync::atomic::Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ =
+                                stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                            let mut head = Vec::new();
+                            let mut byte = [0u8; 1];
+                            while head.len() < 16 * 1024 {
+                                match stream.read(&mut byte) {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(_) => {
+                                        head.push(byte[0]);
+                                        if head.ends_with(b"\r\n\r\n") {
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&head);
+                            let path = text
+                                .lines()
+                                .next()
+                                .and_then(|line| line.split_whitespace().nth(1))
+                                .unwrap_or("/");
+                            if path.starts_with("/slow") {
+                                std::thread::sleep(std::time::Duration::from_millis(350));
+                            }
+                            let body = "<html><head><title>Wake Test</title></head><body>wake test page</body></html>";
+                            let _ = write!(
+                                stream,
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {
+                base: format!("http://127.0.0.1:{port}"),
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for WakeSlowServer {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Release);
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_scheduler_wakes_when_a_browser_operation_completes() {
+        use rc_runtime::browser_chrome::{BrowserBackendKind, ChromeBackend, chrome_program};
+        use rc_runtime::browser_tool::{BrowserTaskBinding, BrowserToolService};
+        if chrome_program().is_none() {
+            eprintln!("skipping desktop browser wake test: Chrome not installed");
+            return;
+        }
+        let server = WakeSlowServer::start();
+        let dir = tempfile::tempdir().unwrap();
+        let open = format!(
+            r#"{{"action":"browser","context":"B1|OPEN","browser":{{"action":"open","origins":["{}"]}}}}"#,
+            server.base
+        );
+        let navigate = format!(
+            r#"{{"action":"browser","context":"B2|NAVIGATE","browser":{{"action":"navigate","url":"{}/slow"}}}}"#,
+            server.base
+        );
+        let backend = Arc::new(ScriptedBackend::new(vec![
+            open.as_str(),
+            navigate.as_str(),
+            r#"{"action":"complete","context":"B3|DONE","result":"WAKE-DONE"}"#,
+        ]));
+        let mut model = model(dir.path(), backend.clone());
+        let factory: rc_runtime::browser_tool::BrowserBackendFactory = Arc::new(|_config| {
+            let chrome = ChromeBackend::new().map_err(|error| error.to_string())?;
+            Ok(BrowserBackendKind::Chrome(Box::new(chrome)))
+        });
+        let service = Arc::new(
+            BrowserToolService::new(
+                dir.path().join("scheduler_wake_registry.json"),
+                "desktop-wake-test",
+                factory,
+            )
+            .unwrap()
+            .with_loopback_fixtures(true),
+        );
+        let owner = crate::model::github_connections::profile_owner();
+        let binding = BrowserTaskBinding::new(owner, "project-a", "task-a", "project-a", "agent-a");
+        service.allow_origins(&binding, std::slice::from_ref(&server.base));
+        model.install_scheduler_browser_for_test(service.clone());
+        assert_eq!(
+            model.submit_agent_task(
+                "project-a",
+                "task-a",
+                "project-a",
+                "agent-a",
+                "tiny",
+                "conv-a",
+                "Verify the desktop scheduler browser wakeup",
+            ),
+            CommandOutcome::Ok
+        );
+        wait_agent(&mut model);
+        // The first round ends with the browser task waiting; no Ready task remains.
+        let snapshot = model.agent_snapshot();
+        assert_eq!(snapshot.tasks[0].task.state, AgentTaskState::Waiting);
+        assert!(model.scheduler_browser_active());
+        assert_eq!(backend.calls().len(), 1);
+        // The desktop polling loop must wake new scheduler rounds until the slow page finishes.
+        let deadline = Instant::now() + Duration::from_secs(40);
+        loop {
+            model.poll_agent_jobs();
+            let snapshot = model.agent_snapshot();
+            if snapshot.tasks[0].task.state == AgentTaskState::Completed {
+                let result = snapshot.tasks[0].task.result.as_deref().unwrap_or("");
+                assert!(result.starts_with("WAKE-DONE"), "{result}");
+                assert!(
+                    result.contains("/slow"),
+                    "source link is retained: {result}"
+                );
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "desktop scheduler did not wake after browser completion: {:?}",
+                snapshot.tasks[0].task.state
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(backend.calls().len(), 3);
+        assert!(!model.scheduler_browser_active());
+        assert!(model.shutdown_browser_workers(Duration::from_secs(2)));
     }
 }

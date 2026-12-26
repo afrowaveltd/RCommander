@@ -298,6 +298,26 @@ impl Model {
         Ok(service)
     }
 
+    /// Shared scheduler browser service for the current profile, when one has been created.
+    pub(super) fn scheduler_browser_service(&self) -> Option<Arc<BrowserToolService>> {
+        self.browser_board
+            .scheduler
+            .as_ref()
+            .map(|current| current.service.clone())
+    }
+
+    /// Test seam: install a fixture/Chrome-backed scheduler browser service without going
+    /// through the production factory.
+    #[cfg(test)]
+    pub(super) fn install_scheduler_browser_for_test(&mut self, service: Arc<BrowserToolService>) {
+        self.browser_board.scheduler = Some(SchedulerBrowser {
+            profile: self.config_dir(),
+            broker: self.egress_broker(),
+            proxy: self.settings.proxy.clone(),
+            service,
+        });
+    }
+
     fn browser_registry_path(&self) -> std::path::PathBuf {
         self.config_dir().join("browser_sessions.json")
     }
