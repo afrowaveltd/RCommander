@@ -1111,7 +1111,15 @@ mod tests {
         assert!(report.contains("Bounds applied: depth 3"));
         assert!(report.contains("every entry inside the bounds was described"));
         assert!(report.contains("README.md 11 bytes"));
-        assert!(report.contains("src/nested/"));
+        let nested = format!(
+            "src{}nested{}",
+            std::path::MAIN_SEPARATOR,
+            std::path::MAIN_SEPARATOR
+        );
+        assert!(
+            report.contains(&nested),
+            "report should name {nested}: {report}"
+        );
         assert!(report.contains("(directory)"));
 
         let bounded = run(

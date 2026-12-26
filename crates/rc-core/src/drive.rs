@@ -150,6 +150,7 @@ pub fn volumes() -> Vec<Volume> {
     }
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 /// The Linux mount inventory, each entry paired with whether the selector may offer it.
 ///
 /// One function produces both answers so the volume the panel opens and the volume the selector
@@ -776,7 +777,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod selector_tests {
     use super::*;
 

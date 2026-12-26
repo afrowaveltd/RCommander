@@ -611,8 +611,10 @@ mod tests {
 
     #[test]
     fn missing_directory_reports_io_error() {
+        let holder = tempfile::tempdir().unwrap();
+        let missing = holder.path().join("missing").join("here");
         let err = Listing::read(
-            &Location::local("/definitely/not/here"),
+            &Location::local(&missing),
             &ReadOptions::default(),
             SortSpec::default(),
         )

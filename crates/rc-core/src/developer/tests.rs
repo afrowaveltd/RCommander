@@ -37,10 +37,15 @@ fn a_scope_confines_every_path_it_is_given() {
     // Above the root, an unrelated absolute path, and a traversing spelling all fail.
     let outside = dir.path().join("outside.txt");
     std::fs::write(&outside, "not part of it").unwrap();
+    let unrelated_absolute = if cfg!(windows) {
+        outside.clone()
+    } else {
+        PathBuf::from("/etc/passwd")
+    };
     for attempt in [
         outside.clone(),
         root.join("..").join("outside.txt"),
-        PathBuf::from("/etc/passwd"),
+        unrelated_absolute,
     ] {
         assert!(
             matches!(

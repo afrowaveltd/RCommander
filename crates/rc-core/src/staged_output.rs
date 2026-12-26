@@ -192,9 +192,23 @@ impl Directory {
 
 /// Flush a directory entry to stable storage, where the platform allows it.
 pub fn sync_directory(path: &Path) -> bool {
-    std::fs::File::open(path)
-        .and_then(|directory| directory.sync_all())
-        .is_ok()
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .and_then(|directory| directory.sync_all())
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::File::open(path)
+            .and_then(|directory| directory.sync_all())
+            .is_ok()
+    }
 }
 
 /// Describe what a destination can and cannot do, without changing what is allowed.
