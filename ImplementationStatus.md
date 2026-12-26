@@ -1,5 +1,13 @@
 # Implementation Status
 
+## 2026-12-27 — Hermes Agent and RC collaboration research (HERM.3/8, PEER.2/4)
+
+[Research and acceptance scenarios](Docs/HermesInteroperability-2026-12-27.md) compare Hermes
+`03c5a0cd` with RC `e85e84fd`. Reviewed source, upstream tests and documentation for background
+results, handoff, ACP and MCP. Checked internal links and pinned source references. The two-way
+trial is proposed. No runtime change, executed test suite, live peer connection or model call
+for this note. Hosted checks on the documentation revision pending at publication.
+
 ## 2026-12-26 — Milestone 2B — Dynamic Provider Setup Guide, Diagnostics and Verification
 
 Design, contracts, acceptance mapping and engineering review:

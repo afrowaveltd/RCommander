@@ -3692,6 +3692,10 @@ interruption of active Craft/security work.
 
 ### Hermes Agent research and reusable workstation capabilities (owner direction, 2026-12-13)
 
+See [Hermes and RC collaboration research](Docs/HermesInteroperability-2026-12-27.md)
+for source evidence, process notifications, parent handoff and a CI watcher scenario shared
+with PEER.2/4. The 2026-12-27 follow-up extends the existing backlog.
+
 **Planned follow-up HERM.0–HERM.10.** Owner's practical Hermes Desktop use
 and screenshots motivate these additions. Retain native Rust/egui RC and
 provider neutrality; no mandatory Hermes, Python harness, Electron or
@@ -12560,7 +12564,7 @@ gaps. Preserve the existing DeepSeek Harness and Codex reference adapters.
 **PEER.2 — Hermes Agent reference peer.** Upstream programmatic integration
 documentation describes ACP over stdio, the TUI gateway JSON-RPC interface
 and an OpenAI-compatible HTTP API:
-https://github.com/NousResearch/hermes-agent/blob/main/website/docs/developer-guide/programmatic-integration.md
+https://github.com/NousResearch/hermes-agent/blob/03c5a0cdb689c5e3ef92aca6bb24964ca8ed01f9/apps/docs/content/en/developer-guide/programmatic-integration.md
 (2026-12-13 research, verify against the exact installed release before
 coding). Evaluate ACP first for common lifecycle integration, then the
 documented gateway/API for missing supported controls. HTTP chat-only
@@ -12570,6 +12574,11 @@ jobs. The installed Hermes desktop is a practical live reference;
 do not scrape its GUI or undocumented session files. Keep independent
 profiles, original session ownership and native skill/tool behavior.
 No requirement to embed Hermes Desktop or its UI in RC.
+
+**PEER.2 / PEER.4 follow-up (2026-12-27).** [Bidirectional Hermes trial](Docs/HermesInteroperability-2026-12-27.md)
+pairs a bounded ACP assignment from RC with scoped MCP calls back to RC. Evaluate each direction
+independently, then test one session with a durable result, explicit handoff and separate approvals.
+Keep this optional and verify the installed runtime before claiming interoperability.
 
 **PEER.3 — Goose reference peer.** Goose documents building clients over
 ACP: https://goose-docs.ai/docs/gdk/acp/ and its architecture at
