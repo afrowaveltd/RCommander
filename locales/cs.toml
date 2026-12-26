@@ -3773,3 +3773,6 @@ authors = ["RCommander contributors"]
 "agent.browser.worker_failed" = "Worker prohlížeče selhal: {reason}"
 "agent.browser.starting" = "Spouštím prohlížeč…"
 "agent.browser.error.takeover" = "Prohlížeč teď ovládá uživatel; než agent může jednat, musí vrátit řízení."
+"agent.notice.context_regenerated" = "Agent obnovil pracovní kontext a pokračuje v práci."
+"agent.board.renew_context" = "Obnovit kontext"
+"agent.board.renew_context_hint" = "Uloží checkpoint úlohy a nahradí pracovní kontext ověřeným předáním."

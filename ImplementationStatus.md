@@ -1,5 +1,33 @@
 # Implementation Status
 
+## 2026-12-26 — Automatic working-context regeneration (Priority 2)
+
+Full notes: [Docs/ContextRegeneration-2026-12-26.md](Docs/ContextRegeneration-2026-12-26.md).
+
+- New `rc-runtime/src/context_regeneration.rs`: `RegenerationConfig` thresholds per default /
+  model / task id or kind; `ContextRegenerationService` reuses `ContextBudgetService`
+  measurement, `ChatRecoveryStore` named original-history snapshot + digest, workload ledger
+  task/decision/step data, and private `KnowledgeStore` handoff memory. Structured handoff
+  preserves identity/qualification, original assignment + every accepted amendment, decisions
+  with valid/superseded revision scope, steps, findings, sources, open questions, dependencies,
+  tools/browser session state, real budgets, history reference/digest; untrusted notes stay in a
+  fenced data-only section verified not to leak into trusted sections. Failure rolls back with
+  original context untouched and recorded rolled-back telemetry.
+- Triggers: automatic pre-step threshold (`ProviderAction` loop), agent initiative
+  `{"action":"regenerate"}` → `ProviderAction::Regenerate`, owner manual via task board
+  **Renew context** button / `Model::regenerate_agent_context` /
+  `AgentScheduler::regenerate_task_context`. Scheduler emits
+  `SchedulerEvent::ContextRegenerated`; desktop reports localized unobtrusive notice
+  `agent.notice.context_regenerated` (EN/CS/AR). Telemetry file `context_renewals.json` stores
+  count, reasons, time, token cost, occupancy before/after/delta, rollback flags.
+- `AgentTaskRecord` gained additive `original_prompt`, `original_revision`,
+  `assignment_history` (`AssignmentChange`), scrubbed and serde-defaulted; `revise_task` appends
+  every accepted revision.
+- Evidence: `context_regeneration` 4/4, `agent_scheduler::tests` 16/16 (3 new regeneration tests),
+  `rcommander agentflow::tests` 13/13, `i18n_keys` 5/5, Clippy `-D warnings` clean, fmt clean.
+  Visual browser/MolmoWeb2 (Priority 3), desktop scheduler browser wiring and settings UI for
+  renewal thresholds remain open.
+
 ## 2026-12-26 — Agent Browser multi-session runtime, background worker and scheduler tool
 
 Full notes: [Docs/AgentBrowserMultiSession-2026-12-26.md](Docs/AgentBrowserMultiSession-2026-12-26.md).

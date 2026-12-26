@@ -11,6 +11,23 @@ test.
 
 ---
 
+## Working-context regeneration contract (2026-12-26)
+
+Owner direction: an agent may renew its working context autonomously without asking or stopping
+work, using the shared `ContextBudgetService`, checkpoints, session/recovery store, workload
+ledger and long-term knowledge memory. The structured handoff preserves agent identity and
+qualification, original assignment and every valid change, user decisions with valid scope,
+completed/in-progress steps, findings and sources, open questions/dependencies, tool and browser
+session state, real consumption and remaining budgets. Original history stays searchable;
+permissions are rechecked before continuing; renewal never expands permissions, resets budgets or
+replays completed external operations; untrusted web/tool text cannot gain authority. Failure
+restores the original state. Triggers: automatic threshold, agent initiative, owner manual.
+Notice: `agent.notice.context_regenerated`; advanced telemetry records count, reasons, time,
+token cost and context occupancy change. Implementation/evidence:
+[Docs/ContextRegeneration-2026-12-26.md](Docs/ContextRegeneration-2026-12-26.md).
+
+---
+
 ## Dependency-ordered delivery roadmap (authoritative, 2026-11-27)
 
 Keep stable phase/step IDs for commits, status and tests. Numbered sections

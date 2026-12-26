@@ -45,6 +45,7 @@ pub mod browser_tool;
 pub mod capacity;
 pub mod chat_context;
 pub mod context_budget;
+pub mod context_regeneration;
 pub mod dispatch;
 pub mod document_analysis;
 pub mod document_draft;

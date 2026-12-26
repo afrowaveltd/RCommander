@@ -739,6 +739,15 @@ impl AgentTaskState {
     }
 }
 
+/// One accepted assignment revision of an agent task, kept so context regeneration
+/// preserves the original assignment and every valid owner amendment.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignmentChange {
+    pub revision: u64,
+    pub prompt: String,
+    pub at: i64,
+}
+
 /// One task owned by a logical agent and a project, stored in the existing
 /// workload record so scheduling state and waits share one lock and checkpoint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -755,6 +764,15 @@ pub struct AgentTaskRecord {
     /// Active user assignment/instruction for this task (scrubbed before persistence).
     #[serde(default)]
     pub task_prompt: String,
+    /// Original assignment at submission; never overwritten by a revision.
+    #[serde(default)]
+    pub original_prompt: String,
+    /// Original task revision at submission.
+    #[serde(default)]
+    pub original_revision: u64,
+    /// Every accepted assignment revision in order, original first (scrubbed).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assignment_history: Vec<AssignmentChange>,
     pub agent_id: String,
     pub project_id: String,
     /// Logical provider binding name resolved by the scheduler, never a credential.
@@ -2669,6 +2687,10 @@ fn scrub_workload(workload: &mut Workload) -> usize {
     }
     for task in &mut workload.agent_tasks {
         apply(&mut task.task_prompt);
+        apply(&mut task.original_prompt);
+        for change in &mut task.assignment_history {
+            apply(&mut change.prompt);
+        }
         apply(&mut task.context);
         if let Some(result) = &mut task.result {
             apply(result);

@@ -9,6 +9,7 @@
 use crate::agent_inbox::{AgentInbox, AskRequest};
 use crate::agent_waits::{ClaimBatch, WaitClock, WaitError, WaitService};
 use crate::browser_tool::{BrowserTaskBinding, BrowserToolAction, BrowserToolService};
+use crate::context_regeneration::{ContextRegenerationService, RegenerationTrigger, RenewalRecord};
 use crate::generation_telemetry::GenerationStats;
 use rc_core::workload::{
     AgentTaskRecord, AgentTaskState, InboxAnswerKind, InboxExpected, InboxOption, InboxRequestKind,
@@ -135,6 +136,11 @@ pub enum ProviderAction {
     Browser {
         action: BrowserToolAction,
     },
+    /// The agent asks to renew its working context without user approval; the scheduler performs
+    /// a verified handoff and continues with the same task.
+    Regenerate {
+        reason: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,6 +221,11 @@ pub enum SchedulerEvent {
         task_id: String,
         stale_revision: u64,
     },
+    ContextRegenerated {
+        workload_id: String,
+        task_id: String,
+        record: Box<RenewalRecord>,
+    },
 }
 
 pub struct AgentScheduler {
@@ -224,6 +235,7 @@ pub struct AgentScheduler {
     inbox: AgentInbox,
     provider: Arc<dyn SchedulerProvider>,
     browser: Option<Arc<BrowserToolService>>,
+    regeneration: Option<Arc<ContextRegenerationService>>,
     bindings: Arc<RwLock<BTreeMap<String, ModelBinding>>>,
     authorizer: Arc<dyn Fn(&AgentTaskRecord) -> bool + Send + Sync>,
     worker_id: String,
@@ -248,6 +260,7 @@ impl AgentScheduler {
             inbox,
             provider,
             browser: None,
+            regeneration: None,
             bindings: Arc::new(RwLock::new(bindings)),
             authorizer: Arc::new(|_| true),
             worker_id: worker_id.into(),
@@ -273,6 +286,17 @@ impl AgentScheduler {
 
     pub fn browser(&self) -> Option<&Arc<BrowserToolService>> {
         self.browser.as_ref()
+    }
+
+    /// Attach the shared context regeneration owner. Without it, automatic renewal and the agent
+    /// `regenerate` action are disabled and reported as unavailable.
+    pub fn with_regeneration(mut self, regeneration: Arc<ContextRegenerationService>) -> Self {
+        self.regeneration = Some(regeneration);
+        self
+    }
+
+    pub fn regeneration(&self) -> Option<&Arc<ContextRegenerationService>> {
+        self.regeneration.as_ref()
     }
 
     pub fn bindings(&self) -> Arc<RwLock<BTreeMap<String, ModelBinding>>> {
@@ -378,6 +402,13 @@ impl AgentScheduler {
             conversation_id: binding.conversation_id,
             task_revision: binding.task_revision.max(1),
             scope_digest: binding.scope_digest,
+            original_prompt: binding.task_prompt.clone(),
+            original_revision: binding.task_revision.max(1),
+            assignment_history: vec![rc_core::workload::AssignmentChange {
+                revision: binding.task_revision.max(1),
+                prompt: binding.task_prompt.clone(),
+                at: now,
+            }],
             task_prompt: binding.task_prompt,
             agent_id: agent_id.to_string(),
             project_id: project_id.to_string(),
@@ -498,7 +529,7 @@ impl AgentScheduler {
             let _ = self.service.poll()?;
             self.resume_claimed_waits(&mut events)?;
             self.resolve_wait_all(&mut events)?;
-            let Some((workload_id, task)) = self.next_ready_task()? else {
+            let Some((workload_id, mut task)) = self.next_ready_task()? else {
                 break;
             };
             let binding = self
@@ -533,6 +564,10 @@ impl AgentScheduler {
                 });
                 continue;
             };
+            self.maybe_regenerate_before_step(&workload_id, &mut task, &binding, &mut events)?;
+            if task.state != AgentTaskState::Ready {
+                continue;
+            }
             if let Ok(mut loaded) = self.loaded_model.lock()
                 && loaded.as_deref() != Some(binding.model.as_str())
             {
@@ -816,6 +851,95 @@ impl AgentScheduler {
                         wait_id: wait.id,
                     });
                 }
+                ProviderAction::Regenerate { reason } => {
+                    let Some(service) = self.regeneration.clone() else {
+                        self.update_task(&workload_id, &task.task_id, |task, now| {
+                            task.context = reply.context;
+                            task.tokens = task.tokens.saturating_add(reply.tokens);
+                            task.error = Some("context_regeneration_unavailable".into());
+                            task.state = AgentTaskState::Failed;
+                            record_provider_step(
+                                task,
+                                now,
+                                elapsed_ms,
+                                speed_basis_points,
+                                step_waiting_ms,
+                            );
+                            settle_waiting(task, now);
+                            task.updated_at = now;
+                        })?;
+                        events.push(SchedulerEvent::TaskFailed {
+                            workload_id,
+                            task_id: task.task_id,
+                            error: "context_regeneration_unavailable".into(),
+                        });
+                        continue;
+                    };
+                    let workload = self.journal.load(&workload_id)?;
+                    let facts = service
+                        .config()
+                        .facts_for_context(&task.context, binding.context_tokens);
+                    let mut input =
+                        service.build_input(&task, &workload, &binding.model, None, facts);
+                    self.attach_browser_tool_state(&mut input, &task);
+                    let reason_code = if reason.trim().is_empty() {
+                        "agent_requested".to_string()
+                    } else {
+                        reason.trim().to_string()
+                    };
+                    match service.regenerate(
+                        &mut input,
+                        RegenerationTrigger::AgentInitiative,
+                        &reason_code,
+                        self.now(),
+                    ) {
+                        Ok(outcome) => {
+                            let rendered = outcome.rendered_context.clone();
+                            let record = outcome.record.clone();
+                            self.update_task(&workload_id, &task.task_id, |task, now| {
+                                task.context = rendered;
+                                task.tokens = task.tokens.saturating_add(reply.tokens);
+                                task.error = None;
+                                record_provider_step(
+                                    task,
+                                    now,
+                                    elapsed_ms,
+                                    speed_basis_points,
+                                    step_waiting_ms,
+                                );
+                                task.updated_at = now;
+                            })?;
+                            events.push(SchedulerEvent::ContextRegenerated {
+                                workload_id: workload_id.clone(),
+                                task_id: task.task_id.clone(),
+                                record: Box::new(record),
+                            });
+                        }
+                        Err(error) => {
+                            self.update_task(&workload_id, &task.task_id, |task, now| {
+                                task.context = reply.context;
+                                task.tokens = task.tokens.saturating_add(reply.tokens);
+                                task.error = Some(format!("context_regeneration_failed: {error}"));
+                                task.state = AgentTaskState::Paused;
+                                record_provider_step(
+                                    task,
+                                    now,
+                                    elapsed_ms,
+                                    speed_basis_points,
+                                    step_waiting_ms,
+                                );
+                                settle_waiting(task, now);
+                                task.updated_at = now;
+                            })?;
+                            events.push(SchedulerEvent::TaskPaused {
+                                workload_id,
+                                task_id: task.task_id,
+                                reason: "context_regeneration_failed".into(),
+                            });
+                        }
+                    }
+                    continue;
+                }
                 ProviderAction::Browser { action } => {
                     let Some(browser) = self.browser.clone() else {
                         self.update_task(&workload_id, &task.task_id, |task, now| {
@@ -908,6 +1032,154 @@ impl AgentScheduler {
             }
         }
         Ok(events)
+    }
+
+    fn maybe_regenerate_before_step(
+        &self,
+        workload_id: &str,
+        task: &mut AgentTaskRecord,
+        binding: &ModelBinding,
+        events: &mut Vec<SchedulerEvent>,
+    ) -> Result<(), SchedulerError> {
+        let Some(service) = &self.regeneration else {
+            return Ok(());
+        };
+        if task.state != AgentTaskState::Ready {
+            return Ok(());
+        }
+        let facts = service
+            .config()
+            .facts_for_context(&task.context, binding.context_tokens);
+        if !service
+            .config()
+            .should_regenerate(&facts, &binding.model, &task.task_id, None)
+        {
+            return Ok(());
+        }
+        let workload = self.journal.load(workload_id)?;
+        let mut input = service.build_input(task, &workload, &binding.model, None, facts);
+        self.attach_browser_tool_state(&mut input, task);
+        match service.regenerate(
+            &mut input,
+            RegenerationTrigger::Automatic,
+            "occupancy_threshold",
+            self.now(),
+        ) {
+            Ok(outcome) => {
+                let rendered = outcome.rendered_context.clone();
+                let record = outcome.record.clone();
+                self.update_task(workload_id, &task.task_id, |current, now| {
+                    current.context = rendered;
+                    current.updated_at = now;
+                    current.error = None;
+                })?;
+                task.context = input.current_context.clone();
+                events.push(SchedulerEvent::ContextRegenerated {
+                    workload_id: workload_id.to_string(),
+                    task_id: task.task_id.clone(),
+                    record: Box::new(record),
+                });
+            }
+            Err(error) => {
+                // Rollback: the original task context stays byte-for-byte untouched; the task is
+                // paused safely instead of stepping with an uncertain handoff.
+                self.update_task(workload_id, &task.task_id, |current, now| {
+                    current.state = AgentTaskState::Paused;
+                    current.error = Some(format!("context_regeneration_failed: {error}"));
+                    current.updated_at = now;
+                })?;
+                task.state = AgentTaskState::Paused;
+                events.push(SchedulerEvent::TaskPaused {
+                    workload_id: workload_id.to_string(),
+                    task_id: task.task_id.clone(),
+                    reason: "context_regeneration_failed".into(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn attach_browser_tool_state(
+        &self,
+        input: &mut crate::context_regeneration::RegenerationInput,
+        task: &AgentTaskRecord,
+    ) {
+        let Some(browser) = &self.browser else {
+            return;
+        };
+        let binding = BrowserTaskBinding::new(
+            &task.owner,
+            &input.workload_id,
+            &task.task_id,
+            &task.project_id,
+            &task.agent_id,
+        );
+        for (session_id, task_id, phase) in crate::browser_tool::session_summaries(browser) {
+            if task_id == task.task_id {
+                let epoch = browser
+                    .lease_for(&binding)
+                    .map(|lease| lease.epoch)
+                    .unwrap_or(0);
+                input.tools.push(crate::context_regeneration::ToolState {
+                    name: "browser".into(),
+                    state: format!("{phase:?}").to_lowercase(),
+                    reference: Some(format!("{session_id} lease_epoch={epoch}")),
+                });
+            }
+        }
+    }
+
+    /// Owner/manual invocation of context regeneration for a specific non-terminal task.
+    /// The task context is updated only after verification succeeds; on failure it is untouched
+    /// and the service records the rolled-back telemetry entry.
+    pub fn regenerate_task_context(
+        &self,
+        workload_id: &str,
+        task_id: &str,
+        trigger: RegenerationTrigger,
+        reason: &str,
+    ) -> Result<RenewalRecord, SchedulerError> {
+        let Some(service) = &self.regeneration else {
+            return Err(SchedulerError::Invalid(
+                "context_regeneration_unavailable".into(),
+            ));
+        };
+        let task = self
+            .task(workload_id, task_id)?
+            .ok_or_else(|| SchedulerError::Missing(format!("{workload_id}/{task_id}")))?;
+        if matches!(
+            task.state,
+            AgentTaskState::Completed | AgentTaskState::Failed | AgentTaskState::Cancelled
+        ) {
+            return Err(SchedulerError::Conflict(format!(
+                "task is {} and cannot regenerate context",
+                task.state.name()
+            )));
+        }
+        let bindings = self
+            .bindings
+            .read()
+            .map_err(|_| SchedulerError::Invalid("binding lock poisoned".into()))?;
+        let (model, window) = bindings
+            .get(&task.provider_binding)
+            .map(|binding| (binding.model.clone(), binding.context_tokens))
+            .unwrap_or_default();
+        drop(bindings);
+        let facts = service.config().facts_for_context(&task.context, window);
+        let workload = self.journal.load(workload_id)?;
+        let mut input = service.build_input(&task, &workload, &model, None, facts);
+        self.attach_browser_tool_state(&mut input, &task);
+        let outcome = service
+            .regenerate(&mut input, trigger, reason, self.now())
+            .map_err(SchedulerError::Invalid)?;
+        let rendered = outcome.rendered_context.clone();
+        let record = outcome.record.clone();
+        self.update_task(workload_id, task_id, |current, now| {
+            current.context = rendered;
+            current.error = None;
+            current.updated_at = now;
+        })?;
+        Ok(record)
     }
 
     fn poll_browser_completions(&self) {
@@ -1364,10 +1636,31 @@ impl AgentScheduler {
             let _ = self.service.cancel(workload_id, wait_id);
         }
         let next_revision = task.task_revision.max(1).saturating_add(1);
+        let previous_prompt = task.task_prompt.clone();
+        let previous_revision = task.task_revision.max(1);
+        let created_at = task.created_at;
         let appendix = format!("\nTASK_REVISED[revision={next_revision}]: {new_prompt}");
         self.update_task(workload_id, task_id, |task, now| {
             task.task_revision = next_revision;
             task.task_prompt = new_prompt.to_string();
+            if task.original_prompt.trim().is_empty() {
+                task.original_prompt = previous_prompt.clone();
+                task.original_revision = previous_revision;
+            }
+            if task.assignment_history.is_empty() {
+                task.assignment_history
+                    .push(rc_core::workload::AssignmentChange {
+                        revision: previous_revision,
+                        prompt: previous_prompt,
+                        at: created_at,
+                    });
+            }
+            task.assignment_history
+                .push(rc_core::workload::AssignmentChange {
+                    revision: next_revision,
+                    prompt: new_prompt.to_string(),
+                    at: now,
+                });
             if !task.context.contains(&appendix) {
                 task.context.push_str(&appendix);
             }
@@ -2716,5 +3009,286 @@ mod tests {
         }
         assert_eq!(browser.active_sessions(), 0);
         browser.shutdown(std::time::Duration::from_secs(3));
+    }
+
+    fn regeneration_service(
+        dir: &std::path::Path,
+    ) -> Arc<crate::context_regeneration::ContextRegenerationService> {
+        let config = crate::context_regeneration::RegenerationConfig {
+            default_threshold_percent: 80,
+            ..crate::context_regeneration::RegenerationConfig::default()
+        };
+        Arc::new(
+            crate::context_regeneration::ContextRegenerationService::new(
+                dir.join("renewal-profile"),
+                config,
+            ),
+        )
+    }
+
+    #[test]
+    fn automatic_context_regeneration_preserves_assignment_and_original_history() {
+        use crate::context_regeneration::RegenerationTrigger;
+        let big_context = format!("START-OF-WORK\n{}", "long history segment ".repeat(4_000));
+        let (dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            ("task-a", wait_reply(&big_context, "user:continue", None, 5)),
+            ("task-a", complete_reply("SECOND-STEP", "RENEWED-RESULT", 2)),
+        ]);
+        let service = regeneration_service(dir.path());
+        let scheduler = scheduler.with_regeneration(service.clone());
+        scheduler
+            .submit_task_bound(
+                "project-a",
+                "task-a",
+                "agent-a",
+                "project-a",
+                "local",
+                5,
+                "START-OF-WORK",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-renew".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-renew".into(),
+                    task_prompt: "Preserve the original assignment.".into(),
+                },
+            )
+            .unwrap();
+        scheduler.run_round().unwrap();
+        let waiting = scheduler.task("project-a", "task-a").unwrap().unwrap();
+        assert_eq!(waiting.state, AgentTaskState::Waiting);
+        scheduler
+            .wait_service()
+            .deliver_event("project-a", "user:continue", WaitOutcome::Succeeded)
+            .unwrap();
+        let events = scheduler.run_round().unwrap();
+        let task = scheduler.task("project-a", "task-a").unwrap().unwrap();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.result.as_deref(), Some("RENEWED-RESULT"));
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, SchedulerEvent::ContextRegenerated { .. })),
+            "the scheduler emits the unobtrusive regeneration event"
+        );
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].1.contains("CONTEXT_REGENERATED[generation=1"));
+        assert!(calls[1].1.contains("Preserve the original assignment."));
+        assert!(
+            !calls[1]
+                .1
+                .contains("long history segment long history segment")
+        );
+        let telemetry = service.telemetry().load().unwrap();
+        assert_eq!(telemetry.total_renewals, 1);
+        let record = &telemetry.records[0];
+        assert_eq!(record.trigger, RegenerationTrigger::Automatic);
+        assert_eq!(record.reason, "occupancy_threshold");
+        assert!(record.verified && !record.rolled_back);
+        assert!(record.occupancy_before_percent.unwrap() > record.occupancy_after_percent.unwrap());
+        assert_eq!(record.tokens_used, waiting.tokens);
+        assert_eq!(
+            record.history_reference.as_deref(),
+            Some("recovery:conv-renew/renewal-task-a-1")
+        );
+        let original = service
+            .original_history("conv-renew", "renewal-task-a-1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(original, big_context);
+    }
+
+    #[test]
+    fn agent_initiative_and_repeated_regeneration_keep_prompt_amendments_and_findings() {
+        use crate::context_regeneration::RegenerationTrigger;
+        let (dir, _journal, _clock, provider, scheduler) = fixture(vec![
+            (
+                "task-a",
+                ProviderReply {
+                    context: "STEP-1".into(),
+                    tokens: 2,
+                    action: ProviderAction::Regenerate {
+                        reason: "agent_requested_more_room".into(),
+                    },
+                },
+            ),
+            (
+                "task-a",
+                ProviderReply {
+                    context: "STEP-2".into(),
+                    tokens: 2,
+                    action: ProviderAction::Regenerate {
+                        reason: "still_long".into(),
+                    },
+                },
+            ),
+            (
+                "task-a",
+                complete_reply("STEP-3", "REPEATED-RENEWAL-DONE", 2),
+            ),
+        ]);
+        let service = regeneration_service(dir.path());
+        let scheduler = scheduler.with_regeneration(service.clone());
+        scheduler
+            .submit_task_bound(
+                "project-a",
+                "task-a",
+                "agent-a",
+                "project-a",
+                "local",
+                5,
+                "START\nFINDING: durable finding survives renewals",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-repeat".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-repeat".into(),
+                    task_prompt: "Original assignment must survive.".into(),
+                },
+            )
+            .unwrap();
+        let revised = scheduler
+            .revise_task(
+                "project-a",
+                "task-a",
+                "Amended assignment must survive too.",
+            )
+            .unwrap();
+        assert_eq!(revised.task_revision, 2);
+        let events = scheduler.run_round().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event, SchedulerEvent::ContextRegenerated { .. }))
+                .count(),
+            2
+        );
+        let task = scheduler.task("project-a", "task-a").unwrap().unwrap();
+        assert_eq!(task.state, AgentTaskState::Completed);
+        assert_eq!(task.result.as_deref(), Some("REPEATED-RENEWAL-DONE"));
+        assert_eq!(task.task_revision, 2);
+        let calls = provider.calls();
+        assert_eq!(calls.len(), 3);
+        let second = &calls[1].1;
+        assert!(second.contains("Original assignment must survive."));
+        assert!(second.contains("Amended assignment must survive too."));
+        assert!(second.contains("durable finding survives renewals"));
+        assert!(second.contains("CONTEXT_REGENERATED[generation=1"));
+        let third = &calls[2].1;
+        assert!(third.contains("CONTEXT_REGENERATED[generation=2"));
+        assert!(third.contains("Original assignment must survive."));
+        assert!(third.contains("Amended assignment must survive too."));
+        assert!(third.contains("durable finding survives renewals"));
+        assert!(third.contains("TASK_CHANGE[revision=2]: Amended assignment must survive too."));
+        assert_eq!(task.tokens, 6, "real provider token usage is preserved");
+        let telemetry = service.telemetry().load().unwrap();
+        assert_eq!(telemetry.total_renewals, 2);
+        assert_eq!(
+            telemetry.records[0].trigger,
+            RegenerationTrigger::AgentInitiative
+        );
+        assert_eq!(telemetry.records[0].reason, "agent_requested_more_room");
+        assert_eq!(telemetry.records[1].reason, "still_long");
+        assert!(
+            service
+                .original_history("conv-repeat", "renewal-task-a-1")
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            service
+                .original_history("conv-repeat", "renewal-task-a-2")
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn owner_can_regenerate_manually_and_a_failed_renewal_leaves_the_context_untouched() {
+        use crate::context_regeneration::{
+            ContextRegenerationService, RegenerationConfig, RegenerationTrigger,
+        };
+        let (_dir, _journal, _clock, _provider, scheduler) =
+            fixture(vec![("task-a", complete_reply("UNUSED", "UNUSED", 1))]);
+        let workdir = tempfile::tempdir().unwrap();
+        let service = regeneration_service(workdir.path());
+        let scheduler = scheduler.with_regeneration(service.clone());
+        scheduler
+            .submit_task_bound(
+                "project-a",
+                "task-a",
+                "agent-a",
+                "project-a",
+                "local",
+                5,
+                "OWNER-CONTEXT",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-owner".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-owner".into(),
+                    task_prompt: "Owner assignment".into(),
+                },
+            )
+            .unwrap();
+        let record = scheduler
+            .regenerate_task_context(
+                "project-a",
+                "task-a",
+                RegenerationTrigger::OwnerManual,
+                "owner_requested",
+            )
+            .unwrap();
+        assert_eq!(record.trigger, RegenerationTrigger::OwnerManual);
+        assert!(record.verified);
+        let task = scheduler.task("project-a", "task-a").unwrap().unwrap();
+        assert!(task.context.contains("CONTEXT_REGENERATED[generation=1"));
+        assert!(task.context.contains("Owner assignment"));
+        assert_eq!(task.state, AgentTaskState::Ready);
+
+        // A broken regeneration profile fails before replacing anything; context stays intact.
+        let bad_profile = workdir.path().join("not-a-directory");
+        std::fs::write(&bad_profile, "occupied").unwrap();
+        let broken = Arc::new(ContextRegenerationService::new(
+            &bad_profile,
+            RegenerationConfig::default(),
+        ));
+        let (_dir2, _journal2, _clock2, _provider2, broken_scheduler) =
+            fixture(vec![("task-b", complete_reply("UNUSED", "UNUSED", 1))]);
+        let broken_scheduler = broken_scheduler.with_regeneration(broken);
+        broken_scheduler
+            .submit_task_bound(
+                "project-a",
+                "task-b",
+                "agent-a",
+                "project-a",
+                "local",
+                5,
+                "ORIGINAL-BROKEN-CONTEXT",
+                TaskBinding {
+                    owner: "alice".into(),
+                    conversation_id: "conv-broken".into(),
+                    task_revision: 1,
+                    scope_digest: "scope-broken".into(),
+                    task_prompt: "Original assignment".into(),
+                },
+            )
+            .unwrap();
+        let error = broken_scheduler
+            .regenerate_task_context(
+                "project-a",
+                "task-b",
+                RegenerationTrigger::OwnerManual,
+                "owner_requested",
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("handoff"), "{error}");
+        let untouched = broken_scheduler
+            .task("project-a", "task-b")
+            .unwrap()
+            .unwrap();
+        assert_eq!(untouched.context, "ORIGINAL-BROKEN-CONTEXT");
+        assert_eq!(untouched.state, AgentTaskState::Ready);
     }
 }

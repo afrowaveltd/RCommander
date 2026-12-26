@@ -3720,3 +3720,6 @@ authors = ["RCommander contributors"]
 "agent.browser.worker_failed" = "فشل عامل المتصفح: {reason}"
 "agent.browser.starting" = "جارٍ تشغيل المتصفح…"
 "agent.browser.error.takeover" = "المستخدم يتحكم بالمتصفح الآن؛ أعد التحكم قبل أن يتمكن الوكيل من التصرف."
+"agent.notice.context_regenerated" = "استعاد الوكيل سياق العمل ويواصل العمل."
+"agent.board.renew_context" = "تجديد السياق"
+"agent.board.renew_context_hint" = "احفظ نقطة تحقق للمهمة واستبدل سياق العمل بتسليم مُتحقق منه."

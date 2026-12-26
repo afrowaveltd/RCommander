@@ -3778,3 +3778,6 @@ authors = ["RCommander contributors"]
 "agent.browser.worker_failed" = "Browser worker failed: {reason}"
 "agent.browser.starting" = "Starting browser…"
 "agent.browser.error.takeover" = "The owner is controlling this browser; return control before the agent can act."
+"agent.notice.context_regenerated" = "Agent restored its working context and continues working."
+"agent.board.renew_context" = "Renew context"
+"agent.board.renew_context_hint" = "Checkpoint this task and replace its working context with a verified handoff."

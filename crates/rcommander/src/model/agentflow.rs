@@ -248,13 +248,46 @@ impl Model {
         let provider =
             DispatchSchedulerProvider::from_shared(backend, catalogue, shared, clock.clone())
                 .with_allow_remote(self.remote_inference_allowed());
+        let regeneration = Arc::new(
+            rc_runtime::context_regeneration::ContextRegenerationService::new(
+                self.config_dir(),
+                rc_runtime::context_regeneration::RegenerationConfig::default(),
+            ),
+        );
         Ok(AgentScheduler::new(
             Journal::in_profile(&self.config_dir()),
             clock,
             Arc::new(provider),
             self.agent_bindings(),
             "rcommander-desktop",
-        ))
+        )
+        .with_regeneration(regeneration))
+    }
+
+    /// Owner-invoked regeneration of one task's working context; verified handoff or no change.
+    pub fn regenerate_agent_context(&mut self, workload_id: &str, task_id: &str) -> CommandOutcome {
+        let scheduler = match self.build_agent_scheduler() {
+            Ok(scheduler) => scheduler,
+            Err(error) => return CommandOutcome::Failed(error),
+        };
+        match scheduler.regenerate_task_context(
+            workload_id,
+            task_id,
+            rc_runtime::context_regeneration::RegenerationTrigger::OwnerManual,
+            "owner_requested",
+        ) {
+            Ok(_) => {
+                let notice = self.t("agent.notice.context_regenerated");
+                self.report(notice);
+                self.invalidate_agent_snapshot();
+                CommandOutcome::Ok
+            }
+            Err(error) => {
+                let message = error.to_string();
+                self.report_error(message.clone());
+                CommandOutcome::Failed(message)
+            }
+        }
     }
 
     /// Start one background scheduler round; returns immediately even on a slow provider.
@@ -322,12 +355,20 @@ impl Model {
         };
         let user_stopped = job.stop.load(Ordering::Acquire);
         match job.receiver.try_recv() {
-            Ok(result) => {
+            Ok(Ok(events)) => {
                 self.agent_job = None;
                 self.invalidate_agent_snapshot();
-                if let Err(error) = result {
-                    self.report_error(error);
-                } else if !user_stopped && !self.agent_shutting_down {
+                let context_regenerated = events.iter().any(|event| {
+                    matches!(
+                        event,
+                        rc_runtime::agent_scheduler::SchedulerEvent::ContextRegenerated { .. }
+                    )
+                });
+                if context_regenerated {
+                    let notice = self.t("agent.notice.context_regenerated");
+                    self.report(notice);
+                }
+                if !user_stopped && !self.agent_shutting_down {
                     // A task submitted while the worker was busy is durable and Ready;
                     // automatically start the next round so it is never stranded. An
                     // explicit Stop worker keeps it Ready until the next owner action.
@@ -341,6 +382,12 @@ impl Model {
                         let _ = self.run_agent_tasks();
                     }
                 }
+                true
+            }
+            Ok(Err(error)) => {
+                self.agent_job = None;
+                self.invalidate_agent_snapshot();
+                self.report_error(error);
                 true
             }
             Err(TryRecvError::Empty) => false,

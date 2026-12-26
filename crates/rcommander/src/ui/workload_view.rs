@@ -301,6 +301,7 @@ enum AgentBoardAction {
     Priority(String, String, i64),
     Revise(String, String),
     Answer(String),
+    RenewContext(String, String),
 }
 
 /// First practical desktop task board and new-task form over the scheduler ledger.
@@ -599,6 +600,21 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                 {
                     action = Some(AgentBoardAction::Answer(request.id.clone()));
                 }
+                if !matches!(
+                    row.task.state,
+                    rc_core::workload::AgentTaskState::Completed
+                        | rc_core::workload::AgentTaskState::Cancelled
+                        | rc_core::workload::AgentTaskState::Failed
+                ) && ui
+                    .button(model.t("agent.board.renew_context"))
+                    .on_hover_text(model.t("agent.board.renew_context_hint"))
+                    .clicked()
+                {
+                    action = Some(AgentBoardAction::RenewContext(
+                        row.workload_id.clone(),
+                        row.task.task_id.clone(),
+                    ));
+                }
             });
             ui.horizontal_wrapped(|ui| {
                 let hint = model.t("agent.board.revise_hint");
@@ -638,6 +654,9 @@ fn draw_agent_board(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
                     let prompt = model.agent_ui.revision_prompt.clone();
                     let _ = model.revise_agent_task(&workload, &task, &prompt);
                     model.agent_ui.revision_prompt.clear();
+                }
+                AgentBoardAction::RenewContext(workload, task) => {
+                    let _ = model.regenerate_agent_context(&workload, &task);
                 }
                 AgentBoardAction::Answer(request_id) => {
                     if let Some(request) = snapshot

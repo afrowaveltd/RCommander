@@ -358,6 +358,13 @@ fn parse_protocol_reply(reply: &ChatReply, previous_context: &str, tokens: u64) 
                 .unwrap_or("agent_reported_failure")
                 .to_string(),
         },
+        "regenerate" => ProviderAction::Regenerate {
+            reason: value
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("agent_requested")
+                .to_string(),
+        },
         "browser" => {
             let Some(browser) = value.get("browser") else {
                 return protocol_failure(&context, tokens, "provider_protocol_missing_browser");
