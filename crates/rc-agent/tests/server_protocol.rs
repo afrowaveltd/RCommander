@@ -374,11 +374,15 @@ fn list_directory_renders_entry_names_and_sizes() {
 
 #[test]
 fn list_directory_reports_host_failures_as_tool_errors() {
-    let (_host, server) = setup();
+    let (host, server) = setup();
+    // A path inside the isolated fixture root that is guaranteed absent, rather than a
+    // drive-root path that can exist on a developer machine (`/definitely/not/here` on
+    // Windows resolves to the current drive root).
+    let missing = host.path("definitely-not-present");
     let text = tool_err(
         &server,
         "list_directory",
-        json!({ "path": "/definitely/not/here" }),
+        json!({ "path": missing }),
     );
     assert!(text.contains("tool `list_directory` failed"), "{text}");
     assert!(text.contains("not a directory"), "{text}");

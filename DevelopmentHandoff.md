@@ -8809,3 +8809,17 @@ context_regeneration 7/7; scheduler prompt test; Clippy `-D warnings` pending fi
 
 **Gaps:** Scenario E not run against a live tiny model (none installed; no download
 without approval). Priority 5 UI already present, no new code.
+
+
+## 2026-12-26 — Final gates and coverage
+
+Full handoff: commits `f27deeeb` (PR #100), `72b7ae97` (desktop wake), `321213aa`
+(visual observation/masking/evidence/MolmoWeb2 protocol), `3b0b9c24` (network test
+isolation), `b9947c46` (SOUL profiles), `ef79cbdb` (small-model capacity + continuity),
+plus final docs/rc-agent test portability commit. See
+`Docs/PriorityCoverage-2026-12-26.md` for scenario evidence.
+
+Checked: fmt clean; workspace clippy `-D warnings` clean; rc-runtime 591/0/3 ignored,
+rc-network 114/114, rc-agent server_protocol 44/44, targeted rcommander/rc-core tests
+green. Full workspace test stops at pre-existing rc-archive Windows temp-file
+PermissionDenied failures (4 mutate tests); document and leave for owner/next slice.

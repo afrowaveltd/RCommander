@@ -20321,3 +20321,28 @@ See `Docs/SmallModelContextAndContinuity-2026-12-26.md`.
   Markdown with copy, workload steps are collapsible; no additional UI code this slice.
 - Scenario E live tiny-model run not performed: no tiny local model installed; no large
   download without approval.
+
+
+## Priority 7 coverage and final gates (2026-12-26)
+
+Coverage matrix: `Docs/PriorityCoverage-2026-12-26.md` (scenarios A/B/C/D/F/restart/
+takeover/visual/SOUL/regeneration/data isolation automated; scenario E live tiny model
+not run because none is installed; live MolmoWeb2 and visible-window takeover GUI flow
+not automated).
+
+Final local checks (Windows, Edge 143 via `RC_CHROME_PROGRAM`):
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — clean.
+- `rc-runtime --lib` 591 passed, 0 failed, 3 ignored; `rc-network --lib` 114 passed;
+  rc-core agent_soul 6/6 and model_catalog 12/12; rcommander context_indicator 7/7,
+  agentflow 15/15, SOUL UI smoke test passes; rc-agent server_protocol 44/44.
+- Full `cargo test --locked --workspace` stops in pre-existing `rc-archive` Windows
+  tests (`mutate::tests::*`, 4 failures: PermissionDenied replacing temp zip files),
+  unrelated to this assignment's changes; remaining crates were not reached by that
+  command. A Windows-specific rc-agent test path issue found during that run was fixed
+  (missing path inside fixture root instead of `/definitely/not/here`, which exists on
+  this drive).
+
+Outstanding gaps: live MolmoWeb2 model inference/transport wiring, scenario E live tiny
+model run, visible-window automated GUI takeover test, and pre-existing rc-archive
+Windows test failures.
