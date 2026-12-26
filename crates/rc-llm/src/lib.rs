@@ -14,12 +14,14 @@ pub use rc_network::http;
 mod deepseek;
 mod live_acceptance;
 mod llama_cpp;
+mod localmaxxer;
 mod ollama_cloud;
 mod ollama_generation;
 mod openai_chat;
 mod strata;
 pub use deepseek::{Balance, BalanceLine, DeepSeekProvider};
 pub use llama_cpp::LlamaCppProvider;
+pub use localmaxxer::{LocalMaxxerProvider, PROTOCOL as LOCALMAXXER_PROTOCOL};
 pub use ollama_cloud::{Balance as CloudBalance, Usage as CloudUsage};
 pub use strata::StrataProvider;
 #[cfg(test)]
