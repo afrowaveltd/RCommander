@@ -1241,11 +1241,11 @@ impl AgentScheduler {
         if request.status != InboxRequestStatus::Answered {
             return Ok(());
         }
-        let approved = request
-            .answer
-            .as_ref()
-            .is_some_and(|answer| !matches!(answer.kind, InboxAnswerKind::Reject));
-        if !approved {
+        if !browser_approved(
+            request.kind,
+            &request.expected,
+            request.answer.as_ref().map(|answer| answer.kind),
+        ) {
             return Ok(());
         }
         let origins: Vec<String> = request
@@ -1715,6 +1715,16 @@ fn record_provider_step(
     task.waiting_ms = task.waiting_ms.saturating_add(waiting_ms);
     task.speed_basis_points = Some(speed_basis_points);
     task.attempts = task.attempts.saturating_add(1);
+}
+
+fn browser_approved(
+    kind: InboxRequestKind,
+    expected: &InboxExpected,
+    answer: Option<InboxAnswerKind>,
+) -> bool {
+    kind == InboxRequestKind::Access
+        && matches!(expected, InboxExpected::Confirmation)
+        && answer == Some(InboxAnswerKind::Approve)
 }
 
 fn settle_waiting(task: &mut AgentTaskRecord, now: i64) {
@@ -2618,6 +2628,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn browser_scope_needs_explicit_access_confirmation() {
+        use InboxAnswerKind::{Approve, Choice, Defer, Reject, Text};
+        let access = InboxRequestKind::Access;
+        let confirm = &InboxExpected::Confirmation;
+        assert!(browser_approved(access, confirm, Some(Approve)));
+        for answer in [None, Some(Text), Some(Choice), Some(Defer), Some(Reject)] {
+            assert!(!browser_approved(access, confirm, answer));
+        }
+        let question = InboxRequestKind::Question;
+        assert!(!browser_approved(question, confirm, Some(Approve)));
+        assert!(!browser_approved(
+            access,
+            &InboxExpected::Text,
+            Some(Approve)
+        ));
+    }
+
     fn access_ask_reply(context: &str, origin: &str) -> ProviderReply {
         ProviderReply {
             context: context.into(),
@@ -2924,10 +2952,7 @@ mod tests {
         let quick_binding =
             BrowserTaskBinding::new("alice", "load-test", "quick", "project-a", "agent-b");
         browser.allow_origins(&quick_binding, std::slice::from_ref(&server.base));
-        for (task, agent, priority, prompt) in [
-            ("research", "agent-a", 10, "Research slow docs"),
-            ("quick", "agent-b", 1, "Quick task"),
-        ] {
+        let submit = |task: &str, agent: &str, priority, prompt: &str| {
             scheduler
                 .submit_task_bound(
                     "load-test",
@@ -2946,7 +2971,8 @@ mod tests {
                     },
                 )
                 .unwrap();
-        }
+        };
+        submit("research", "agent-a", 10, "Research slow docs");
         // Let the research task open Chrome and register its slow navigation wait.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(40);
         loop {
@@ -2969,10 +2995,16 @@ mod tests {
             "the browser navigation is an asynchronous wait"
         );
         assert_eq!(browser.active_sessions(), 1);
-        assert!(
-            server.slow_requested.load(Ordering::Acquire),
-            "Chrome should have requested the slow page"
-        );
+        // Dispatch only enqueues navigation. Wait for the HTTP request itself before
+        // making the quick task runnable, so it cannot finish during Chrome startup.
+        while !server.slow_requested.load(Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Chrome never requested the slow page"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        submit("quick", "agent-b", 1, "Quick task");
         // The quick task completes on the same inference slot while the page is still loading.
         let started = std::time::Instant::now();
         scheduler.run_round().unwrap();
@@ -2986,14 +3018,15 @@ mod tests {
         let research = scheduler.task("load-test", "research").unwrap().unwrap();
         assert_eq!(research.state, AgentTaskState::Waiting);
         let calls = provider.calls();
+        assert_eq!(calls.len(), 3);
         assert_eq!(calls[2].0, "quick");
-        assert_eq!(calls[3].0, "research");
         // Eventually the slow page completes and the research task finishes with its sources.
         loop {
             scheduler.run_round().unwrap();
             let research = scheduler.task("load-test", "research").unwrap().unwrap();
             if research.state == AgentTaskState::Completed {
                 let result = research.result.unwrap();
+                assert_eq!(provider.calls()[3].0, "research");
                 assert!(result.contains("RESEARCH-DONE"));
                 assert!(result.contains("SOURCES:"));
                 assert!(result.contains(&format!("{}/slow", server.base)));

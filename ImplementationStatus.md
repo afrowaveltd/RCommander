@@ -1,5 +1,20 @@
 # Implementation Status
 
+## 2026-12-26 — Desktop scheduler browser integration (review pending)
+
+- Reuse the scheduler browser across desktop rounds within a profile, broker and proxy
+  configuration. Use a separate registry from manual Task Board workers and shut down both.
+- Require explicit Access confirmation for browser origins. Chrome still needs a matching
+  broker grant. No automatic network grant, restoration or replay.
+- Document browser and regeneration actions in the scheduler protocol. Added regression
+  tests for approval semantics, protocol discovery and service reuse/profile change.
+- Base 64c34981 Linux CI run 51875891643 failed the slow-page slot test (583 passed,
+  1 failed, 3 ignored). Queue the quick task only after the server receives the slow
+  request and check the fourth provider call after the research wait resumes.
+- Static review only at submission. Rust unavailable on the editing host. Check hosted CI,
+  then verify a real desktop Chrome round trip, network denial and shutdown manually.
+  Visual provider integration remains open. See Docs/AfrowaveSoulPlan.md for the next task.
+
 ## 2026-12-26 — Browser visible option; scenario D/E evidence; Priority 3 status
 
 - Task Board browser form adds **Show Chrome window** (`agent.browser.visible_chrome`, draft_visible):

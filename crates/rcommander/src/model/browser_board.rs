@@ -28,6 +28,7 @@ use rc_runtime::browser_sessions::{
     BrowserSessionIdentity, BrowserSessionPhase, BrowserSessionRecord, BrowserSessionRegistry,
     BrowserWorker, BrowserWorkerEvent, BrowserWorkerPhase, BrowserWorkerSnapshot,
 };
+use rc_runtime::browser_tool::BrowserToolService;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -75,8 +76,16 @@ pub struct BrowserBoardSessionSummary {
     pub selected: bool,
 }
 
+struct SchedulerBrowser {
+    profile: std::path::PathBuf,
+    broker: Arc<rc_network::egress::EgressBroker>,
+    proxy: rc_core::network::ProxySettings,
+    service: Arc<BrowserToolService>,
+}
+
 /// Desktop Task Board browser state and form drafts.
 pub struct BrowserBoardState {
+    scheduler: Option<SchedulerBrowser>,
     pub sessions: BTreeMap<String, BrowserBoardEntry>,
     pub active_session: Option<String>,
     pub grants: BTreeMap<String, BrowserGrantSpec>,
@@ -96,6 +105,7 @@ pub struct BrowserBoardState {
 impl Default for BrowserBoardState {
     fn default() -> Self {
         Self {
+            scheduler: None,
             sessions: BTreeMap::new(),
             active_session: None,
             grants: BTreeMap::new(),
@@ -243,6 +253,51 @@ struct BrowserSyncUpdate {
 }
 
 impl Model {
+    /// Scheduler instances last one round. The workers and pending events must outlive them.
+    pub(super) fn scheduler_browser(&mut self) -> Result<Arc<BrowserToolService>, String> {
+        let profile = self.config_dir();
+        let broker = self.egress_broker();
+        let proxy = self.settings.proxy.clone();
+        if let Some(current) = &self.browser_board.scheduler
+            && current.profile == profile
+            && Arc::ptr_eq(&current.broker, &broker)
+            && current.proxy == proxy
+        {
+            return Ok(current.service.clone());
+        }
+        if let Some(old) = self.browser_board.scheduler.take() {
+            old.service.shutdown(std::time::Duration::ZERO);
+        }
+        let network = broker.clone();
+        let route = BrowserEgressConfig {
+            proxy: proxy.clone(),
+            ..BrowserEgressConfig::default()
+        };
+        // Inbox approval narrows task scope. Never create or restore a broker grant here.
+        let service = Arc::new(BrowserToolService::new(
+            profile.join("scheduler_browser_sessions.json"),
+            "rcommander-desktop",
+            Arc::new(move |session| {
+                let caller = network.admit(
+                    CallerScope::new(format!("agent:{}", session.agent))
+                        .with_task(&session.task)
+                        .with_role("browser")
+                        .allowing(&[WebOperation::Fetch]),
+                );
+                let chrome = ChromeBackend::new().map_err(|error| error.to_string())?;
+                let backend = chrome.with_egress(network.clone(), caller, route.clone());
+                Ok(BrowserBackendKind::Chrome(Box::new(backend)))
+            }),
+        )?);
+        self.browser_board.scheduler = Some(SchedulerBrowser {
+            profile,
+            broker,
+            proxy,
+            service: service.clone(),
+        });
+        Ok(service)
+    }
+
     fn browser_registry_path(&self) -> std::path::PathBuf {
         self.config_dir().join("browser_sessions.json")
     }
@@ -1181,6 +1236,11 @@ impl Model {
     /// Orderly shutdown: stop every browser worker, wait briefly for Chrome/profile cleanup and
     /// flush stopped records out of the durable registry.
     pub fn shutdown_browser_workers(&mut self, timeout: std::time::Duration) -> bool {
+        let started = std::time::Instant::now();
+        if let Some(browser) = self.browser_board.scheduler.take() {
+            browser.service.shutdown(timeout);
+        }
+        let timeout = timeout.saturating_sub(started.elapsed());
         let ids: Vec<String> = self.browser_board.sessions.keys().cloned().collect();
         for entry in self.browser_board.sessions.values_mut() {
             entry.stopping = true;
