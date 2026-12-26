@@ -378,3 +378,83 @@ fn strata_reports_activity_for_reasoning_only_traffic_without_showing_it() {
         "keep-alive and reasoning-only lines must count as activity, saw {activity}"
     );
 }
+
+#[test]
+fn strata_desktop_host_v1_surface_is_detected_without_engine_health_or_props() {
+    const HOST_MODELS: &str = r#"{"object":"list","data":[{"id":"fixture","object":"model","owned_by":"strata","status":{"value":"loaded"},"context_length":4096,"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]},"meta":{"instanceId":"s1","n_ctx":4096}},{"id":"fixture","object":"model","owned_by":"strata","alias_of":"fixture","status":{"value":"loaded"}}]}"#;
+    let host = FakeServer::start(vec![
+        ("/health".into(), 404, r#"{"error":"not found"}"#.into()),
+        ("/v1/models".into(), 200, HOST_MODELS.into()),
+        ("/v1/chat/completions".into(), 200, ANSWER.into()),
+    ]);
+    let provider =
+        StrataProvider::new(format!("{}/v1", host.base_url)).with_api_key("fixture-bearer");
+    let models = provider.list_models().unwrap();
+    assert_eq!(
+        models.len(),
+        1,
+        "duplicate alias row does not duplicate the model"
+    );
+    assert_eq!(models[0].id, "fixture");
+    assert!(
+        !models[0].supports_tools(),
+        "tools stay unconfirmed without /props evidence"
+    );
+    let capabilities = provider.generation_capabilities("fixture").unwrap();
+    assert_eq!(capabilities.effective_context.unwrap().tokens.get(), 4096);
+    assert_eq!(capabilities.reasoning, Support::Unknown);
+    assert!(
+        provider
+            .model_details("fixture")
+            .unwrap()
+            .unwrap()
+            .local_weights
+    );
+    let reply = provider
+        .chat(&ChatRequest::new(
+            "fixture",
+            vec![Message::user("host-mode question")],
+        ))
+        .unwrap();
+    assert_eq!(reply.content, "Ž visible");
+    let requests = host.requests.lock().unwrap();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("/health "))
+    );
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.starts_with("/v1/models "))
+    );
+    assert!(!requests.iter().any(|request| request.contains("/props")));
+    drop(requests);
+    let headers = host.request_headers.lock().unwrap();
+    assert!(headers.len() >= 2);
+    let expected = ["Bearer ", "fixture", "-bearer"].concat();
+    assert!(headers.iter().any(|headers| headers.contains(&expected)));
+    assert!(
+        headers.iter().any(|headers| !headers.contains(&expected)),
+        "the unprotected /health probe must not carry the bearer key"
+    );
+
+    // A tool request is refused because the desktop host provided no template evidence.
+    let tool = ChatRequest {
+        tools: vec![ToolSpec {
+            name: "fixture_tool".into(),
+            description: "fixture".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        }],
+        ..ChatRequest::new("fixture", vec![Message::user("tool question")])
+    };
+    assert!(provider.chat(&tool).is_err());
+    assert!(
+        !host
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|request| request.contains("tool question"))
+    );
+}

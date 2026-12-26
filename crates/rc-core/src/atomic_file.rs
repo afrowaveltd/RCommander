@@ -144,7 +144,7 @@ fn replace_with_recovery(
             // Never delete the original. Move it aside only if a backup name can be
             // created, then restore it if installing the new file fails.
             let backup = unique_sibling(target, "bak");
-            if let Err(error) = rename(target, &backup) {
+            if rename(target, &backup).is_err() {
                 return Err(AtomicWriteError::Io(first));
             }
             match rename(temporary, target) {

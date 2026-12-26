@@ -120,21 +120,111 @@ impl StrataProvider {
             .map_err(|_| LlmError::new("invalid Strata metadata response"))
     }
 
-    fn observation(
+    /// Probe `/health`. `Ok(None)` means the endpoint is not a Strata engine's health
+    /// endpoint (for example a Strata desktop host, which serves `/api/health` and
+    /// `/v1`); `Ok(Some(value))` is a confirmed Strata engine health document.
+    fn probe_health(
         &self,
         client: &http::Client,
         control: &StreamControl,
-    ) -> Result<Option<Observation>, LlmError> {
-        let health = self
-            .metadata(client, "/health", control, false)?
-            .unwrap_or(Value::Null);
-        if health["status"] != "ok" || health["service"] != "strata" {
+    ) -> Result<Option<Value>, LlmError> {
+        let opts = self.options(false, false)?;
+        let budget = http::Budget::new(self.timeout.min(Duration::from_secs(5)));
+        let response = client
+            .send("GET", "/health", None, &opts, budget, control)
+            .map_err(LlmError::from_http)?
+            .complete(256 * 1024)
+            .map_err(LlmError::from_http)?;
+        if response.status == 404 || response.status == 405 {
+            return Ok(None);
+        }
+        if !response.is_success() {
+            return Err(LlmError::from_response(response, "/health"));
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&response.body) else {
+            return Ok(None);
+        };
+        if value["status"] != "ok" || value["service"] != "strata" {
             return Err(LlmError::new(
                 "the configured endpoint did not identify itself as Strata",
             ));
         }
-        if health["loaded"] != true {
+        Ok(Some(value))
+    }
+
+    /// Observation through a Strata desktop host's OpenAI-compatible `/v1` surface.
+    /// The desktop host exposes `/v1/models` entries (`owned_by: "strata"`,
+    /// `status.value: "loaded"`) and forwards chat directly to the local engine, but it
+    /// does not serve the engine-only `/health` or `/props` documents. Only fields the
+    /// list actually reports are used; tool calling and reasoning stay unconfirmed
+    /// unless the direct engine endpoint provides `/props` evidence.
+    fn host_observations(
+        &self,
+        client: &http::Client,
+        control: &StreamControl,
+    ) -> Result<Vec<Observation>, LlmError> {
+        let listed = self
+            .metadata(client, "/v1/models", control, false)?
+            .unwrap_or(Value::Null);
+        if listed["object"] != "list" {
+            return Err(LlmError::new(
+                "the configured endpoint did not return a Strata model list",
+            ));
+        }
+        let loopback = http::Target::parse(self.origin()).is_ok_and(|target| target.is_loopback());
+        let mut out = Vec::new();
+        for entry in listed["data"].as_array().into_iter().flatten() {
+            if entry["owned_by"] != "strata" || entry["status"]["value"] != "loaded" {
+                continue;
+            }
+            let Some(name) = entry["id"].as_str().filter(|name| !name.is_empty()) else {
+                continue;
+            };
+            if out
+                .iter()
+                .any(|existing: &Observation| existing.name == name)
+            {
+                continue;
+            }
+            let context = [
+                entry["context_length"].as_u64(),
+                entry["meta"]["n_ctx"].as_u64(),
+                entry["max_context_length"].as_u64(),
+            ]
+            .into_iter()
+            .flatten()
+            .filter_map(NonZeroU64::new)
+            .min();
+            let max_generated = entry["limit"]["output"].as_u64().and_then(NonZeroU64::new);
+            let capabilities = GenerationCapabilities {
+                effective_context: context.map(|tokens| ContextCapacity {
+                    tokens,
+                    source: ContextSource::ProviderReported,
+                }),
+                runtime_context: Support::Unavailable,
+                max_generated,
+                ..GenerationCapabilities::default()
+            };
+            out.push(Observation {
+                name: name.to_string(),
+                tools: false,
+                local_weights: loopback,
+                capabilities,
+            });
+        }
+        Ok(out)
+    }
+
+    fn engine_observations(
+        &self,
+        client: &http::Client,
+        control: &StreamControl,
+    ) -> Result<Option<Vec<Observation>>, LlmError> {
+        let Some(health) = self.probe_health(client, control)? else {
             return Ok(None);
+        };
+        if health["loaded"] != true {
+            return Ok(Some(Vec::new()));
         }
         let name = health["model"]
             .as_str()
@@ -206,12 +296,23 @@ impl StrataProvider {
             ),
             ..GenerationCapabilities::default()
         };
-        Ok(Some(Observation {
+        Ok(Some(vec![Observation {
             name: name.into(),
             tools,
             local_weights,
             capabilities,
-        }))
+        }]))
+    }
+
+    fn observations(
+        &self,
+        client: &http::Client,
+        control: &StreamControl,
+    ) -> Result<Vec<Observation>, LlmError> {
+        if let Some(engine) = self.engine_observations(client, control)? {
+            return Ok(engine);
+        }
+        self.host_observations(client, control)
     }
 
     fn exact(
@@ -220,8 +321,9 @@ impl StrataProvider {
         control: &StreamControl,
         wanted: &str,
     ) -> Result<Observation, LlmError> {
-        self.observation(client, control)?
-            .filter(|observed| observed.name == wanted)
+        self.observations(client, control)?
+            .into_iter()
+            .find(|observed| observed.name == wanted)
             .ok_or_else(|| LlmError::new("the selected Strata model is not loaded"))
     }
 
@@ -376,8 +478,9 @@ impl Provider for StrataProvider {
     }
 
     fn list_models(&self) -> Result<Vec<Model>, LlmError> {
-        Ok(self
-            .observation(&self.client()?, &StreamControl::default())?
+        let client = self.client()?;
+        let observations = self.observations(&client, &StreamControl::default())?;
+        Ok(observations
             .into_iter()
             .map(|one| Model {
                 digest: None,
@@ -405,9 +508,11 @@ impl Provider for StrataProvider {
     }
 
     fn model_loaded(&self, model: &str) -> Result<Option<bool>, LlmError> {
+        let client = self.client()?;
         Ok(Some(
-            self.observation(&self.client()?, &StreamControl::default())?
-                .is_some_and(|observation| observation.name == model),
+            self.observations(&client, &StreamControl::default())?
+                .iter()
+                .any(|observation| observation.name == model),
         ))
     }
 
