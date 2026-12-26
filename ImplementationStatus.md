@@ -20488,3 +20488,51 @@ wired into `ProviderKind`/Settings UI/dispatch or benchmark database. Commit
   Windows GPU telemetry, LocalMaxxer browse buttons/idle-unload controls, and
   diagnostic UI/export integration. Windows release build/launch not yet done in
   this slice at the time of this note.
+
+
+### Full workspace verification after production integration (2026-12-26)
+
+- `cargo fmt --all --check` clean.
+- `cargo clippy --locked -p rc-core -p rc-llm -p rc-runtime -p rcommander --all-targets -- -D warnings` clean.
+- `cargo test --locked --workspace --no-fail-fast` (Windows 11, default parallel
+  execution): **EXIT=0**, 76 test targets, **4405 passed, 0 failed, 45 ignored**.
+  `ui::chat_window::clipboard_tests::progressive_lifecycle::cancelled_or_changed_evidence_stops_the_running_synthesis`
+  passed in this full parallel run; the previous single failure is resolved by
+  `288dbda7`.
+- Isolated crate results: rc-core lib 1008/0/4; rc-llm lib 88/0/1 (including 15
+  LocalMaxxer tests); rc-runtime lib 600/0/3 (including 9 resource coordination
+  tests); rc-i18n tests/doctests pass.
+- `cargo test --locked -p rcommander --test localmaxxer_workflow -- --ignored --nocapture`
+  passed against the real installed engine/model (see LocalMaxxer integration doc).
+- GitHub Actions: run 51944121177 for `f2a0d98d` finished **cancelled** (not
+  green); runs 51949882372 (Quality gates) and 51949882408 (Linux UI regressions)
+  for `eda4b23f` were still in progress when this note was written.
+
+
+### Windows release build and launch
+
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` -> EXIT=0
+  (5m51s). Binary: `E:/Programming/RCommander/target/release/rcommander.exe`
+  (47 MB), version `rcommander 20261226-125304-0.1.0-alpha-local+dirty (commit
+  eda4b23fd5ac)`.
+- Release diagnostics against the owner's existing profile (read-only):
+  `providers list --json` loaded the existing `connection-1` Strata desktop host
+  endpoint `http://127.0.0.1:47831/v1` (requires credential, local) and
+  `ollama-local-1` (`http://127.0.0.1:11434`, local); existing `settings.toml`,
+  `secrets.enc`, `quota-ledger.toml`, `chat-recovery/` and audit log were
+  preserved. `resources status --json` showed 32 logical CPUs, ~79 GB available
+  RAM, VRAM unknown with reason, 0 reservations.
+- Strata desktop host port 47831 was not reachable at launch time (desktop app
+  not running); its configuration loaded, but no live Strata call was made to
+  avoid disturbing the owner's separately running LocalMaxxer (PID 14140,
+  parent LocalMaxxer.exe PID 22352, ~34-38 GB working set). The release app was
+  launched, found responding with title `RCommander - C:/Users/mukwano |
+  C:/Users/mukwano` (PID 6492), closed gracefully (`CloseMainWindow`, exit
+  within 15 s) and restarted as PID 33188 (responding, left running).
+- LocalMaxxer provider availability is proven by the live end-to-end test and
+  compiled into this release; the owner profile currently has no LocalMaxxer
+  connection configured, and no second engine was started while the owner's
+  LocalMaxxer was active.
+- Hosted CI for `eda4b23f` at note time: Linux UI regressions run 51949882408
+  **success**; Quality gates run 51949882372 **in_progress**. Previous run
+  51944121177 (`f2a0d98d`) final conclusion: **cancelled**.

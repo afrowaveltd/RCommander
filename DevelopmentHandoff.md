@@ -8896,3 +8896,34 @@ wiring/resource coordination/CLI commit that follows this note (see `git log`).
 autonomous demo, chat tool grouping, SOUL import/export UI, visual transport/
 takeover, diagnostic UI export, resource enforcement in every load path, Windows
 VRAM telemetry, Strata desktop real credential verification, release build/launch.
+
+
+### Verification update
+
+- `cargo test --locked --workspace --no-fail-fast` on Windows: EXIT=0,
+  4405 passed, 0 failed, 45 ignored across 76 targets; the lifecycle test passes
+  in the full parallel run.
+- fmt clean; clippy `-D warnings` clean for rc-core/rc-llm/rc-runtime/rcommander
+  all targets. Real LocalMaxxer live workflow passed (first/second turn, cancel,
+  settings round-trip).
+- CI run 51944121177 (`f2a0d98d`) final conclusion was cancelled, not success;
+  CI runs for `eda4b23f` were in progress at note time.
+- Release build/launch results: see release section to be appended after the
+  workspace release build completes.
+
+
+### Release build and launch evidence
+
+- `cargo build --locked --workspace --release`: EXIT=0, 5m51s; binary
+  `E:/Programming/RCommander/target/release/rcommander.exe` (47 MB), version
+  `rcommander 20261226-125304-0.1.0-alpha-local+dirty (commit eda4b23fd5ac)`.
+- Release `providers list --json` loaded owner's existing Strata
+  (`http://127.0.0.1:47831/v1`, credential required) and Ollama local
+  (`http://127.0.0.1:11434`) connections; config/secrets/quota/chat-recovery
+  preserved. Strata desktop port 47831 was not listening; no Strata live call
+  attempted. Owner's independent LocalMaxxer app/engine (PID 22352/14140) was
+  left untouched.
+- Release GUI launched responding (PID 6492), graceful close verified, restarted
+  as PID 33188 (responding, left running).
+- CI for `eda4b23f`: Linux UI regressions `success`; Quality gates in progress
+  at note time. Run 51944121177 for `f2a0d98d` concluded `cancelled`.
