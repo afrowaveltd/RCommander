@@ -9041,8 +9041,8 @@ from a declarative definition installed after the binary exists through configur
 discovery, model selection, routing, inference, cancellation and accounting, as a usable
 desktop feature without expanding into later milestones.
 
-**Branch:** `main` (commit immediately following `d3c1ea44`; exact SHA and hosted CI run
-recorded in the follow-up status note after push).
+**Branch:** `main`, commits `938fce7e` (code, tests, presets and focused documentation; pushed
+to `origin/main`) plus the docs-only status follow-up that records this evidence.
 
 **Deliverables / changed files (summary; details in
 [Docs/GenericProviderIntegration-2026-12-26.md](Docs/GenericProviderIntegration-2026-12-26.md)):**
@@ -9085,6 +9085,8 @@ without `stream_options`; tools/reasoning/images/embeddings/structured output/mo
 unclaimed; `providers/` presets need packaging with installers; no live endpoint compatibility
 proof yet. No blockers.
 
-**Integration state / next step:** local gates green; commit and push to `origin/main`, then verify
-hosted Quality Gates and record the result. Next proposed milestone remains capability inspection
-in the GUI + Setup Guide chapters + authorized agent tools, subject to owner confirmation.
+**Integration state / next step:** commit `938fce7e` pushed to `origin/main`. Hosted CI for
+`938fce7e`: Quality gates run `51992925991` **success** (Linux workspace + Windows authentication
+guard both success); Linux UI regressions run `51992925935` **success**. Next proposed milestone
+remains capability inspection in the GUI + Setup Guide chapters + authorized agent tools, subject
+to owner confirmation.

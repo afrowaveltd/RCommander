@@ -61,8 +61,9 @@ live provider contacted, no paid inference, no owner profile write):
   (65 test binaries + 14 doc-test targets); `CARGO_BUILD_JOBS=6 cargo build --locked --workspace
   --release` exit 0 (4m06s); release CLI on isolated profile `providers definitions --json`:
   8 bundled definitions, 0 problems, all `fixture_tested`/usable, `config history --json` ok;
-  owner profile `settings.toml` SHA-256 unchanged. Hosted CI for this commit: checked after push
-  and recorded in the follow-up note.
+  owner profile `settings.toml` SHA-256 unchanged. Hosted CI for commit `938fce7e`: Quality gates
+  run `51992925991` **success** (Linux workspace and Windows authentication guard both success);
+  Linux UI regressions run `51992925935` **success**.
 - **Honest gaps.** No live LM Studio/LocalAI/Jan/vLLM/SGLang/llama.cpp/TabbyAPI/KoboldCpp
   verification; reviewed generic turns omit `stream_options` (usage may be `usage_missing`);
   tools/reasoning/images/embeddings/structured output/model lifecycle/context resizing are not
