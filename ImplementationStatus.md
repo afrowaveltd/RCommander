@@ -1,3 +1,139 @@
+## 2026-12-27 — Milestone 2E.1 — Durable proposal storage, restart recovery and shared task foundations
+
+Design, storage architecture, schema/migration policy, state ownership, proposal lifecycle,
+crash consistency, recovery decision table, receipts/revert, security boundaries, workload
+relationship, Workplace query contracts, acceptance mapping A–Z and honest limits:
+[Docs/DurableProposals-2026-12-27.md](Docs/DurableProposals-2026-12-27.md).
+Engineering assessment for future durable work and Hermes–RCommander cooperation (documentation
+only): [Docs/DurableTaskEngineeringAssessment-2026-12-27.md](Docs/DurableTaskEngineeringAssessment-2026-12-27.md).
+Status: implemented and fixture-verified with isolated temporary profiles and temporary
+on-disk SQLite databases; no live providers, paid inference, model downloads, owner
+profile/wallet/configuration writes, release or publish occurred. Full history migration,
+workload journal replacement, autonomous replay, automatic configuration application, full
+Workplace UI, MCP/ACP, cross-agent delegation, external database drivers and SQL knowledge
+catalogue were not started.
+
+Delivered:
+- **Shared local persistence slice** (`crates/rc-runtime/src/session_store.rs`): bundled SQLite
+  (`rusqlite` 0.32.1 + `libsqlite3-sys` 0.30.1, `bundled` feature; Cargo.lock updated), profile
+  file `session.sqlite3`, explicit schema version 1 and ordered transactional migrations,
+  WAL + `synchronous = FULL`, busy timeout, one serialized connection with `BEGIN IMMEDIATE`
+  writes, bounded reads, categorized `StorageError`/`StorageFailure` codes, corruption preserved,
+  unsupported newer schema refused before modifying the file, failed migration rollback, and
+  profile identity binding (`session_meta.profile_id` SHA-256 of canonical profile path)
+  refusing a database copied from another profile with `profile_mismatch`. Deterministic
+  fault injection (`DiskFullOnCommit`, `LockedOnCommit`, `UnavailableOnOpen`,
+  `MigrationFailedAt`) and a real concurrent writer-lock test.
+- **Durable proposals and recovery** (`crates/rc-runtime/src/durable_proposals.rs`,
+  `proposal_recovery.rs`): SQL-free `ProposalStore` capability contract, sealed typed
+  `AgentRepairProposal` records (`record_digest` + column/body validation), lifecycle states
+  `pending/rejected/applied/reverted/applying/reverting/uncertain`, recovery states
+  `valid/stale/expired/revoked/superseded/unavailable/unsupported/integrity_invalid/uncertain`,
+  separate verification status, decision events with foreign-key cascade, unique preparation
+  identities across restarts, five-role bindings (requesting/preparing/serving model/approving
+  owner/executing runtime; absent when unknown), optional parent task/attempt/checkpoint/evidence
+  references, retention protecting pending/uncertain/applied records, secret-free persistence
+  boundary with bounded records and secret-pattern refusal, cursor pagination, CAS transitions
+  and terminal-state protection.
+- **Restart recovery and crash-consistent apply/revert**
+  (`crates/rcommander/src/model/durable_proposals.rs`,
+  `crates/rcommander/src/model/agent_provider_tools.rs`,
+  `crates/rc-runtime/src/configuration.rs`): durable store is authoritative; in-memory registry
+  is a 64-entry session cache with durable fallback. Startup revalidates pending records against
+  current settings (including on-disk file), connection/model/definition fingerprints,
+  configuration revision, restart-safe non-secret credential fingerprint (wallet locked/changed
+  refuses safely; process-local generation counter no longer trusted alone), grant
+  identity/scope/expiry/revocation, logical agent binding, schema/integrity and newer-proposal
+  supersession. Never silently grants, replays or changes meaning. Apply writes durable intent
+  before existing validated atomic configuration publication and durable receipt after; recovery
+  reconciles the actual published configuration (`reconciled_after_crash`,
+  `interrupted_before_publish`, uncertain→reconciliation required), never auto-retries uncertain
+  effects. Durable receipt references existing configuration-history version/digest (no settings
+  snapshot in SQLite); restart revert revalidates revision/file digest, refuses later owner
+  changes and repeated revert, and disables honestly when history material is missing;
+  same-session `ApplyReceipt` revert behavior is preserved. Existing `configuration::apply` /
+  `ApplyReceipt` gained an optional secret-free `durable` reference.
+- **Workplace read model** (`crates/rc-runtime/src/workplace_view.rs`): headless, read-only,
+  bounded compact summaries and safe technical details on demand, filters (awaiting decision,
+  preparing agent, connection, related task, recently completed, expired/invalidated, requires
+  reconciliation), cursor pagination and owner-action/navigation codes; no separate counters or
+  registry. Full Workplace UI not implemented.
+- **Owner-facing recovery notices and localization** (`ui/setup_guide_view.rs`,
+  `ui/dialogs.rs`, `ui/agent_proposal_view.rs`, `ui/setup_assistant_view.rs`): compact recovered
+  proposal notices in Setup Guide and Options → Security (earlier-session/ready/invalid/
+  verification-pending/reconciliation, revert availability, review/manual/fresh-diagnosis
+  actions) without startup dialogs; manual Guide/Settings recovery remains usable when the
+  database cannot open. 29 new keys per locale across EN/CS/AR in both locale trees (174 key
+  additions); RTL/wrapping follows existing views; `i18n_keys` passes.
+- **Docs/plan/status**: new `Docs/DurableProposals-2026-12-27.md` and
+  `Docs/DurableTaskEngineeringAssessment-2026-12-27.md`; `ImplementationPlan.md` roadmap row
+  2E.1 and implemented section; this status entry; `DevelopmentHandoff.md` entry. Existing
+  workload/executor/journal/checkpoint authorities were inspected and left unchanged; proposal
+  records carry optional task/attempt references without replacing workload state.
+
+Defects discovered and corrected during implementation:
+- Real configuration revision `u64` values (`17997901563593264746`) overflow SQLite signed
+  INTEGER storage and came back as 0 → `baseline_revision` is stored as TEXT and parsed as `u64`.
+- Process-local `credential_generation` resets to 0 after restart and was insufficient evidence
+  of unchanged credentials → added restart-safe non-secret `credential_fingerprint` on proposal
+  bindings/context/review; tests cover changed credential and locked wallet.
+- Durable page summaries were raw column projections (revert unavailable, verification lost
+  after restart) → query now parses the sealed typed record for valid summaries and marks
+  invalid ones integrity-invalid; restart receipt/verification/revert availability verified.
+- Missing revert history material was only discovered when the owner attempted revert →
+  startup recovery now detects invalid/missing history material and marks the applied record
+  `unavailable`/`revert_material_missing` so revert is disabled honestly up front.
+- Future-schema refusal originally happened after pragma setup → moved schema-version check
+  before any pragma/write so newer databases are left untouched; added profile identity binding
+  after recognizing the database path alone did not detect a copied profile DB.
+- Temporary test profile cleanup failed on Windows once SQLite kept the file open because
+  `Model.profile_guard` was declared before the durable-store fields and dropped first → moved
+  `profile_guard` to the end of `Model` (existing `test_profile_isolation` passes again).
+- Audit note 240-character bound truncated valid long-form proposal ids (failing the existing
+  audit test intermittently with longer timestamps) → bounded note raised to 320 characters with
+  a comment, preserving full ids.
+- Missing durable record was mapped to `Ok(None)` instead of `ProposalUnknown` → now refuses
+  review with `ProposalUnknown`; durable review also refuses when cached body differs from the
+  stored body (`ProposalChanged`).
+
+Focused verification (Windows, isolated temp profiles, temporary on-disk SQLite, no network):
+- `cargo test --locked -p rcommander --test durable_proposals`: **26 passed, 0 failed** (new
+  suite mapping A–Z, including actual child-process exit/parent reopen, real on-disk DB reopen,
+  SQLite fault injection, corrupt/tampered DB, copied-profile refusal, concurrent instances,
+  UI Setup Guide recovered notice and secret scan).
+- `cargo test --locked -p rc-runtime --lib`: **690 passed, 0 failed, 3 ignored** (includes
+  `session_store::tests` 6, `durable_proposals::tests` 6, `proposal_recovery` tests,
+  `workplace_view::tests` 2, existing `agent_provider_tools::tests` 28 and workload suites).
+- `cargo test --locked -p rcommander --test setup_assistant_repair`: **15 passed, 0 failed**;
+  `--test i18n_keys`: **5 passed, 0 failed**; `--test ui_smoke`: **140 passed, 0 failed,
+  1 ignored** (141 tests).
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D
+  warnings` exit 0 (clean).
+- `cargo test --locked --workspace --no-fail-fast` exit 0: **4655 passed, 0 failed, 45 ignored**
+  (85 result lines across unit/integration/doc targets).
+- `cargo test --locked --workspace --all-targets --no-fail-fast` exit 0: **4632 passed,
+  0 failed, 45 ignored** (71 result lines).
+- Note: an unrelated rc-research loopback fixture test
+  (`service::tests::a_fresh_cache_serves_a_second_call_and_a_refresh_does_not`) failed once
+  with a Windows loopback connection reset under concurrent load; rerun alone passed
+  (135/135) and the subsequent full workspace and all-targets runs passed cleanly.
+
+- Clean committed release build on `4135a0346953047088332433b0ae6f20fc134295`:
+  `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0 (3m49s);
+  `target/release/rcommander.exe --version` =
+  `rcommander 20261227-221853-0.1.0-alpha-local (commit 4135a0346953)` — **no `+dirty`**.
+  Isolated-profile release CLI smoke (`RCOMMANDER_CONFIG_DIR` temp dir): `providers list --json`,
+  `providers guide-tree --json`, `resources status --json`, `config list --level=simple --json`
+  all exit 0; temporary profile contained only `session.sqlite3` (new durable DB) and smoke
+  outputs; owner profile untouched.
+- WSL Debian (healthy, full workspace): `cargo test --locked --workspace --no-fail-fast`
+  exit 0: **4761 passed, 0 failed, 55 ignored** (85 result lines).
+- Hosted CI for `4135a0346953047088332433b0ae6f20fc134295`: Wallet regressions run
+  **52177773599 success**; Linux UI regressions run **52177773268 success**; Quality gates run
+  **52177773275** Linux workspace **success**, Windows authentication guard **success**.
+
+## 2026-12-27 — Milestone 2D.2 — Contextual repair proposals and assisted configuration recovery
+
 ## 2026-12-27 — Milestone 2D.2 — Contextual repair proposals and assisted configuration recovery
 
 Design, proposal lifecycle, trust boundaries, UI workflow, acceptance mapping A–X and honest
