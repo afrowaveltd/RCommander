@@ -6,6 +6,7 @@
 //! without a display.
 
 pub mod actions;
+pub mod agent_provider_tools;
 pub mod agentworkspace;
 pub mod ai;
 pub mod ai_diagnostics;
@@ -823,6 +824,10 @@ pub struct Model {
     /// A model test running on a worker thread.
     pub ai_test_job: Option<ai::AiTestJob>,
     pub(crate) verification_gate: rc_runtime::model_verification::VerificationGate,
+    /// Scoped permissions for the agent-facing provider/setup/resource inspection tools (2C).
+    /// Shared live with chat workers so revocation is immediate for follow-up calls and pending
+    /// results.
+    pub agent_tool_permissions: rc_core::agent_tools::AgentToolPermissions,
     /// Capability policy for everything with side effects (Phase 16.0).
     pub policy: rc_core::policy::Policy,
     /// Append-only trail of what was allowed, refused and approved.
@@ -1232,6 +1237,9 @@ impl Model {
             last_ai_test_error: None,
             ai_test_job: None,
             verification_gate: Default::default(),
+            agent_tool_permissions: rc_core::agent_tools::AgentToolPermissions::from_grants(
+                settings.agent.agent_tool_grants.clone(),
+            ),
             policy: rc_core::policy::Policy::restrictive(),
             audit: rc_core::audit::shared(rc_core::audit::AuditLog::new(&audit_file, false)),
             egress: std::sync::Arc::new(crate::model::egress::AppEgress::new(

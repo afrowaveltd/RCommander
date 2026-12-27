@@ -1,3 +1,50 @@
+## 2026-12-27 — Milestone 2C: Agent-facing provider inspection, diagnostics and typed repair proposals
+
+**Goal.** Let authorized agents passively inspect provider connections/models, reuse the staged
+diagnosis, traverse the Setup Guide, read permitted process-local resource state and prepare
+typed reviewable repair proposals — under separate scoped typed permissions, with immediate
+revocation, revalidation before publication, passive guarantees, audit and stale-proposal
+protection, without touching GUI/CLI facts or introducing parallel services.
+
+**Branch / commits.** `main` (commits and remote integration recorded after verification below).
+
+**Changed / new files.**
+- New: `crates/rc-core/src/agent_tools.rs`,
+  `crates/rc-runtime/src/agent_provider_tools.rs` + `agent_provider_tools/tests.rs`,
+  `crates/rc-runtime/src/native/provider_tools.rs`,
+  `crates/rcommander/src/model/agent_provider_tools.rs`,
+  `crates/rcommander/tests/agent_provider_tools.rs`,
+  `Docs/AgentProviderTools-2026-12-27.md`, `Docs/AgentToolingEngineeringReview-2026-12-27.md`.
+- Changed: `crates/rc-core/src/{lib.rs,config.rs}`,
+  `crates/rc-runtime/src/{lib.rs,native/mod.rs}`,
+  `crates/rcommander/src/model/{mod.rs,policy.rs,toolchat.rs,capabilities.rs,provider_guide.rs}`,
+  `crates/rcommander/src/ui/dialogs.rs`,
+  both locale trees `{locales,crates/rc-i18n/locales}/{en,cs,ar}.toml`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+
+**Decisions.**
+- Separate `AgentToolPermission`/grant model in `rc-core` (not `policy::Operation`) because
+  passive reads of private provider configuration/evidence need per-purpose, per-connection
+  scopes; `provider.active.operation` is reserved and never implied by a read grant.
+- One headless passive service; native tools are thin adapters; broker still admits all calls
+  and quotes results as data; results carry `content_trust: data_only`.
+- Permission-gated offering: a provider tool is only offered to chat when its permission is
+  granted (keeps small-context chat unchanged; capability catalogue still lists all six with
+  permission hints); the service re-authorizes every call regardless.
+- Results computed then revalidated against the live shared permission store before publication;
+  revocation while pending returns `grant_revoked` with `data: null`; collection tools re-check
+  per-item scope; connection-scoped grants never reveal other connection ids.
+- Untrusted provider/Guide/diagnostic text bounded, control characters stripped, URLs scrubbed
+  (userinfo/query/fragment removed) before returning; audit notes carry only stable codes,
+  identity, permission, grant, target, status and proposal ids — no secrets/endpoints/details.
+- Proposals bind connection/model fingerprints, credential generation, grant id, baseline
+  revision; stale/revoked/expired are refused without effects; action-only has no patch; never
+  applied automatically; human-review apply uses existing `ApplyReceipt`/revert contract.
+- Guide traversal is bounded and recursive by chapter id; SIMPLE/ADVANCED/FULL change display
+  only; connection-scoped grant hides other connections' chapters.
+
+**Verification.** _Filled after the full workspace gates and hosted CI on the pushed revision._
+
 ## 2026-12-27 — Milestone 2B.1: Background discovery and resource-aware verification
 
 **Goal.** Move interactive provider model discovery off the UI thread and make explicit Test

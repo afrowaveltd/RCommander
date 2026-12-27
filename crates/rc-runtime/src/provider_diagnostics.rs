@@ -109,6 +109,108 @@ pub struct DiagnosticEnvironment {
     pub suggested_manual_model: Option<String>,
 }
 
+/// Build the passive host facts the diagnosis and repair services need for one connection and
+/// optional model, from saved configuration and local path checks only.
+///
+/// This is the single shared builder used by the GUI/CLI Model bridge and by the authorized
+/// agent tools, so both callers reach identical diagnoses for the same profile and evidence.
+/// It never contacts a provider, starts an engine, loads or downloads a model, executes an
+/// external process or writes settings: the only work beyond reading settings is bounded
+/// `is_file`/`is_dir`/directory-entry checks on configured paths and the existing hardware
+/// snapshot passed by the caller.
+pub fn passive_diagnostic_environment(
+    connection: &ProviderConnection,
+    model: Option<&ModelProfile>,
+    strata_surface: Option<StrataSurface>,
+    snapshot: &crate::resource_coordination::ResourceSnapshot,
+) -> DiagnosticEnvironment {
+    let mut environment = DiagnosticEnvironment::default();
+    if connection.kind == ProviderKind::LocalMaxxer {
+        if let Some(executable) = connection.executable_path() {
+            environment.executable_exists = Some(std::path::Path::new(executable).is_file());
+        }
+        if let Some(directory) = connection.models_directory() {
+            let path = std::path::Path::new(directory);
+            environment.models_directory_exists = Some(path.is_dir());
+            if path.is_dir() {
+                environment.recognized_models_in_directory =
+                    Some(count_recognized_models_in_directory(path));
+            }
+        }
+        if connection.executable_path().is_none()
+            && let Some(found) = rc_core::providers::default_localmaxxer_executable()
+            && found.is_file()
+        {
+            environment.suggested_executable = Some(found.to_string_lossy().to_string());
+        }
+        if connection.models_directory().is_none()
+            && let Some(found) = rc_core::providers::default_localmaxxer_models_dir()
+            && found.is_dir()
+        {
+            environment.suggested_models_directory = Some(found.to_string_lossy().to_string());
+        }
+    }
+    if matches!(
+        connection.kind,
+        ProviderKind::Ollama | ProviderKind::Strata | ProviderKind::LlamaCpp
+    ) {
+        environment.suggested_endpoint = Some(connection.kind.default_url().to_string());
+    }
+    environment.strata_surface = strata_surface;
+    if let Some(model) = model {
+        environment.selected_model = Some(model.id.clone());
+        environment.context_architectural_max = model.reported_context_tokens();
+        environment.context_configured_max = model.context_tokens;
+        environment.price_known = if model.price_class.is_some()
+            || model.prices.input.is_some()
+            || model.prices.cached_input.is_some()
+            || model.prices.output.is_some()
+        {
+            Some(true)
+        } else {
+            None
+        };
+    }
+    if connection.definition_id.is_some() && model.is_none() {
+        // A static definition's declared identifiers are legitimate manual-model candidates.
+        environment.suggested_manual_model = connection.manual_models.first().cloned();
+    } else if let Some(model) = model
+        && model.model_id.trim().is_empty()
+    {
+        environment.suggested_manual_model = connection.manual_models.first().cloned();
+    }
+    environment.ram_available_bytes = snapshot.ram_available_bytes;
+    environment.vram_available_bytes = snapshot.vram_available_bytes;
+    environment
+}
+
+/// Count recognized model files in one configured directory (extension check only; no file is
+/// opened, executed or moved).
+pub fn count_recognized_models_in_directory(directory: &std::path::Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return 0;
+    };
+    entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let path = entry.path();
+            if path.is_file() {
+                let extension = path
+                    .extension()
+                    .and_then(|value| value.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                matches!(
+                    extension.as_str(),
+                    "gguf" | "safetensors" | "bin" | "pt" | "pth" | "onnx"
+                )
+            } else {
+                false
+            }
+        })
+        .count()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiagnosticFacts {
     pub architectural_context: Option<u64>,

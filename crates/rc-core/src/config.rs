@@ -1200,6 +1200,12 @@ pub struct Agent {
     /// Written only by an explicit, typed confirmation; every use is still audited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub preapproved: Vec<Preapproval>,
+    /// Scoped permissions for the agent-facing provider/setup/resource inspection tools
+    /// (Milestone 2C). Empty by default: every provider inspection tool is refused until the
+    /// owner grants the specific capability and target. Read grants never imply an active
+    /// operation, and revocation takes effect immediately.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_tool_grants: Vec<crate::agent_tools::AgentToolGrant>,
 }
 
 /// One permanently pre-approved operation (the "allow always" answer).
@@ -1254,6 +1260,7 @@ impl Default for Agent {
             mcp_servers: Vec::new(),
             research: None,
             preapproved: Vec::new(),
+            agent_tool_grants: Vec::new(),
         }
     }
 }

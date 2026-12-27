@@ -1,3 +1,56 @@
+## 2026-12-27 — Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals
+
+Design, tool contracts, authorization matrix, passive guarantees, audit behaviour, proposal
+lifecycle, acceptance mapping and limits:
+[Docs/AgentProviderTools-2026-12-27.md](Docs/AgentProviderTools-2026-12-27.md).
+Future agent-tool engineering review (recorded separately, outside scope):
+[Docs/AgentToolingEngineeringReview-2026-12-27.md](Docs/AgentToolingEngineeringReview-2026-12-27.md).
+Status: implemented and fixture-verified with isolated temporary profiles, deterministic
+loopback counting fixture and file fixtures. No live provider, cloud service, Strata host,
+LocalMaxxer engine, Ollama server or paid inference was contacted or started; no model
+download, release tag/publication; owner profile/wallet/models/services untouched. 2D not
+started.
+
+Delivered:
+- **Headless service** (`crates/rc-runtime/src/agent_provider_tools.rs`,
+  `crates/rc-runtime/src/agent_provider_tools/tests.rs`): six passive tools over existing
+  `ProviderInspectionService`, `provider_diagnostics`, `provider_setup`, `ResourceCoordinator`
+  and `configuration`; typed envelopes (`schema_version: 1`, `passive: true`,
+  `content_trust: data_only`) with stable reason codes/localization keys; bounded lists/cursors
+  and `summary|full` detail; unknowns stay `null`; provider strings bounded/sanitized with URL
+  userinfo/query/fragment scrubbing; connection/model/chapter errors are structured refusals
+  with no data.
+- **Typed scoped permissions** (`crates/rc-core/src/agent_tools.rs`): six read-only
+  permissions + reserved `provider.active.operation`; grants (id, label, permissions,
+  connection scope/any, expiry, revoked) in `Settings.agent.agent_tool_grants` (empty = deny);
+  shared live store; execution-time authorization; pre-publication revalidation; fail-closed;
+  connection-scoped grants hide other connections; structured denial messages; serde codes
+  (`provider.inventory`, …).
+- **Agent integration** (`crates/rc-runtime/src/native/provider_tools.rs`,
+  `crates/rcommander/src/model/agent_provider_tools.rs`, `model/toolchat.rs`, `model/mod.rs`,
+  `model/policy.rs`, `model/capabilities.rs`, `model/provider_guide.rs`): one passive
+  `ProviderToolContext` built from the live profile (paths, credentials presence, observed
+  surfaces, shared coordinator, audit forward, live permissions); tools offered only when their
+  permission is granted (ungranted tools cost no context; still in capability catalogue);
+  owner grant/revoke/all-revoke with immediate live effect and chat stop; proposal
+  review/apply bridge is human-review only; capability records added.
+- **Typed repair proposal binding** (`AgentRepairProposal`, `ProposalBinding`,
+  `review_proposal`, `apply_reviewed_proposal`): target connection/model fingerprints,
+  credential generation, grant id, permission, baseline revision; stale/removed/changed/
+  expired/revoked proposals refused before any effect; action-only returns `Ok(None)`;
+  configuration patches go through existing `apply_repair`/`ApplyReceipt`/revert.
+- **UI/i18n** (`ui/dialogs.rs`, both locale trees EN/CS/AR): owner Security section toggles
+  each provider tool permission; permission name/help keys, refusal/scope/repair messages;
+  RTL-safe. Existing exact-list chat tests remain valid because no provider tool is offered
+  without a grant.
+- **Tests**: `rc-core` agent_tools 5; `rc-runtime` unit 20 + native 2; model round/direct/
+  proposal 4; integration `crates/rcommander/tests/agent_provider_tools.rs` 6 covering A–Q
+  (including CLI facts equivalence for capabilities/diagnosis/guide, passive zero-request/
+  zero-change snapshot, revocation before/during pending, stale proposals, secrets/audit,
+  resources scope, malicious metadata).
+
+Verification: _final counts and CI links are filled in after the full gates complete below._
+
 ## 2026-12-27 — Milestone 2B.1 — Background discovery and resource-aware verification
 
 Design, contracts, acceptance mapping, verification record and honest limits:

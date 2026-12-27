@@ -25,6 +25,7 @@
 pub mod agent_browser;
 pub mod agent_inbox;
 pub mod agent_provider;
+pub mod agent_provider_tools;
 pub mod agent_scheduler;
 pub mod agent_waits;
 pub mod ai_diagnostics;

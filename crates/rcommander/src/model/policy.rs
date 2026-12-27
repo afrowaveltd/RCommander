@@ -145,6 +145,8 @@ impl Model {
             .into_iter()
             .collect::<Vec<_>>();
         self.policy = Policy::from_settings(&self.settings.agent, &fallback);
+        self.agent_tool_permissions
+            .replace_from_grants(self.settings.agent.agent_tool_grants.clone());
         self.egress.broker().update_policy(&self.policy);
     }
 

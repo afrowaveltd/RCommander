@@ -1139,6 +1139,11 @@ impl Model {
                     rc_runtime::native::WorkspaceRequestTool::new(context),
                 ));
             }
+            // The 2C provider/setup/resource agent tools join the registry once the owner grants
+            // their scoped permission. An ungranted tool is not offered (it costs no context
+            // window) but stays discoverable in the capability index, and the headless service
+            // still re-checks the permission on every call.
+            extra.extend(self.offered_provider_agent_tools());
             let mut registry = rc_runtime::native::NativeTools::with_discovery_and(
                 std::sync::Arc::new(self.capability_index()),
                 extra,
@@ -3288,6 +3293,8 @@ mod tests {
             built_in[1].danger,
             Some(rc_core::mcptools::Danger::ReadOnly)
         );
+        // The 2C provider tools are permission-gated: without a grant none is offered, so an
+        // ordinary chat pays no context for them; a grant is covered by the model tests.
         // It leads the catalogue so the offer limit can never drop it.
         assert_eq!(
             model.chat_tools()[0].server,

@@ -16088,6 +16088,40 @@ verification record. The following roadmap also records the longer-term owner di
 | 2C | Expose existing provider inspection, diagnosis and typed proposals through scoped agent tools. Test identical results across callers, denial without effects, stale proposals, audit and revocation. |
 | 2D | Contextual Guide assistant uses those tools with manual recovery always available. Separate authorization for temporary remote assistance. Verify local recovery and return control to the user. |
 
+## Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals (implemented and fixture-verified 2026-12-27)
+
+Design, tool contracts, authorization/visibility matrix, passive guarantees, audit behaviour,
+proposal lifecycle, acceptance mapping and honest gaps:
+[Docs/AgentProviderTools-2026-12-27.md](Docs/AgentProviderTools-2026-12-27.md).
+Future-tool engineering review notes (outside implementation scope):
+[Docs/AgentToolingEngineeringReview-2026-12-27.md](Docs/AgentToolingEngineeringReview-2026-12-27.md).
+
+Completed bounded implementation of the 2C roadmap row below; 2D was not started:
+
+- One headless passive service over the existing typed services (provider inspection,
+  diagnostics/repairs, Setup Guide tree, shared resource coordinator, configuration
+  revision/apply/ApplyReceipt, audit and broker): no parallel catalogue, diagnostic engine,
+  permission system or configuration store.
+- Separate typed scoped permissions (`rc-core::agent_tools`): six read-only permissions
+  (`provider.inventory`, `provider.inspect`, `provider.diagnostics`, `setup.guide.inspect`,
+  `resource.inspect`, `provider.repair.propose`) plus a reserved active-operation scope; grants
+  with connection scope/expiry/revocation stored in settings; checked at execution time and
+  revalidated before publication (revocation while pending discards the result); fail-closed,
+  no read grant implies an active operation.
+- Six permission-gated, read-only agent tools (inventory, inspect, diagnose, Setup Guide
+  traversal, resources, typed repair proposals) with versioned structured envelopes, stable
+  reason codes, bounded pages/detail levels, explicit unknowns (`null`) and untrusted provider
+  text handled as data with URL credential/query scrubbing; offered to chat only when granted,
+  discoverable through the capability catalogue.
+- Typed repair proposals bound to target fingerprint, model identity, credential generation,
+  grant and configuration baseline; review/stale checks refuse changed/removed/expired/revoked
+  proposals without effects; action-only proposals carry no configuration patch; nothing is
+  applied automatically (existing human-review configuration contract keeps ApplyReceipt/revert).
+- Passive guarantees verified with a loopback counting fixture (zero provider requests, zero
+  inference, downloads, engine starts, configuration/evidence changes, reservations).
+- Owner UI security toggles per permission; EN/CS/AR keys in both locale trees; comprehensive
+  unit/integration/dispatch-path acceptance tests mapped A–Q in the design document.
+
 ### P2 and HERM.3 follow-up — durable tasks and accountable handoff
 
 The owner observed Hermes return with final CI results after a visible pause. This motivates

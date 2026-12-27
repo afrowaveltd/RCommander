@@ -5050,6 +5050,58 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
     }
     ui.separator();
 
+    // ---- provider inspection tools (2C) ----------------------------------
+    // Every permission is separate and read-only: none allows contacting a provider, running
+    // inference, downloading or changing configuration. Revocation takes effect immediately.
+    ui.label(
+        egui::RichText::new(model.t("agent.security.provider_tools"))
+            .strong()
+            .color(palette.accent),
+    );
+    ui.label(
+        egui::RichText::new(model.t("agent.security.provider_tools.help"))
+            .small()
+            .color(palette.hidden),
+    );
+    let mut grant_tool: Option<rc_core::agent_tools::AgentToolPermission> = None;
+    let mut revoke_tool: Option<String> = None;
+    for permission in rc_core::agent_tools::AgentToolPermission::READ_ONLY {
+        let granted = model.agent_tool_permission_active(permission);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(model.t(permission.label_key())).strong());
+            ui.label(
+                egui::RichText::new(model.t(permission.help_key()))
+                    .small()
+                    .color(palette.hidden),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if granted {
+                    if ui
+                        .button(
+                            egui::RichText::new(model.t("agent.security.provider_tools.revoke"))
+                                .color(palette.warning),
+                        )
+                        .clicked()
+                    {
+                        revoke_tool = Some(format!("agent-tool-{}", permission.code()));
+                    }
+                } else if ui
+                    .button(model.t("agent.security.provider_tools.grant"))
+                    .clicked()
+                {
+                    grant_tool = Some(permission);
+                }
+            });
+        });
+    }
+    if let Some(permission) = grant_tool {
+        model.grant_agent_tool_permission(permission);
+    }
+    if let Some(id) = revoke_tool {
+        model.revoke_agent_tool_grant(&id);
+    }
+    ui.separator();
+
     // ---- the live controls ----------------------------------------------
     ui.label(
         egui::RichText::new(model.t("agent.security.session"))

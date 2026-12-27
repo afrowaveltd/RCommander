@@ -18,6 +18,7 @@
 
 mod developer;
 mod discovery;
+mod provider_tools;
 mod system_info;
 mod workspace;
 
@@ -28,8 +29,14 @@ pub use developer::{
     SEARCH_TOOL as PROJECT_SEARCH_TOOL,
 };
 pub use discovery::{DESCRIBE_TOOL, DescribeCapability, SEARCH_TOOL, SearchCapabilities};
+pub use provider_tools::ProviderAgentTools;
 pub use system_info::{SYSTEM_INFO_TOOL, Section, SystemInfoTool};
 pub use workspace::{REQUEST_WORKSPACE_TOOL, WorkspaceRequestContext, WorkspaceRequestTool};
+
+pub use crate::agent_provider_tools::{
+    DIAGNOSE_PROVIDER_TOOL, INSPECT_PROVIDER_TOOL, INSPECT_RESOURCES_TOOL,
+    INSPECT_SETUP_GUIDE_TOOL, LIST_PROVIDERS_TOOL, PROPOSE_PROVIDER_REPAIR_TOOL,
+};
 
 pub use crate::broker::ToolTransport;
 use crate::broker::{DeclaredEffect, PreparedToolCall, ToolCallRequest};

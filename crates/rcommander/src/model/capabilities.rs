@@ -77,6 +77,29 @@ impl Model {
             });
         }
 
+        // The 2C provider/setup/resource tools are part of the application's own catalogue too,
+        // so a small model can discover them by purpose when the offered list is full.
+        for (_, name, description, definition) in
+            rc_runtime::agent_provider_tools::tool_descriptors()
+        {
+            let summary: String = description.chars().take(240).collect();
+            records.push(CapabilityRecord {
+                server: rc_runtime::native::BUILTIN_SERVER.to_string(),
+                tool: name.clone(),
+                summary,
+                keywords: rc_core::capabilities::search_words(&name, &description),
+                categories: rc_core::capabilities::infer_categories(&[&name, &description]),
+                danger: Danger::ReadOnly,
+                trust: ToolTrust::Allow,
+                locality: Locality::Local,
+                readiness: Readiness::Ready,
+                readiness_reason: String::new(),
+                revision: definition.fingerprint,
+                configuration: None,
+                schema: Some(definition.input_schema),
+            });
+        }
+
         let connector = super::mcpservers::ClientConnector::from_settings(&self.settings);
         let mut servers: Vec<_> = self.settings.agent.mcp_servers.iter().collect();
         servers.sort_by(|left, right| left.server.cmp(&right.server));

@@ -7,7 +7,7 @@
 use super::Model;
 use rc_core::config::Settings;
 use rc_core::model_catalog::{ModelCatalog, ModelProfile};
-use rc_core::providers::{ProviderConnection, ProviderKind};
+use rc_core::providers::ProviderConnection;
 use rc_runtime::configuration::{ApplyReceipt, ConfigError};
 use rc_runtime::provider_diagnostics::{
     self, DiagnosticEnvironment, ProviderDiagnosis, RepairProposal, StrataSurface,
@@ -15,7 +15,6 @@ use rc_runtime::provider_diagnostics::{
 use rc_runtime::provider_inspection::CredentialAvailability;
 use rc_runtime::provider_setup::{self, GuideTree};
 use std::collections::BTreeMap;
-use std::path::Path;
 
 impl Model {
     /// The current measured snapshot, or a test's deterministic fixture snapshot.
@@ -38,7 +37,7 @@ impl Model {
         ]
     }
 
-    fn guide_credentials(&self) -> BTreeMap<String, CredentialAvailability> {
+    pub(crate) fn guide_credentials(&self) -> BTreeMap<String, CredentialAvailability> {
         self.settings
             .agent
             .model_catalog
@@ -110,39 +109,7 @@ impl Model {
         connection: &ProviderConnection,
         model: Option<&ModelProfile>,
     ) -> DiagnosticEnvironment {
-        let mut environment = DiagnosticEnvironment::default();
-        if connection.kind == ProviderKind::LocalMaxxer {
-            if let Some(executable) = connection.executable_path() {
-                environment.executable_exists = Some(Path::new(executable).is_file());
-            }
-            if let Some(directory) = connection.models_directory() {
-                let path = Path::new(directory);
-                environment.models_directory_exists = Some(path.is_dir());
-                if path.is_dir() {
-                    environment.recognized_models_in_directory =
-                        Some(count_recognized_models(path));
-                }
-            }
-            if connection.executable_path().is_none()
-                && let Some(found) = rc_core::providers::default_localmaxxer_executable()
-                && found.is_file()
-            {
-                environment.suggested_executable = Some(found.to_string_lossy().to_string());
-            }
-            if connection.models_directory().is_none()
-                && let Some(found) = rc_core::providers::default_localmaxxer_models_dir()
-                && found.is_dir()
-            {
-                environment.suggested_models_directory = Some(found.to_string_lossy().to_string());
-            }
-        }
-        if matches!(
-            connection.kind,
-            ProviderKind::Ollama | ProviderKind::Strata | ProviderKind::LlamaCpp
-        ) {
-            environment.suggested_endpoint = Some(connection.kind.default_url().to_string());
-        }
-        environment.strata_surface = self
+        let strata_surface = self
             .provider_surfaces
             .borrow()
             .get(&connection.id)
@@ -151,32 +118,13 @@ impl Model {
                 rc_llm::ProviderSurface::DirectEngine => StrataSurface::DirectEngine,
                 rc_llm::ProviderSurface::DesktopHost => StrataSurface::DesktopHost,
             });
-        if let Some(model) = model {
-            environment.selected_model = Some(model.id.clone());
-            environment.context_architectural_max = model.reported_context_tokens();
-            environment.context_configured_max = model.context_tokens;
-            environment.price_known = if model.price_class.is_some()
-                || model.prices.input.is_some()
-                || model.prices.cached_input.is_some()
-                || model.prices.output.is_some()
-            {
-                Some(true)
-            } else {
-                None
-            };
-        }
-        if connection.definition_id.is_some() && model.is_none() {
-            // A static definition's declared identifiers are legitimate manual-model candidates.
-            environment.suggested_manual_model = connection.manual_models.first().cloned();
-        } else if let Some(model) = model
-            && model.model_id.trim().is_empty()
-        {
-            environment.suggested_manual_model = connection.manual_models.first().cloned();
-        }
-        let snapshot = rc_runtime::resource_coordination::ResourceSnapshot::measure();
-        environment.ram_available_bytes = snapshot.ram_available_bytes;
-        environment.vram_available_bytes = snapshot.vram_available_bytes;
-        environment
+        let snapshot = self.resource_snapshot();
+        provider_diagnostics::passive_diagnostic_environment(
+            connection,
+            model,
+            strata_surface,
+            &snapshot,
+        )
     }
 
     /// Passive staged diagnosis for one connection and optional model/model selector.
@@ -303,31 +251,6 @@ impl Model {
         self.refresh_chat_context_indicator();
         let _ = self.reload_quota_ledger();
     }
-}
-
-fn count_recognized_models(directory: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(directory) else {
-        return 0;
-    };
-    entries
-        .filter_map(Result::ok)
-        .filter(|entry| {
-            let path = entry.path();
-            if path.is_file() {
-                let extension = path
-                    .extension()
-                    .and_then(|value| value.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                matches!(
-                    extension.as_str(),
-                    "gguf" | "safetensors" | "bin" | "pt" | "pth" | "onnx"
-                )
-            } else {
-                false
-            }
-        })
-        .count()
 }
 
 #[allow(dead_code)]

@@ -11,6 +11,7 @@
 
 pub mod admission;
 pub mod agent_soul;
+pub mod agent_tools;
 pub mod ai_configuration;
 pub mod artifacts;
 pub mod atomic_file;
