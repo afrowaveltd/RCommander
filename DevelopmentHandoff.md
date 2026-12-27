@@ -43,7 +43,37 @@ protection, without touching GUI/CLI facts or introducing parallel services.
 - Guide traversal is bounded and recursive by chapter id; SIMPLE/ADVANCED/FULL change display
   only; connection-scoped grant hides other connections' chapters.
 
-**Verification.** _Filled after the full workspace gates and hosted CI on the pushed revision._
+**Commits / remote.** `main`, pushed to `origin/main`:
+- `b19fb30e5ccb8cbfda7d057a3be0e9c7641cce5f` — Milestone 2C implementation, tests, locales,
+  docs (tool contracts, acceptance mapping A–Q, engineering review notes).
+- This docs-only verification/handoff update follows on `main`.
+
+**Verification (code SHA `b19fb30e5ccb8cbfda7d057a3be0e9c7641cce5f`).**
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- Full workspace Windows 11, isolated profile: first run exit 0; repeat run 4554 passed /
+  1 failed (pre-existing `rc-research` flake `a_retrieval_records_reproducible_evidence`, passes
+  on isolated rerun) / 45 ignored / 81 targets.
+- Focused: rc-core agent_tools 5/5, rc-runtime agent_provider_tools 20/20 + native 2/2,
+  model bridge tests 4/4, integration `agent_provider_tools` 6/6, `i18n_keys` 5/5.
+- Release workspace build exit 0; release CLI smoke on isolated profile exit 0 (providers list,
+  models list, resources status process-local scope, guide-tree ok/passive, config list).
+- WSL Debian 13 Rust 1.101.0: focused 2C tests passed; full WSL workspace run hit a WSL
+  filesystem I/O error (`Input/output error` / read-only fs) — environment, not a test failure;
+  hosted Linux CI covers Linux workspace.
+- Hosted CI on `b19fb30e5ccb8cbfda7d057a3be0e9c7641cce5f`:
+  [Linux UI regressions run 52091334090](https://github.com/afrowaveltd/RCommander/actions/runs/52091334090)
+  succeeded; [Quality gates run 52091334107](https://github.com/afrowaveltd/RCommander/actions/runs/52091334107)
+  succeeded (Linux workspace format/contracts/full tests/clippy/release + Windows
+  authentication guard; opt-in jobs skipped as configured).
+
+**Remaining limitations / unverified.** No live provider/engine/cloud contact, paid inference,
+download or publication; only loopback/file fixtures. No apply-UI for agent proposals (existing
+Guide/Providers repair UI is the human-review surface); UI grants any-connection read scopes
+only (finer scopes via settings/tests are honoured); ungranted tools are discoverable but not
+offered directly; WSL full workspace gate not completed locally (hosted Linux CI instead); no
+MCP/ACP/Guide-assistant integration and no 2D work started. Future-tool recommendations are
+separate in `Docs/AgentToolingEngineeringReview-2026-12-27.md`.
 
 ## 2026-12-27 — Milestone 2B.1: Background discovery and resource-aware verification
 

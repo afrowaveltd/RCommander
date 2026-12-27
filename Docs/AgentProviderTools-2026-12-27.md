@@ -222,8 +222,26 @@ fail-closed in `rc-core` (5 tests), provider-tool native registry tests (2), i18
   `rcommander` model agent_provider_tools 4/4,
   integration `agent_provider_tools` 6/6, `i18n_keys` 5/5,
   `provider_capability_inspection` 22/22 (included in the workspace run).
-- Release build, release CLI smoke, WSL Debian verification and hosted CI results are recorded
-  in `ImplementationStatus.md` / `DevelopmentHandoff.md` for the final pushed revision.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` — exit 0 (4m17s).
+- Release CLI smoke on an isolated `RCOMMANDER_CONFIG_DIR` profile: `--version` (commit
+  `67d3784f133d` dirty build), `providers list --json` (`ok`), `models list --json` (`ok`),
+  `resources status --json` (`ok`, `reservation_scope=process_local`,
+  `cross_process_reservations_visible=false`, `active_reservations=0`),
+  `providers guide-tree --json` (`ok=true`, `passive=true`, 19 chapters),
+  `config list --level=simple --json` all exit 0. Owner profile not used.
+- WSL Debian 13 (Rust 1.101.0), isolated profile and `CARGO_TARGET_DIR`:
+  focused `rc-core agent_tools` (5/5), `rc-runtime agent_provider_tools` (20/20),
+  `rcommander --test agent_provider_tools` (6/6) and `--test i18n_keys` (5/5) passed.
+  A subsequent full-workspace WSL run failed to compile test binaries because the WSL ext4
+  filesystem returned `Input/output error` / `Read-only file system` (environment failure,
+  `touch`/`du` also failed afterwards); no code test failed before that. Hosted Linux CI
+  supplies the Linux workspace verification for the pushed revision.
+- Hosted CI on `b19fb30e5ccb8cbfda7d057a3be0e9c7641cce5f`:
+  [Linux UI regressions run 52091334090](https://github.com/afrowaveltd/RCommander/actions/runs/52091334090)
+  succeeded; [Quality gates run 52091334107](https://github.com/afrowaveltd/RCommander/actions/runs/52091334107)
+  succeeded (Linux format, authentication guard, model/tool contracts, full workspace tests,
+  clippy and release workspace build; Windows authentication guard; opt-in SFTP/UI snapshot/
+  Windows artifact jobs skipped as configured).
 
 ## 8. Known limitations and unverified behaviour
 

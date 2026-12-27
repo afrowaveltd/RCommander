@@ -49,7 +49,33 @@ Delivered:
   zero-change snapshot, revocation before/during pending, stale proposals, secrets/audit,
   resources scope, malicious metadata).
 
-Verification: _final counts and CI links are filled in after the full gates complete below._
+Verification (code commit `b19fb30e5ccb8cbfda7d057a3be0e9c7641cce5f`, pushed to `origin/main`;
+this status/handoff update commit follows):
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` on Windows 11 with isolated
+  `RCOMMANDER_CONFIG_DIR` — first full run exit 0 (counts were buffered/truncated); repeat run
+  **4554 passed / 1 failed / 45 ignored / 81 targets**, the single failure being the
+  pre-existing `rc-research` flake `service::tests::a_retrieval_records_reproducible_evidence`
+  which passed immediately on isolated rerun (`1 passed`). No 2C test failed.
+- Focused: `rc-core` agent_tools 5/5 (full `rc-core --lib` 1045 passed / 4 ignored),
+  `rc-runtime` agent_provider_tools 20/20 + native provider_tools 2/2,
+  `rcommander` model agent_provider_tools 4/4, integration `agent_provider_tools` 6/6,
+  `i18n_keys` 5/5.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` — exit 0 (4m17s); release CLI
+  smoke on isolated profile (`--version`, `providers list --json`, `models list --json`,
+  `resources status --json` scope fields, `providers guide-tree --json` ok/passive/19 chapters,
+  `config list --level=simple --json`) exit 0; owner profile untouched.
+- WSL Debian 13 Rust 1.101.0: focused 2C tests (rc-core 5, rc-runtime 20, integration 6,
+  i18n 5) passed; full WSL workspace run was blocked by a WSL filesystem I/O error
+  (`Input/output error` / `Read-only file system`) after the focused pass, not by a test
+  failure. Hosted Linux CI covers the Linux workspace gate for the pushed revision.
+- Hosted CI on `b19fb30e5ccb8cbfda7d057a3be0e9c7641cce5f`:
+  [Linux UI regressions run 52091334090](https://github.com/afrowaveltd/RCommander/actions/runs/52091334090)
+  succeeded; [Quality gates run 52091334107](https://github.com/afrowaveltd/RCommander/actions/runs/52091334107)
+  succeeded (Linux workspace: formatting, authentication guard, model/tool contracts, full
+  workspace tests, clippy, release build; Windows authentication guard; opt-in
+  SFTP/snapshot/artifact jobs skipped as configured).
 
 ## 2026-12-27 — Milestone 2B.1 — Background discovery and resource-aware verification
 
