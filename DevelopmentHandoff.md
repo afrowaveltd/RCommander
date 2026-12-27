@@ -55,8 +55,10 @@ consent. No parallel repair engine, config/permission store or proposal registry
 
 **4. Commits and remote state.** `main`, based on `96f602c76a17602480a7a52ce8e15ad773db9cf4`:
 - `9383c9dc` — implementation, UI, locales, tests, design/assessment docs, plan/status updates.
-- This status/handoff verification commit follows (pushed to `origin/main`; remote HEAD verified
-  below).
+- `390164b1` — status/handoff verification evidence; pushed to `origin/main` (remote HEAD verified
+  `390164b12bc5bd9f88a4cee6770fa1ebee7737d3`).
+- This final documentation-only verification commit (release/CI evidence) is pushed on `main`; its
+  hosted CI is verified and reported in the handoff response.
 
 **5. Local verification.**
 - Windows focused: `cargo fmt --all --check` clean; strict clippy for `-p rc-core -p rc-runtime -p
@@ -73,8 +75,18 @@ consent. No parallel repair engine, config/permission store or proposal registry
   `cargo test --locked --workspace --all-targets --no-fail-fast` **4695 passed, 0 failed,
   55 ignored**, exit 0 (69 targets); `cargo test --locked --workspace --no-fail-fast` **4718
   passed, 0 failed, 55 ignored**, exit 0 (83 result blocks including doctests).
-- Clean-HEAD release build, isolated-profile release CLI smoke and hosted CI run IDs are recorded
-  in the verification update below/`ImplementationStatus.md`.
+- Clean-HEAD release build on committed `390164b1` (clean tree):
+  `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0 (4m27s);
+  `target/release/rcommander.exe --version` =
+  `rcommander 20261227-190056-0.1.0-alpha-local (commit 390164b12bc5)` no `+dirty`.
+  Isolated-profile release CLI smoke (`RCOMMANDER_CONFIG_DIR` temp): `providers list --json`
+  (`connections: []`), `providers guide-tree --json`, `resources status --json`,
+  `config list --level=simple --json` all exit 0; profile directory stayed empty; owner profile
+  untouched.
+- Hosted CI for `390164b1` (contains `9383c9dc`): Quality gates run **52156963500 success**
+  (Linux workspace tests/clippy/release build + Windows authentication guard); Linux UI
+  regressions run **52156963537 success**. This final docs commit CI is reported in the handoff
+  response.
 
 **6. Remaining limitations.** Proposal registry/assistant state are session/process-local; restart
 or eviction drops pending proposals (UI explains honestly; no durable persistence in scope).

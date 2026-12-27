@@ -71,6 +71,18 @@ Focused verification (Windows, isolated temp profile/loopback fixtures):
   0 failed, 45 ignored**, exit 0; `cargo test --locked --workspace --all-targets --no-fail-fast`:
   **4589 passed, 0 failed, 45 ignored**, exit 0 (`ui_smoke` 140 passed / 0 failed / 1 ignored;
   `setup_assistant_repair` 15/15, `setup_guide_assistant` 13/13).
+- Clean-HEAD release build on committed `390164b1` (docs verification commit; clean tree):
+  `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` exit 0 (4m27s);
+  `target/release/rcommander.exe --version` =
+  `rcommander 20261227-190056-0.1.0-alpha-local (commit 390164b12bc5)` — **no `+dirty`**.
+  Isolated-profile release CLI smoke (`RCOMMANDER_CONFIG_DIR` temp dir): `providers list --json`
+  (`connections: []`, ok), `providers guide-tree --json` (chapters returned), `resources status
+  --json` (ok, passive), `config list --level=simple --json` (steps returned), all exit 0; profile
+  directory remained empty (`count=0`); owner profile untouched.
+- Hosted CI for `390164b1` (contains `9383c9dc`): Quality gates run **52156963500 success**
+  (Linux workspace tests/clippy/release build + Windows authentication guard); Linux UI
+  regressions run **52156963537 success**. This final documentation-only verification commit records
+  release/CI evidence; its hosted CI is verified and reported in the handoff response.
 
 ## 2026-12-27 — Milestone 2D.1 — Contextual Setup Guide Assistant
 
