@@ -197,17 +197,26 @@ Additional negative/concurrency cases: `missing_registry_entry_shows_unknown_car
 
 ## 7. Verification record
 
-See `ImplementationStatus.md` and `DevelopmentHandoff.md` for exact commit hashes, commands,
-pass/fail/ignored counts, Windows and WSL results, clean release CLI smoke, hosted CI run IDs and
-any remaining gaps. Focused results at implementation time:
+Deterministic, isolated temp profiles/loopback fixtures only; no live providers, paid inference,
+model downloads, owner profile or engine starts.
 
 - `cargo fmt --all --check`: clean.
-- `cargo clippy --locked -p rc-core -p rc-runtime -p rcommander --all-targets -- -D warnings`: clean.
-- `rc-runtime --lib setup_assistant::tests`: 11 passed (including context scrubbing and repair
-  workflow); `rc-runtime --lib agent_provider_tools::tests`: 28 passed (including new expiry test).
-- `rcommander --test setup_assistant_repair`: 15 passed; `--test setup_guide_assistant`: 13 passed;
-  `--test i18n_keys`: 5 passed; `--test agent_provider_tools`: 7 passed;
-  `rcommander --lib ui::dialogs::plugins_tests`: 7 passed.
+- Focused clippy `-p rc-core -p rc-runtime -p rcommander --all-targets -- -D warnings`: clean;
+  full workspace `cargo clippy --locked --workspace --all-targets -- -D warnings`: clean.
+- Focused tests: `rc-runtime --lib setup_assistant::tests` 11/11; `rc-runtime --lib
+  agent_provider_tools::tests` 28/28; `rcommander --test setup_assistant_repair` 15/15;
+  `--test setup_guide_assistant` 13/13; `--test i18n_keys` 5/5; `--test agent_provider_tools`
+  7/7; `rcommander --lib ui::dialogs::plugins_tests` 7/7.
+- Windows full workspace on clean implementation commit `9383c9dc`:
+  `cargo test --locked --workspace --no-fail-fast`: **4612 passed, 0 failed, 45 ignored**,
+  exit 0; `cargo test --locked --workspace --all-targets --no-fail-fast`: **4589 passed,
+  0 failed, 45 ignored**, exit 0 (`ui_smoke` 140/0/1 ignored; `setup_assistant_repair` 15/15).
+- WSL Debian (healthy WSL2, `rustc 1.101.0`, isolated config):
+  `cargo test --locked --workspace --all-targets --no-fail-fast`: **4695 passed, 0 failed,
+  55 ignored**, exit 0; `cargo test --locked --workspace --no-fail-fast`: **4718 passed,
+  0 failed, 55 ignored**, exit 0.
+- Clean-HEAD release build version, isolated-profile release CLI smoke and hosted CI run IDs are
+  recorded in `ImplementationStatus.md` / `DevelopmentHandoff.md` for the pushed commits.
 
 ## 8. Known limitations and explicit non-goals
 

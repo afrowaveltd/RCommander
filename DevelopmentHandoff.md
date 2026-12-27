@@ -1,3 +1,105 @@
+## 2026-12-27 — Milestone 2D.2: Contextual repair proposals and assisted configuration recovery
+
+**1. What was implemented.**
+- The Setup Guide assistant can prepare typed repair proposals for the diagnosed connection when
+  the owner explicitly requests a repair (conversation in EN/CZ/AR or **Prepare a repair**) and
+  has granted the independent `provider.repair.propose` permission. Read-only turns keep the
+  five read-only tools; the assistant identity remains `setup.guide.assistant`; nothing is
+  approved/applied/reverted by the assistant.
+- Contextual least-privilege permission prompt (who/connection/why/allowed/prohibited/expiry) with
+  allow / open detailed permission settings / continue manual / decline. Grants are assistant- and
+  connection-scoped, one hour, reuse an existing valid repair grant (including split read-only +
+  repair grants) without extending/widening, and respect immediate revocation/expiry.
+- Per-turn staging `AgentProposalRegistry`; only an accepted non-cancelled turn revalidates and
+  publishes the original runtime-held typed proposals. The model receives only compact ids/
+  summaries, never full patches, bindings or fingerprints; model-authored patch/JSON arguments are
+  rejected as `invalid_arguments`.
+- Contextual Setup Guide proposal cards (new `ui/agent_proposal_view.rs` shared with Options →
+  Security): basic problem/solution/connection/model/benefit/change/reversibility/status/validity/
+  recommendation, progressive technical details (current/proposed masked values, evidence,
+  assumptions, unknowns, affected settings, verification, proposal id/grant/baseline/credential
+  generation/definition, logical assistant, serving model), and owner actions (review/apply or
+  review recommendation, reject, open manual settings, return to Guide chapter, revert, explicit
+  metadata-only verify, fresh repair/diagnosis). Unknown/stale/revoked/expired/changed/rejected/
+  action-only states are explained without effects; alternatives are listed with one recommended
+  and mutual invalidation; action-only proposals never execute external operations.
+- EN/CS/AR strings in both locale trees (78 new keys per locale, 3,535 lines total), RTL card
+  rendering, wrapped/selectable/scrollable UI, 15 new deterministic integration tests plus runtime
+  tests (see docs).
+
+**2. Existing infrastructure reused.** `rc-runtime::agent_provider_tools` passive tool service,
+`ProviderToolContext`, envelopes and `AgentProposalRegistry`/`review_proposal`;
+`provider_diagnostics::{diagnose_provider, propose_repairs, apply_repair, revert_repair}` and the
+shared `passive_diagnostic_environment`; `configuration::{revision, read_value, propose, apply}` +
+`ApplyReceipt`; `rc_core::agent_tools` scoped grants/permission store; `AuditSink` hash chain;
+`setup_assistant` bounded loop/context budgeting; existing Options → Security review section and
+`start_provider_verification(..., metadata_only())`; existing admitted `Dispatcher`/quota/remote
+consent. No parallel repair engine, config/permission store or proposal registry was introduced.
+
+**3. Defects discovered and corrected.**
+- Deterministic `repair_id(kind, connection, target, revision)` collided on repeated preparation
+  (after rejection, grant replacement, another agent/session, config change or registry eviction),
+  risking association with an older binding/terminal state. Fixed with a fresh per-preparation
+  unique suffix; regression tests (`repeated_preparation_never_reuses_an_older_proposal_binding_or_state`,
+  `proposal_registry_tracks_review_states_without_overwriting_original`, integration rejection
+  test).
+- `setup_assistant_grant_repair_access` created a duplicate grant when read-only and repair
+  permissions were split across grants; now reuses the valid repair grant without extending or
+  widening it.
+- Provider chapter descriptions include the configured endpoint, which can carry URL credentials/
+  query tokens, and reached assistant context/UI. Fixed with URL credential/query scrubbing in the
+  model context snapshot, runtime `context_message`, Setup Guide chapter display and audit-safe
+  fields; runtime test `context_message_scrubs_url_credentials_and_query_secrets_from_provider_text`.
+- Owner decision audit notes had a duplicated `status=status=` prefix and could truncate
+  `decision=owner` for long unique ids; status/decision now lead the bounded note.
+
+**4. Commits and remote state.** `main`, based on `96f602c76a17602480a7a52ce8e15ad773db9cf4`:
+- `9383c9dc` — implementation, UI, locales, tests, design/assessment docs, plan/status updates.
+- This status/handoff verification commit follows (pushed to `origin/main`; remote HEAD verified
+  below).
+
+**5. Local verification.**
+- Windows focused: `cargo fmt --all --check` clean; strict clippy for `-p rc-core -p rc-runtime -p
+  rcommander --all-targets -- -D warnings` clean; `rc-runtime --lib setup_assistant::tests` 11/11;
+  `rc-runtime --lib agent_provider_tools::tests` 28/28; `rcommander --test setup_assistant_repair`
+  15/15; `--test setup_guide_assistant` 13/13; `--test i18n_keys` 5/5; `--test agent_provider_tools`
+  7/7; `rcommander --lib ui::dialogs::plugins_tests` 7/7.
+- Windows full workspace on clean `9383c9dc`: `cargo test --locked --workspace --no-fail-fast`
+  **4612 passed, 0 failed, 45 ignored**, exit 0 (69 Running targets / 83 result blocks including
+  doctests); `cargo test --locked --workspace --all-targets --no-fail-fast` **4589 passed,
+  0 failed, 45 ignored**, exit 0 (`ui_smoke` 140 passed / 0 failed / 1 ignored;
+  `setup_assistant_repair` 15/15); full workspace clippy `-D warnings` clean; fmt clean.
+- WSL Debian (healthy WSL2, `rustc 1.101.0`, reused `~/.cache/rc-2c1-target`, isolated config):
+  `cargo test --locked --workspace --all-targets --no-fail-fast` **4695 passed, 0 failed,
+  55 ignored**, exit 0 (69 targets); `cargo test --locked --workspace --no-fail-fast` **4718
+  passed, 0 failed, 55 ignored**, exit 0 (83 result blocks including doctests).
+- Clean-HEAD release build, isolated-profile release CLI smoke and hosted CI run IDs are recorded
+  in the verification update below/`ImplementationStatus.md`.
+
+**6. Remaining limitations.** Proposal registry/assistant state are session/process-local; restart
+or eviction drops pending proposals (UI explains honestly; no durable persistence in scope).
+Assistant answers are non-streaming; panel is bounded/scrollable. Verification after apply is an
+explicit owner metadata-only check; no automatic paid inference, downloads or active provider
+operations. Remote help gets the compact proposal summary (including proposed correction URL when
+applicable) only after explicit per-model consent. Loopback fixtures verify real dispatch/approval
+paths offline; live provider reachability is only observable through worker failure or explicit
+verification. No autonomous configuration changes, MCP/ACP, Workplace, SQL knowledge storage,
+plugins or media generation were started.
+
+**7. Engineering assessment.** Separate concise document:
+[Docs/AgentCooperationAssessment-2026-12-27.md](Docs/AgentCooperationAssessment-2026-12-27.md).
+It answers the eight cooperation questions, separating verified implementation facts,
+observations and recommendations (five-role binding model, generic proposal lifecycle, durable
+handoff fields, Workplace card model, SQL procedure catalogue/versioning, and what would make a
+hosted RCommander agent's work easier).
+
+**8. Recommended next bounded milestone.** A narrow **2E.1 durable proposal/task checkpoint
+store**: SQLite-backed, versioned, owner-reviewable records that preserve the exact typed
+proposal reference, fingerprints, state, receipt and invalidation reason across restart/handoff
+with the same revalidation rules (no autonomous apply, no new provider operations), plus a
+read-only Workplace proposal card read model fed by the same registry/service. Do not begin it
+automatically; the owner decides scope and timing.
+
 ## 2026-12-27 — Milestone 2D.1: Contextual Setup Guide Assistant
 
 **Goal.** Implement the first read-only contextual Setup Guide assistant with deterministic

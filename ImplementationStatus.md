@@ -57,13 +57,20 @@ Delivered:
   unknown registry entry, and UI repair permission prompt. Runtime tests added for expiry
   review refusal and context URL/secret scrubbing.
 
-Focused verification so far (Windows, isolated temp profile/loopback fixtures):
+Focused verification (Windows, isolated temp profile/loopback fixtures):
 - `cargo fmt --all --check` clean; `cargo clippy --locked -p rc-core -p rc-runtime -p rcommander
   --all-targets -- -D warnings` clean.
 - `rc-runtime --lib setup_assistant::tests` 11/11; `rc-runtime --lib agent_provider_tools::tests`
   28/28; `rcommander --test setup_assistant_repair` 15/15; `--test setup_guide_assistant` 13/13;
   `--test i18n_keys` 5/5; `--test agent_provider_tools` 7/7;
   `rcommander --lib ui::dialogs::plugins_tests` 7/7.
+- Clean implementation commit `9383c9dc` full Windows workspace gates:
+  `cargo fmt --all --check` clean; full workspace
+  `cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+  `cargo test --locked --workspace --no-fail-fast` (including doctests): **4612 passed,
+  0 failed, 45 ignored**, exit 0; `cargo test --locked --workspace --all-targets --no-fail-fast`:
+  **4589 passed, 0 failed, 45 ignored**, exit 0 (`ui_smoke` 140 passed / 0 failed / 1 ignored;
+  `setup_assistant_repair` 15/15, `setup_guide_assistant` 13/13).
 
 ## 2026-12-27 — Milestone 2D.1 — Contextual Setup Guide Assistant
 
