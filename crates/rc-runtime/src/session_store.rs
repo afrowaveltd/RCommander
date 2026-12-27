@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 2;
+pub const SESSION_SCHEMA_VERSION: u32 = 3;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -233,6 +233,157 @@ CREATE TABLE IF NOT EXISTS proposal_recovery_runs (
 );
 CREATE INDEX IF NOT EXISTS idx_proposal_recovery_runs_state
     ON proposal_recovery_runs(state, id DESC);
+"#,
+    },
+    Migration {
+        version: 3,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS durable_tasks (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    objective TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    state TEXT NOT NULL,
+    current_revision INTEGER NOT NULL,
+    requester_id TEXT,
+    responsible_agent_id TEXT,
+    serving_model_id TEXT,
+    parent_task_id TEXT,
+    workspace_ref TEXT,
+    project_ref TEXT,
+    current_attempt_id TEXT,
+    waiting_reason_code TEXT,
+    required_next_action TEXT,
+    recovery_state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (current_revision > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_durable_tasks_state
+    ON durable_tasks(state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_tasks_agent
+    ON durable_tasks(responsible_agent_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_tasks_parent
+    ON durable_tasks(parent_task_id, created_at ASC);
+CREATE TABLE IF NOT EXISTS durable_task_revisions (
+    task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    revision INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    objective TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    accepted INTEGER NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (task_id, revision)
+);
+CREATE TABLE IF NOT EXISTS durable_task_attempts (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    task_revision INTEGER NOT NULL,
+    responsible_agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    completed_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (record_revision > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_durable_task_attempts_task
+    ON durable_task_attempts(task_id, started_at ASC);
+CREATE TABLE IF NOT EXISTS durable_task_relationships (
+    parent_task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    child_task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    relation TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (parent_task_id, child_task_id)
+);
+CREATE INDEX IF NOT EXISTS idx_durable_task_relationships_child
+    ON durable_task_relationships(child_task_id);
+CREATE TABLE IF NOT EXISTS durable_task_evidence (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    attempt_id TEXT,
+    kind TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_durable_task_evidence_task
+    ON durable_task_evidence(task_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS durable_task_results (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    attempt_id TEXT NOT NULL,
+    task_revision INTEGER NOT NULL,
+    verified INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_durable_task_results_task
+    ON durable_task_results(task_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS durable_task_proposals (
+    task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    proposal_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (task_id, proposal_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_durable_task_proposals_proposal
+    ON durable_task_proposals(proposal_id);
+CREATE TABLE IF NOT EXISTS durable_waiting_conditions (
+    id TEXT PRIMARY KEY NOT NULL,
+    task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,
+    attempt_id TEXT,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    started_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (record_revision > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_task
+    ON durable_waiting_conditions(task_id, started_at ASC);
+CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_state
+    ON durable_waiting_conditions(state, started_at ASC);
+CREATE TABLE IF NOT EXISTS durable_wait_notifications (
+    waiting_id TEXT NOT NULL REFERENCES durable_waiting_conditions(id) ON DELETE CASCADE,
+    notification_key TEXT NOT NULL,
+    at INTEGER NOT NULL,
+    detail TEXT NOT NULL,
+    result_id TEXT,
+    PRIMARY KEY (waiting_id, notification_key)
+);
+CREATE TABLE IF NOT EXISTS durable_task_activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at INTEGER NOT NULL,
+    task_id TEXT,
+    attempt_id TEXT,
+    agent_id TEXT,
+    kind TEXT NOT NULL,
+    confirmed INTEGER NOT NULL,
+    summary_code TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_durable_task_activity_at
+    ON durable_task_activity(at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_task_activity_task
+    ON durable_task_activity(task_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_task_activity_agent
+    ON durable_task_activity(agent_id, id DESC);
 "#,
     },
 ];

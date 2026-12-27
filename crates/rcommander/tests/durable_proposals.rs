@@ -205,7 +205,7 @@ fn fresh_sqlite_initializes_schema_and_reopens_existing_database() {
             .unwrap()
             .schema_version()
             .unwrap(),
-        2
+        3
     );
     assert!(db_path.is_file());
     let (id, _) = propose_fix(&model);
@@ -218,7 +218,7 @@ fn fresh_sqlite_initializes_schema_and_reopens_existing_database() {
             .unwrap()
             .schema_version()
             .unwrap(),
-        2
+        3
     );
     assert_eq!(
         reopened.agent_repair_proposal(&id).unwrap().state,

@@ -1073,6 +1073,12 @@ impl SqliteProposalStore {
         &self.database
     }
 
+    /// Task store sharing this proposal store's open session database and serialized connection,
+    /// so proposals, recovery runs and durable tasks live in one profile-local database.
+    pub fn task_store(&self) -> crate::durable_tasks::SqliteTaskStore {
+        crate::durable_tasks::SqliteTaskStore::from_database(self.database.clone())
+    }
+
     pub fn schema_version(&self) -> Result<u32, StorageError> {
         self.database.schema_version()
     }
