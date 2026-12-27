@@ -1,3 +1,98 @@
+## 2026-12-27 — Milestone 2B.1: Background discovery and resource-aware verification
+
+**Goal.** Move interactive provider model discovery off the UI thread and make explicit Test
+inference resource-aware through one shared coordinator, with Wait/Defer/Cancel choices,
+fenced cancel/retry behavior and honest process-local boundaries, without breaking existing
+provider, chat, quota, privacy or workspace behavior.
+
+**Branch / commits.** `main`, pushed to `origin/main`:
+- `ec68d4ff6454cb2aee632545d4c72241521fe2d2` — implementation + docs + tests/locales/plan.
+- `6ef013af813f58c8505f89b1e24caa9c59161be3` — UI repaint scheduling while provider jobs/resource
+  waits are pending (final code SHA verified locally and in hosted CI).
+- This docs-only handoff/status commit follows on `main` (no code change).
+
+**Changed / new files.**
+- New: `crates/rc-runtime/src/verification_admission.rs`,
+  `crates/rcommander/src/model/provider_discovery_job.rs`,
+  `Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md`.
+- Changed: `crates/rc-runtime/src/{lib.rs,resource_coordination.rs}`,
+  `crates/rcommander/src/model/{mod.rs,provider_guide.rs,provider_inspection.rs,provider_verification_job.rs,routing.rs,setup_guide.rs,workloadpane.rs}`,
+  `crates/rcommander/src/ui/{app.rs,model_library_view.rs,provider_view.rs,setup_guide_view.rs}`,
+  `crates/rcommander/src/diagnostics_cli.rs`,
+  `crates/rcommander/tests/provider_capability_inspection.rs` (8 → 22 tests),
+  both locale trees `{locales,crates/rc-i18n/locales}/{en,cs,ar}.toml`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`,
+  `Docs/{HermesInteroperability,ResourceCoordination,DynamicProviderSetupGuide}-2026-12-*.md`.
+
+**Decisions.**
+- Discovery worker only collects; owner thread validates binding + credential generation +
+  remote permission and merges via existing `providers::observe` into the current catalogue.
+  Per-connection job, attempt id, states; duplicate clicks one call; stale/cancelled results
+  never publish or write evidence. Synchronous Options draft and post-install/remove callers
+  stayed transactional and are named in the design doc.
+- `ResourceCoordinator::recheck` semantics fixed to fail with `ReservationMissing` for unknown/
+  released/terminal claims; all callers reviewed; regression test added before fix.
+- Model owns one shared `Arc<Mutex<ResourceCoordinator>>` for local verification and Guide.
+  CLI labels its fresh process-local scope explicitly (`reservation_scope=process_local`,
+  `cross_process_reservations_visible=false`).
+- Verification route from resolved binding, never URL: metadata/cloud/local; loopback cloud
+  keeps cloud permission/quota and reserves no local memory; no fallback.
+- Local demand uses `estimated_need_bytes` with provenance; unknown demand/VRAM telemetry are
+  separate blocks with Wait/Defer/Cancel, never zero; waiting holds no reservation/slot/lock/
+  generation timeout; wake revalidates target/credential/auth/cancel/busy, admits once, then
+  fresh pre-dispatch recheck; lease owned by worker until exit/unwind.
+- Per-attempt scratch with RAII cleanup and owner-thread merge prevents old workers overwriting/
+  removing new evidence; ledger effects retained; existing 1..=64 token bound preserved.
+- Hermes working-session review added to `Docs/HermesInteroperability-2026-12-27.md` (verified
+  mechanisms vs observations vs hypotheses); no live MCP/ACP integration implemented.
+
+**Verification (final code SHA `6ef013af813f58c8505f89b1e24caa9c59161be3`).**
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` (Windows 11, isolated `RCOMMANDER_CONFIG_DIR`)
+  — **4518 passed / 0 failed / 45 ignored / 80 targets**; includes full `ui_smoke`.
+- Same full workspace in WSL Debian 13, Rust 1.101.0, isolated profile/target —
+  **4624 passed / 0 failed / 55 ignored / 80 targets**.
+- Focused: `provider_capability_inspection` 22/22, `verification_admission` 6/6,
+  `resource_coordination` 10/10, `i18n_keys` 5/5, setup-guide UI smoke 1/1, shared-resource
+  Guide test 1/1.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` — exit 0 (full 6m21s; final
+  rebuild 3m45s).
+- Release CLI smoke isolated profile: `--version` (`commit 6ef013af813f`),
+  `resources status --json`, `providers guide-tree --json` (`ok/passive`),
+  `providers list --json`, `config list --level=simple --json` all exit 0; owner
+  `settings.toml` SHA-256 unchanged (`206e67ec…8a`).
+- Hosted CI on `6ef013af`: Linux UI regressions run `52030234277` success; Quality gates run
+  `52030234276` success (Linux workspace format/tests/clippy/release + Windows auth guard;
+  opt-in SFTP/snapshots/artifact skipped as configured).
+
+**Deliverables / evidence.** All code, tests, EN/CS/AR locale updates (both trees), design and
+acceptance matrix in `Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md`, Hermes
+review in `Docs/HermesInteroperability-2026-12-27.md`, updated plan/status. Logs on this machine:
+`%LOCALAPPDATA%/Temp/rc_2b1_workspace2.log`, `rc_2b1_release2.log`, `rc_2b1_clippy.log`;
+WSL `/tmp/rc_2b1_wsl2.log`. Isolated test/release profiles only; owner profile untouched.
+
+**Known risks / unverified.** No live provider/cloud/Strata/LocalMaxxer/Ollama/service test;
+fixtures only. No cross-process resource visibility/daemon. No forced-CPU fallback path (insufficient
+VRAM → Wait/Defer/Cancel; unknown size blocks explicitly). No durable cross-restart task/wait
+registry or automatic replay; no parent/child handoff, agent tools, AI Guide assistant,
+executable plugins, LocalMaxxer management plugin, resident-model movement, FamilyHouse cleanup or
+live Hermes/MCP/ACP integration (all out of scope). `Model` has one active provider verification
+at a time; one discovery job per connection. Remaining synchronous listing paths named in the
+design doc. This docs-only handoff commit triggers its own hosted CI after the verified code SHA;
+check that run on the final docs commit if needed.
+
+**Blockers.** None for 2B.1.
+
+**Integration state.** Code committed and pushed to `origin/main`; both required hosted checks
+passed on `6ef013af813f58c8505f89b1e24caa9c59161be3`; no release/tag published. Untracked
+`hermes-backup-*.zip` and `package-lock.json` were deliberately left untouched/uncommitted.
+
+**Next recommended step.** Stop here per owner direction (last assignment of the day). Next
+scoped slice in the plan is 2C: expose provider inspection/diagnosis/proposals via scoped agent
+tools with identical results, denial without effects and audit; keep P2/HERM.3 handoff and the
+recorded follow-ups separate.
+
 ## 2026-12-27 — Next assignment, 2B.1 (planning only)
 
 Use [the 2B.1 brief](Docs/ProviderJobs-2026-12-27.md) for the next implementation. Start from

@@ -204,22 +204,33 @@ including 14 new 2B.1 tests) and headless unit tests in
 | Exit paths and routing | Runtime unit tests + integration wait/finish/cancel tests assert active reservation 0 after termination; `loopback_cloud_model_skips_local_resources_and_keeps_remote_permission_policy`: loopback cloud-marked model refused without remote permission, runs with permission despite zero local RAM/VRAM snapshot and reserves nothing; no local fallback; no process termination path added. |
 | CLI scope boundary | `resources_status_cli_labels_its_process_local_scope_boundary`: JSON `reservation_scope=process_local`, `cross_process_reservations_visible=false`, active reservations 0, explanatory note. |
 
-## 4. Verification record
-
-Fill/confirm final counts in [ImplementationStatus.md](../ImplementationStatus.md) after the
-workspace gates complete. Focused results during implementation:
+## 4. Verification record (final code `6ef013af813f58c8505f89b1e24caa9c59161be3`)
 
 - `cargo fmt --all --check` — clean.
-- `cargo clippy --locked --workspace --all-targets -- -D warnings` — clean.
-- `cargo test --locked -p rc-runtime --lib verification_admission` — 6 passed.
-- `cargo test --locked -p rc-runtime --lib resource_coordination` — 10 passed.
-- `cargo test --locked -p rcommander --test provider_capability_inspection` — 22 passed.
-- `cargo test --locked -p rcommander --lib guide_resource_overview_sees_reservations_made_through_the_shared_coordinator` — 1 passed.
-- `cargo test --locked -p rcommander --test i18n_keys` — 5 passed.
-- `cargo test --locked -p rcommander --test ui_smoke setup_guide` — 1 passed.
-- Full workspace, UI smoke, release build/CLI smoke, WSL Linux checks and hosted CI on the final
-  SHA: see ImplementationStatus.md (actual results, skips and any residual Windows
-  `rc-research` loopback flake are recorded there honestly).
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` (Windows 11, isolated `RCOMMANDER_CONFIG_DIR`)
+  — **4518 passed / 0 failed / 45 ignored / 80 targets**, including full `ui_smoke`; no
+  `rc-research` flake occurred in this run.
+- Same full workspace in WSL Debian GNU/Linux 13, Rust 1.101.0, isolated profile/target —
+  **4624 passed / 0 failed / 55 ignored / 80 targets**.
+- Focused: `verification_admission` 6/6, `resource_coordination` 10/10,
+  `provider_capability_inspection` 22/22, `i18n_keys` 5/5, setup-guide UI smoke 1/1,
+  shared-resource Guide test 1/1.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` — exit 0 (first full build
+  6m21s; final incremental rebuild 3m45s).
+- Release CLI smoke on an isolated profile: `--version` (`commit 6ef013af813f`),
+  `resources status --json` (`reservation_scope=process_local`,
+  `cross_process_reservations_visible=false`), `providers guide-tree --json` (`ok/passive`),
+  `providers list --json`, `config list --level=simple --json` all exit 0; owner
+  `settings.toml` SHA-256 unchanged.
+- Hosted CI on `6ef013af813f58c8505f89b1e24caa9c59161be3`:
+  [Linux UI regressions run 52030234277](https://github.com/afrowaveltd/RCommander/actions/runs/52030234277)
+  succeeded; [Quality gates run 52030234276](https://github.com/afrowaveltd/RCommander/actions/runs/52030234276)
+  succeeded (Linux workspace format/tests/clippy/release and Windows authentication guard;
+  opt-in SFTP/snapshot/artifact jobs skipped as configured). Earlier intermediate commit
+  `ec68d4ff` had Linux UI success and a Quality gates run superseded by the newer push.
+- Full details, counts, skips and residual gaps are recorded in
+  [ImplementationStatus.md](../ImplementationStatus.md).
 
 ## 5. Honest gaps and follow-ups (not in 2B.1)
 

@@ -1,3 +1,98 @@
+## 2026-12-27 — Milestone 2B.1 — Background discovery and resource-aware verification
+
+Design, contracts, acceptance mapping, verification record and honest limits:
+[Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md](Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md).
+The Hermes working-environment review is appended to
+[Docs/HermesInteroperability-2026-12-27.md](Docs/HermesInteroperability-2026-12-27.md).
+Status: implemented and fixture-verified with isolated temporary profiles/loopback fixtures.
+No live provider, cloud service, Strata host, LocalMaxxer or other engine was contacted or
+started; no paid inference, model download, release tag or publication; owner profile, wallet,
+models and running services untouched.
+
+Delivered:
+- **Background discovery** (`crates/rcommander/src/model/provider_discovery_job.rs`): per-connection
+  `WizardTask` worker collects models/listing source/surface only; owner thread revalidates
+  connection binding, credential generation and remote policy before merging through existing
+  `providers::observe` into the current live catalogue. States Running/CancelRequested/Stopped/
+  Finished/Failed/TimedOut/Stale; duplicate clicks while running coalesce to one call; cancelled/
+  stale/superseded results never merge; failed listing preserves manual models and catalogue;
+  unrelated edits survive. Interactive callers moved off UI thread: Setup Guide (including
+  LocalMaxxer discover), Providers, Model Library, workload repair. Synchronous kept by name:
+  Options draft (`ui/dialogs.rs`), post-install (`model/install.rs`), post-remove
+  (`model/remove.rs`), compatibility `discover_models`/`discover_connection_in`.
+- **Shared resource coordinator**: `Model` owns one `Arc<Mutex<ResourceCoordinator>>` used by
+  local verification admission and `guide_resource_lines()`, which now lists live reservations
+  (owner, agent, workload/attempt scope, provider, engine, model, RAM/VRAM/context) and the
+  process-local boundary. `ResourceCoordinator::recheck` now returns
+  `ResourceBlock::ReservationMissing` for unknown/released/terminal claims; callers reviewed
+  (only coordinator tests previously; new verification lease now); regression test added.
+  CLI `resources status` labels `reservation_scope=process_local`,
+  `cross_process_reservations_visible=false` and explains the boundary.
+- **Resource-aware verification** (`rc-runtime/src/verification_admission.rs`,
+  `model/provider_verification_job.rs`): route from effective resolved binding (metadata/local/
+  cloud; loopback cloud keeps cloud permission/quota policy and reserves no local memory; no
+  fallback); local demand from existing `estimated_need_bytes` with provenance; explicit unknown
+  demand and separate unknown VRAM telemetry; Wait/Defer/Cancel states; waiting is bounded data
+  only (120 s deadline, 1/2/4/5/5 s backoff, no reservation/slot/lock/generation timeout); wake
+  revalidates binding, credential generation, authorization, cancellation, busy state, fresh
+  admission and fresh pre-dispatch recheck; expired/released/missing/superseded claims never
+  start. Per-attempt scratch path with RAII cleanup; worker owns reservation lease until exit/
+  unwind so cancel does not advertise capacity free early; evidence merged only by owner after
+  revalidation; ledger effects retained. Existing 1..=64 output bound, dispatcher, egress,
+  quota ledger and transport controls unchanged.
+- **UI/i18n**: Setup Guide and Providers show verification state/block reason/provenance and
+  localized Wait/Defer/Cancel, cancellation/stopped/timed-out/stale distinction, discovery state
+  and cancel/retry; app repaints while a provider job is pending/waiting for scheduled recheck.
+  EN/CS/AR additions in both locale trees (`locales/` and `crates/rc-i18n/locales/`); RTL-safe.
+- **Hermes engineering review**: verified mechanisms, session observations, hypotheses,
+  deficiencies, proposed MCP/ACP path and desired future improvements recorded in the
+  interoperability document; no live Hermes/RC integration implemented.
+
+Verification (final code commit `6ef013af813f58c8505f89b1e24caa9c59161be3`; implementation
+`ec68d4ff6454cb2aee632545d4c72241521fe2d2` plus repaint fix; this handoff/status documentation
+commit follows):
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` on Windows 11 with isolated
+  `RCOMMANDER_CONFIG_DIR` — **4518 passed / 0 failed / 45 ignored / 80 targets** (includes
+  `ui_smoke`; no Windows `rc-research` flake occurred in this run).
+- Same full workspace command in WSL Debian GNU/Linux 13 with Rust 1.101.0 and isolated
+  profile/target — **4624 passed / 0 failed / 55 ignored / 80 targets**.
+- Focused: `provider_capability_inspection` 22/22, `verification_admission` 6/6,
+  `resource_coordination` 10/10, `i18n_keys` 5/5, setup-guide UI smoke 1/1, shared-resource
+  Guide test 1/1, `rc-runtime --lib provider_` clean.
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` — exit 0 (first full build
+  6m21s; final incremental rebuild after repaint fix 3m45s).
+- Release CLI smoke on an isolated profile: `--version` (`commit 6ef013af813f`),
+  `resources status --json` (`reservation_scope=process_local`,
+  `cross_process_reservations_visible=false`), `providers guide-tree --json`
+  (`ok`, `passive`), `providers list --json`, `config list --level=simple --json` — all exit 0;
+  owner `settings.toml` SHA-256 unchanged (`206e67ecb824268c3d30c0d21457007f3ddae13e522733ed165b1bbc6373198a`).
+- Hosted CI on `6ef013af813f58c8505f89b1e24caa9c59161be3`:
+  [Linux UI regressions run 52030234277](https://github.com/afrowaveltd/RCommander/actions/runs/52030234277)
+  succeeded, and
+  [Quality gates run 52030234276](https://github.com/afrowaveltd/RCommander/actions/runs/52030234276)
+  succeeded (Linux workspace format/tests/clippy/release + Windows authentication guard; opt-in
+  snapshot/SFTP/artifact jobs skipped as configured). Earlier run on intermediate `ec68d4ff`
+  Linux UI succeeded and Quality gates was superseded/cancelled by the newer push.
+
+Known limits / not in this slice:
+- No live provider/service/host verification; all new runtime tests are deterministic loopback
+  fixture tests with controlled clock/barrier. No paid inference, downloads, releases or engine
+  starts.
+- Cross-process reservations are not visible (no daemon); Guide/CLI label the process-local
+  scope. External GPU usage remains aggregate telemetry only when available.
+- No durable task/wait registry, automatic restart replay, parent/child handoff, agent-facing
+  tools, AI Guide assistant, executable plugins, LocalMaxxer management plugin, resident model
+  movement, FamilyHouse cleanup or live Hermes/MCP/ACP integration.
+- No forced-CPU fallback is wired in the current dispatcher; insufficient VRAM offers
+  Wait/Defer/Cancel, and unknown model size blocks with explicit provenance (never reserves zero).
+- Options draft and post-install/remove discovery remain synchronous inside their transactions;
+  one active provider verification across connections and one discovery job per connection.
+- Existing follow-ups remain: Guide-inline connection/model creation, persisted observed Strata
+  surface, active consumed-context measurement, extending shared admission to chat/scheduler/
+  benchmarks/model loading, P2 durable waits and HERM.3 handoff.
+
 # Implementation Status
 
 ## 2026-12-27 — 2B closeout and 2B.1 planning
