@@ -1857,6 +1857,70 @@ mod tests {
         }
     }
 
+    /// Deterministic release gate for the loopback fixture: the server sends response headers
+    /// and one initial chunk, then waits until the test has issued its pause before sending the
+    /// rest. Transfers therefore cannot race past the pause point on a loaded machine.
+    #[derive(Clone)]
+    struct HoldGate {
+        state: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl HoldGate {
+        fn new() -> Self {
+            Self {
+                state: Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new())),
+            }
+        }
+
+        fn release(&self) {
+            let (lock, ready) = &*self.state;
+            let mut released = lock.lock().unwrap();
+            *released = true;
+            ready.notify_all();
+        }
+
+        fn wait(&self, timeout: Duration) {
+            let (lock, ready) = &*self.state;
+            let mut released = lock.lock().unwrap();
+            let deadline = Instant::now() + timeout;
+            while !*released {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let (guard, result) = ready.wait_timeout(released, remaining).unwrap();
+                released = guard;
+                if result.timed_out() {
+                    break;
+                }
+            }
+        }
+    }
+
+    fn serve_bytes_gated(content: Vec<u8>, gate: HoldGate) -> FixtureServer {
+        FixtureServer::spawn(move |_index, socket| {
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\nETag: \"etag-1\"\r\n\r\n",
+                content.len()
+            );
+            if socket.write_all(head.as_bytes()).is_err() {
+                return;
+            }
+            let initial = content.len().min(1024);
+            if initial > 0 && socket.write_all(&content[..initial]).is_err() {
+                return;
+            }
+            // Hold the rest of the body until the test has deterministically requested pause.
+            gate.wait(Duration::from_secs(10));
+            for piece in content[initial..].chunks(8 * 1024) {
+                if socket.write_all(piece).is_err() {
+                    return;
+                }
+            }
+            let _ = socket.shutdown(std::net::Shutdown::Write);
+        })
+    }
+
     fn serve_bytes(
         content: Vec<u8>,
         delay: Duration,
@@ -2292,7 +2356,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("cfg");
         let content: Vec<u8> = (0..256 * 1024).map(|i| (i % 197) as u8).collect();
-        let server = serve_bytes(content.clone(), Duration::from_millis(4), 8 * 1024, None);
+        let gate = HoldGate::new();
+        let server = serve_bytes_gated(content.clone(), gate.clone());
         let mut model = app(&config, dir.path());
         model.hf_storage_create_default().unwrap();
         model.hf_storage_refresh();
@@ -2330,6 +2395,9 @@ mod tests {
         for id in &ids {
             assert!(model.hf_download_pause_job(*id));
         }
+        // Release the fixture only after both pause requests are recorded so neither transfer
+        // can complete before pause on a loaded machine.
+        gate.release();
         assert!(wait_until(&mut model, Duration::from_secs(5), |model| {
             !model.hf_download_running()
                 && model
@@ -2349,12 +2417,17 @@ mod tests {
             Duration::from_secs(5),
             |model| { !model.hf_download.scanning && model.hf_download.recovered.len() == 2 }
         ));
+        let recovered_states: Vec<_> = restarted
+            .hf_download
+            .recovered
+            .iter()
+            .map(|job| (job.receipt_id.clone(), job.recovery, job.detail.clone()))
+            .collect();
         assert!(
-            restarted
-                .hf_download
-                .recovered
+            recovered_states
                 .iter()
-                .all(|job| job.recovery == RecoveryState::Resumable)
+                .all(|(_, recovery, _)| *recovery == RecoveryState::Resumable),
+            "paused transfers must reconcile as resumable: {recovered_states:?}"
         );
         let queued = restarted.hf_download_resume_all_recovered().unwrap();
         assert_eq!(queued, 2);

@@ -2572,7 +2572,23 @@ fn cancelled_metadata_attempt_cannot_overwrite_or_remove_retried_evidence() {
     assert!(wait_until(Duration::from_secs(3), || {
         server.state.request_count() >= 2
     }));
-    sleep(Duration::from_millis(150));
+    // Wait for an explicit completion condition (the cancelled worker drops its ScratchGuard
+    // after its late result returns) instead of assuming a fixed shutdown latency.
+    assert!(
+        wait_until(Duration::from_secs(5), || {
+            std::fs::read_dir(profile.path())
+                .map(|entries| {
+                    entries.filter_map(Result::ok).all(|entry| {
+                        !entry
+                            .file_name()
+                            .to_string_lossy()
+                            .starts_with("provider-evidence-job-")
+                    })
+                })
+                .unwrap_or(false)
+        }),
+        "the cancelled metadata worker must finish and remove its scratch file"
+    );
     assert!(!model.poll_provider_verification());
     let after_late_first = model.provider_verification_view().unwrap();
     assert_eq!(after_late_first.attempt, second.attempt);
