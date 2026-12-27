@@ -2255,6 +2255,24 @@ pub struct ConfigProposal {
     pub requires_owner_approval: bool,
 }
 
+/// Restart-safe reference to the existing configuration-history material. The snapshot itself is
+/// never serialized inside an ordinary receipt; it stays in the bounded history store.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApplyReceiptReference {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_file_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after_file_digest: Option<String>,
+    #[serde(default)]
+    pub before_revision: u64,
+    #[serde(default)]
+    pub after_revision: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ApplyReceipt {
     pub proposal_id: String,
@@ -2263,8 +2281,44 @@ pub struct ApplyReceipt {
     pub after_revision: u64,
     pub changes: Vec<PlannedChange>,
     pub reverted: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub durable: Option<ApplyReceiptReference>,
     #[serde(skip)]
     before: Option<Settings>,
+}
+
+impl ApplyReceipt {
+    /// Attach the restart-safe history reference to a freshly applied receipt.
+    pub fn with_durable_reference(mut self, reference: ApplyReceiptReference) -> Self {
+        self.durable = Some(reference);
+        self
+    }
+
+    /// Rebuild an owner-facing receipt from durable evidence after restart. The settings
+    /// snapshot is deliberately absent; revert uses the referenced history version instead.
+    pub fn from_persisted(
+        proposal_id: impl Into<String>,
+        step_id: impl Into<String>,
+        before_revision: u64,
+        after_revision: u64,
+        reverted: bool,
+        reference: ApplyReceiptReference,
+    ) -> Self {
+        Self {
+            proposal_id: proposal_id.into(),
+            step_id: step_id.into(),
+            before_revision,
+            after_revision,
+            changes: Vec::new(),
+            reverted,
+            durable: Some(reference),
+            before: None,
+        }
+    }
+
+    pub fn has_snapshot(&self) -> bool {
+        self.before.is_some()
+    }
 }
 
 /// Stable FNV-1a revision of the serialized settings. Used to detect stale proposals and edits.
@@ -2550,6 +2604,7 @@ pub fn apply(
         after_revision: revision(settings),
         changes,
         reverted: false,
+        durable: None,
         before: Some(before),
     })
 }

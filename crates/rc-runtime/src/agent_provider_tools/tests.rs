@@ -97,6 +97,7 @@ impl Fixture {
             host_version: "0.1.0".into(),
             evidence_path: Some(self.profile.path().join("provider-evidence.json")),
             credentials: BTreeMap::new(),
+            credential_fingerprints: BTreeMap::new(),
             credential_generations: self
                 .settings
                 .agent
@@ -1080,6 +1081,7 @@ fn stale_and_unauthorized_proposals_are_refused_without_effects() {
         definition_dirs: &definition_dirs,
         plugin_root: &plugin_root,
         credential_generation,
+        credential_fingerprint: None,
         permissions: &fixture.permissions,
         now: NOW,
     };
@@ -1232,6 +1234,7 @@ fn model_identity_change_makes_a_proposal_stale() {
         definition_dirs: &definition_dirs,
         plugin_root: &plugin_root,
         credential_generation: 0,
+        credential_fingerprint: None,
         permissions: &fixture.permissions,
         now: NOW,
     };
@@ -1293,6 +1296,7 @@ fn action_only_proposal_application_never_changes_configuration() {
         definition_dirs: &definition_dirs,
         plugin_root: &plugin_root,
         credential_generation: 0,
+        credential_fingerprint: None,
         permissions: &fixture.permissions,
         now: NOW,
     };
@@ -1957,6 +1961,7 @@ fn proposals_bind_the_preparing_agent_and_are_never_published_when_withheld() {
         definition_dirs: &context.definition_dirs,
         plugin_root: &context.plugin_root,
         credential_generation: 0,
+        credential_fingerprint: None,
         permissions: &context.permissions,
         now: base_now,
     };
@@ -1979,6 +1984,7 @@ fn proposals_bind_the_preparing_agent_and_are_never_published_when_withheld() {
         definition_dirs: &context.definition_dirs,
         plugin_root: &context.plugin_root,
         credential_generation: 0,
+        credential_fingerprint: None,
         permissions: &fixture.permissions,
         now: base_now,
     };
@@ -2021,6 +2027,7 @@ fn expired_grant_refuses_pending_proposal_review() {
         definition_dirs: &definition_dirs,
         plugin_root: &plugin_root,
         credential_generation: 0,
+        credential_fingerprint: None,
         permissions: &fixture.permissions,
         now: NOW + 11,
     };
@@ -2177,6 +2184,7 @@ fn repeated_preparation_never_reuses_an_older_proposal_binding_or_state() {
         definition_dirs: &definition_dirs,
         plugin_root: &plugin_root,
         credential_generation: 0,
+        credential_fingerprint: None,
         permissions: &fixture.permissions,
         now: NOW + 2,
     };
@@ -2302,6 +2310,7 @@ fn proposal_review_refuses_a_grant_whose_scope_changed_after_preparation() {
         definition_dirs: &definition_dirs,
         plugin_root: &plugin_root,
         credential_generation: 0,
+        credential_fingerprint: None,
         permissions: &fixture.permissions,
         now: NOW,
     };

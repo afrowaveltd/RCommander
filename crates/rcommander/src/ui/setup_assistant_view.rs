@@ -773,6 +773,14 @@ fn handle_card_actions(model: &mut Model, card_actions: ProposalCardActions, con
                 };
                 model.setup_assistant.status_is_error = true;
             }
+            Err(ProposalReviewError::Storage(failure)) => {
+                model.setup_assistant.status_message = format!(
+                    "{} ({})",
+                    model.t("agent.proposals.storage_failure"),
+                    failure.code
+                );
+                model.setup_assistant.status_is_error = true;
+            }
         }
     }
     if let Some(id) = card_actions.reject {
@@ -804,6 +812,14 @@ fn handle_card_actions(model: &mut Model, card_actions: ProposalCardActions, con
             }
             Err(ProposalReviewError::Config(error)) => {
                 model.setup_assistant.status_message = error.to_string();
+                model.setup_assistant.status_is_error = true;
+            }
+            Err(ProposalReviewError::Storage(failure)) => {
+                model.setup_assistant.status_message = format!(
+                    "{} ({})",
+                    model.t("agent.proposals.storage_failure"),
+                    failure.code
+                );
                 model.setup_assistant.status_is_error = true;
             }
         }

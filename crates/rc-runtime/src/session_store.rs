@@ -1,0 +1,804 @@
+//! First bounded slice of the planned shared persistence foundation (Milestone 2E.1).
+//!
+//! This module owns the SQLite connection, explicit schema versioning/migrations and the
+//! database-independent error taxonomy. Typed storage contracts live in
+//! [`crate::durable_proposals`] and [`crate::workplace_view`]; SQL text and `rusqlite` types never
+//! leave this module or the SQLite implementation behind those contracts.
+//!
+//! Durability contract: writes use `BEGIN IMMEDIATE`, `PRAGMA synchronous = FULL` and WAL mode,
+//! so a committed transition survives process termination and power loss to the extent the local
+//! filesystem honours SQLite's fsync contract. SQLite durability is a **different boundary** from
+//! the configuration file publication in `rc_core::config_history`; the proposal journal in
+//! `durable_proposals` records intent across both boundaries and reconciles uncertain outcomes.
+//!
+//! The database is local and offline; no external database server is required. Existing
+//! databases are never silently deleted or recreated. A newer unsupported schema, a corrupt file
+//! or a failed migration leaves the file untouched and returns a categorized error.
+
+use rc_core::checksum::{Algorithm, hash_bytes};
+use rusqlite::{
+    Connection, Error as SqlError, ErrorCode, OptionalExtension, Transaction, TransactionBehavior,
+};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::Duration;
+
+/// File name of the shared local database inside one RCommander profile directory.
+pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
+
+/// Schema version written and understood by this build.
+pub const SESSION_SCHEMA_VERSION: u32 = 1;
+
+/// Maximum number of records returned by one bounded page query.
+pub const MAX_PAGE_LIMIT: usize = 200;
+/// Default bounded page size.
+pub const DEFAULT_PAGE_LIMIT: usize = 50;
+/// Default SQLite busy timeout. Long enough for ordinary concurrent readers, short enough not to
+/// block a UI interaction noticeably when another process holds the write lock.
+pub const DEFAULT_BUSY_TIMEOUT_MS: u64 = 1000;
+
+/// Stable non-secret identity for one profile directory. It is stored in the session database
+/// metadata so a database copied into another profile is refused instead of exposing records.
+pub fn profile_identity(profile: &Path) -> String {
+    let canonical = std::fs::canonicalize(profile).unwrap_or_else(|_| profile.to_path_buf());
+    hash_bytes(canonical.to_string_lossy().as_bytes(), Algorithm::Sha256)
+}
+
+/// Stable error categories for storage failures. Database-specific error text is kept in the
+/// detail string only and is never used for control flow or localization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StorageError {
+    Unavailable(String),
+    Locked(String),
+    DiskFull(String),
+    Corrupt(String),
+    UnsupportedSchema { found: u32, supported: u32 },
+    MigrationFailed { from: u32, to: u32, reason: String },
+    ProfileMismatch(String),
+    ReadOnly(String),
+    Io(String),
+    Constraint(String),
+    InvalidRecord(String),
+    Conflict { expected: u64, found: u64 },
+    NotFound(String),
+}
+
+impl StorageError {
+    /// Stable machine-readable code suitable for audit, UI and tests.
+    pub fn code(&self) -> &'static str {
+        match self {
+            StorageError::Unavailable(_) => "storage_unavailable",
+            StorageError::Locked(_) => "storage_locked",
+            StorageError::DiskFull(_) => "disk_full",
+            StorageError::Corrupt(_) => "storage_corrupt",
+            StorageError::UnsupportedSchema { .. } => "schema_unsupported",
+            StorageError::MigrationFailed { .. } => "migration_failed",
+            StorageError::ProfileMismatch(_) => "profile_mismatch",
+            StorageError::ReadOnly(_) => "storage_read_only",
+            StorageError::Io(_) => "storage_io_error",
+            StorageError::Constraint(_) => "constraint_violation",
+            StorageError::InvalidRecord(_) => "invalid_record",
+            StorageError::Conflict { .. } => "transition_conflict",
+            StorageError::NotFound(_) => "record_not_found",
+        }
+    }
+
+    /// Short, secret-free description safe to retain for diagnostics.
+    pub fn detail(&self) -> String {
+        match self {
+            StorageError::Unavailable(detail)
+            | StorageError::Locked(detail)
+            | StorageError::DiskFull(detail)
+            | StorageError::Corrupt(detail)
+            | StorageError::ReadOnly(detail)
+            | StorageError::Io(detail)
+            | StorageError::Constraint(detail)
+            | StorageError::InvalidRecord(detail)
+            | StorageError::ProfileMismatch(detail) => detail.clone(),
+            StorageError::UnsupportedSchema { found, supported } => {
+                format!("database schema {found} is newer than supported schema {supported}")
+            }
+            StorageError::MigrationFailed { from, to, reason } => {
+                format!("migration {from} -> {to} failed: {reason}")
+            }
+            StorageError::Conflict { expected, found } => {
+                format!("expected record revision {expected}, found {found}")
+            }
+            StorageError::NotFound(id) => format!("record {id} was not found"),
+        }
+    }
+
+    /// Convert to a small serializable failure record for UI/model state without exposing paths
+    /// or internal error strings that could carry profile information.
+    pub fn failure(&self) -> StorageFailure {
+        StorageFailure {
+            code: self.code().to_string(),
+        }
+    }
+}
+
+impl std::fmt::Display for StorageError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.code(), self.detail())
+    }
+}
+
+impl std::error::Error for StorageError {}
+
+/// Secret-free storage failure retained by the application model.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StorageFailure {
+    pub code: String,
+}
+
+/// Deterministic fault injection for tests. Faults are one-shot and only installed explicitly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StorageFault {
+    DiskFullOnCommit,
+    LockedOnCommit,
+    UnavailableOnOpen,
+    MigrationFailedAt(u32),
+}
+
+#[derive(Clone, Debug)]
+struct OpenOptions {
+    busy_timeout_ms: u64,
+    fault: Option<StorageFault>,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self {
+            busy_timeout_ms: DEFAULT_BUSY_TIMEOUT_MS,
+            fault: None,
+        }
+    }
+}
+
+struct Migration {
+    version: u32,
+    sql: &'static str,
+}
+
+const MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    sql: r#"
+CREATE TABLE IF NOT EXISTS durable_proposals (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    proposal_type TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    repair_kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    recovery_state TEXT NOT NULL,
+    recovery_reason TEXT,
+    connection_id TEXT NOT NULL,
+    model_id TEXT,
+    requesting_agent_id TEXT,
+    preparing_agent_id TEXT NOT NULL,
+    serving_model_id TEXT NOT NULL,
+    parent_task_id TEXT,
+    attempt_id TEXT,
+    baseline_revision TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_durable_proposals_state
+    ON durable_proposals(state, recovery_state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_proposals_connection
+    ON durable_proposals(connection_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_proposals_agent
+    ON durable_proposals(preparing_agent_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_durable_proposals_parent
+    ON durable_proposals(parent_task_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS durable_proposal_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    proposal_id TEXT NOT NULL REFERENCES durable_proposals(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    detail TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_durable_proposal_events_proposal
+    ON durable_proposal_events(proposal_id, id);
+"#,
+}];
+
+/// SQLite connection wrapper for the shared local session database.
+///
+/// All methods are synchronous, quick and bounded; callers that have a long UI turn should call
+/// them outside hot paint loops. One connection is serialized with a mutex and each transaction
+/// uses `BEGIN IMMEDIATE`, which also makes competing threads/processes conflict cleanly rather
+/// than silently interleaving.
+pub struct SessionDatabase {
+    path: PathBuf,
+    connection: Mutex<Connection>,
+    fault: Mutex<Option<StorageFault>>,
+}
+
+impl SessionDatabase {
+    /// Open an existing database or initialize a new one in `path`.
+    ///
+    /// Existing files are opened read-write without truncation. If the file is corrupt, belongs
+    /// to another schema or has a newer schema version, the error is returned and the file is
+    /// left intact for manual recovery.
+    pub fn open_or_create(path: impl AsRef<Path>) -> Result<Self, StorageError> {
+        Self::open_with_options(path.as_ref(), OpenOptions::default())
+    }
+
+    /// Open a database for a specific profile and bind fresh databases to that profile's
+    /// non-secret identity digest. A database copied from another profile is refused untouched.
+    pub fn open_for_profile(
+        path: impl AsRef<Path>,
+        profile_id: &str,
+    ) -> Result<Self, StorageError> {
+        let database = Self::open_or_create(path)?;
+        database.verify_or_bind_profile(profile_id)?;
+        Ok(database)
+    }
+
+    fn verify_or_bind_profile(&self, profile_id: &str) -> Result<(), StorageError> {
+        if profile_id.is_empty() {
+            return Err(StorageError::ProfileMismatch(
+                "profile identity is empty".into(),
+            ));
+        }
+        self.write(|transaction| {
+            let existing: Option<String> = transaction
+                .query_row(
+                    "SELECT value FROM session_meta WHERE key = 'profile_id'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(map_sql_error)?;
+            match existing {
+                Some(stored) if stored != profile_id => Err(StorageError::ProfileMismatch(
+                    "database belongs to another profile".into(),
+                )),
+                Some(_) => Ok(()),
+                None => {
+                    transaction
+                        .execute(
+                            "INSERT INTO session_meta(key, value) VALUES ('profile_id', ?1)",
+                            [profile_id],
+                        )
+                        .map_err(map_sql_error)?;
+                    Ok(())
+                }
+            }
+        })
+    }
+
+    /// Test seam: open with a short lock timeout and/or one deterministic fault.
+    #[doc(hidden)]
+    pub fn open_with_fault_for_test(
+        path: impl AsRef<Path>,
+        fault: StorageFault,
+    ) -> Result<Self, StorageError> {
+        Self::open_with_options(
+            path.as_ref(),
+            OpenOptions {
+                busy_timeout_ms: 100,
+                fault: Some(fault),
+            },
+        )
+    }
+
+    /// Test seam: open with a custom busy timeout. Used to prove lock contention is categorized
+    /// without waiting for the production timeout.
+    #[doc(hidden)]
+    pub fn open_with_timeout_for_test(
+        path: impl AsRef<Path>,
+        busy_timeout_ms: u64,
+    ) -> Result<Self, StorageError> {
+        Self::open_with_options(
+            path.as_ref(),
+            OpenOptions {
+                busy_timeout_ms,
+                fault: None,
+            },
+        )
+    }
+
+    fn open_with_options(path: &Path, options: OpenOptions) -> Result<Self, StorageError> {
+        if options.fault == Some(StorageFault::UnavailableOnOpen) {
+            return Err(StorageError::Unavailable(
+                "simulated database unavailability".into(),
+            ));
+        }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| StorageError::Unavailable(error.to_string()))?;
+        }
+        let connection = Connection::open(path).map_err(map_sql_error)?;
+        connection
+            .busy_timeout(Duration::from_millis(options.busy_timeout_ms))
+            .map_err(map_sql_error)?;
+        // Refuse a newer schema before any pragma that could modify the file or journal mode, so
+        // an unsupported future database is left byte-for-byte untouched for a newer build.
+        if table_exists(&connection, "session_meta")? {
+            let version = read_schema_version(&connection)?;
+            if version > SESSION_SCHEMA_VERSION {
+                return Err(StorageError::UnsupportedSchema {
+                    found: version,
+                    supported: SESSION_SCHEMA_VERSION,
+                });
+            }
+        }
+        // WAL improves crash consistency and reader/writer concurrency; synchronous=FULL makes
+        // durable commits fsync the WAL. Both pragmas are best-effort for existing read-only or
+        // special files, whose subsequent write will still produce the categorized error.
+        let _: String = connection
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .map_err(map_sql_error)?;
+        connection
+            .execute_batch("PRAGMA synchronous = FULL; PRAGMA foreign_keys = ON;")
+            .map_err(map_sql_error)?;
+        let database = Self {
+            path: path.to_path_buf(),
+            connection: Mutex::new(connection),
+            fault: Mutex::new(options.fault.clone()),
+        };
+        database.initialize_or_migrate(options.fault.as_ref())?;
+        Ok(database)
+    }
+
+    /// Path of the database file, for diagnostics and tests.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Current explicit schema version stored in the database.
+    pub fn schema_version(&self) -> Result<u32, StorageError> {
+        self.read(read_schema_version)
+    }
+
+    /// Install a one-shot fault for the next write transaction.
+    #[doc(hidden)]
+    pub fn inject_fault_once(&self, fault: StorageFault) {
+        if let Ok(mut slot) = self.fault.lock() {
+            *slot = Some(fault);
+        }
+    }
+
+    fn initialize_or_migrate(&self, open_fault: Option<&StorageFault>) -> Result<(), StorageError> {
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let has_meta = table_exists(&connection, "session_meta")?;
+        if !has_meta {
+            let user_tables: i64 = connection
+                .query_row(
+                    "SELECT count(*) FROM sqlite_master WHERE type = 'table' \
+                     AND name NOT LIKE 'sqlite_%'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(map_sql_error)?;
+            if user_tables > 0 {
+                return Err(StorageError::Corrupt(
+                    "database has unrecognized tables and no session schema metadata".into(),
+                ));
+            }
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(map_sql_error)?;
+            transaction
+                .execute_batch(
+                    "CREATE TABLE session_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);\
+                     INSERT INTO session_meta(key, value) VALUES ('schema_version', '0');",
+                )
+                .map_err(map_sql_error)?;
+            transaction.commit().map_err(map_sql_error)?;
+        }
+        let current = read_schema_version(&connection)?;
+        if current > SESSION_SCHEMA_VERSION {
+            return Err(StorageError::UnsupportedSchema {
+                found: current,
+                supported: SESSION_SCHEMA_VERSION,
+            });
+        }
+        let mut version = current;
+        for migration in MIGRATIONS.iter().filter(|m| m.version > current) {
+            if matches!(open_fault, Some(StorageFault::MigrationFailedAt(v)) if *v == migration.version)
+            {
+                return Err(StorageError::MigrationFailed {
+                    from: version,
+                    to: migration.version,
+                    reason: "simulated migration failure".into(),
+                });
+            }
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|error| StorageError::MigrationFailed {
+                    from: version,
+                    to: migration.version,
+                    reason: error.to_string(),
+                })?;
+            transaction.execute_batch(migration.sql).map_err(|error| {
+                StorageError::MigrationFailed {
+                    from: version,
+                    to: migration.version,
+                    reason: error.to_string(),
+                }
+            })?;
+            transaction
+                .execute(
+                    "UPDATE session_meta SET value = ?1 WHERE key = 'schema_version'",
+                    [migration.version.to_string()],
+                )
+                .map_err(|error| StorageError::MigrationFailed {
+                    from: version,
+                    to: migration.version,
+                    reason: error.to_string(),
+                })?;
+            transaction
+                .commit()
+                .map_err(|error| StorageError::MigrationFailed {
+                    from: version,
+                    to: migration.version,
+                    reason: error.to_string(),
+                })?;
+            version = migration.version;
+        }
+        Ok(())
+    }
+
+    /// Run a read-only closure while holding the connection mutex.
+    pub(crate) fn read<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        action(&connection)
+    }
+
+    /// Run one write transaction (`BEGIN IMMEDIATE`) with optional one-shot fault injection.
+    pub(crate) fn write<T>(
+        &self,
+        action: impl FnOnce(&Transaction<'_>) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let fault = self
+            .fault
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if matches!(fault, Some(StorageFault::UnavailableOnOpen)) {
+            return Err(StorageError::Unavailable(
+                "simulated database unavailability".into(),
+            ));
+        }
+        let mut connection = self
+            .connection
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(map_sql_error)?;
+        let result = action(&transaction)?;
+        match fault {
+            Some(StorageFault::DiskFullOnCommit) => {
+                drop(transaction);
+                Err(StorageError::DiskFull(
+                    "simulated disk full before commit".into(),
+                ))
+            }
+            Some(StorageFault::LockedOnCommit) => {
+                drop(transaction);
+                Err(StorageError::Locked(
+                    "simulated lock contention before commit".into(),
+                ))
+            }
+            _ => transaction.commit().map_err(map_sql_error).map(|()| result),
+        }
+    }
+}
+
+/// Test seam: rewrite the stored schema version or proposal payload without going through the
+/// typed contract, to simulate an externally modified or newer database file.
+#[doc(hidden)]
+pub fn test_only_replace_proposal_json(
+    path: impl AsRef<Path>,
+    id: &str,
+    new_json: &str,
+) -> Result<(), StorageError> {
+    let connection = Connection::open(path).map_err(map_sql_error)?;
+    connection
+        .execute(
+            "UPDATE durable_proposals SET record_json = ?1 WHERE id = ?2",
+            rusqlite::params![new_json, id],
+        )
+        .map_err(map_sql_error)?;
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn test_only_set_schema_version(
+    path: impl AsRef<Path>,
+    version: u32,
+) -> Result<(), StorageError> {
+    let connection = Connection::open(path).map_err(map_sql_error)?;
+    connection
+        .execute(
+            "UPDATE session_meta SET value = ?1 WHERE key = 'schema_version'",
+            [version.to_string()],
+        )
+        .map_err(map_sql_error)?;
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn test_only_read_proposal_json(
+    path: impl AsRef<Path>,
+    id: &str,
+) -> Result<Option<String>, StorageError> {
+    let connection = Connection::open(path).map_err(map_sql_error)?;
+    use rusqlite::OptionalExtension;
+    connection
+        .query_row(
+            "SELECT record_json FROM durable_proposals WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(map_sql_error)
+}
+
+fn table_exists(connection: &Connection, name: &str) -> Result<bool, StorageError> {
+    let count: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [name],
+            |row| row.get(0),
+        )
+        .map_err(map_sql_error)?;
+    Ok(count > 0)
+}
+
+fn read_schema_version(connection: &Connection) -> Result<u32, StorageError> {
+    let value: String = connection
+        .query_row(
+            "SELECT value FROM session_meta WHERE key = 'schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| match error {
+            SqlError::QueryReturnedNoRows => {
+                StorageError::Corrupt("session schema version metadata is missing".into())
+            }
+            other => map_sql_error(other),
+        })?;
+    value.parse::<u32>().map_err(|_| {
+        StorageError::Corrupt("session schema version metadata is not a number".into())
+    })
+}
+
+/// Map SQLite errors to the stable, backend-independent categories.
+pub(crate) fn map_sql_error(error: SqlError) -> StorageError {
+    let detail = error.to_string();
+    let code = match &error {
+        SqlError::SqliteFailure(failure, _) => Some(failure.code),
+        _ => None,
+    };
+    match code {
+        Some(ErrorCode::DatabaseBusy) | Some(ErrorCode::DatabaseLocked) => {
+            StorageError::Locked(detail)
+        }
+        Some(ErrorCode::DiskFull) => StorageError::DiskFull(detail),
+        Some(ErrorCode::NotADatabase) | Some(ErrorCode::DatabaseCorrupt) => {
+            StorageError::Corrupt(detail)
+        }
+        Some(ErrorCode::ReadOnly) => StorageError::ReadOnly(detail),
+        Some(ErrorCode::ConstraintViolation) => StorageError::Constraint(detail),
+        Some(ErrorCode::CannotOpen) => StorageError::Unavailable(detail),
+        _ => StorageError::Io(detail),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fresh_database_initializes_schema_version_one_and_reopens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_DATABASE_FILE);
+        let database = SessionDatabase::open_or_create(&path).unwrap();
+        assert_eq!(database.schema_version().unwrap(), 1);
+        assert_eq!(database.path(), path);
+        drop(database);
+        let reopened = SessionDatabase::open_or_create(&path).unwrap();
+        assert_eq!(reopened.schema_version().unwrap(), 1);
+    }
+
+    #[test]
+    fn newer_schema_is_refused_without_modifying_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_DATABASE_FILE);
+        let database = SessionDatabase::open_or_create(&path).unwrap();
+        drop(database);
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute(
+                "UPDATE session_meta SET value = '99' WHERE key = 'schema_version'",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        let error = SessionDatabase::open_or_create(&path).err().unwrap();
+        assert_eq!(
+            error,
+            StorageError::UnsupportedSchema {
+                found: 99,
+                supported: 1
+            }
+        );
+        let connection = Connection::open(&path).unwrap();
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM session_meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "99");
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_and_leaves_a_clear_recovery_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_DATABASE_FILE);
+        let error =
+            SessionDatabase::open_with_fault_for_test(&path, StorageFault::MigrationFailedAt(1))
+                .err()
+                .unwrap();
+        assert_eq!(error.code(), "migration_failed");
+        // The metadata bootstrap may exist at version 0, but the v1 schema must not be partially
+        // present and the next open migrates cleanly.
+        let connection = Connection::open(&path).unwrap();
+        let version: String = connection
+            .query_row(
+                "SELECT value FROM session_meta WHERE key = 'schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, "0");
+        assert!(!table_exists(&connection, "durable_proposals").unwrap());
+        drop(connection);
+        let recovered = SessionDatabase::open_or_create(&path).unwrap();
+        assert_eq!(recovered.schema_version().unwrap(), 1);
+    }
+
+    #[test]
+    fn corrupt_file_is_reported_and_left_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_DATABASE_FILE);
+        let bytes = b"this is not a sqlite database";
+        std::fs::write(&path, bytes).unwrap();
+        let error = SessionDatabase::open_or_create(&path).err().unwrap();
+        assert_eq!(error.code(), "storage_corrupt");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn real_concurrent_writer_lock_is_categorized_not_retried() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_DATABASE_FILE);
+        let database = SessionDatabase::open_or_create(&path).unwrap();
+        let contender = SessionDatabase::open_with_timeout_for_test(&path, 50).unwrap();
+        let blocker = Connection::open(&path).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE;").unwrap();
+        let error = contender
+            .write(|transaction| {
+                transaction
+                    .execute(
+                        "INSERT INTO session_meta(key, value) VALUES ('locked', 'x')",
+                        [],
+                    )
+                    .map_err(map_sql_error)?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), "storage_locked");
+        blocker.execute_batch("ROLLBACK;").unwrap();
+        drop(blocker);
+        // After the lock is released the same transaction proceeds normally.
+        contender
+            .write(|transaction| {
+                transaction
+                    .execute(
+                        "INSERT INTO session_meta(key, value) VALUES ('locked', 'x')",
+                        [],
+                    )
+                    .map_err(map_sql_error)?;
+                Ok(())
+            })
+            .unwrap();
+        let count: i64 = database
+            .read(|connection| {
+                connection
+                    .query_row(
+                        "SELECT count(*) FROM session_meta WHERE key = 'locked'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_sql_error)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn fault_injection_rolls_back_a_committed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_DATABASE_FILE);
+        let database = SessionDatabase::open_or_create(&path).unwrap();
+        database
+            .write(|transaction| {
+                transaction
+                    .execute(
+                        "INSERT INTO session_meta(key, value) VALUES ('probe', 'v')",
+                        [],
+                    )
+                    .map_err(map_sql_error)?;
+                database.inject_fault_once(StorageFault::DiskFullOnCommit);
+                // Install the fault inside this transaction; the next write uses it.
+                Ok(())
+            })
+            .unwrap();
+        // The probe write in the first transaction committed normally because the fault applies
+        // to the *next* transaction.
+        let count: i64 = database
+            .read(|connection| {
+                connection
+                    .query_row(
+                        "SELECT count(*) FROM session_meta WHERE key = 'probe'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_sql_error)
+            })
+            .unwrap();
+        assert_eq!(count, 1);
+        let error = database
+            .write(|transaction| {
+                transaction
+                    .execute(
+                        "UPDATE session_meta SET value = 'x' WHERE key = 'probe'",
+                        [],
+                    )
+                    .map_err(map_sql_error)?;
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(error.code(), "disk_full");
+        let value: String = database
+            .read(|connection| {
+                connection
+                    .query_row(
+                        "SELECT value FROM session_meta WHERE key = 'probe'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_sql_error)
+            })
+            .unwrap();
+        assert_eq!(value, "v");
+    }
+}

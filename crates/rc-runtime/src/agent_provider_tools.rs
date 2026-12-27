@@ -69,7 +69,15 @@ static PROPOSAL_ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn unique_proposal_id(base: &str) -> String {
     let sequence = PROPOSAL_ID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    format!("{base}~{sequence:x}")
+    // The per-process sequence prevents collisions inside one run; the wall-clock component and
+    // process id prevent identifier reuse across application restarts (where the sequence resets
+    // and a previously rejected/expired proposal id must never become pending again).
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let mixed = nanos ^ ((sequence as u128) << 16) ^ (u128::from(std::process::id()) << 48);
+    format!("{base}~{:x}-{:x}", std::process::id(), mixed)
 }
 
 /// Stable digest of the grant identity/scope a proposal was prepared under. Expiry is checked
@@ -430,6 +438,10 @@ pub struct ProviderToolContext {
     pub credentials: BTreeMap<String, CredentialAvailability>,
     /// Credential-binding generation per connection (for proposal binding).
     pub credential_generations: BTreeMap<String, u64>,
+    /// Restart-safe, non-secret credential-binding evidence per connection when the host can
+    /// establish it. Unlike the process-local generation counter, this value remains stable
+    /// across restarts only while the encrypted credential material and slot are unchanged.
+    pub credential_fingerprints: BTreeMap<String, String>,
     /// Observed Strata surface per connection, when one was observed.
     pub strata_surfaces: BTreeMap<String, StrataSurface>,
     /// The current passive resource snapshot.
@@ -493,15 +505,57 @@ pub struct StoredAgentProposal {
     pub updated_at: i64,
 }
 
-/// Session-scoped runtime ownership of agent-prepared repair proposals.
+/// Host-provided durable sink for newly prepared proposals. The runtime calls it only after
+/// every authorization/revalidation check passed; a storage failure withholds the proposal from
+/// the in-memory registry (fail-closed) rather than creating a non-durable actionable entry.
+pub trait ProposalDurability: Send + Sync {
+    fn persist_prepared(
+        &self,
+        proposal: &AgentRepairProposal,
+        now: i64,
+    ) -> Result<(), crate::session_store::StorageError>;
+}
+
+/// Runtime view of agent-prepared repair proposals.
 ///
 /// The UI and owner actions address a proposal by its id; the runtime applies the stored
-/// original, never a copy reconstructed from model output or chat text. Clones share one map.
-/// Proposals are not persisted: after an application restart they are gone, and a stale
-/// baseline could not be applied anyway.
-#[derive(Clone, Debug, Default)]
+/// original, never a copy reconstructed from model output or chat text. Since Milestone 2E.1 the
+/// persistent source of truth is `durable_proposals::ProposalStore`; this registry is a bounded
+/// in-memory cache hydrated at startup and updated alongside durable transitions. Clones share
+/// one map and one durability sink.
+#[derive(Clone)]
 pub struct AgentProposalRegistry {
     inner: Arc<Mutex<BTreeMap<String, StoredAgentProposal>>>,
+    durability: Arc<Mutex<Option<Arc<dyn ProposalDurability>>>>,
+}
+
+impl std::fmt::Debug for AgentProposalRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AgentProposalRegistry")
+            .field(
+                "entries",
+                &self.inner.lock().map(|map| map.len()).unwrap_or(0),
+            )
+            .field(
+                "durable",
+                &self
+                    .durability
+                    .lock()
+                    .map(|slot| slot.is_some())
+                    .unwrap_or(false),
+            )
+            .finish()
+    }
+}
+
+impl Default for AgentProposalRegistry {
+    fn default() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(BTreeMap::new())),
+            durability: Arc::new(Mutex::new(None)),
+        }
+    }
 }
 
 impl AgentProposalRegistry {
@@ -509,10 +563,63 @@ impl AgentProposalRegistry {
         Self::default()
     }
 
+    /// Install or clear the durable sink. Existing tests use a registry without one.
+    pub fn set_durability(&self, durability: Option<Arc<dyn ProposalDurability>>) {
+        *self
+            .durability
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = durability;
+    }
+
+    pub fn has_durability(&self) -> bool {
+        self.durability
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
     /// Store a proposal after a successful authorized call. An existing id keeps its state
     /// (an owner rejection or an applied change is never replaced by a re-proposal of the same
-    /// baseline). Returns true when a new entry was inserted.
+    /// baseline). When a durable sink is installed, persistence must succeed before the entry
+    /// becomes actionable. Returns true when a new entry was inserted.
     pub fn publish(&self, proposal: AgentRepairProposal, now: i64) -> bool {
+        let id = proposal.proposal.id.clone();
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map.contains_key(&id) {
+            return false;
+        }
+        if let Some(durability) = self
+            .durability
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+            && durability.persist_prepared(&proposal, now).is_err()
+        {
+            return false;
+        }
+        map.insert(
+            id,
+            StoredAgentProposal {
+                proposal,
+                state: AgentProposalState::Pending,
+                updated_at: now,
+            },
+        );
+        prune_registry(&mut map);
+        true
+    }
+
+    /// Hydrate one durable record into the cache without persisting it again. Used only by
+    /// startup recovery and durable fallback loading; terminal states remain terminal.
+    pub fn restore(
+        &self,
+        proposal: AgentRepairProposal,
+        state: AgentProposalState,
+        updated_at: i64,
+    ) -> bool {
         let id = proposal.proposal.id.clone();
         let mut map = self
             .inner
@@ -525,24 +632,11 @@ impl AgentProposalRegistry {
             id,
             StoredAgentProposal {
                 proposal,
-                state: AgentProposalState::Pending,
-                updated_at: now,
+                state,
+                updated_at,
             },
         );
-        while map.len() > MAX_STORED_AGENT_PROPOSALS {
-            let oldest_terminal = map
-                .iter()
-                .filter(|(_, stored)| stored.state != AgentProposalState::Pending)
-                .min_by_key(|(_, stored)| stored.updated_at)
-                .map(|(id, _)| id.clone())
-                .or_else(|| map.keys().next().cloned());
-            match oldest_terminal {
-                Some(id) => {
-                    map.remove(&id);
-                }
-                None => break,
-            }
-        }
+        prune_registry(&mut map);
         true
     }
 
@@ -611,6 +705,25 @@ impl AgentProposalRegistry {
                 true
             }
             _ => false,
+        }
+    }
+}
+
+/// Keep the in-memory cache bounded. Terminal entries are evicted first; durable storage remains
+/// the source of truth for pending/uncertain records even when this bounded cache drops a copy.
+fn prune_registry(map: &mut BTreeMap<String, StoredAgentProposal>) {
+    while map.len() > MAX_STORED_AGENT_PROPOSALS {
+        let oldest_terminal = map
+            .iter()
+            .filter(|(_, stored)| stored.state != AgentProposalState::Pending)
+            .min_by_key(|(_, stored)| stored.updated_at)
+            .map(|(id, _)| id.clone())
+            .or_else(|| map.keys().next().cloned());
+        match oldest_terminal {
+            Some(id) => {
+                map.remove(&id);
+            }
+            None => break,
         }
     }
 }
@@ -706,7 +819,26 @@ pub fn call_tool_with_publish_hook(
             // withheld or revoked result must not leave an actionable proposal in the registry.
             if let Some(registry) = &context.proposal_registry {
                 for proposal in &proposals {
-                    registry.publish(proposal.clone(), context.now);
+                    if !registry.publish(proposal.clone(), context.now)
+                        && registry.has_durability()
+                        && registry.get(&proposal.proposal.id).is_none()
+                    {
+                        let note = format!(
+                            "{}permission={}; grant={}; status=denied; reason=storage_unavailable; target={}",
+                            audit_identity_prefix(context),
+                            permission.code(),
+                            authorization.grant_id,
+                            label
+                        );
+                        audit_event(context, tool, &label, Verdict::Denied, &note);
+                        return error_envelope(
+                            tool,
+                            "error",
+                            "storage_unavailable",
+                            "agent.tool.storage_unavailable",
+                            "The durable proposal store could not record the prepared proposal; nothing was applied and manual recovery remains available.",
+                        );
+                    }
                 }
             }
             let note = format!(
@@ -863,15 +995,16 @@ fn audit_denial(
 }
 
 /// Keep audit notes bounded and single-line. They contain only stable codes and identifiers.
+/// The bound leaves room for full long-form proposal identifiers alongside scope evidence.
 fn bounded_note(note: &str) -> String {
     let compact = note
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>();
-    if compact.chars().count() <= 240 {
+    if compact.chars().count() <= 320 {
         compact
     } else {
-        compact.chars().take(239).collect::<String>() + "…"
+        compact.chars().take(319).collect::<String>() + "…"
     }
 }
 
@@ -2465,7 +2598,12 @@ pub struct ProposalBinding {
     pub connection_fingerprint: String,
     pub model_id: Option<String>,
     pub model_fingerprint: Option<String>,
+    #[serde(default)]
     pub credential_generation: u64,
+    /// Non-secret restart-safe credential evidence. When present, restart revalidation compares
+    /// this rather than trusting a process-local generation counter that resets to zero.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_fingerprint: Option<String>,
     pub permission: AgentToolPermission,
     pub grant_id: String,
     /// Digest of the grant's permission/connection/agent scope at preparation time.
@@ -2503,6 +2641,7 @@ pub enum ProposalProblem {
     ModelMissing,
     ModelChanged,
     CredentialChanged,
+    CredentialUnavailable,
     ConfigurationChanged,
     ProposalUnknown,
     ProposalRejected,
@@ -2510,6 +2649,12 @@ pub enum ProposalProblem {
     ProposalReverted,
     ProposalChanged,
     ProposalNotReversible,
+    ProposalSuperseded,
+    ProposalUnsupported,
+    ProposalIntegrityInvalid,
+    ReconciliationRequired,
+    RevertMaterialMissing,
+    StorageUnavailable,
 }
 
 impl ProposalProblem {
@@ -2524,6 +2669,7 @@ impl ProposalProblem {
             ProposalProblem::ModelMissing => "model_missing",
             ProposalProblem::ModelChanged => "model_changed",
             ProposalProblem::CredentialChanged => "credential_changed",
+            ProposalProblem::CredentialUnavailable => "credential_unavailable",
             ProposalProblem::ConfigurationChanged => "configuration_changed",
             ProposalProblem::ProposalUnknown => "proposal_unknown",
             ProposalProblem::ProposalRejected => "proposal_rejected",
@@ -2531,6 +2677,12 @@ impl ProposalProblem {
             ProposalProblem::ProposalReverted => "proposal_reverted",
             ProposalProblem::ProposalChanged => "proposal_changed",
             ProposalProblem::ProposalNotReversible => "proposal_not_reversible",
+            ProposalProblem::ProposalSuperseded => "proposal_superseded",
+            ProposalProblem::ProposalUnsupported => "proposal_unsupported",
+            ProposalProblem::ProposalIntegrityInvalid => "proposal_integrity_invalid",
+            ProposalProblem::ReconciliationRequired => "reconciliation_required",
+            ProposalProblem::RevertMaterialMissing => "revert_material_missing",
+            ProposalProblem::StorageUnavailable => "storage_unavailable",
         }
     }
 
@@ -2563,6 +2715,9 @@ impl ProposalProblem {
             ProposalProblem::CredentialChanged => {
                 "the credential binding changed after the proposal was prepared"
             }
+            ProposalProblem::CredentialUnavailable => {
+                "credential continuity could not be verified; unlock or recheck the credential and prepare a fresh proposal"
+            }
             ProposalProblem::ConfigurationChanged => {
                 "configuration changed after the proposal was prepared"
             }
@@ -2582,6 +2737,24 @@ impl ProposalProblem {
             ProposalProblem::ProposalNotReversible => {
                 "this proposal made no configuration change that can be reverted"
             }
+            ProposalProblem::ProposalSuperseded => {
+                "a newer proposal superseded this one; prepare a fresh repair instead"
+            }
+            ProposalProblem::ProposalUnsupported => {
+                "this proposal uses an unsupported type, step or schema version"
+            }
+            ProposalProblem::ProposalIntegrityInvalid => {
+                "this saved proposal failed its integrity check and cannot be trusted"
+            }
+            ProposalProblem::ReconciliationRequired => {
+                "this operation was interrupted or has an uncertain effect; review current configuration before continuing"
+            }
+            ProposalProblem::RevertMaterialMissing => {
+                "the saved recovery material for this correction is no longer available"
+            }
+            ProposalProblem::StorageUnavailable => {
+                "durable proposal storage is unavailable; manual recovery remains available"
+            }
         }
     }
 }
@@ -2591,6 +2764,7 @@ impl ProposalProblem {
 pub enum ProposalReviewError {
     Invalid(ProposalProblem),
     Config(ConfigError),
+    Storage(crate::session_store::StorageFailure),
 }
 
 impl std::fmt::Display for ProposalReviewError {
@@ -2600,6 +2774,7 @@ impl std::fmt::Display for ProposalReviewError {
                 write!(formatter, "{} ({})", problem.message(), problem.code())
             }
             ProposalReviewError::Config(error) => write!(formatter, "{error}"),
+            ProposalReviewError::Storage(failure) => write!(formatter, "{}", failure.code),
         }
     }
 }
@@ -2612,6 +2787,9 @@ pub struct ProposalReviewEnvironment<'a> {
     pub definition_dirs: &'a [PathBuf],
     pub plugin_root: &'a Path,
     pub credential_generation: u64,
+    /// Current non-secret credential evidence for this proposal's connection, when the host can
+    /// establish it. `None` with a binding fingerprint means continuity cannot be proven.
+    pub credential_fingerprint: Option<&'a str>,
     pub permissions: &'a AgentToolPermissions,
     pub now: i64,
 }
@@ -2794,6 +2972,10 @@ fn propose_repair(
                 model_id: model.as_ref().map(|profile| profile.id.clone()),
                 model_fingerprint: model_fingerprint.clone(),
                 credential_generation,
+                credential_fingerprint: context
+                    .credential_fingerprints
+                    .get(&connection.id)
+                    .cloned(),
                 permission: AgentToolPermission::ProviderRepairPropose,
                 grant_id: authorization.grant_id.clone(),
                 grant_fingerprint: grant_fingerprint.clone(),
@@ -2955,7 +3137,13 @@ pub fn review_proposal(
             return Err(ProposalProblem::ModelChanged);
         }
     }
-    if environment.credential_generation != binding.credential_generation {
+    if let Some(expected) = &binding.credential_fingerprint {
+        match environment.credential_fingerprint {
+            Some(current) if current == expected => {}
+            Some(_) => return Err(ProposalProblem::CredentialChanged),
+            None => return Err(ProposalProblem::CredentialUnavailable),
+        }
+    } else if environment.credential_generation != binding.credential_generation {
         return Err(ProposalProblem::CredentialChanged);
     }
     if crate::configuration::revision(settings) != binding.baseline_revision

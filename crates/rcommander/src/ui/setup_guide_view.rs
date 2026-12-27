@@ -423,6 +423,65 @@ fn guide_body(
     } else {
         super::setup_assistant_view::show(ui, model, palette, actions);
     }
+    let recovered: Vec<_> = model
+        .durable_proposal_notices()
+        .into_iter()
+        .filter(|notice| {
+            notice.recovered_from_earlier_session
+                && !matches!(
+                    notice.item.status,
+                    rc_runtime::durable_proposals::DurableProposalState::Rejected
+                        | rc_runtime::durable_proposals::DurableProposalState::Reverted
+                )
+        })
+        .collect();
+    let storage_failure = model.durable_storage_failure();
+    if storage_failure.is_some() || !recovered.is_empty() {
+        ui.separator();
+        if let Some(failure) = storage_failure {
+            ui.label(
+                egui::RichText::new(model.tf(
+                    "agent.proposals.storage.failure_banner",
+                    &[("code", failure.code.as_str())],
+                ))
+                .small()
+                .color(palette.warning),
+            );
+        }
+        if !recovered.is_empty() {
+            ui.label(
+                egui::RichText::new(model.t("agent.proposals.recovered.title"))
+                    .strong()
+                    .color(palette.accent),
+            );
+            for notice in recovered.iter().take(3) {
+                ui.label(
+                    egui::RichText::new(super::agent_proposal_view::durable_notice_text(
+                        model,
+                        &notice.item,
+                    ))
+                    .small()
+                    .color(
+                        if notice.item.requires_reconciliation
+                            || !notice.item.recovery_state.is_valid()
+                        {
+                            palette.warning
+                        } else {
+                            palette.hidden
+                        },
+                    ),
+                );
+            }
+            if ui
+                .button(model.t("agent.proposals.recovered.open_review"))
+                .clicked()
+            {
+                actions.push(GuideAction::OpenOptionsTab(
+                    crate::model::dialogs::OptionsTab::Security,
+                ));
+            }
+        }
+    }
 }
 
 fn right_panel(

@@ -872,6 +872,7 @@ mod tests {
             evidence_path: None,
             credentials: BTreeMap::new(),
             credential_generations: BTreeMap::new(),
+            credential_fingerprints: BTreeMap::new(),
             strata_surfaces: BTreeMap::new(),
             resource_snapshot: ResourceSnapshot::without_gpu(8, 8),
             resource_coordinator: None,

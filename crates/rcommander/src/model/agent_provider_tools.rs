@@ -86,6 +86,17 @@ impl Model {
                 )
             })
             .collect();
+        let credential_fingerprints = self
+            .settings
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .filter_map(|connection| {
+                self.proposal_credential_fingerprint(connection)
+                    .map(|fingerprint| (connection.id.clone(), fingerprint))
+            })
+            .collect();
         ProviderToolContext {
             settings: self.settings.clone(),
             plugin_root: self.plugin_dir(),
@@ -94,6 +105,7 @@ impl Model {
             evidence_path: Some(self.provider_evidence_path()),
             credentials: self.guide_credentials(),
             credential_generations,
+            credential_fingerprints,
             strata_surfaces,
             resource_snapshot: self.resource_snapshot(),
             resource_coordinator: Some(self.resource_coordinator.clone()),
@@ -358,25 +370,18 @@ impl Model {
         rc_runtime::agent_provider_tools::call_tool(&context, tool, arguments)
     }
 
-    /// The runtime-held typed proposals, newest entries last by id order, with review state.
+    /// Runtime-held typed proposals, newest entries last by id order, with review state.
+    /// Durable records are authoritative and survive in-memory cache eviction.
     pub fn agent_repair_proposals(&self) -> Vec<StoredAgentProposal> {
-        let mut proposals = self.agent_proposal_registry.snapshot();
-        proposals.sort_by(|left, right| {
-            left.proposal
-                .binding
-                .created_at
-                .cmp(&right.proposal.binding.created_at)
-                .then_with(|| left.proposal.proposal.id.cmp(&right.proposal.proposal.id))
-        });
-        proposals
+        self.merged_agent_proposals()
     }
 
     /// One runtime-held proposal by id.
     pub fn agent_repair_proposal(&self, id: &str) -> Option<StoredAgentProposal> {
-        self.agent_proposal_registry.get(id)
+        self.stored_proposal_for_id(id)
     }
 
-    fn proposal_review_generation(&self, connection_id: &str) -> u64 {
+    pub(crate) fn proposal_review_generation(&self, connection_id: &str) -> u64 {
         self.settings
             .agent
             .model_catalog
@@ -395,12 +400,26 @@ impl Model {
         &self,
         proposal: &AgentRepairProposal,
     ) -> Result<(), ProposalProblem> {
+        if self.durable_proposal_store.is_none() && self.durable_storage_failure.is_some() {
+            return Err(ProposalProblem::StorageUnavailable);
+        }
+        if let Some(record) = self.durable_proposal_record(&proposal.proposal.id) {
+            if record.parse_proposal().ok().as_ref() != Some(proposal) {
+                return Err(ProposalProblem::ProposalChanged);
+            }
+            if let Some(problem) = self.durable_record_problem(&record) {
+                return Err(problem);
+            }
+        }
         let definition_dirs = self.provider_definition_dirs();
         let plugin_root = self.plugin_dir();
+        let credential_fingerprint =
+            self.proposal_credential_fingerprint_for(&proposal.binding.connection_id);
         let environment = ProposalReviewEnvironment {
             definition_dirs: &definition_dirs,
             plugin_root: &plugin_root,
             credential_generation: self.proposal_review_generation(&proposal.binding.connection_id),
+            credential_fingerprint: credential_fingerprint.as_deref(),
             permissions: &self.agent_tool_permissions,
             now: chrono::Local::now().timestamp(),
         };
@@ -431,15 +450,26 @@ impl Model {
         &mut self,
         proposal: &AgentRepairProposal,
     ) -> Result<Option<ApplyReceipt>, ProposalReviewError> {
+        if self.durable_proposal_store.is_some() {
+            return self.apply_durable_proposal(proposal);
+        }
+        if self.durable_storage_failure.is_some() {
+            return Err(ProposalReviewError::Invalid(
+                ProposalProblem::StorageUnavailable,
+            ));
+        }
         if let Some(problem) = self.proposal_state_problem(proposal) {
             return Err(ProposalReviewError::Invalid(problem));
         }
         let definition_dirs = self.provider_definition_dirs();
         let plugin_root = self.plugin_dir();
+        let credential_fingerprint =
+            self.proposal_credential_fingerprint_for(&proposal.binding.connection_id);
         let environment = ProposalReviewEnvironment {
             definition_dirs: &definition_dirs,
             plugin_root: &plugin_root,
             credential_generation: self.proposal_review_generation(&proposal.binding.connection_id),
+            credential_fingerprint: credential_fingerprint.as_deref(),
             permissions: &self.agent_tool_permissions,
             now: chrono::Local::now().timestamp(),
         };
@@ -466,7 +496,7 @@ impl Model {
         Ok(receipt)
     }
 
-    fn audit_agent_proposal_decision(
+    pub(crate) fn audit_agent_proposal_decision(
         &mut self,
         operation: &str,
         proposal: &AgentRepairProposal,
@@ -516,12 +546,12 @@ impl Model {
         id: &str,
     ) -> Result<Option<ApplyReceipt>, ProposalReviewError> {
         let stored = self
-            .agent_proposal_registry
-            .get(id)
+            .stored_proposal_for_id(id)
             .ok_or(ProposalReviewError::Invalid(
                 ProposalProblem::ProposalUnknown,
             ))?;
         let proposal = stored.proposal;
+        let durable_present = self.durable_proposal_record(id).is_some();
         let receipt = match self.apply_agent_repair_proposal(&proposal) {
             Ok(receipt) => receipt,
             Err(error) => {
@@ -534,26 +564,43 @@ impl Model {
                 return Err(error);
             }
         };
-        let status = if receipt.is_some() {
-            "applied"
-        } else {
-            "action_only_reviewed"
-        };
-        self.audit_agent_proposal_decision(
-            "agent-repair:apply",
-            &proposal,
-            Verdict::Approved,
-            status,
-        );
+        if !durable_present {
+            let status = if receipt.is_some() {
+                "applied"
+            } else {
+                "action_only_reviewed"
+            };
+            self.audit_agent_proposal_decision(
+                "agent-repair:apply",
+                &proposal,
+                Verdict::Approved,
+                status,
+            );
+        }
         Ok(receipt)
     }
 
     /// Owner decision: reject a pending runtime-held proposal. No configuration changes; the
     /// rejection is bound to the proposal id and an audit record names the agent and scope.
     pub fn reject_agent_repair_proposal(&mut self, id: &str) -> bool {
-        let Some(stored) = self.agent_proposal_registry.get(id) else {
+        let Some(stored) = self.stored_proposal_for_id(id) else {
             return false;
         };
+        if self.durable_proposal_store.is_none() && self.durable_storage_failure.is_some() {
+            return false;
+        }
+        if self.durable_proposal_store.is_some() {
+            let rejected = self.reject_durable_proposal(id).unwrap_or_default();
+            if rejected {
+                self.audit_agent_proposal_decision(
+                    "agent-repair:reject",
+                    &stored.proposal,
+                    Verdict::Denied,
+                    "rejected",
+                );
+            }
+            return rejected;
+        }
         if !self
             .agent_proposal_registry
             .reject(id, chrono::Local::now().timestamp())
@@ -573,11 +620,24 @@ impl Model {
     /// contract. Action-only proposals have nothing to revert.
     pub fn revert_agent_repair_proposal(&mut self, id: &str) -> Result<(), ProposalReviewError> {
         let stored = self
-            .agent_proposal_registry
-            .get(id)
+            .stored_proposal_for_id(id)
             .ok_or(ProposalReviewError::Invalid(
                 ProposalProblem::ProposalUnknown,
             ))?;
+        if let Some(record) = self.durable_proposal_record(id) {
+            if record.state == rc_runtime::durable_proposals::DurableProposalState::Reverted {
+                return Err(ProposalReviewError::Invalid(
+                    ProposalProblem::ProposalNotReversible,
+                ));
+            }
+            if let Some(result) = self.revert_durable_proposal(id)? {
+                return Ok(result);
+            }
+        } else if self.durable_proposal_store.is_some() {
+            return Err(ProposalReviewError::Invalid(
+                ProposalProblem::ProposalUnknown,
+            ));
+        }
         let Some(mut receipt) = stored.state.receipt().cloned() else {
             return Err(ProposalReviewError::Invalid(
                 ProposalProblem::ProposalNotReversible,

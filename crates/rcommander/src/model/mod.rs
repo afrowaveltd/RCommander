@@ -32,6 +32,7 @@ pub mod columns;
 pub mod commands;
 pub mod dialogs;
 pub mod dir_picker;
+pub mod durable_proposals;
 pub mod egress;
 pub mod fonts;
 pub mod git;
@@ -767,10 +768,6 @@ pub struct Model {
     pub secrets_path_override: Option<std::path::PathBuf>,
     /// Override of the per-user config directory (tests, portable installs).
     pub config_dir_override: Option<std::path::PathBuf>,
-    /// Owns the isolated temporary profile created by test constructors, so every store
-    /// resolves inside it for the whole lifetime of the model and the directory is removed
-    /// when the model is dropped. `None` for a real user profile.
-    pub profile_guard: Option<std::sync::Arc<rc_core::profile_dir::TemporaryProfile>>,
     /// Saved connection profiles (`sessions.toml`), loaded lazily.
     pub sessions_store: rc_core::sessions::SessionStore,
     /// The session store changed on disk since it was loaded.
@@ -832,6 +829,21 @@ pub struct Model {
     /// Runtime-owned typed repair proposals prepared by authorized agents (2C.1), with their
     /// owner-review state. Shared live with chat worker contexts; never persisted.
     pub agent_proposal_registry: rc_runtime::agent_provider_tools::AgentProposalRegistry,
+    /// Authoritative durable proposal store when the profile session database opened cleanly.
+    pub durable_proposal_store:
+        Option<std::sync::Arc<rc_runtime::durable_proposals::SqliteProposalStore>>,
+    /// Secret-free categorization when the durable database could not be opened.
+    pub durable_storage_failure: Option<rc_runtime::session_store::StorageFailure>,
+    /// Proposal ids loaded from disk during this startup (prepared in an earlier session).
+    pub durable_recovered_ids: std::collections::BTreeSet<String>,
+    /// Recovery transition failures retained for diagnostics without blocking manual recovery.
+    pub durable_recovery_errors:
+        std::collections::BTreeMap<String, rc_runtime::session_store::StorageFailure>,
+    /// Per-process nonce mixed into in-memory credential evidence so a restart cannot mistake a
+    /// reset generation counter for unchanged credentials.
+    pub durable_boot_nonce: String,
+    /// Test-only interruption boundary for the apply/revert protocol.
+    pub durable_apply_test_interrupt: Option<String>,
     /// Optional contextual Setup Guide assistant session state (2D.1). Runtime-only; opening
     /// the Guide is passive and no inference starts until the owner explicitly sends a question.
     pub setup_assistant: setup_assistant::SetupAssistantState,
@@ -938,6 +950,11 @@ pub struct Model {
     plugin_strings: std::collections::BTreeMap<String, Vec<rc_i18n::Locale>>,
     /// Manifests the last scan refused, with the reason, for the status line and diagnostics.
     pub plugin_problems: Vec<rc_core::plugin::PluginProblem>,
+    /// Owns the isolated temporary profile created by test constructors, so every store
+    /// resolves inside it for the whole lifetime of the model and the directory is removed
+    /// when the model is dropped. `None` for a real user profile. Declared last so all stores
+    /// (including the SQLite connection) drop before cleanup removes the directory on Windows.
+    pub profile_guard: Option<std::sync::Arc<rc_core::profile_dir::TemporaryProfile>>,
 }
 
 /// Placement of a document surface within the main workspace.
@@ -1248,6 +1265,19 @@ impl Model {
                 settings.agent.agent_tool_grants.clone(),
             ),
             agent_proposal_registry: rc_runtime::agent_provider_tools::AgentProposalRegistry::new(),
+            durable_proposal_store: None,
+            durable_storage_failure: None,
+            durable_recovered_ids: std::collections::BTreeSet::new(),
+            durable_recovery_errors: std::collections::BTreeMap::new(),
+            durable_boot_nonce: format!(
+                "{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_nanos())
+                    .unwrap_or(0)
+            ),
+            durable_apply_test_interrupt: None,
             setup_assistant: setup_assistant::SetupAssistantState::default(),
             policy: rc_core::policy::Policy::restrictive(),
             audit: rc_core::audit::shared(rc_core::audit::AuditLog::new(&audit_file, false)),
@@ -1312,6 +1342,7 @@ impl Model {
             settings_audit_enabled(&model),
         ));
         model.refresh_policy();
+        model.initialize_durable_proposals();
         model
             .github_connections
             .refresh_from_settings(&model.settings);

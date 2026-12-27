@@ -16181,6 +16181,7 @@ verification record. The following roadmap also records the longer-term owner di
 | 2D | Contextual Guide assistant uses those tools with manual recovery always available. Separate authorization for temporary remote assistance. Verify local recovery and return control to the user. |
 | 2D.1 | Read-only contextual Setup Guide assistant: deterministic offline/manual assistance, stable `setup.guide.assistant` identity, scoped temporary read-only grant, bounded compact context/tool loop, temporary local/remote provider help with explicit consent and return, EN/CS/AR RTL UI. No repair proposals or active operations. |
 | 2D.2 | Contextual preparation of typed repair proposals by the authorized assistant: independent `provider.repair.propose` permission workflow, runtime-held originals, contextual progressive-disclosure cards shared with the Security review, alternatives, action-only recommendations, stale/revoked/expired recovery, verification and receipt-based revert, EN/CS/AR RTL, deterministic acceptance coverage. No autonomous apply or active provider operations. |
+| 2E.1 | Durable proposal storage, restart recovery and shared task foundations: bundled SQLite behind a SQL-free capability contract, versioned schema/migrations, sealed typed proposal records and events, restart revalidation and explicit recovery states, crash-consistent apply/revert with durable receipt/history references, read-only bounded Workplace query contract, Setup Guide/Security recovery notices, EN/CS/AR, acceptance coverage A–Z. No external DB drivers, full Workload/History migration, autonomous replay, full Workplace UI, MCP/ACP or cross-agent delegation. |
 
 ## Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals (implemented and fixture-verified 2026-12-27)
 
@@ -16316,6 +16317,56 @@ media generation and unrelated refactors were not started:
 - URL credentials/query secrets are scrubbed from assistant context, runtime context messages,
   chapter descriptions and audit notes; both locale trees carry EN/CS/AR RTL keys; deterministic
   loopback fixtures and unit/integration tests map acceptance A–X.
+
+## Milestone 2E.1 — Durable proposal storage, restart recovery and shared task foundations (implemented and fixture-verified 2026-12-27)
+
+Storage architecture, schema/migration policy, state ownership, lifecycle, crash consistency,
+recovery decision table, receipts/revert, security boundaries, workload relationship, Workplace
+query contracts, acceptance-test mapping A–Z and honest limitations:
+[Docs/DurableProposals-2026-12-27.md](Docs/DurableProposals-2026-12-27.md).
+Engineering assessment for future durable work and Hermes–RCommander cooperation (documentation
+only): [Docs/DurableTaskEngineeringAssessment-2026-12-27.md](Docs/DurableTaskEngineeringAssessment-2026-12-27.md).
+
+Completed bounded implementation over the existing proposal/configuration/workload
+infrastructure; full history migration, workload journal replacement, autonomous replay,
+automatic configuration application, full Workplace UI, MCP/ACP, cross-agent delegation,
+external DB drivers and active provider operations were not started:
+
+- Bundled SQLite (`rusqlite` 0.32.1, `libsqlite3-sys` 0.30.1) isolated in
+  `rc-runtime::session_store` behind SQL-free `ProposalStore` contracts; profile-local
+  `session.sqlite3`, explicit version 1 schema/migration mechanism, WAL/synchronous FULL,
+  bounded queries/pagination, categorized storage errors, corruption preservation and
+  unsupported-future-schema refusal before modifying the file.
+- `rc-runtime::durable_proposals` stores the exact typed `AgentRepairProposal` with sealed
+  digest, lifecycle states (`pending/rejected/applied/reverted/applying/reverting/uncertain`),
+  explicit recovery/verification states, decision events, five-role bindings (requesting,
+  preparing, serving model, approving owner, executing runtime; absent when unknown), unique
+  preparation identities across restarts, retention protection for pending/uncertain records
+  and refusal of secret-bearing patches at the persistence boundary.
+- `rc-runtime::proposal_recovery` + `rcommander::model::durable_proposals` recover records on
+  startup, revalidate profile/schema/integrity/connection/model/definition/configuration
+  revision/credential fingerprint/grant/agent/newer-proposal conditions against current
+  reality including the on-disk settings file, classify stale/expired/revoked/superseded/
+  unavailable/unsupported/integrity-invalid/uncertain with machine codes, and never silently
+  grant permission, replay or change meaning. Process-local credential generation is
+  supplemented by a restart-safe non-secret credential fingerprint; locked/changed wallets
+  block recovery honestly.
+- Apply protocol records durable intent before configuration publication and finalizes a
+  durable receipt after; recovery compares actual published configuration against before/after
+  evidence (`reconciled_after_crash`, `interrupted_before_publish`/reconciliation), never
+  auto-retries uncertain effects, and preserves existing configuration atomicity/history.
+- Durable revert references existing configuration-history version/digest (no settings snapshot
+  in the database), revalidates current revision/file digest before restoring, refuses later
+  owner changes and repeated revert, and disables honestly when history material is missing;
+  same-session `ApplyReceipt` revert behavior is preserved.
+- `rc-runtime::workplace_view` provides a headless read-only bounded query/presentation service
+  (compact summaries, filters, cursor pagination, safe technical details on demand, required
+  owner action, navigation) with no competing counters or registry; full Workplace UI was not
+  implemented.
+- Setup Guide and Options → Security show unobtrusive recovered-proposal notices with
+  earlier-session/ready/invalid/verification-pending/reconciliation messages and access to
+  manual recovery; all new keys exist in EN/CS/AR in both locale trees; manual Guide remains
+  available if the database cannot open.
 
 ### P2 and HERM.3 follow-up — durable tasks and accountable handoff
 

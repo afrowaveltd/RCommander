@@ -5366,6 +5366,46 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
             .small()
             .color(palette.hidden),
     );
+    if let Some(failure) = model.durable_storage_failure() {
+        ui.label(
+            egui::RichText::new(model.tf(
+                "agent.proposals.storage.failure_banner",
+                &[("code", failure.code.as_str())],
+            ))
+            .color(palette.warning),
+        );
+    }
+    let notices: std::collections::BTreeMap<
+        String,
+        crate::model::durable_proposals::DurableProposalNotice,
+    > = model
+        .durable_proposal_notices()
+        .into_iter()
+        .map(|notice| (notice.item.id.clone(), notice))
+        .collect();
+    let recovered_notices: Vec<_> = notices
+        .values()
+        .filter(|notice| notice.recovered_from_earlier_session)
+        .collect();
+    if !recovered_notices.is_empty() {
+        ui.label(
+            egui::RichText::new(model.t("agent.proposals.recovered.title"))
+                .strong()
+                .color(palette.accent),
+        );
+        for notice in recovered_notices.iter().take(4) {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{}: {}",
+                    notice.item.id,
+                    durable_notice_text(model, &notice.item)
+                ))
+                .small()
+                .color(palette.hidden),
+            );
+        }
+        ui.separator();
+    }
     let proposals = model.agent_repair_proposals();
     if proposals.is_empty() {
         ui.label(
@@ -5380,6 +5420,7 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
     let mut open_tab: Option<OptionsTab> = None;
     for stored in &proposals {
         let proposal = &stored.proposal;
+        let notice = notices.get(&proposal.proposal.id);
         let state_key = proposal_state_key(&stored.state);
         let review = if matches!(
             stored.state,
@@ -5405,6 +5446,22 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
             .id_salt(("agent-proposal", proposal.proposal.id.as_str()))
             .default_open(matches!(review, Some(Err(_))))
             .show(ui, |ui| {
+                if let Some(notice) = notice
+                    && (notice.recovered_from_earlier_session
+                        || notice.item.requires_reconciliation)
+                {
+                    ui.label(
+                        egui::RichText::new(durable_notice_text(model, &notice.item)).color(
+                            if notice.item.requires_reconciliation
+                                || !notice.item.recovery_state.is_valid()
+                            {
+                                palette.warning
+                            } else {
+                                palette.accent
+                            },
+                        ),
+                    );
+                }
                 ui.label(format!(
                     "{}: {}",
                     model.t("agent.proposals.prepared_by"),
@@ -5494,13 +5551,9 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
                             .color(palette.warning),
                     );
                     ui.label(
-                        egui::RichText::new(format!(
-                            "{} ({})",
-                            model.t(problem.message_key()),
-                            problem.code()
-                        ))
-                        .small()
-                        .color(palette.hidden),
+                        egui::RichText::new(proposal_problem_text(model, *problem))
+                            .small()
+                            .color(palette.hidden),
                     );
                 }
                 if let Some(receipt) = stored.state.receipt() {
@@ -5544,9 +5597,24 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
                             OptionsTab::Models
                         });
                     }
-                    if stored.state.receipt().is_some()
+                    let receipt_present = stored.state.receipt().is_some();
+                    let can_revert = receipt_present
+                        && notice
+                            .map(|notice| notice.item.revert_available)
+                            .unwrap_or(true);
+                    if receipt_present && !can_revert {
+                        ui.label(
+                            egui::RichText::new(model.t("agent.proposals.revert_unavailable"))
+                                .small()
+                                .color(palette.warning),
+                        );
+                    }
+                    if receipt_present
                         && ui
-                            .add_enabled(true, egui::Button::new(model.t("agent.proposals.revert")))
+                            .add_enabled(
+                                can_revert,
+                                egui::Button::new(model.t("agent.proposals.revert")),
+                            )
                             .clicked()
                     {
                         revert_id = Some(proposal.proposal.id.clone());
@@ -5577,6 +5645,14 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
                 state.provider_tool_form.status = error.to_string();
                 state.provider_tool_form.status_ok = false;
             }
+            Err(rc_runtime::agent_provider_tools::ProposalReviewError::Storage(failure)) => {
+                state.provider_tool_form.status = format!(
+                    "{} ({})",
+                    model.t("agent.proposals.storage_failure"),
+                    failure.code
+                );
+                state.provider_tool_form.status_ok = false;
+            }
         }
     }
     if let Some(id) = reject_id
@@ -5598,6 +5674,14 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
             }
             Err(rc_runtime::agent_provider_tools::ProposalReviewError::Config(error)) => {
                 state.provider_tool_form.status = error.to_string();
+                state.provider_tool_form.status_ok = false;
+            }
+            Err(rc_runtime::agent_provider_tools::ProposalReviewError::Storage(failure)) => {
+                state.provider_tool_form.status = format!(
+                    "{} ({})",
+                    model.t("agent.proposals.storage_failure"),
+                    failure.code
+                );
                 state.provider_tool_form.status_ok = false;
             }
         }
@@ -5787,7 +5871,8 @@ fn expiry_text(model: &Model, expires: Option<i64>) -> String {
 /// alike.
 #[allow(unused_imports)]
 pub(crate) use super::agent_proposal_view::{
-    config_value_display, mask_sensitive_text, proposal_state_key,
+    config_value_display, durable_notice_text, mask_sensitive_text, proposal_problem_text,
+    proposal_state_key,
 };
 
 fn date_text(unix_seconds: i64) -> String {
