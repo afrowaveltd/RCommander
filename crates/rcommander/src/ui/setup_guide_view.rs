@@ -12,7 +12,7 @@ use rc_runtime::provider_setup::{GuideChapter, GuideChapterStatus, GuideTree};
 use rc_runtime::provider_verification::VerificationScope;
 use std::collections::HashSet;
 
-enum GuideAction {
+pub(crate) enum GuideAction {
     Language(String),
     Welcome(SetupGuideChoice),
     Select(String),
@@ -234,7 +234,7 @@ fn welcome(
 
 fn guide_body(
     ui: &mut egui::Ui,
-    model: &Model,
+    model: &mut Model,
     palette: &Palette,
     guide: &mut SetupGuideState,
     rtl: bool,
@@ -269,129 +269,159 @@ fn guide_body(
     let available = ui.available_size();
     let tree_width = (available.x * 0.30).clamp(220.0, 360.0);
     let detail_width = (available.x - tree_width - 8.0).max(260.0);
-    let draw_tree = |ui: &mut egui::Ui,
-                     guide: &mut SetupGuideState,
-                     actions: &mut Vec<GuideAction>| {
-        egui::ScrollArea::vertical()
-            .id_salt("setup_tree")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let query = guide.search.trim().to_lowercase();
-                for category in configuration::categories() {
-                    let steps: Vec<&SettingDescriptor> =
-                        configuration::steps_for_category(category.id, guide.level)
-                            .into_iter()
-                            .filter(|step| {
-                                query.is_empty()
-                                    || configuration::search(&query, guide.level)
-                                        .iter()
-                                        .any(|found| found.id == step.id)
-                            })
-                            .collect();
-                    if steps.is_empty() {
-                        continue;
-                    }
-                    ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new(model.t(category.title_key))
-                            .strong()
-                            .color(palette.accent),
-                    );
-                    let mut last_sub = "";
-                    for step in steps {
-                        if step.subcategory != last_sub && !step.subcategory.is_empty() {
-                            let sub_key = format!("setup.sub.{}", step.subcategory);
-                            ui.label(
-                                egui::RichText::new(model.t(&sub_key))
-                                    .small()
-                                    .color(palette.hidden),
-                            );
-                            last_sub = step.subcategory;
-                        }
-                        let state =
-                            configuration::inspect(&model.settings, step.id, None, &guide.skipped)
-                                .ok();
-                        let status = state.as_ref().map(|state| state.status);
-                        let marker = if guide.completed.contains(&step.id.to_string()) {
-                            "✓"
-                        } else if status == Some(StepStatus::NeedsInput) {
-                            "!"
-                        } else if status == Some(StepStatus::Warning) {
-                            "⚠"
-                        } else if status == Some(StepStatus::Skipped) {
-                            "–"
-                        } else {
-                            "·"
-                        };
-                        let label = format!("{marker} {}", model.t(step.title_key));
-                        if ui
-                            .selectable_label(guide.step_id == step.id, label)
-                            .clicked()
-                        {
-                            actions.push(GuideAction::Select(step.id.to_string()));
-                        }
-                    }
-                    if category.id == "ai" {
-                        let matched: Option<HashSet<String>> = if query.is_empty() {
-                            None
-                        } else {
-                            Some(
-                                guide_tree
-                                    .search(&query, guide.level)
-                                    .into_iter()
-                                    .map(|chapter| chapter.id.clone())
-                                    .collect(),
-                            )
-                        };
-                        draw_dynamic_tree(
-                            ui,
-                            model,
-                            palette,
-                            guide,
-                            &guide_tree,
-                            matched.as_ref(),
-                            Some("category:ai"),
-                            0,
-                            actions,
-                        );
-                    }
-                }
-            });
+    let assistant_height = (available.y * 0.46).clamp(240.0, 360.0);
+    let assistant_reserved = if model.setup_assistant.open {
+        assistant_height
+    } else {
+        42.0
     };
-    let draw_detail =
-        |ui: &mut egui::Ui, guide: &mut SetupGuideState, actions: &mut Vec<GuideAction>| {
-            egui::ScrollArea::vertical()
-                .id_salt("setup_detail")
-                .auto_shrink([false, false])
-                .show(ui, |ui| right_panel(ui, model, palette, guide, actions));
-        };
-    ui.horizontal_top(|ui| {
+    let panes_height = (available.y - assistant_reserved).max(190.0);
+    let model_ref: &Model = model;
+    {
+        let draw_tree =
+            |ui: &mut egui::Ui, guide: &mut SetupGuideState, actions: &mut Vec<GuideAction>| {
+                egui::ScrollArea::vertical()
+                    .id_salt("setup_tree")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let query = guide.search.trim().to_lowercase();
+                        for category in configuration::categories() {
+                            let steps: Vec<&SettingDescriptor> =
+                                configuration::steps_for_category(category.id, guide.level)
+                                    .into_iter()
+                                    .filter(|step| {
+                                        query.is_empty()
+                                            || configuration::search(&query, guide.level)
+                                                .iter()
+                                                .any(|found| found.id == step.id)
+                                    })
+                                    .collect();
+                            if steps.is_empty() {
+                                continue;
+                            }
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(model.t(category.title_key))
+                                    .strong()
+                                    .color(palette.accent),
+                            );
+                            let mut last_sub = "";
+                            for step in steps {
+                                if step.subcategory != last_sub && !step.subcategory.is_empty() {
+                                    let sub_key = format!("setup.sub.{}", step.subcategory);
+                                    ui.label(
+                                        egui::RichText::new(model.t(&sub_key))
+                                            .small()
+                                            .color(palette.hidden),
+                                    );
+                                    last_sub = step.subcategory;
+                                }
+                                let state = configuration::inspect(
+                                    &model.settings,
+                                    step.id,
+                                    None,
+                                    &guide.skipped,
+                                )
+                                .ok();
+                                let status = state.as_ref().map(|state| state.status);
+                                let marker = if guide.completed.contains(&step.id.to_string()) {
+                                    "✓"
+                                } else if status == Some(StepStatus::NeedsInput) {
+                                    "!"
+                                } else if status == Some(StepStatus::Warning) {
+                                    "⚠"
+                                } else if status == Some(StepStatus::Skipped) {
+                                    "–"
+                                } else {
+                                    "·"
+                                };
+                                let label = format!("{marker} {}", model.t(step.title_key));
+                                if ui
+                                    .selectable_label(guide.step_id == step.id, label)
+                                    .clicked()
+                                {
+                                    actions.push(GuideAction::Select(step.id.to_string()));
+                                }
+                            }
+                            if category.id == "ai" {
+                                let matched: Option<HashSet<String>> = if query.is_empty() {
+                                    None
+                                } else {
+                                    Some(
+                                        guide_tree
+                                            .search(&query, guide.level)
+                                            .into_iter()
+                                            .map(|chapter| chapter.id.clone())
+                                            .collect(),
+                                    )
+                                };
+                                draw_dynamic_tree(
+                                    ui,
+                                    model_ref,
+                                    palette,
+                                    guide,
+                                    &guide_tree,
+                                    matched.as_ref(),
+                                    Some("category:ai"),
+                                    0,
+                                    actions,
+                                );
+                            }
+                        }
+                    });
+            };
+        let draw_detail =
+            |ui: &mut egui::Ui, guide: &mut SetupGuideState, actions: &mut Vec<GuideAction>| {
+                egui::ScrollArea::vertical()
+                    .id_salt("setup_detail")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| right_panel(ui, model_ref, palette, guide, actions));
+            };
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(tree_width, panes_height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(tree_width);
+                    if rtl {
+                        draw_detail(ui, guide, actions)
+                    } else {
+                        draw_tree(ui, guide, actions)
+                    }
+                },
+            );
+            ui.separator();
+            ui.allocate_ui_with_layout(
+                egui::vec2(detail_width, panes_height),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(detail_width);
+                    if rtl {
+                        draw_tree(ui, guide, actions)
+                    } else {
+                        draw_detail(ui, guide, actions)
+                    }
+                },
+            );
+        });
+    }
+    ui.separator();
+    if model.setup_assistant.open {
         ui.allocate_ui_with_layout(
-            egui::vec2(tree_width, available.y),
+            egui::vec2(ui.available_width(), assistant_height),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                ui.set_width(tree_width);
-                if rtl {
-                    draw_detail(ui, guide, actions)
-                } else {
-                    draw_tree(ui, guide, actions)
-                }
+                egui::ScrollArea::vertical()
+                    .id_salt("setup_assistant_panel")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        super::setup_assistant_view::show(ui, model, palette, actions);
+                    });
             },
         );
-        ui.separator();
-        ui.allocate_ui_with_layout(
-            egui::vec2(detail_width, available.y),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ui.set_width(detail_width);
-                if rtl {
-                    draw_tree(ui, guide, actions)
-                } else {
-                    draw_detail(ui, guide, actions)
-                }
-            },
-        );
-    });
+    } else {
+        super::setup_assistant_view::show(ui, model, palette, actions);
+    }
 }
 
 fn right_panel(

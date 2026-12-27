@@ -1,3 +1,88 @@
+## 2026-12-27 — Milestone 2D.1 — Contextual Setup Guide Assistant
+
+Design, deterministic offline path, scoped permissions, context budgeting, temporary provider
+help, UI/localization, acceptance mapping and limits:
+[Docs/SetupGuideAssistant-2026-12-27.md](Docs/SetupGuideAssistant-2026-12-27.md).
+Status: implemented and fixture-verified with isolated temporary profiles, deterministic
+in-process loopback Ollama-protocol fixtures and no live providers, paid inference, model
+downloads, owner wallet/configuration writes or engine starts. Milestone 2D.2 (contextual
+repair proposals, autonomous configuration writes) and MCP/ACP integration were not started.
+
+Delivered:
+- **Headless read-only assistant loop** (`crates/rc-runtime/src/setup_assistant.rs`):
+  compact typed Guide context (current chapter/step/help, target connection/model, passive
+  diagnosis summary/blocker, assisting connection/model, temporary-help flag), only granted
+  read-only 2C tools (never `propose_provider_repair`/active operations), bounded 4-round tool
+  loop, bounded tool-result messages, consistent pruning of older tool-call/result exchanges,
+  model-window budgeting with history trimming and context stats, untrusted-tool-data prompt
+  rules, SIMPLE/ADVANCED/FULL wording depth and verified/estimate/assumption/unknown
+  separation.
+- **Stable assistant identity and scoped temporary permissions**
+  (`rc_core::agent_tools::SETUP_ASSISTANT_AGENT_ID = "setup.guide.assistant"`): serving model
+  is audit/display only; temporary grant is read-only, assistant-agent scoped,
+  connection-scoped for a target task (guide-only for general chapters), expires after one
+  hour, reuses a valid covering grant, is revocable individually/here or in Security settings,
+  and fails closed on revocation/expiry. Audit origin is `agent:setup.guide.assistant`.
+- **Model bridge and temporary provider selection**
+  (`crates/rcommander/src/model/setup_assistant.rs`): deterministic prechecks for no
+  provider/model, missing/revoked permission, remote consent absence, disabled/invalid/missing
+  credential provider and context-too-small; worker uses the existing admitted
+  `Dispatcher<LlmBackend>` with `QuotaLedger`, credentials, proxy and timeouts. Session-only
+  temporary model choice lists local options first, never offers broken/unavailable target
+  connections, never auto-selects cloud/paid fallback, requires explicit per-model remote
+  consent (cleared on provider change), preserves original chat selection, revalidates it
+  before explicit return and keeps manual operation available. No settings/routing writes for
+  temporary help; cancellation/return-to-manual clears pending UI state immediately.
+- **Optional Setup Guide assistant UI**
+  (`crates/rcommander/src/ui/setup_assistant_view.rs`, integration in
+  `ui/setup_guide_view.rs`, repaint/poll wiring in `ui/app.rs`): bounded scrollable panel with
+  conversational input/Ask/Interrupt/Ctrl+Enter, selectable wrapped messages, distinct
+  assistant identity, guide/target/assisting provider labels, temporary-help banner and
+  return-original action, deterministic manual facts/navigation/suggested next steps,
+  permission disclosure/allow/active/revoke controls, remote data/cost explanation and
+  consent checkbox, verified tool-evidence traces, context stats. Opening the Guide/assistant
+  or navigating/changing provider starts no inference. EN/CS/AR strings added in both locale
+  trees; Arabic RTL rendering tested; i18n key guard updated.
+- **Owner-approved roadmap documentation only** (`ImplementationPlan.md`): AM.5 pluggable
+  agent memory and knowledge storage (extending Adaptive Agent Memory, RCHarness shared SQL
+  memory and Phase 31) and expanded Workplace unified agent/process view direction. Delivery
+  order and 2D scope unchanged.
+
+§0 Windows test-failure investigation (separate verified commit
+`d9f533e509607cd7c7a2720a785788876bc4512f`, pushed to `origin/main`):
+- `queue_defaults_to_one_transfer_and_recovers_the_whole_queue_after_restart` and
+  `cancelled_metadata_attempt_cannot_overwrite_or_remove_retried_evidence` were both **test
+  synchronization assumptions/fixture races, not production concurrency defects**; no
+  production code changed.
+  - The hf-download test transferred 256 KiB at 4 ms / 8 KiB (~32 ms) and assumed pause
+    arrived before completion; under full-suite load a job completed first, so recovery was
+    correctly Complete/PublishPending instead of Resumable. Fix: loopback fixture sends
+    headers + initial chunk, then holds body behind an explicit `HoldGate` released only after
+    both pause requests are recorded; resumable assertion now prints receipt/state detail.
+  - The metadata-attempt test released its gate, awaited request count, then used a fixed
+    150 ms sleep for the cancelled worker's `ScratchGuard` cleanup. Fix: wait for the explicit
+    condition that no `provider-evidence-job-*` scratch file remains (bounded 5 s) before
+    late-result invariants; assertions unchanged in meaning.
+  - Both tests passed 5/5 repeated isolated runs and in the subsequent full Windows workspace
+    run.
+- Additional pre-existing fixture race found in the full Windows run:
+  `model::mcpservers::tests::the_application_connector_never_falls_back_after_broker_denial`
+  failed with os error 10035 `WouldBlock` on a socket accepted from a nonblocking listener.
+  Fixed in separate pushed commit `f8b9d4b5c2c181d9d1ea3724ab9c94d5f90943a3` by clearing
+  inherited nonblocking mode on the accepted fixture socket; passed 5/5 isolated repeats.
+
+Verification so far (working tree on base `2d1762318189b6ce2b681c7ad5f57b2fd0712a7d`,
+isolated temporary `RCOMMANDER_CONFIG_DIR`; no live providers/paid inference):
+- `cargo fmt --all --check` clean; `cargo clippy --locked -p rc-core -p rc-runtime -p rcommander
+  --all-targets -- -D warnings` clean.
+- Focused: `rc-runtime --lib setup_assistant` 7/7; `rc-runtime --lib agent_provider_tools`
+  24/24; `rc-core --lib agent_tools` 8/8; `rcommander --test setup_guide_assistant` 13/13;
+  `rcommander --test agent_provider_tools` 7/7; `rcommander --test i18n_keys` 5/5.
+- Full Windows workspace pre-fix run: 82 test targets, 4589 passed, 1 failed (the mcpservers
+  fixture race above), 45 ignored; the two previously failing tests passed in that full run.
+- Full WSL Debian workspace/all-targets runs, clean-HEAD release build + isolated CLI smoke and
+  hosted CI for pushed revisions: recorded in the final verification update / handoff below.
+
 ## 2026-12-27 — Workplace design reference (documentation only)
 
 [English and Czech offline previews](Docs/Workplace/README.md) and the POL.5

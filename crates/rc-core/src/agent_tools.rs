@@ -26,6 +26,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
+/// Stable logical identity of the Setup Guide contextual assistant. It is independent of
+/// whichever model currently serves it and is granted its own scoped permissions (2D.1).
+pub const SETUP_ASSISTANT_AGENT_ID: &str = "setup.guide.assistant";
+
 /// One independently grantable capability of the agent-facing tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum AgentToolPermission {

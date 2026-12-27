@@ -65,6 +65,7 @@ pub mod reveal;
 pub mod routing;
 pub mod search;
 pub mod sessions;
+pub mod setup_assistant;
 pub mod setup_guide;
 pub mod souls;
 pub mod sources;
@@ -831,6 +832,9 @@ pub struct Model {
     /// Runtime-owned typed repair proposals prepared by authorized agents (2C.1), with their
     /// owner-review state. Shared live with chat worker contexts; never persisted.
     pub agent_proposal_registry: rc_runtime::agent_provider_tools::AgentProposalRegistry,
+    /// Optional contextual Setup Guide assistant session state (2D.1). Runtime-only; opening
+    /// the Guide is passive and no inference starts until the owner explicitly sends a question.
+    pub setup_assistant: setup_assistant::SetupAssistantState,
     /// Capability policy for everything with side effects (Phase 16.0).
     pub policy: rc_core::policy::Policy,
     /// Append-only trail of what was allowed, refused and approved.
@@ -1244,6 +1248,7 @@ impl Model {
                 settings.agent.agent_tool_grants.clone(),
             ),
             agent_proposal_registry: rc_runtime::agent_provider_tools::AgentProposalRegistry::new(),
+            setup_assistant: setup_assistant::SetupAssistantState::default(),
             policy: rc_core::policy::Policy::restrictive(),
             audit: rc_core::audit::shared(rc_core::audit::AuditLog::new(&audit_file, false)),
             egress: std::sync::Arc::new(crate::model::egress::AppEgress::new(

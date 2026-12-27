@@ -827,6 +827,28 @@ Retrieved content remains data, not authority. Preserve user-controlled
 inspection, correction and deletion. Report measured baseline comparisons and
 limitations. Experimental ranking coefficients in #92 are not fixed contracts.
 
+- **AM.5 — Pluggable agent memory and knowledge storage (owner direction, 2026-12-27 — Planned, not implemented).**
+  Extend AM.1–AM.4, CHAT.2a.3, the RCHarness shared SQL memory plan below and
+  Phase 31; do not build a parallel memory authority or duplicate store. Provide
+  one storage-independent typed memory service behind explicit adapters:
+  bundled SQLite as the standalone default, shared PostgreSQL for explicitly
+  authorized projects/teams, and extensible SQL backend adapters. Support
+  multiple simultaneously configured knowledge sources with separate personal,
+  project, team and community scopes. Records keep stable identities, versions,
+  provenance and revision history; indexed search returns compact summaries and
+  stable references, and follow-up retrieval can fetch more detail by reference
+  without requiring the earlier search result to remain in model context.
+  Agents can create, correct, link, revise, retire and (with explicit
+  authorization) delete their own experience records. Retired or superseded
+  knowledge must not normally re-enter active context, and agents can identify
+  and correct obsolete learning. Preserve explicit owner instructions separately
+  from agent-generated conclusions. Sharing requires appropriate current
+  authorization; never expose unrestricted internal SQL or database credentials
+  to language models, and enforce least-privilege roles/server-side scope.
+  Offline operation must preserve local personal memory without creating
+  conflicting writable authorities for shared project state. Evaluate future
+  memory result lifetimes as ephemeral / step / task / pinned.
+
 ### Follow-up · Afrowave Agent Language (AAL) — collaborative research
 
 **Future experimental backlog · 2026-12-20 · Not implemented.** Preserve
@@ -2419,18 +2441,38 @@ duplicate dispatch, automatic execution or authorization from UI state.
 [Czech preview](Docs/Workplace/RC-Workplace-CS.html).
 Download either HTML file and open it locally. Both use simulated data.
 
-Combine the P2 Task Board, POL.2 activity timeline, POL.5 process controls and
-RCHarness office identities in one optional native view. Place selectable agent
-icons with names and states above a shared, filterable activity feed. Compact
-tabs expose background job output. Follow an agent, event or tab to the same
-task and attempt, including requester, owner, purpose, state, progress or wait
-condition, and evidence. Keep logical identity independent of the serving model.
+The reviewed interactive visual mock-up is a UX direction; the prototype is not
+a production implementation.
 
-Support panel, full-workspace and detached views. Preserve selection, draft
-and position when switching. Viewing must not dispatch work. Separate output
-inspection from authorized interactive attachment and cancellation. Reuse
-existing runtime records and permissions without duplicating jobs or events.
-This addition preserves the delivery order and the scope of milestone 2D.
+Combine the P2 Task Board, POL.2 activity timeline, POL.5 process controls and
+RCHarness office identities in one optional native view. The intended desktop
+layout places a collection of selectable agent icons or compact cards in the
+upper area with individual avatars, names, colours and live states, a shared
+chronological activity output below, and small selectable tabs representing
+background tasks, processes, external jobs and monitored activities. An optional
+details pane shows the selected entity. Selecting an agent reveals its current
+assignment, logical identity, serving model, environment, state, relevant
+progress and authorized communication controls. Selecting a task reveals its
+purpose, initiator, owner, parent, dependencies, execution environment, current
+status, progress, evidence and available actions. Selecting a background
+process permits output inspection and, where supported and authorized,
+interactive attachment; read-only observation and interactive control remain
+distinct. Provide filtering by agent/task and direct navigation between related
+entities.
+
+Follow an agent, event or tab to the same task and attempt, including requester,
+owner, purpose, state, progress or wait condition, and evidence. Keep logical
+identity independent of the serving model. Support native panel, full-workspace
+and detachable window presentation, including secondary monitors where
+compatible with the existing UI architecture; preserve selection, draft and
+position when switching. Use actual runtime events and durable identifiers. No
+duplicate scheduler, event ledger or task registry. Opening the view must not
+trigger inference or execution. Display honest telemetry without invented
+progress, fabricated completion or fabricated model reasoning. Viewing must not
+dispatch work; separate output inspection from authorized interactive attachment
+and cancellation, and reuse existing runtime records and permissions without
+duplicating jobs or events. This addition preserves the delivery order and the
+scope of milestone 2D.
 
 #### POL.6 — Completion popups and quiet notification history
 
@@ -6869,6 +6911,21 @@ Measure retrieval cost and correctness at 4K/8K/16K/32K/64K/128K and
 larger effective windows where available, including a million-token
 synthetic archive and repeated model/runtime switches. These sizes are
 prototype parameters, not measured optimal defaults or a delivery claim.
+
+The pluggable agent memory and knowledge storage direction (AM.5, owner
+direction 2026-12-27 — planned, not implemented) makes this shared SQL memory
+plan the storage substrate for one storage-independent typed memory service:
+bundled SQLite remains the standalone local default; shared PostgreSQL serves
+explicitly authorized projects/teams; extensible SQL adapters are allowed.
+Multiple knowledge sources and personal/project/team/community scopes keep
+stable identities and versioned records with provenance; indexed search returns
+compact summaries and IDs, detail is fetched by stable reference, and retired
+or superseded knowledge does not normally re-enter active context. Agents may
+create, correct, link, revise, retire and (with authorization) delete their own
+records while explicit owner instructions stay separate from agent-generated
+conclusions. Do not expose internal SQL or database credentials to models, and
+offline operation preserves local personal memory without a conflicting
+writable authority for shared project state.
 
 #### RCHarness — project offices, communication fabric and environment readiness (owner direction, 2026-11-28)
 
@@ -13513,6 +13570,19 @@ original sources and distinguish OCR, derived summaries and source facts.
 Send only approved relevant excerpts to remote models; local deterministic
 retrieval must remain usable on weak machines. Index and embeddings can
 themselves disclose content. No automatic promotion to Agent Commons.
+
+The pluggable agent memory and knowledge storage direction (AM.5, owner
+direction 2026-12-27 — planned, not implemented) extends Phase 31 together with
+CHAT.2a.3 and the RCHarness shared SQL memory plan: multiple configured
+knowledge sources and personal/project/team/community scopes share one
+storage-independent typed service (SQLite standalone default, PostgreSQL for
+authorized shared projects). Phase 31 remains the source-linked local index and
+retrieval owner; it must reuse that typed service and stable, versioned record
+references rather than creating a competing memory store. Compact search
+summaries with IDs, follow-up detail by stable reference, provenance/revision
+retention, retirement/supersession, explicit owner-instruction separation,
+authorized sharing and least-privilege access apply here without adding new
+scope to the current implementation order.
 
 ## Phase 32 — Workflow Studio and repeatable personal tasks (planned)
 

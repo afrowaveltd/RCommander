@@ -73,6 +73,7 @@ pub mod research;
 pub mod resource_coordination;
 pub mod runtime_distribution;
 pub mod runtime_store;
+pub mod setup_assistant;
 pub mod verification_admission;
 pub mod workload_approval;
 pub mod workload_board;

@@ -1,3 +1,76 @@
+## 2026-12-27 — Milestone 2D.1: Contextual Setup Guide Assistant
+
+**Goal.** Implement the first read-only contextual Setup Guide assistant with deterministic
+offline/manual assistance, a distinct logical assistant identity, scoped temporary read-only
+permissions, bounded compact context/tool results, temporary local/remote provider help with
+explicit consent and return, EN/CS/AR RTL UI, and resolve the two remaining Windows workspace
+test failures in a separate verified commit. Record the owner-approved memory-storage (AM.5)
+and Workplace roadmap directions as documentation only. Do not start 2D.2, MCP/ACP, plugins,
+durable task handoff or media generation.
+
+**Branch / commits.** `main`, pushed to `origin/main`:
+- `d9f533e5` — deterministic synchronization fixes for the two §0 Windows test failures
+  (test-only; no production concurrency defect found).
+- `f8b9d4b5` — clear inherited nonblocking mode on MCP loopback fixture socket (test-only
+  fixture race found in the subsequent full Windows run).
+- Next implementation commit (below) carries 2D.1 code, locales, tests, design doc,
+  plan/status/handoff updates.
+
+**Changed / new files.**
+- New: `crates/rc-runtime/src/setup_assistant.rs`,
+  `crates/rcommander/src/model/setup_assistant.rs`,
+  `crates/rcommander/src/ui/setup_assistant_view.rs`,
+  `crates/rcommander/tests/setup_guide_assistant.rs`,
+  `Docs/SetupGuideAssistant-2026-12-27.md`.
+- Changed: `crates/rc-core/src/agent_tools.rs`,
+  `crates/rc-runtime/src/lib.rs`,
+  `crates/rcommander/src/model/mod.rs`,
+  `crates/rcommander/src/ui/{app.rs,mod.rs,setup_guide_view.rs,setup_assistant_view.rs}`,
+  `crates/rcommander/tests/i18n_keys.rs`,
+  `{locales,crates/rc-i18n/locales}/{en,cs,ar}.toml`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+- Test-only: `crates/rcommander/src/model/{hf_download.rs,mcpservers.rs}`,
+  `crates/rcommander/tests/provider_capability_inspection.rs`.
+
+**Decisions.**
+- Assistant identity is a stable logical id independent of serving model; serving model id is
+  audit/display only. Reused 2C/2C.1 grant store, passive tools, diagnostics, audit sink and
+  admitted dispatcher — no parallel permission system, tool engine or provider stack.
+- Temporary grant is read-only, assistant-agent scoped, connection-scoped (or guide-only),
+  expires after 1 h, reuses valid grants, is visible with scope/expiry and revocable; 2D.1
+  never offers repair proposals or active operations.
+- Deterministic prechecks and always-visible manual Guide/diagnosis mean zero-provider,
+  offline, denied/revoked, unreachable, remote-unconsented and small-context cases never
+  require AI and never start network/inference implicitly. Opening/navigation/provider choice
+  are passive.
+- Temporary helping provider is session-only (never persisted, never changes chat routing),
+  local options first, broken target connections excluded, remote options require explicit
+  per-model consent and existing dispatcher admission/quota/wallet controls; original
+  selection preserved and revalidated before explicit return; manual exit always available.
+- Context is compact/typed; prompt estimation includes tool schemas; history and tool results
+  are bounded and obsolete tool exchanges pruned consistently; full evidence remains in audit
+  and UI traces. Small (2048) and larger (8192) windows tested.
+
+**Verification (focused, isolated temp profiles and loopback fixtures only; no live
+providers/paid inference/downloads).**
+- `cargo fmt --all --check` clean; strict clippy for `-p rc-core -p rc-runtime -p rcommander
+  --all-targets -- -D warnings` clean.
+- `rc-runtime --lib setup_assistant` 7/7; `rc-runtime --lib agent_provider_tools` 24/24;
+  `rc-core --lib agent_tools` 8/8; `rcommander --test setup_guide_assistant` 13/13;
+  `rcommander --test agent_provider_tools` 7/7; `rcommander --test i18n_keys` 5/5.
+- Full Windows workspace pre-fix run: 82 targets, 4589 passed / 1 failed (mcpservers fixture
+  race, fixed in f8b9d4b5) / 45 ignored; the two §0 tests passed in that full run and 5/5
+  isolated repeats.
+- Clean committed-HEAD full WSL/Windows gates, all-targets, release build + isolated CLI
+  smoke, UI smoke and hosted CI results are appended in the final verification update.
+
+**Limitations / next step.**
+- Assistant answers are non-streaming in 2D.1; panel is bounded/scrollable at small heights;
+  live provider reachability is only known on worker failure (deterministic fallback).
+- Recommended next milestone after 2D.1 verification: 2D.2 contextual repair-proposal
+  preparation/presentation over the existing manual review, as authorized by the owner;
+  do not start automatically without owner direction.
+
 ## 2026-12-27 — Milestone 2C.1: Scoped agent permissions, human repair review and independent configuration recovery
 
 **Goal.** Extend the 2C passive provider tools with explicit connection- and agent-scoped

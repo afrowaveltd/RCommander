@@ -1828,6 +1828,10 @@ impl eframe::App for RCommanderApp {
         if discovery_changed || self.model.provider_discovery_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        self.model.poll_setup_assistant();
+        if self.model.setup_assistant_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         if self.model.poll_local_service() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
