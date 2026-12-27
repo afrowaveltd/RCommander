@@ -53,6 +53,7 @@ pub mod plugins;
 pub mod policy;
 pub mod privacy;
 pub mod prompts;
+pub mod provider_discovery_job;
 pub mod provider_guide;
 pub mod provider_inspection;
 pub mod provider_verification_job;
@@ -882,6 +883,18 @@ pub struct Model {
     pub setup_guide: setup_guide::SetupGuideState,
     /// Background active provider verification shared by the Guide and Providers view.
     pub provider_verification_job: Option<provider_verification_job::ProviderVerificationJob>,
+    /// Per-connection interactive discovery jobs (worker listing + validated owner merge).
+    pub provider_discovery_jobs:
+        std::collections::BTreeMap<String, provider_discovery_job::ProviderDiscoveryJob>,
+    /// Monotonic attempt id shared by provider jobs (never reused within a process).
+    pub provider_job_attempt_seq: u64,
+    /// One process-local resource coordinator shared by verification and the Guide overview.
+    pub resource_coordinator:
+        std::sync::Arc<std::sync::Mutex<rc_runtime::resource_coordination::ResourceCoordinator>>,
+    /// Test seam for deterministic resource measurements; production reads the machine.
+    pub resource_snapshot_override: Option<rc_runtime::resource_coordination::ResourceSnapshot>,
+    /// Test seam for deterministic queue clocks; production uses wall-clock seconds.
+    pub resource_clock_override: Option<u64>,
     /// Last observed provider surface mode per connection (for diagnostics, never guessed).
     pub provider_surfaces:
         std::cell::RefCell<std::collections::BTreeMap<String, rc_llm::ProviderSurface>>,
@@ -1246,6 +1259,15 @@ impl Model {
             installed_font_roles: Vec::new(),
             setup_guide: setup_guide::SetupGuideState::default(),
             provider_verification_job: None,
+            provider_discovery_jobs: std::collections::BTreeMap::new(),
+            provider_job_attempt_seq: 0,
+            resource_coordinator: std::sync::Arc::new(std::sync::Mutex::new(
+                rc_runtime::resource_coordination::ResourceCoordinator::new(
+                    rc_runtime::resource_coordination::ResourcePolicy::Wait,
+                ),
+            )),
+            resource_snapshot_override: None,
+            resource_clock_override: None,
             provider_surfaces: std::cell::RefCell::new(std::collections::BTreeMap::new()),
             prompts: rc_core::prompt::Catalogue::default(),
             prompts_loaded: false,

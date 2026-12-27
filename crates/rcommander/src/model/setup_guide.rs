@@ -565,7 +565,7 @@ impl Model {
 
     pub fn setup_guide_localmaxxer_discover(&mut self) {
         let id = self.setup_guide_localmaxxer_id();
-        match self.discover_models(&id) {
+        match self.discover_models_background(&id) {
             crate::model::CommandOutcome::Ok => {
                 self.setup_guide.message = self.status.clone();
             }
@@ -704,11 +704,15 @@ impl Model {
 impl Model {
     /// Shared resource overview for the Guide (same measurements as `rcommander resources status`).
     pub fn guide_resource_lines(&self) -> Vec<String> {
-        let coordinator = rc_runtime::resource_coordination::ResourceCoordinator::new(
-            rc_runtime::resource_coordination::ResourcePolicy::Wait,
-        );
-        let snapshot = rc_runtime::resource_coordination::ResourceSnapshot::measure();
-        let overview = coordinator.overview(&snapshot);
+        let snapshot = self.resource_snapshot();
+        let reservations = {
+            let coordinator = self
+                .resource_coordinator
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            coordinator.overview(&snapshot)
+        };
+        let overview = &reservations;
         let gb = |bytes: Option<u64>| {
             bytes
                 .map(|bytes| format!("{:.1} GiB", bytes as f64 / 1_073_741_824.0))
@@ -760,6 +764,30 @@ impl Model {
                     .unwrap_or_else(|| self.t("setup.resources.no_model_loaded"))
             ));
         }
+        let coordinator = self
+            .resource_coordinator
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for reservation in coordinator.active() {
+            lines.push(format!(
+                "• reservation #{} — owner={} agent={} workload={} provider={} engine={} model={} — RAM {} · VRAM {} · context {:?}",
+                reservation.id,
+                reservation.request.owner,
+                reservation.request.agent.as_deref().unwrap_or("none"),
+                reservation
+                    .request
+                    .workload_id
+                    .as_deref()
+                    .unwrap_or("unassigned"),
+                reservation.request.provider,
+                reservation.request.engine,
+                reservation.request.model,
+                gb(Some(reservation.request.estimated_ram_bytes)),
+                gb(Some(reservation.request.estimated_vram_bytes)),
+                reservation.request.context_tokens
+            ));
+        }
+        lines.push(self.t("setup.resources.scope_boundary").to_string());
         lines
     }
 
@@ -1106,5 +1134,43 @@ mod tests {
         assert_eq!(model.left.location(), &before);
         assert_eq!(model.right.location(), &before);
         let _ = CommandOutcome::Ok;
+    }
+
+    #[test]
+    fn guide_resource_overview_sees_reservations_made_through_the_shared_coordinator() {
+        let (model, _dir) = guide_model();
+        let snapshot = rc_runtime::resource_coordination::ResourceSnapshot::known(
+            64 * 1_073_741_824,
+            24 * 1_073_741_824,
+            Some(8 * 1_073_741_824),
+            Some(6 * 1_073_741_824),
+        );
+        let request = rc_runtime::resource_coordination::ReservationRequest {
+            owner: "owner".into(),
+            agent: Some("agent".into()),
+            workload_id: Some("verification-attempt-7".into()),
+            provider: "ollama".into(),
+            engine: "ollama".into(),
+            model: "qwen".into(),
+            gpu_device: None,
+            estimated_ram_bytes: 2 * 1_073_741_824,
+            estimated_vram_bytes: 1_073_741_824,
+            context_tokens: Some(8192),
+            may_use_cpu: true,
+        };
+        {
+            let mut coordinator = model.resource_coordinator.lock().unwrap();
+            coordinator.admit(&snapshot, request, 100).unwrap();
+        }
+        let lines = model.guide_resource_lines().join("\n");
+        assert!(
+            lines.contains("verification-attempt-7"),
+            "active reservation scope must be visible: {lines}"
+        );
+        assert!(lines.contains("ollama"), "{lines}");
+        assert!(
+            lines.contains("process"),
+            "scope boundary must be explicit: {lines}"
+        );
     }
 }

@@ -1,6 +1,14 @@
 # Dynamic Provider Setup Guide, Diagnostics and Verification
 
 **Milestone 2B · 26 December 2026 · Implemented and fixture-verified**
+
+
+> **2B.1 follow-up (2026-12-27):** interactive model discovery is now off the UI
+> thread, verification uses the shared resource coordinator with Wait/Defer/Cancel
+> admission, and per-attempt scratch/fencing fixes the cancel-retry race. See
+> [Background discovery and resource-aware verification](BackgroundDiscoveryAndResourceVerification-2026-12-27.md).
+> Statements below that discovery is still synchronous or that wait/defer is
+> unimplemented describe the 2B slice and are superseded by that document.
 Extends [SetupGuide-2026-12-26.md](SetupGuide-2026-12-26.md),
 [ProviderCapabilityArchitecture-2026-12-26.md](ProviderCapabilityArchitecture-2026-12-26.md)
 and the existing `rc_runtime::configuration` / `provider_inspection` contracts.

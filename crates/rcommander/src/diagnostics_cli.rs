@@ -1062,6 +1062,9 @@ fn resources_status(options: &Options) -> Result<(), Failure> {
                 "gpu_name": overview.gpu_name,
                 "external_gpu_attribution_available": overview.external_gpu_attribution_available,
                 "active_reservations": overview.active_reservations,
+                "reservation_scope": "process_local",
+                "cross_process_reservations_visible": false,
+                "scope_note": "This fresh CLI process cannot see reservations or coordination owned by another application process; GPU usage outside RCommander is shown only as aggregate telemetry when available.",
                 "ram_source": snapshot.ram_source.code(),
                 "vram_source": snapshot.vram_source.code(),
                 "vram_detail": snapshot.vram_source.detail(),
@@ -1091,6 +1094,9 @@ fn resources_status(options: &Options) -> Result<(), Failure> {
             ),
         }
         println!("  active reservations: {}", overview.active_reservations);
+        println!(
+            "  reservation scope: process-local to this CLI invocation; other processes' reservations are not visible (external GPU usage is aggregate telemetry only)"
+        );
     }
     Ok(())
 }

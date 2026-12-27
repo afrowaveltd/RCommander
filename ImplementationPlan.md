@@ -11,8 +11,9 @@ test.
 
 ---
 
-**Next provider assignment (planned).** [2B.1 — Background discovery and resource-aware verification](Docs/ProviderJobs-2026-12-27.md).
-The full scope and separate P2 / PCX.4 follow-ups follow the 2B record at the end of this plan.
+**Latest provider assignment (implemented and fixture-verified).** [2B.1 — Background discovery and resource-aware verification](Docs/ProviderJobs-2026-12-27.md),
+with design and acceptance evidence in [Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md](Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md).
+The separate P2 / PCX.4 follow-ups follow the 2B record at the end of this plan.
 
 ## Provider capability modules, shared model library and FamilyHouse (owner direction, 2026-12-26)
 
@@ -16073,9 +16074,11 @@ Deferred/partial: executable/process plugin management, LocalMaxxer distribution
 background model discovery, full resource-admission wait/defer flow for inference verification,
 Guide-inline connection creation, and per-model active context in Guide.
 
-## Milestone 2B.1 — Background discovery and resource-aware verification (planned 2026-12-27)
+## Milestone 2B.1 — Background discovery and resource-aware verification (implemented and fixture-verified 2026-12-27)
 
-Next bounded implementation before 2C. See the [implementation brief and acceptance matrix](Docs/ProviderJobs-2026-12-27.md).
+Completed bounded implementation before 2C; design, contracts, acceptance mapping, verification
+record and honest gaps: [Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md](Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md).
+See the [implementation brief and acceptance matrix](Docs/ProviderJobs-2026-12-27.md).
 Extend 2B, SG.3, PCX.4 and the existing coordinator. Keep new work separate from the 2B
 verification record. The following roadmap also records the longer-term owner direction.
 

@@ -119,3 +119,149 @@ For each observation, link public source or a reproducible test and separate obs
 from proposals. Include skills and retrospective review, recovery after context compression,
 tool discovery across Windows and WSL, and model usage accounting. Return a short sanitized
 handoff. Record useful upstream fixes for separate review before sharing anything externally.
+
+
+## Engineering review from the Hermes working session (2B.1, 2026-12-27)
+
+This note comes from a coding agent working inside Hermes Agent during implementation of
+[Milestone 2B.1](BackgroundDiscoveryAndResourceVerification-2026-12-27.md). It is an internal
+reflection, not an upstream audit. **Verified mechanisms** are those described by the tools and
+documentation available in this session; **observations** are what actually happened here;
+**hypotheses** need a separate fixture or upstream confirmation.
+
+### What most helps long-term work in Hermes
+
+- **Verified from available tool contracts:** persistent memory (small user/environment facts),
+  on-demand procedural skills loaded by relevance, search over past sessions, deferred discovery
+  of a larger tool catalogue, parallel independent tool calls, a shared scratch workspace, and
+  background terminal processes with notification/heartbeat and optional persistence.
+- **Observed here:** the most valuable properties were not any single tool but the loop around
+  them: a durable plan/status/handoff in the repository, small verified commits, and the ability
+  to keep working in another environment (WSL) while a Windows build or CI check was running.
+  Skills and documentation carried procedures that would otherwise have to be rediscovered.
+  When the context window was compressed, the summary preserved decisions, exact commands,
+  paths and unresolved issues; full history remained searchable and archived tool output could
+  still be reopened. That recovery worked, but depended on how carefully the summary was written.
+
+### How waiting on background processes actually works here
+
+- **Verified from tool contracts:** a foreground command returns when it completes; a background
+  command returns a session id immediately and can notify on exit, match patterns, or emit
+  heartbeats. A separate process tool can poll, wait, send input or kill it. Subagent results
+  return between turns rather than mid-turn. Scheduled jobs can run later or repeatedly. None of
+  this requires an inference call merely to keep waiting.
+- **Observed in this session:** Windows tests/builds ran as tracked background processes while
+  documentation was written; CI status was checked through the GitHub API/CLI and a WSL Linux
+  checkout was prepared in parallel. Completion arrived as a later notification or when polled.
+  The agent still had to decide when to re-check; there is no shared task object handed to a
+  fresh session.
+- **Hypotheses (not verified):** how the installed desktop schedules wake-ups after the app or
+  session restarts, whether every surface guarantees at-least-once completion delivery, and
+  whether a background process with no listener is still owned by any durable record. These need
+  the controlled fixtures in the acceptance table above before RC relies on them.
+
+### Mechanisms RC should take as inspiration
+
+1. **Accepted job receipt, then drop the wait from context.** Return a stable job id, owner,
+   target/revision, attempt, result route, budget/deadline and the *actual* wake policy in one
+   acknowledgement. The caller can then do other work, become idle or free its model slot.
+2. **Prefer events; fall back to bounded deterministic rechecks.** Where no source can signal a
+   change, recheck with bounded backoff and a deadline. Keep the waiting intent as data: no
+   reservation, inference slot, lock or generation timeout until wake admission succeeds.
+   (2B.1 implements the local version for Test inference.)
+3. **One result per identity, with explicit delivery state.** Distinguish queued, accepted,
+   completed, delivered and acknowledged. Persist the outcome before notifying, batch compatible
+   completions for one recipient, keep per-result receipts/failures, and avoid burning a model
+   turn when no judgment is needed.
+4. **Fencing and ownership.** Register the parent, worker, attempt and write lease before
+   announcing work; reject stale completions; retain the latest accepted checkpoint through a
+   handoff. A workspace path or PID is not authority.
+5. **Per-attempt scratch and owner-thread publishing.** Workers collect/act in isolation and
+   return observations; only the current owner target may merge them after revalidation.
+   Cancellation stops watching but does not pretend a physical operation ended until the worker
+   confirms exit or the effect is reconciled.
+6. **Progressive memory.** Keep durable repository evidence and small procedural notes outside
+   the context window; load detail on demand. This is the practical principle behind RC's
+   headless services and future agent-facing tools.
+
+### What RC could offer Hermes directly
+
+- A scoped RC MCP server (the existing stdio MCP server is the base) exposing typed, read-only
+  first: provider inspection, passive setup-guide tree, staged diagnosis and repair proposals,
+  resource overview with its process-local scope, evidence queries, and authorized workload
+  submission/wait/result operations. Start with `--no-ask` and disposable fixture data; never
+  present the headless server as a mirror of the user's open desktop panels.
+- Durable local task records and wait/result routes: typed submission with idempotency key,
+  attempt/owner/revision, checkpoint, cancellation and acknowledgement. This is the part Hermes
+  currently has to reconstruct from individual terminals/sessions.
+- An ACP client bridge in RC so RC can hand a bounded coding/review assignment to `hermes acp`
+  over stdio, with negotiated progress, permission, cancellation and session-scoped MCP
+  configuration. The reverse direction is Hermes as an MCP client calling RC tools.
+- RC's desktop workspace capabilities (file panels, preview, resource/engine ownership,
+  evidence and typed repair proposals) behind explicit, revocable permissions — not blanket
+  filesystem or approval access.
+
+### Practical MCP and ACP collaboration path
+
+- **First experiment (one combined session):** RC acts as ACP client to Hermes, and a
+  session-scoped RC MCP server (read-only listing on fixture data) is supplied in the session
+  request. Verify the gateway advertises `acp-session-mcp-v1`, that reconnect/resume resupplies
+  the session-scoped MCP spec for the same binding, and that a changed binding is rejected
+  without sharing results or permissions. If session-scoped MCP is unsupported, test a
+  separately configured MCP client instead.
+- **Second:** add one small authorised RC write behind explicit host scope (for example
+  submitting a bounded task to RC's office/workload service with an idempotency key), and prove
+  a disallowed write or out-of-scope read exposes no data and causes no mutation.
+- **Third:** use the CI-watcher fixture from the acceptance table to compare zero inference
+  during unchanged waits, one recorded outcome per run/attempt/event identity, duplicate
+  delivery, wrong-SHA and failed-run handling across both sides.
+- Host/path resolution must be explicit: a Windows path, a WSL path and a remote path are not
+  the same file. Executables and paths resolve on the gateway host. Never assume credentials,
+  keychain entries or profile data cross the boundary.
+
+### Shortcomings of current long-running task management (Hermes side, from this session)
+
+- Background terminal jobs and subagents are tied to the live session/process tree; a session
+  reset, `/new`, process exit or interrupted turn can drop them. Optional persistence exists for
+  explicitly marked terminal jobs, but there is no unified user-visible durable registry across
+  surfaces with owner, route, checkpoint and acknowledgement.
+- Results arrive only between turns. An idle session is not automatically woken by an arbitrary
+  external event; cron/scheduled checks are the general mechanism, and CI polling still took
+  repeated manual/scripted checks.
+- Notifications are best-effort messages; without a receipt/acknowledgement it is hard to prove
+  a result was processed. The same work can be visible as a process row, a completion notice and
+  a subagent result without one accountable parent record.
+- Context compression is lossy by design. Here the handoff summary and searchable history made
+  recovery work, but it is expensive and easy to lose exact SHAs, paths or pending checks. The
+  agent, not the environment, had to reconstruct the task state.
+- Resource awareness is mostly outside the task tool: background builds, model serving and
+  browser/test processes can compete for RAM, VRAM or GPU without one shared admission view.
+  RC's process-local coordinator is a first step but still not cross-process or cross-agent.
+- Cancellation semantics differ: stopping a model turn, cancelling a watch and cancelling the
+  upstream job are different actions and must be recorded separately; a missing process is not
+  proof of success or cancellation.
+
+### What I would want improved in a future working environment
+
+- A durable, queryable task registry with stable IDs, parent/child ownership, attempt fencing,
+  result route, actual wake policy, receipts and acknowledgements — surviving session restarts
+  without silently replaying uncertain external effects.
+- Event-first watchers for common external work (CI run, file/revision, build, download) with
+  deterministic fallback polling, zero inference while status is unchanged, and results stored
+  before wake/notification.
+- Explicit separation of resource reservations from agent/task identity, with cross-process
+  visibility or a clearly labelled scope boundary (as RC now does locally), so waiting never
+  occupies a model slot and capacity is not advertised free while a worker still runs.
+- Better recovery from context compression: task/evidence objects owned by the runtime and
+  referenced by ID rather than reconstructed from a summary, plus cheap ways to reopen exact
+  tool outputs and source revisions.
+- Clear, testable semantics for cancellation, uncertain effects and handoff: fence old workers,
+  show *what is running, who owns it, what will wake it and what happens next*, and require
+  authority for any successor to take over.
+
+### Boundary of this review
+
+No live Hermes–RC connection, ACP session or MCP tool call was implemented or tested in 2B.1.
+The upstream source references and links are in the sections above; this review only records
+what the working agent could verify or observe, and marks the rest as hypotheses to test with
+the proposed fixtures.

@@ -205,6 +205,30 @@ impl Model {
         );
     }
 
+    /// Record a safe host-authored unreachable health observation from a worker's classification.
+    pub(crate) fn record_connection_unreachable(
+        &self,
+        connection: &ProviderConnection,
+        explanation: &str,
+        source: EvidenceSource,
+        now: i64,
+    ) {
+        let adapter = rc_core::provider_operations::builtin::for_kind(connection.kind);
+        let digest = self.connection_definition_digest(connection);
+        let path = self.provider_evidence_path();
+        let _ = inspection::record_health(
+            Some(&path),
+            connection,
+            &adapter.id,
+            &adapter.version,
+            digest.as_deref(),
+            false,
+            explanation,
+            source,
+            now,
+        );
+    }
+
     /// Record capability evidence from an ordinary successful chat turn. Only the generic
     /// adapter is updated automatically here; native provider behaviour is unchanged.
     pub(crate) fn record_chat_capability_evidence(&self) {

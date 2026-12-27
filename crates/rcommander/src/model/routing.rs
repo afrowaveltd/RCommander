@@ -329,7 +329,7 @@ impl Model {
     }
 
     /// True when a connection sends metadata requests off this machine.
-    fn connection_reaches_remote(&self, connection: &ProviderConnection) -> bool {
+    pub(crate) fn connection_reaches_remote(&self, connection: &ProviderConnection) -> bool {
         !connection.looks_local()
             && matches!(
                 connection.kind,
@@ -793,7 +793,7 @@ fn remember_manual_model(
 ///
 /// Only the fields a provider actually reports are carried over; nothing is inferred from a model's
 /// name or size.
-pub fn observed_from_provider(models: &[rc_llm::Model]) -> Vec<ObservedModel> {
+pub(crate) fn observed_from_provider(models: &[rc_llm::Model]) -> Vec<ObservedModel> {
     models
         .iter()
         .filter(|model| !model.id.trim().is_empty())

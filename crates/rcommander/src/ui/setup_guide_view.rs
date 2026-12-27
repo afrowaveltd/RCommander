@@ -40,6 +40,9 @@ enum GuideAction {
     RunMetadataCheck(String),
     RunInferenceCheck(String),
     CancelVerification,
+    WaitVerification,
+    DeferVerification,
+    CancelDiscovery(String),
     ApplyRepair(Box<RepairProposal>),
     DismissRepair,
     OpenStep(String),
@@ -913,6 +916,17 @@ fn apply_action(model: &mut Model, action: GuideAction) {
             }
         }
         GuideAction::CancelVerification => model.cancel_provider_verification(),
+        GuideAction::WaitVerification => {
+            if let Err(error) = model.wait_provider_verification() {
+                model.setup_guide.message = error;
+            }
+        }
+        GuideAction::DeferVerification => {
+            if let Err(error) = model.defer_provider_verification() {
+                model.setup_guide.message = error;
+            }
+        }
+        GuideAction::CancelDiscovery(id) => model.cancel_provider_discovery(&id),
         GuideAction::ApplyRepair(repair) => match model.apply_provider_repair(&repair) {
             Ok(_) => {
                 model.setup_guide.selected_repair = None;
@@ -932,7 +946,8 @@ fn apply_action(model: &mut Model, action: GuideAction) {
         }
         GuideAction::OpenStep(step) => model.setup_guide_select_step_from_chapter(&step),
         GuideAction::DiscoverConnection(id) => {
-            let _ = model.discover_models(&id);
+            let _ = model.discover_models_background(&id);
+            model.setup_guide.message = model.status.clone();
         }
     }
 }
@@ -1322,20 +1337,42 @@ fn draw_connection_chapter(
     if let Some(view) = job_for_connection {
         let color = match view.state {
             crate::model::provider_verification_job::ProviderVerificationState::Failed
-            | crate::model::provider_verification_job::ProviderVerificationState::Stale => {
+            | crate::model::provider_verification_job::ProviderVerificationState::TimedOut
+            | crate::model::provider_verification_job::ProviderVerificationState::Stale
+            | crate::model::provider_verification_job::ProviderVerificationState::Blocked => {
                 palette.warning
             }
             _ => palette.hidden,
         };
         ui.horizontal_wrapped(|ui| {
-            if view.state
-                == crate::model::provider_verification_job::ProviderVerificationState::Running
-            {
+            if matches!(
+                view.state,
+                crate::model::provider_verification_job::ProviderVerificationState::Running
+                    | crate::model::provider_verification_job::ProviderVerificationState::WaitingResource
+            ) {
                 ui.spinner();
             }
             ui.label(egui::RichText::new(model.t(view.state.label_key())).color(color));
             ui.label(egui::RichText::new(&view.message).small());
         });
+        if let Some(block) = &view.block {
+            ui.label(
+                egui::RichText::new(model.t(block.message_key()))
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+        if let Some(demand) = &view.demand
+            && guide.level == ConfigLevel::Full
+        {
+            for line in &demand.provenance {
+                ui.label(
+                    egui::RichText::new(format!("• {line}"))
+                        .small()
+                        .color(palette.hidden),
+                );
+            }
+        }
         if let Some(report) = &view.report {
             for step in &report.steps {
                 ui.label(format!(
@@ -1349,6 +1386,13 @@ fn draw_connection_chapter(
     }
     let running = job_for_connection.is_some_and(|view| {
         view.state == crate::model::provider_verification_job::ProviderVerificationState::Running
+    });
+    let blocked_or_waiting = job_for_connection.is_some_and(|view| {
+        matches!(
+            view.state,
+            crate::model::provider_verification_job::ProviderVerificationState::Blocked
+                | crate::model::provider_verification_job::ProviderVerificationState::WaitingResource
+        )
     });
     ui.horizontal_wrapped(|ui| {
         if ui
@@ -1378,16 +1422,64 @@ fn draw_connection_chapter(
         {
             actions.push(GuideAction::RunInferenceCheck(connection_id.to_string()));
         }
+        if blocked_or_waiting {
+            let waiting = job_for_connection.is_some_and(|view| {
+                view.state == crate::model::provider_verification_job::ProviderVerificationState::WaitingResource
+            });
+            if ui
+                .add_enabled(
+                    !waiting,
+                    egui::Button::new(model.t("setup.verify.choice.wait")),
+                )
+                .clicked()
+            {
+                actions.push(GuideAction::WaitVerification);
+            }
+            if ui.button(model.t("setup.verify.choice.defer")).clicked() {
+                actions.push(GuideAction::DeferVerification);
+            }
+            if ui.button(model.t("setup.verify.choice.cancel")).clicked() {
+                actions.push(GuideAction::CancelVerification);
+            }
+        }
+        let discovery = model.provider_discovery_view(connection_id);
+        let discovering = discovery.as_ref().is_some_and(|view| {
+            view.state
+                == crate::model::provider_discovery_job::ProviderDiscoveryState::Running
+        });
+        let discovery_active = discovery
+            .as_ref()
+            .is_some_and(|view| view.state.active());
+        if let Some(view) = &discovery {
+            ui.label(
+                egui::RichText::new(model.t(view.state.label_key()))
+                    .small()
+                    .color(palette.hidden),
+            );
+            if !view.message.is_empty() {
+                ui.label(egui::RichText::new(&view.message).small());
+            }
+        }
         if ui
             .add_enabled(
-                !running,
+                !discovering,
                 egui::Button::new(model.t("setup.action.discover_models")),
             )
             .clicked()
         {
             actions.push(GuideAction::DiscoverConnection(connection_id.to_string()));
         }
-        if running && ui.button(model.t("setup.action.cancel")).clicked() {
+        if discovery_active && ui.button(model.t("setup.action.cancel")).clicked() {
+            actions.push(GuideAction::CancelDiscovery(connection_id.to_string()));
+        }
+        if matches!(
+            job_for_connection.map(|view| view.state),
+            Some(
+                crate::model::provider_verification_job::ProviderVerificationState::Running
+                    | crate::model::provider_verification_job::ProviderVerificationState::CancelRequested
+            )
+        ) && ui.button(model.t("setup.action.cancel")).clicked()
+        {
             actions.push(GuideAction::CancelVerification);
         }
         if !running && ui.button(model.t("setup.action.show_technical")).clicked() {

@@ -15,21 +15,63 @@ use rc_runtime::provider_inspection::{
     AdapterImplementation, DefinitionState, ExtensionState, SuggestedAction, VerificationStatus,
 };
 use rc_runtime::provider_verification::VerificationScope;
+use rc_runtime::verification_admission::{VerificationAdmissionBlock, VerificationRoute};
 use rcommander::i18n::TranslatorStrings;
+use rcommander::model::provider_discovery_job::ProviderDiscoveryState;
+use rcommander::model::provider_verification_job::ProviderVerificationState;
 use rcommander::model::{CommandOutcome, Model};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{JoinHandle, sleep};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MODEL: &str = "small";
 const SECRET_ONE: &str = "fixture-secret-one-DO-NOT-STORE";
 const SECRET_TWO: &str = "fixture-secret-two-DO-NOT-STORE";
 const SECRET_MODEL: &str = "fixture-secret-three-DO-NOT-STORE";
+
+#[derive(Clone)]
+struct TestGate {
+    state: Arc<(Mutex<bool>, Condvar)>,
+}
+
+impl std::fmt::Debug for TestGate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("TestGate")
+    }
+}
+
+impl TestGate {
+    fn new() -> Self {
+        Self {
+            state: Arc::new((Mutex::new(false), Condvar::new())),
+        }
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        let (lock, signal) = &*self.state;
+        let guard = lock.lock().unwrap();
+        if *guard {
+            return true;
+        }
+        let (guard, _) = signal
+            .wait_timeout_while(guard, timeout, |released| !*released)
+            .unwrap();
+        *guard
+    }
+
+    fn release(&self) {
+        let (lock, signal) = &*self.state;
+        *lock.lock().unwrap() = true;
+        signal.notify_all();
+    }
+}
 
 #[derive(Clone, Debug)]
 struct FixtureMode {
@@ -41,6 +83,8 @@ struct FixtureMode {
     stream_reply: String,
     plain_reply: String,
     delay_ms: u64,
+    gate: Option<TestGate>,
+    accept_cloud_model: bool,
 }
 
 impl FixtureMode {
@@ -54,6 +98,8 @@ impl FixtureMode {
             stream_reply: "FIXTURE-STREAM-OK\nline two".into(),
             plain_reply: "FIXTURE-PLAIN-OK".into(),
             delay_ms: 0,
+            gate: None,
+            accept_cloud_model: false,
         }
     }
 
@@ -67,6 +113,8 @@ impl FixtureMode {
             stream_reply: "FIXTURE-STREAM-NO-USAGE".into(),
             plain_reply: "FIXTURE-PLAIN-NO-USAGE".into(),
             delay_ms: 0,
+            gate: None,
+            accept_cloud_model: false,
         }
     }
 
@@ -240,6 +288,9 @@ fn handle_connection(mut stream: TcpStream, state: Arc<FixtureState>) -> std::io
         body: (!body.is_empty()).then(|| body.clone()),
     });
     let mode = state.mode.lock().unwrap().clone();
+    if let Some(gate) = &mode.gate {
+        gate.wait(Duration::from_secs(10));
+    }
     if mode.delay_ms > 0 {
         sleep(Duration::from_millis(mode.delay_ms));
     }
@@ -267,10 +318,17 @@ fn handle_connection(mut stream: TcpStream, state: Arc<FixtureState>) -> std::io
         return write_json(
             &mut stream,
             200,
-            &json!({"object": "list", "data": [
-                {"id": MODEL, "object": "model", "context_length": 8192},
-                {"id": "other", "object": "model"}
-            ]}),
+            &json!({"object": "list", "data": if mode.accept_cloud_model {
+                vec![
+                    json!({"id": MODEL, "object": "model", "context_length": 8192}),
+                    json!({"id": "small-cloud", "object": "model", "context_length": 8192}),
+                ]
+            } else {
+                vec![
+                    json!({"id": MODEL, "object": "model", "context_length": 8192}),
+                    json!({"id": "other", "object": "model"}),
+                ]
+            }}),
         );
     }
     if method == "POST" && path == "/v1/chat/completions" {
@@ -296,7 +354,7 @@ fn handle_connection(mut stream: TcpStream, state: Arc<FixtureState>) -> std::io
                 &json!({"error": {"message": "unknown request field: stream_options"}}),
             );
         }
-        if model != MODEL {
+        if model != MODEL && !(mode.accept_cloud_model && model == "small-cloud") {
             return write_json(
                 &mut stream,
                 404,
@@ -1476,16 +1534,27 @@ fn background_verification_finishes_cancels_and_discards_late_results_after_endp
     let cancelled = model.provider_verification_view().unwrap();
     assert_eq!(
         cancelled.state,
-        rcommander::model::provider_verification_job::ProviderVerificationState::Cancelled
+        rcommander::model::provider_verification_job::ProviderVerificationState::CancelRequested
     );
     assert!(!model.provider_verification_active());
-    // The late worker result is ignored and cannot overwrite cancelled state.
-    sleep(Duration::from_millis(500));
+    // The late worker result is ignored and only confirms that the worker stopped.
+    let mut stopped = false;
+    for _ in 0..300 {
+        if model.poll_provider_verification()
+            && model
+                .provider_verification_view()
+                .is_some_and(|view| {
+                    view.state
+                        == rcommander::model::provider_verification_job::ProviderVerificationState::Stopped
+                })
+        {
+            stopped = true;
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(stopped);
     assert!(!model.poll_provider_verification());
-    assert_eq!(
-        model.provider_verification_view().unwrap().state,
-        rcommander::model::provider_verification_job::ProviderVerificationState::Cancelled
-    );
 
     // Changing the endpoint while verification is running makes the result stale.
     model
@@ -1718,4 +1787,962 @@ fn localmaxxer_existing_model_is_diagnosed_passively_without_starting_or_downloa
     }));
     // Only the fixture file exists; no engine process or desktop application was started.
     assert_eq!(std::fs::read_dir(&bin_dir).unwrap().count(), 1);
+}
+
+// ---- Milestone 2B.1: background discovery, shared resources and attempt races ----
+
+const GIB: u64 = 1_073_741_824;
+
+fn inference_chat_requests(server: &FixtureServer) -> usize {
+    server
+        .state
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .count()
+}
+
+fn wait_until(timeout: Duration, mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    condition()
+}
+
+fn local_strata_fixture_model(
+    server: &FixtureServer,
+    profile: &Path,
+    workspace: &Path,
+    weights_bytes: Option<u64>,
+    available_vram_bytes: u64,
+) -> Model {
+    let connection = ProviderConnection {
+        id: "fixture".into(),
+        kind: ProviderKind::LlamaCpp,
+        base_url: server.base_url.clone(),
+        requires_auth: Some(false),
+        manual_models: vec![MODEL.to_string()],
+        ..ProviderConnection::default()
+    };
+    let mut settings = Settings {
+        language: "en".into(),
+        ..Settings::default()
+    };
+    settings.agent.allow_remote_models = false;
+    settings.agent.model_catalog.connections.push(connection);
+    let mut model = boot(profile, workspace, settings);
+    let _ = add_manual_live(&mut model, "fixture", MODEL);
+    edit_live(&mut model, |catalogue| {
+        if let Some(profile) = catalogue
+            .models
+            .iter_mut()
+            .find(|profile| profile.connection_id == "fixture" && profile.model_id == MODEL)
+        {
+            profile.context_tokens = Some(8192);
+            if let Some(size_bytes) = weights_bytes {
+                profile.observed = Some(rc_core::model_catalog::ObservedMetadata {
+                    observed_at: 100,
+                    capabilities: BTreeSet::new(),
+                    unmapped: BTreeSet::new(),
+                    parameters: Some("fixture".into()),
+                    size_bytes: Some(size_bytes),
+                    context_tokens: NonZeroU64::new(8192),
+                    digest: None,
+                });
+            }
+        }
+    });
+    model.resource_snapshot_override =
+        Some(rc_runtime::resource_coordination::ResourceSnapshot::known(
+            64 * GIB,
+            32 * GIB,
+            Some(8 * GIB),
+            Some(available_vram_bytes),
+        ));
+    model.resource_clock_override = Some(1_000);
+    model
+}
+
+fn competitor_reservation(model: &Model, vram_bytes: u64) -> u64 {
+    let snapshot = model.resource_snapshot();
+    let mut coordinator = model.resource_coordinator.lock().unwrap();
+    coordinator
+        .admit(
+            &snapshot,
+            rc_runtime::resource_coordination::ReservationRequest {
+                owner: "owner".into(),
+                agent: Some("chat".into()),
+                workload_id: Some("chat-generation".into()),
+                provider: "strata".into(),
+                engine: "strata".into(),
+                model: "fixture:small".into(),
+                gpu_device: None,
+                estimated_ram_bytes: GIB,
+                estimated_vram_bytes: vram_bytes,
+                context_tokens: Some(8192),
+                may_use_cpu: true,
+            },
+            1_001,
+        )
+        .expect("competitor fits fixture snapshot")
+        .id
+}
+
+fn active_reservations(model: &Model) -> usize {
+    model.resource_coordinator.lock().unwrap().active().count()
+}
+
+#[test]
+fn setup_guide_resource_lines_show_live_reservations_from_the_shared_coordinator() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = FixtureServer::start(FixtureMode::stream_with_usage());
+    let model = local_strata_fixture_model(
+        &server,
+        profile.path(),
+        workspace.path(),
+        Some(512 * 1024 * 1024),
+        3 * GIB,
+    );
+    let _id = competitor_reservation(&model, GIB);
+    let lines = model.guide_resource_lines().join("\n");
+    assert!(
+        lines.contains("chat-generation"),
+        "the Guide must expose the real live reservation scope: {lines}"
+    );
+    assert!(
+        lines.contains("process"),
+        "the process-local boundary must be explicit: {lines}"
+    );
+}
+
+#[test]
+fn background_discovery_is_responsive_coalesces_duplicate_clicks_and_cancels_late_results() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let gate = TestGate::new();
+    let mut mode = FixtureMode::stream_with_usage();
+    mode.gate = Some(gate.clone());
+    let server = FixtureServer::start(mode);
+    let mut model = generic_fixture_model(&server, profile.path(), workspace.path(), false);
+
+    let started = Instant::now();
+    assert_eq!(
+        model.discover_models_background("fixture"),
+        CommandOutcome::Ok
+    );
+    assert!(
+        started.elapsed() < Duration::from_millis(250),
+        "starting discovery must return immediately"
+    );
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.state.request_count() >= 1
+    }));
+    assert_eq!(server.state.request_count(), 1);
+
+    // Duplicate clicks while the same listing is running start no second HTTP call.
+    let duplicate = Instant::now();
+    assert!(model.start_provider_discovery("fixture").is_ok());
+    assert!(duplicate.elapsed() < Duration::from_millis(200));
+    assert_eq!(server.state.request_count(), 1);
+
+    // File-panel work remains usable while the listing is still held open by the fixture.
+    let panel = Instant::now();
+    model.refresh_active();
+    assert!(
+        panel.elapsed() < Duration::from_millis(300),
+        "file panel work must not wait for the listing worker"
+    );
+    // A passive resource overview never triggers provider I/O either.
+    let _ = model.guide_resource_lines();
+    assert_eq!(server.state.request_count(), 1);
+
+    model.cancel_provider_discovery("fixture");
+    let cancelling = model.provider_discovery_view("fixture").unwrap();
+    assert_eq!(cancelling.state, ProviderDiscoveryState::CancelRequested);
+    assert!(!cancelling.message.is_empty());
+    gate.release();
+    assert!(wait_until(Duration::from_secs(2), || {
+        model.poll_provider_discovery()
+            && model
+                .provider_discovery_view("fixture")
+                .is_some_and(|view| view.state == ProviderDiscoveryState::Stopped)
+    }));
+    assert_eq!(server.state.request_count(), 1);
+    assert!(
+        model.settings.agent.model_catalog.models.is_empty(),
+        "a cancelled attempt must not merge its late listing"
+    );
+}
+
+#[test]
+fn discovery_failure_is_honest_and_stale_or_superseded_results_never_merge() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut server = FixtureServer::start(FixtureMode::stream_with_usage());
+    let mut model = generic_fixture_model(&server, profile.path(), workspace.path(), true);
+    server.stop();
+    assert!(model.start_provider_discovery("fixture").is_ok());
+    assert!(wait_until(Duration::from_secs(3), || {
+        let changed = model.poll_provider_discovery();
+        changed
+            && model
+                .provider_discovery_view("fixture")
+                .is_some_and(|view| !view.state.active())
+    }));
+    let failed = model.provider_discovery_view("fixture").unwrap();
+    assert_eq!(failed.state, ProviderDiscoveryState::Failed);
+    let manual_id = model
+        .settings
+        .agent
+        .model_catalog
+        .models
+        .iter()
+        .find(|profile| profile.model_id == MODEL)
+        .map(|profile| profile.id.clone());
+    assert!(
+        manual_id.is_some(),
+        "failed discovery must retain the existing manual model"
+    );
+    if let Some(manual_id) = manual_id {
+        assert!(
+            rc_core::providers::resolve(&model.settings.agent.model_catalog, &manual_id).is_ok(),
+            "the retained manual model must remain usable and selected after unsupported discovery"
+        );
+    }
+    assert!(
+        model.settings.agent.model_catalog.connections[0]
+            .manual_models
+            .iter()
+            .any(|model| model == MODEL),
+        "owner's manual model choice survives the failed listing"
+    );
+    assert!(
+        server.restart(FixtureMode::stream_with_usage()),
+        "fixture server must come back for the next part"
+    );
+
+    // Stale target: changing the connection while the listing is in flight discards its result.
+    let gate = TestGate::new();
+    let mut mode = FixtureMode::stream_with_usage();
+    mode.gate = Some(gate.clone());
+    server.set_mode(mode);
+    let before = model.settings.agent.model_catalog.models.len();
+    let before_stale = server.state.request_count();
+    assert!(model.start_provider_discovery("fixture").is_ok());
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.state.request_count() > before_stale
+    }));
+    edit_live(&mut model, |catalogue| {
+        catalogue.connections[0].dynamic_models = Some(false);
+    });
+    gate.release();
+    assert!(wait_until(Duration::from_secs(2), || {
+        let changed = model.poll_provider_discovery();
+        changed
+            && model
+                .provider_discovery_view("fixture")
+                .is_some_and(|view| view.state == ProviderDiscoveryState::Stale)
+    }));
+    assert_eq!(model.settings.agent.model_catalog.models.len(), before);
+
+    // Cancel A, immediately retry B. A's late result is ignored and cannot remove B's merge.
+    let gate = TestGate::new();
+    let mut slow = FixtureMode::stream_with_usage();
+    slow.gate = Some(gate.clone());
+    server.set_mode(slow);
+    edit_live(&mut model, |catalogue| {
+        catalogue.connections[0].dynamic_models = Some(true);
+    });
+    assert!(model.start_provider_discovery("fixture").is_ok());
+    let before_a = server.state.request_count();
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.state.request_count() > before_a
+    }));
+    model.cancel_provider_discovery("fixture");
+    server.set_mode(FixtureMode::stream_with_usage());
+    assert!(model.start_provider_discovery("fixture").is_ok());
+    assert!(wait_until(Duration::from_secs(3), || {
+        let changed = model.poll_provider_discovery();
+        changed
+            && model
+                .provider_discovery_view("fixture")
+                .is_some_and(|view| view.state == ProviderDiscoveryState::Finished)
+    }));
+    assert!(
+        model
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .any(|profile| profile.model_id == "other"),
+        "the new attempt's listing must be merged"
+    );
+    gate.release();
+    sleep(Duration::from_millis(120));
+    assert!(!model.poll_provider_discovery());
+    let after_a = model.provider_discovery_view("fixture").unwrap();
+    assert_eq!(after_a.state, ProviderDiscoveryState::Finished);
+    assert!(
+        model
+            .settings
+            .agent
+            .model_catalog
+            .models
+            .iter()
+            .any(|profile| profile.model_id == "other"),
+        "the old worker must not overwrite or remove the new attempt's catalogue result"
+    );
+}
+
+#[test]
+fn local_verification_wait_blocks_without_inference_reserves_once_and_dispatches_once() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = FixtureServer::start(FixtureMode::stream_with_usage());
+    let mut model = local_strata_fixture_model(
+        &server,
+        profile.path(),
+        workspace.path(),
+        Some(512 * 1024 * 1024),
+        3 * GIB,
+    );
+    let competitor = competitor_reservation(&model, 2 * GIB);
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    let blocked = model.provider_verification_view().unwrap();
+    assert_eq!(blocked.route, VerificationRoute::LocalInference);
+    assert_eq!(blocked.state, ProviderVerificationState::Blocked);
+    assert!(matches!(
+        blocked.block,
+        Some(VerificationAdmissionBlock::Resource(_))
+    ));
+    assert_eq!(blocked.choices.len(), 3);
+    assert_eq!(inference_chat_requests(&server), 0);
+    assert_eq!(active_reservations(&model), 1);
+
+    model.wait_provider_verification().unwrap();
+    let waiting = model.provider_verification_view().unwrap();
+    assert_eq!(waiting.state, ProviderVerificationState::WaitingResource);
+    assert!(waiting.waiting_until.is_some());
+    assert_eq!(active_reservations(&model), 1);
+    assert_eq!(inference_chat_requests(&server), 0);
+
+    // First wake is still blocked: one check runs, no inference request is made.
+    model.resource_clock_override = Some(1_001);
+    assert!(model.poll_provider_verification());
+    assert_eq!(
+        model.provider_verification_view().unwrap().state,
+        ProviderVerificationState::WaitingResource
+    );
+    assert_eq!(inference_chat_requests(&server), 0);
+    assert_eq!(active_reservations(&model), 1);
+
+    {
+        let mut coordinator = model.resource_coordinator.lock().unwrap();
+        coordinator.release(competitor, 1_002);
+    }
+    model.resource_clock_override = Some(1_010);
+    assert!(model.poll_provider_verification());
+    // Duplicate polls at the same instant cannot admit/dispatch twice.
+    let _ = model.poll_provider_verification();
+    let mut finished = false;
+    for _ in 0..300 {
+        if model.poll_provider_verification()
+            && model
+                .provider_verification_view()
+                .is_some_and(|view| view.state == ProviderVerificationState::Finished)
+        {
+            finished = true;
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(finished, "woken verification must finish");
+    assert_eq!(inference_chat_requests(&server), 1);
+    assert!(wait_until(Duration::from_secs(2), || {
+        active_reservations(&model) == 0
+    }));
+}
+
+#[test]
+fn deferred_and_cancelled_verifications_never_dispatch_automatically() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = FixtureServer::start(FixtureMode::stream_with_usage());
+    let mut model = local_strata_fixture_model(
+        &server,
+        profile.path(),
+        workspace.path(),
+        Some(512 * 1024 * 1024),
+        3 * GIB,
+    );
+    let mut competitor = competitor_reservation(&model, 2 * GIB);
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    model.defer_provider_verification().unwrap();
+    assert_eq!(
+        model.provider_verification_view().unwrap().state,
+        ProviderVerificationState::Deferred
+    );
+    {
+        let mut coordinator = model.resource_coordinator.lock().unwrap();
+        coordinator.release(competitor, 1_002);
+    }
+    model.resource_clock_override = Some(1_100);
+    assert!(!model.poll_provider_verification());
+    assert_eq!(inference_chat_requests(&server), 0);
+
+    // Deferred is explicit: pressing Test inference again starts now that capacity is free.
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    let mut finished = false;
+    for _ in 0..300 {
+        if model.poll_provider_verification()
+            && model
+                .provider_verification_view()
+                .is_some_and(|view| view.state == ProviderVerificationState::Finished)
+        {
+            finished = true;
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(finished);
+    assert_eq!(inference_chat_requests(&server), 1);
+
+    // Cancel while waiting stops immediately and freeing capacity later changes nothing.
+    competitor = competitor_reservation(&model, 2 * GIB);
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    model.wait_provider_verification().unwrap();
+    model.cancel_provider_verification();
+    assert_eq!(
+        model.provider_verification_view().unwrap().state,
+        ProviderVerificationState::Stopped
+    );
+    {
+        let mut coordinator = model.resource_coordinator.lock().unwrap();
+        coordinator.release(competitor, 1_200);
+    }
+    model.resource_clock_override = Some(1_210);
+    assert!(!model.poll_provider_verification());
+    assert_eq!(inference_chat_requests(&server), 1);
+    assert_eq!(active_reservations(&model), 0);
+}
+
+#[test]
+fn waiting_verification_goes_stale_when_target_or_authorization_changes() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = FixtureServer::start(FixtureMode::stream_with_usage());
+    let mut model = local_strata_fixture_model(
+        &server,
+        profile.path(),
+        workspace.path(),
+        Some(512 * 1024 * 1024),
+        3 * GIB,
+    );
+    let competitor = competitor_reservation(&model, 2 * GIB);
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    model.wait_provider_verification().unwrap();
+    edit_live(&mut model, |catalogue| {
+        catalogue.models[0].enabled = false;
+    });
+    {
+        let mut coordinator = model.resource_coordinator.lock().unwrap();
+        coordinator.release(competitor, 1_002);
+    }
+    model.resource_clock_override = Some(1_010);
+    assert!(model.poll_provider_verification());
+    assert_eq!(
+        model.provider_verification_view().unwrap().state,
+        ProviderVerificationState::Stale
+    );
+    assert_eq!(inference_chat_requests(&server), 0);
+    assert_eq!(active_reservations(&model), 0);
+}
+
+#[test]
+fn unknown_local_demand_is_explicit_and_offers_choices_without_inference() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = FixtureServer::start(FixtureMode::stream_with_usage());
+    let mut model =
+        local_strata_fixture_model(&server, profile.path(), workspace.path(), None, 3 * GIB);
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    let view = model.provider_verification_view().unwrap();
+    assert_eq!(view.state, ProviderVerificationState::Blocked);
+    assert!(matches!(
+        view.block,
+        Some(VerificationAdmissionBlock::UnknownDemand { .. })
+    ));
+    assert_eq!(view.choices.len(), 3);
+    assert!(
+        view.demand
+            .as_ref()
+            .is_some_and(|demand| demand.ram_bytes.is_none())
+    );
+    assert_eq!(inference_chat_requests(&server), 0);
+    assert_eq!(active_reservations(&model), 0);
+}
+
+#[test]
+fn loopback_cloud_model_skips_local_resources_and_keeps_remote_permission_policy() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut mode = FixtureMode::stream_with_usage();
+    mode.accept_cloud_model = true;
+    let server = FixtureServer::start(mode);
+    let connection = ProviderConnection {
+        id: "fixture".into(),
+        kind: ProviderKind::OpenAiCompatible,
+        base_url: server.base_url.clone(),
+        requires_auth: Some(false),
+        dynamic_models: Some(true),
+        manual_models: vec!["small-cloud".to_string()],
+        ..ProviderConnection::default()
+    };
+    let mut settings = Settings {
+        language: "en".into(),
+        ..Settings::default()
+    };
+    settings.agent.allow_remote_models = false;
+    settings.agent.model_catalog.connections.push(connection);
+    let mut model = boot(profile.path(), workspace.path(), settings);
+    let _ = add_manual_live(&mut model, "fixture", "small-cloud");
+    edit_live(&mut model, |catalogue| {
+        if let Some(profile) = catalogue
+            .models
+            .iter_mut()
+            .find(|profile| profile.model_id == "small-cloud")
+        {
+            profile.context_tokens = Some(8192);
+            profile.observed = Some(rc_core::model_catalog::ObservedMetadata {
+                observed_at: 100,
+                capabilities: BTreeSet::new(),
+                unmapped: BTreeSet::new(),
+                parameters: None,
+                size_bytes: Some(512 * 1024 * 1024),
+                context_tokens: NonZeroU64::new(8192),
+                digest: None,
+            });
+        }
+    });
+    // No local memory would fit this snapshot; cloud routing must still not reserve it.
+    model.resource_snapshot_override = Some(
+        rc_runtime::resource_coordination::ResourceSnapshot::known(2 * GIB, 0, Some(GIB), Some(0)),
+    );
+    model.resource_clock_override = Some(1_000);
+    assert!(
+        model
+            .start_provider_verification(
+                "fixture",
+                Some("small-cloud"),
+                VerificationScope::bounded_generation(false),
+                false,
+            )
+            .is_err(),
+        "remote permission is still required even through loopback"
+    );
+    assert_eq!(inference_chat_requests(&server), 0);
+    model.settings.agent.allow_remote_models = true;
+    model
+        .start_provider_verification(
+            "fixture",
+            Some("small-cloud"),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    let started = model.provider_verification_view().unwrap();
+    assert_eq!(started.route, VerificationRoute::CloudInference);
+    assert_eq!(started.state, ProviderVerificationState::Running);
+    assert_eq!(active_reservations(&model), 0);
+    let mut finished = false;
+    for _ in 0..300 {
+        if model.poll_provider_verification()
+            && model
+                .provider_verification_view()
+                .is_some_and(|view| view.state == ProviderVerificationState::Finished)
+        {
+            finished = true;
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(
+        finished,
+        "cloud verification should finish without local reservation"
+    );
+    assert_eq!(inference_chat_requests(&server), 1);
+    assert_eq!(active_reservations(&model), 0);
+}
+
+#[test]
+fn cancel_and_immediate_retry_keep_old_claim_until_worker_exits_and_never_mix_scratch() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let gate = TestGate::new();
+    let mut slow = FixtureMode::stream_with_usage();
+    slow.gate = Some(gate.clone());
+    slow.plain_reply = "A-REPLY".into();
+    let server = FixtureServer::start(slow);
+    let mut model = local_strata_fixture_model(
+        &server,
+        profile.path(),
+        workspace.path(),
+        Some(2 * GIB),
+        5 * GIB,
+    );
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    let first = model.provider_verification_view().unwrap();
+    assert_eq!(first.state, ProviderVerificationState::Running);
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.state.request_count() >= 1
+    }));
+    assert_eq!(active_reservations(&model), 1);
+
+    model.cancel_provider_verification();
+    assert_eq!(
+        model.provider_verification_view().unwrap().state,
+        ProviderVerificationState::CancelRequested
+    );
+    // The old worker is still alive (gate held), so its reservation is still active.
+    let mut fast = FixtureMode::plain_without_usage();
+    fast.plain_reply = "B-REPLY".into();
+    server.set_mode(fast);
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    let second = model.provider_verification_view().unwrap();
+    assert!(second.attempt > first.attempt);
+    assert_eq!(
+        second.state,
+        ProviderVerificationState::Blocked,
+        "old running claim must block retry until its worker actually exits"
+    );
+    assert_eq!(active_reservations(&model), 1);
+    model.wait_provider_verification().unwrap();
+
+    gate.release();
+    assert!(wait_until(Duration::from_secs(3), || {
+        active_reservations(&model) == 0
+    }));
+    model.resource_clock_override = Some(1_010);
+    assert!(model.poll_provider_verification());
+    let mut finished = false;
+    for _ in 0..300 {
+        if model.poll_provider_verification()
+            && model
+                .provider_verification_view()
+                .is_some_and(|view| view.state == ProviderVerificationState::Finished)
+        {
+            finished = true;
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(
+        finished,
+        "retried verification must run after old worker cleanup"
+    );
+    let retried = model.provider_verification_view().unwrap();
+    assert_eq!(retried.attempt, second.attempt);
+    assert!(
+        retried
+            .report
+            .as_ref()
+            .and_then(|report| report.step("inference"))
+            .is_some_and(|step| step.ok),
+        "the retried attempt's own inference result must survive: {:?}",
+        retried.report
+    );
+    // The cancelled first worker was stopped before dispatch; only the retried attempt inferred.
+    assert_eq!(inference_chat_requests(&server), 1);
+    assert!(wait_until(Duration::from_secs(2), || {
+        active_reservations(&model) == 0
+    }));
+    let leftovers: Vec<String> = std::fs::read_dir(profile.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("provider-evidence-job-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "per-attempt scratch files must be cleaned up: {leftovers:?}"
+    );
+}
+
+#[test]
+fn cancelled_metadata_attempt_cannot_overwrite_or_remove_retried_evidence() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let gate = TestGate::new();
+    let mut slow = FixtureMode::stream_with_usage();
+    slow.gate = Some(gate.clone());
+    let server = FixtureServer::start(slow);
+    let mut model = generic_fixture_model(&server, profile.path(), workspace.path(), true);
+    model
+        .start_provider_verification("fixture", None, VerificationScope::metadata_only(), false)
+        .unwrap();
+    let first = model.provider_verification_view().unwrap();
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.state.request_count() >= 1
+    }));
+    model.cancel_provider_verification();
+    server.set_mode(FixtureMode::stream_with_usage());
+    model
+        .start_provider_verification("fixture", None, VerificationScope::metadata_only(), false)
+        .unwrap();
+    let second = model.provider_verification_view().unwrap();
+    assert!(second.attempt > first.attempt);
+    let mut finished = false;
+    for _ in 0..300 {
+        if model.poll_provider_verification()
+            && model
+                .provider_verification_view()
+                .is_some_and(|view| view.state == ProviderVerificationState::Finished)
+        {
+            finished = true;
+            break;
+        }
+        sleep(Duration::from_millis(10));
+    }
+    assert!(finished);
+    let evidence_after_second =
+        std::fs::read_to_string(model.provider_evidence_path()).unwrap_or_default();
+    gate.release();
+    assert!(wait_until(Duration::from_secs(3), || {
+        server.state.request_count() >= 2
+    }));
+    sleep(Duration::from_millis(150));
+    assert!(!model.poll_provider_verification());
+    let after_late_first = model.provider_verification_view().unwrap();
+    assert_eq!(after_late_first.attempt, second.attempt);
+    assert_eq!(after_late_first.state, ProviderVerificationState::Finished);
+    let evidence_after_late =
+        std::fs::read_to_string(model.provider_evidence_path()).unwrap_or_default();
+    assert_eq!(
+        evidence_after_late, evidence_after_second,
+        "the cancelled attempt's late result must not change or remove the new evidence"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(profile.path())
+        .unwrap()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.starts_with("provider-evidence-job-"))
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "both attempt scratch files must be cleaned: {leftovers:?}"
+    );
+}
+
+#[test]
+fn discovery_merge_preserves_unrelated_live_catalogue_edits() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let gate = TestGate::new();
+    let mut slow = FixtureMode::stream_with_usage();
+    slow.gate = Some(gate.clone());
+    let server = FixtureServer::start(slow);
+    let mut model = generic_fixture_model(&server, profile.path(), workspace.path(), false);
+    assert!(model.start_provider_discovery("fixture").is_ok());
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.state.request_count() >= 1
+    }));
+    edit_live(&mut model, |catalogue| {
+        catalogue.connections.push(ProviderConnection {
+            id: "unrelated".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            base_url: "http://127.0.0.1:9/v1".into(),
+            ..ProviderConnection::default()
+        });
+        catalogue.models.push(ModelProfile {
+            id: "unrelated:kept".into(),
+            connection_id: "unrelated".into(),
+            model_id: "kept".into(),
+            enabled: true,
+            capabilities: [rc_core::model_catalog::Capability::Text]
+                .into_iter()
+                .collect(),
+            ..ModelProfile::default()
+        });
+    });
+    gate.release();
+    assert!(wait_until(Duration::from_secs(3), || {
+        let changed = model.poll_provider_discovery();
+        changed
+            && model
+                .provider_discovery_view("fixture")
+                .is_some_and(|view| view.state == ProviderDiscoveryState::Finished)
+    }));
+    let catalogue = &model.settings.agent.model_catalog;
+    assert!(
+        catalogue
+            .connections
+            .iter()
+            .any(|connection| connection.id == "unrelated"),
+        "unrelated connection edit must survive the listing merge"
+    );
+    assert!(
+        catalogue
+            .models
+            .iter()
+            .any(|profile| profile.id == "unrelated:kept"),
+        "unrelated model edit must survive the listing merge"
+    );
+    assert!(
+        catalogue
+            .models
+            .iter()
+            .any(|profile| profile.model_id == "other"),
+        "the validated listing is merged into the current catalogue"
+    );
+}
+
+#[test]
+fn resources_status_cli_labels_its_process_local_scope_boundary() {
+    let profile = tempfile::tempdir().unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rcommander"))
+        .args(["resources", "status", "--json"])
+        .env("RCOMMANDER_CONFIG_DIR", profile.path())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["reservation_scope"], "process_local");
+    assert_eq!(value["cross_process_reservations_visible"], false);
+    assert_eq!(value["active_reservations"], 0);
+    assert!(
+        value["scope_note"]
+            .as_str()
+            .is_some_and(|note| note.contains("another application process")),
+        "scope note must explain the cross-process boundary: {value}"
+    );
+}
+
+#[test]
+fn credential_binding_change_mid_list_discards_the_listing() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let gate = TestGate::new();
+    let mut slow = FixtureMode::stream_with_usage();
+    slow.gate = Some(gate.clone());
+    let server = FixtureServer::start(slow);
+    let mut model = generic_fixture_model(&server, profile.path(), workspace.path(), false);
+    let before = model.settings.agent.model_catalog.models.len();
+    assert!(model.start_provider_discovery("fixture").is_ok());
+    assert!(wait_until(Duration::from_secs(2), || {
+        server.state.request_count() >= 1
+    }));
+    model.invalidate_provider_key_statuses();
+    gate.release();
+    assert!(wait_until(Duration::from_secs(2), || {
+        let changed = model.poll_provider_discovery();
+        changed
+            && model
+                .provider_discovery_view("fixture")
+                .is_some_and(|view| view.state == ProviderDiscoveryState::Stale)
+    }));
+    assert_eq!(model.settings.agent.model_catalog.models.len(), before);
+}
+
+#[test]
+fn waiting_verification_expires_without_dispatch_when_capacity_returns_later() {
+    let profile = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let server = FixtureServer::start(FixtureMode::stream_with_usage());
+    let mut model = local_strata_fixture_model(
+        &server,
+        profile.path(),
+        workspace.path(),
+        Some(512 * 1024 * 1024),
+        3 * GIB,
+    );
+    let competitor = competitor_reservation(&model, 2 * GIB);
+    model
+        .start_provider_verification(
+            "fixture",
+            Some(MODEL),
+            VerificationScope::bounded_generation(false),
+            false,
+        )
+        .unwrap();
+    model.wait_provider_verification().unwrap();
+    model.resource_clock_override = Some(1_000 + 121);
+    assert!(model.poll_provider_verification());
+    assert_eq!(
+        model.provider_verification_view().unwrap().state,
+        ProviderVerificationState::TimedOut
+    );
+    {
+        let mut coordinator = model.resource_coordinator.lock().unwrap();
+        coordinator.release(competitor, 1_122);
+    }
+    model.resource_clock_override = Some(1_130);
+    assert!(!model.poll_provider_verification());
+    assert_eq!(inference_chat_requests(&server), 0);
+    assert_eq!(active_reservations(&model), 0);
 }

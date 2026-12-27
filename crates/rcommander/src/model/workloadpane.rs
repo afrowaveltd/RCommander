@@ -666,7 +666,7 @@ impl Model {
     ) -> CommandOutcome {
         use rc_runtime::model_library::Repair;
         match repair {
-            Repair::Discover => self.discover_models(connection),
+            Repair::Discover => self.discover_models_background(connection),
             Repair::StartProvider => self.offer_service_start(connection),
             Repair::AddCredential | Repair::OpenProviders | Repair::EnableProvider => {
                 let _ = self.open_options_on(crate::model::dialogs::OptionsTab::Models);

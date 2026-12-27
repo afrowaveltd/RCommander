@@ -169,6 +169,10 @@ pub enum ResourceBlock {
     PressureAppeared {
         reservation_id: u64,
     },
+    /// The claim is unknown, released, cancelled or recovered; it may never start work.
+    ReservationMissing {
+        reservation_id: u64,
+    },
 }
 
 /// A failed admission with the current policy's recommended actions.
@@ -187,6 +191,7 @@ impl BlockedReservation {
             ResourceBlock::GpuTelemetryUnavailable { .. } => "resources.block.gpu_unknown",
             ResourceBlock::NoDedicatedGpu { .. } => "resources.block.no_gpu",
             ResourceBlock::PressureAppeared { .. } => "resources.block.pressure",
+            ResourceBlock::ReservationMissing { .. } => "resources.block.reservation",
         }
     }
 }
@@ -284,7 +289,7 @@ impl ResourceCoordinator {
             .iter()
             .find(|entry| entry.id == reservation_id && entry.state == ReservationState::Active)
         else {
-            return Ok(());
+            return Err(self.blocked(ResourceBlock::ReservationMissing { reservation_id }));
         };
         let mut others_ram = 0u64;
         let mut others_vram = 0u64;
@@ -645,6 +650,31 @@ mod tests {
         assert!(coordinator.check(&tight, &request("qwen", 8, 3)).is_err());
         let freed = ResourceSnapshot::known(16 * GB, 12 * GB, Some(4 * GB), Some(4 * GB));
         assert!(coordinator.check(&freed, &request("qwen", 8, 3)).is_ok());
+    }
+
+    #[test]
+    fn rechecking_a_missing_or_terminal_reservation_never_reports_success() {
+        let mut coordinator = ResourceCoordinator::new(ResourcePolicy::Wait);
+        let snapshot = ResourceSnapshot::known(32 * GB, 16 * GB, Some(8 * GB), Some(6 * GB));
+        let missing = coordinator.recheck(999, &snapshot).unwrap_err();
+        assert_eq!(
+            missing.block,
+            ResourceBlock::ReservationMissing {
+                reservation_id: 999
+            }
+        );
+        let reservation = coordinator
+            .admit(&snapshot, request("qwen", 4, 2), 1)
+            .unwrap();
+        assert!(coordinator.recheck(reservation.id, &snapshot).is_ok());
+        assert!(coordinator.release(reservation.id, 2));
+        let released = coordinator.recheck(reservation.id, &snapshot).unwrap_err();
+        assert_eq!(
+            released.block,
+            ResourceBlock::ReservationMissing {
+                reservation_id: reservation.id
+            }
+        );
     }
 
     #[test]

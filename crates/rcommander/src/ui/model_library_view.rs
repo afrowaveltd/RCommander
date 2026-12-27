@@ -600,7 +600,7 @@ fn apply(model: &mut Model, pending: Pending) {
             let _ = model.open_assignment_review();
         }
         Pending::Discover(connection) => {
-            let _ = model.discover_models(&connection);
+            let _ = model.discover_models_background(&connection);
         }
         Pending::Providers => {
             let _ = model.open_providers_beside_files();

@@ -18,6 +18,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 impl Model {
+    /// The current measured snapshot, or a test's deterministic fixture snapshot.
+    pub fn resource_snapshot(&self) -> rc_runtime::resource_coordination::ResourceSnapshot {
+        self.resource_snapshot_override
+            .clone()
+            .unwrap_or_else(rc_runtime::resource_coordination::ResourceSnapshot::measure)
+    }
+
+    /// Queue/admission clock in Unix seconds; tests can freeze it.
+    pub fn resource_now_seconds(&self) -> u64 {
+        self.resource_clock_override
+            .unwrap_or_else(rc_runtime::resource_coordination::now_seconds)
+    }
+
     pub(crate) fn provider_definition_dirs(&self) -> Vec<std::path::PathBuf> {
         vec![
             crate::paths::providers_dir(),

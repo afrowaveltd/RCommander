@@ -112,7 +112,7 @@ fn apply(model: &mut Model, action: ProviderViewAction) {
         // The same discovery the models page runs, on the live catalogue: a view is not a second
         // configuration path, it is a way to the one that exists.
         ProviderViewAction::Discover(id) => {
-            let _ = model.discover_models(&id);
+            let _ = model.discover_models_background(&id);
         }
         ProviderViewAction::Balance => match model.start_balance_refresh() {
             Ok(()) => {
@@ -150,6 +150,17 @@ fn apply(model: &mut Model, action: ProviderViewAction) {
             }
         }
         ProviderViewAction::CancelVerification => model.cancel_provider_verification(),
+        ProviderViewAction::VerifyWait => {
+            if let Err(reason) = model.wait_provider_verification() {
+                model.report(reason);
+            }
+        }
+        ProviderViewAction::VerifyDefer => {
+            if let Err(reason) = model.defer_provider_verification() {
+                model.report(reason);
+            }
+        }
+        ProviderViewAction::CancelDiscovery(id) => model.cancel_provider_discovery(&id),
     }
 }
 
@@ -180,6 +191,9 @@ pub enum ProviderViewAction {
     },
     /// Cancel the running verification job.
     CancelVerification,
+    VerifyWait,
+    VerifyDefer,
+    CancelDiscovery(String),
 }
 
 /// Draw one connection.
@@ -296,12 +310,35 @@ fn draw_management(
         }
         // Discovery is a read of what the provider lists; it is offered when the connection could
         // answer at all, which is what the capability line already decided.
+        let discovery = model.provider_discovery_view(&row.id);
+        let discovering = discovery.as_ref().is_some_and(|view| {
+            view.state == crate::model::provider_discovery_job::ProviderDiscoveryState::Running
+        });
+        let discovery_active = discovery.as_ref().is_some_and(|view| view.state.active());
+        if let Some(view) = &discovery {
+            ui.label(
+                RichText::new(model.t(view.state.label_key()))
+                    .small()
+                    .color(palette.hidden),
+            );
+            if !view.message.is_empty() {
+                ui.label(RichText::new(&view.message).small());
+            }
+        }
         if row
             .capability(rc_runtime::provider_view::CAPABILITY_DISCOVERY)
             .is_some()
-            && ui.button(model.t("providers.action.discover")).clicked()
+            && ui
+                .add_enabled(
+                    !discovering,
+                    egui::Button::new(model.t("providers.action.discover")),
+                )
+                .clicked()
         {
             *action = Some(ProviderViewAction::Discover(row.id.clone()));
+        }
+        if discovery_active && ui.button(model.t("setup.action.cancel")).clicked() {
+            *action = Some(ProviderViewAction::CancelDiscovery(row.id.clone()));
         }
         // A balance read is offered only for a connection that documents one.
         if row
@@ -568,7 +605,7 @@ fn draw_capability_inspection(
                 let job = model
                     .provider_verification_view()
                     .filter(|view| view.connection_id == row.id);
-                let running = job.as_ref().is_some_and(|view| {
+                let _running = job.as_ref().is_some_and(|view| {
                     view.state
                         == crate::model::provider_verification_job::ProviderVerificationState::Running
                 });
@@ -580,6 +617,13 @@ fn draw_capability_inspection(
                     );
                     if !view.message.is_empty() {
                         ui.label(RichText::new(&view.message).small());
+                    }
+                    if let Some(block) = &view.block {
+                        ui.label(
+                            RichText::new(model.t(block.message_key()))
+                                .small()
+                                .color(palette.warning),
+                        );
                     }
                 }
                 if ui
@@ -605,7 +649,42 @@ fn draw_capability_inspection(
                         inference: true,
                     });
                 }
-                if running && ui.button(model.t("setup.action.cancel")).clicked() {
+                let blocked_or_waiting = job.as_ref().is_some_and(|view| {
+                    matches!(
+                        view.state,
+                        crate::model::provider_verification_job::ProviderVerificationState::Blocked
+                            | crate::model::provider_verification_job::ProviderVerificationState::WaitingResource
+                    )
+                });
+                if blocked_or_waiting {
+                    let waiting = job.as_ref().is_some_and(|view| {
+                        view.state
+                            == crate::model::provider_verification_job::ProviderVerificationState::WaitingResource
+                    });
+                    if ui
+                        .add_enabled(
+                            !waiting,
+                            egui::Button::new(model.t("setup.verify.choice.wait")),
+                        )
+                        .clicked()
+                    {
+                        *action = Some(ProviderViewAction::VerifyWait);
+                    }
+                    if ui.button(model.t("setup.verify.choice.defer")).clicked() {
+                        *action = Some(ProviderViewAction::VerifyDefer);
+                    }
+                    if ui.button(model.t("setup.verify.choice.cancel")).clicked() {
+                        *action = Some(ProviderViewAction::CancelVerification);
+                    }
+                }
+                if matches!(
+                    job.as_ref().map(|view| view.state),
+                    Some(
+                        crate::model::provider_verification_job::ProviderVerificationState::Running
+                            | crate::model::provider_verification_job::ProviderVerificationState::CancelRequested
+                    )
+                ) && ui.button(model.t("setup.action.cancel")).clicked()
+                {
                     *action = Some(ProviderViewAction::CancelVerification);
                 }
             });

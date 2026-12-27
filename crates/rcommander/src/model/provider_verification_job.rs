@@ -12,8 +12,9 @@ use super::provider_inspection::reachability_explanation;
 use rc_core::config::Settings;
 use rc_core::model_catalog::{ModelCatalog, ModelProfile};
 use rc_core::provider_evidence::{
-    EvidenceContext, EvidenceEnvironment, EvidenceSource, EvidenceStatus, ModelListingSource,
-    ProviderEvidenceStore, StreamOptionsOutcome, evidence_fingerprint,
+    CapabilityEvidence, ConnectionHealthObservation, EvidenceContext, EvidenceEnvironment,
+    EvidenceSource, EvidenceStatus, ModelListingSource, ProviderEvidenceStore,
+    StreamOptionsOutcome, evidence_fingerprint,
 };
 use rc_core::provider_operations::ProviderOperation;
 use rc_core::providers::{self, ProviderConnection, ProviderKind};
@@ -25,6 +26,13 @@ use rc_runtime::provider_verification::{
     MAX_VERIFICATION_GENERATION_TIMEOUT_SECONDS, MAX_VERIFICATION_METADATA_TIMEOUT_SECONDS,
     VerificationReport, VerificationScope, VerificationStep,
 };
+use rc_runtime::verification_admission::{
+    ReservationLease, ResourceDemand, VerificationAdmissionBlock, VerificationChoice,
+    VerificationRoute, VerificationWait, admit_local, base_reservation_request, classify_route,
+    estimate_local_demand,
+};
+
+use rc_runtime::verification_admission::LocalAdmission as LocalAdmissionOutcome;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -51,18 +59,30 @@ impl From<TaskFault> for ProviderVerificationFault {
 pub struct ProviderVerificationView {
     pub connection_id: String,
     pub model_id: Option<String>,
+    pub attempt: u64,
     pub metadata_only: bool,
+    pub route: VerificationRoute,
     pub state: ProviderVerificationState,
     pub message: String,
     pub report: Option<VerificationReport>,
+    pub block: Option<VerificationAdmissionBlock>,
+    pub demand: Option<ResourceDemand>,
+    pub reservation_id: Option<u64>,
+    pub waiting_until: Option<u64>,
+    pub choices: Vec<VerificationChoice>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProviderVerificationState {
     Running,
+    WaitingResource,
+    Blocked,
+    Deferred,
+    CancelRequested,
+    Stopped,
     Finished,
     Failed,
-    Cancelled,
+    TimedOut,
     Stale,
 }
 
@@ -70,9 +90,14 @@ impl ProviderVerificationState {
     pub fn code(self) -> &'static str {
         match self {
             Self::Running => "running",
+            Self::WaitingResource => "waiting_resource",
+            Self::Blocked => "blocked",
+            Self::Deferred => "deferred",
+            Self::CancelRequested => "cancel_requested",
+            Self::Stopped => "stopped",
             Self::Finished => "finished",
             Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
+            Self::TimedOut => "timed_out",
             Self::Stale => "stale",
         }
     }
@@ -80,9 +105,14 @@ impl ProviderVerificationState {
     pub fn label_key(self) -> &'static str {
         match self {
             Self::Running => "setup.verify.state.running",
+            Self::WaitingResource => "setup.verify.state.waiting",
+            Self::Blocked => "setup.verify.state.blocked",
+            Self::Deferred => "setup.verify.state.deferred",
+            Self::CancelRequested => "setup.verify.state.cancelling",
+            Self::Stopped => "setup.verify.state.stopped",
             Self::Finished => "setup.verify.state.finished",
             Self::Failed => "setup.verify.state.failed",
-            Self::Cancelled => "setup.verify.state.cancelled",
+            Self::TimedOut => "setup.verify.state.timed_out",
             Self::Stale => "setup.verify.state.stale",
         }
     }
@@ -92,14 +122,22 @@ impl ProviderVerificationState {
 pub struct ProviderVerificationJob {
     pub connection_id: String,
     pub model_id: Option<String>,
+    pub attempt: u64,
     pub scope: VerificationScope,
+    pub route: VerificationRoute,
     pub state: ProviderVerificationState,
     pub message: String,
     pub report: Option<VerificationReport>,
+    pub block: Option<VerificationAdmissionBlock>,
+    pub demand: Option<ResourceDemand>,
+    pub reservation_id: Option<u64>,
+    pub waiting: Option<VerificationWait>,
     connection_fingerprint: String,
     model_fingerprint: Option<String>,
+    key_generation: u64,
+    allow_remote: bool,
     temp_path: PathBuf,
-    task: Option<WizardTask<VerificationReport, ProviderVerificationFault>>,
+    task: Option<WizardTask<VerificationWorkerOutcome, ProviderVerificationFault>>,
 }
 
 struct WorkerInput {
@@ -121,7 +159,23 @@ struct WorkerInput {
 }
 
 /// Configuration/identity fingerprint used to reject late results.
-fn verification_fingerprint(
+/// Credential binding generation for authenticating connections; local engines without
+/// credentials are unaffected by unrelated wallet edits.
+pub(crate) fn credential_generation_for(model: &Model, connection: &ProviderConnection) -> u64 {
+    if matches!(
+        connection.kind,
+        ProviderKind::Strata
+            | ProviderKind::DeepSeek
+            | ProviderKind::OllamaCloud
+            | ProviderKind::OpenAiCompatible
+    ) {
+        model.provider_key_generation()
+    } else {
+        0
+    }
+}
+
+pub(crate) fn verification_fingerprint(
     model: &Model,
     connection: &ProviderConnection,
     profile: Option<&ModelProfile>,
@@ -546,8 +600,25 @@ fn run_worker(
     })
 }
 
+struct VerificationWorkerOutcome {
+    report: VerificationReport,
+    evidence: Vec<CapabilityEvidence>,
+    health: Vec<ConnectionHealthObservation>,
+}
+
+/// Removes this attempt's private scratch file on every exit path, including panic.
+struct ScratchGuard {
+    path: PathBuf,
+}
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
 impl Model {
-    fn provider_verification_temp_path(&self, connection_id: &str) -> PathBuf {
+    fn provider_verification_temp_path(&self, connection_id: &str, attempt: u64) -> PathBuf {
         let safe: String = connection_id
             .chars()
             .map(|character| {
@@ -558,8 +629,9 @@ impl Model {
                 }
             })
             .collect();
-        self.config_dir()
-            .join(format!("provider-evidence-job-{safe}.json"))
+        self.config_dir().join(format!(
+            "provider-evidence-job-{safe}-attempt-{attempt}.json"
+        ))
     }
 
     pub fn provider_verification_active(&self) -> bool {
@@ -574,41 +646,246 @@ impl Model {
             .map(|job| ProviderVerificationView {
                 connection_id: job.connection_id.clone(),
                 model_id: job.model_id.clone(),
+                attempt: job.attempt,
                 metadata_only: !job.scope.generation,
+                route: job.route,
                 state: job.state,
                 message: job.message.clone(),
                 report: job.report.clone(),
+                block: job.block.clone(),
+                demand: job.demand.clone(),
+                reservation_id: if matches!(
+                    job.state,
+                    ProviderVerificationState::Running | ProviderVerificationState::CancelRequested
+                ) {
+                    job.reservation_id
+                } else {
+                    None
+                },
+                waiting_until: job.waiting.as_ref().map(|wait| wait.deadline_at),
+                choices: if matches!(
+                    job.state,
+                    ProviderVerificationState::Blocked | ProviderVerificationState::WaitingResource
+                ) {
+                    job.block
+                        .as_ref()
+                        .map(|block| block.choices().to_vec())
+                        .unwrap_or_else(|| VerificationChoice::ALL.to_vec())
+                } else {
+                    Vec::new()
+                },
             })
     }
 
     pub fn clear_provider_verification(&mut self) {
-        if let Some(job) = self.provider_verification_job.take() {
-            if let Some(task) = &job.task {
-                task.cancel();
-            }
-            let _ = std::fs::remove_file(&job.temp_path);
-        }
-    }
-
-    /// Cancel the running verification; the worker's transport control is cancelled and a late
-    /// result is discarded rather than merged.
-    pub fn cancel_provider_verification(&mut self) {
-        let Some(mut job) = self.provider_verification_job.take() else {
+        let Some(job) = self.provider_verification_job.take() else {
             return;
         };
         if let Some(task) = &job.task {
             task.cancel();
         }
-        job.task = None;
-        if job.state == ProviderVerificationState::Running {
-            job.state = ProviderVerificationState::Cancelled;
-            job.message = self.t("setup.verify.cancelled").to_string();
+        // The worker owns its per-attempt scratch guard and reservation lease; dropping the
+        // receiver must not remove a file a still-unwinding worker is using or release its
+        // claim early.
+    }
+
+    /// Cancel the running verification. A physically running worker keeps its reservation until
+    /// it exits; its late result is ignored. Blocked/waiting/deferred intents stop immediately.
+    pub fn cancel_provider_verification(&mut self) {
+        let Some(mut job) = self.provider_verification_job.take() else {
+            return;
+        };
+        let cancelling = self.t("setup.verify.cancelling").to_string();
+        let stopped = self.t("setup.verify.stopped").to_string();
+        match job.state {
+            ProviderVerificationState::Running | ProviderVerificationState::CancelRequested => {
+                if let Some(task) = &job.task {
+                    task.cancel();
+                }
+                job.state = ProviderVerificationState::CancelRequested;
+                job.message = cancelling;
+            }
+            ProviderVerificationState::Blocked
+            | ProviderVerificationState::WaitingResource
+            | ProviderVerificationState::Deferred => {
+                if let Some(task) = &job.task {
+                    task.cancel();
+                }
+                job.task = None;
+                job.waiting = None;
+                job.block = None;
+                job.state = ProviderVerificationState::Stopped;
+                job.message = stopped;
+            }
+            _ => {}
         }
-        let _ = std::fs::remove_file(&job.temp_path);
         self.provider_verification_job = Some(job);
     }
 
-    /// Start an opt-in active verification on a worker thread. Refuses a second concurrent run.
+    /// Choose to wait for capacity. Waiting stores a bounded intent only: it holds no reservation,
+    /// inference slot, ledger lock or generation timeout until a fresh admission succeeds.
+    pub fn wait_provider_verification(&mut self) -> Result<(), String> {
+        let now = self.resource_now_seconds();
+        let waiting_message = self.t("setup.verify.waiting").to_string();
+        let no_job = self.t("setup.verify.no_job").to_string();
+        let not_blocked = self.t("setup.verify.not_blocked").to_string();
+        let Some(job) = self.provider_verification_job.as_mut() else {
+            return Err(no_job);
+        };
+        if job.state != ProviderVerificationState::Blocked {
+            return Err(not_blocked);
+        }
+        let demand = job.demand.clone().unwrap_or_else(|| ResourceDemand {
+            ram_bytes: None,
+            vram_bytes: None,
+            context_tokens: None,
+            basis: rc_core::hardware::NeedBasis::ReportedSizeOnly,
+            may_use_cpu: false,
+            provenance: vec!["demand.not_applicable: this route reserves no local memory"],
+        });
+        job.waiting = Some(VerificationWait::new(job.attempt, now, demand));
+        job.state = ProviderVerificationState::WaitingResource;
+        job.message = waiting_message;
+        Ok(())
+    }
+
+    /// Choose to defer: leave the test ready for an explicit later retry; freeing capacity later
+    /// never dispatches it automatically.
+    pub fn defer_provider_verification(&mut self) -> Result<(), String> {
+        let deferred_message = self.t("setup.verify.deferred").to_string();
+        let no_job = self.t("setup.verify.no_job").to_string();
+        let not_blocked = self.t("setup.verify.not_blocked").to_string();
+        let Some(job) = self.provider_verification_job.as_mut() else {
+            return Err(no_job);
+        };
+        if !matches!(
+            job.state,
+            ProviderVerificationState::Blocked | ProviderVerificationState::WaitingResource
+        ) {
+            return Err(not_blocked);
+        }
+        if let Some(task) = &job.task {
+            task.cancel();
+        }
+        job.task = None;
+        job.waiting = None;
+        job.state = ProviderVerificationState::Deferred;
+        job.message = deferred_message;
+        Ok(())
+    }
+
+    fn spawn_verification_worker(
+        &mut self,
+        mut job: ProviderVerificationJob,
+        lease: Option<ReservationLease>,
+    ) {
+        let Some(connection) = self
+            .settings
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .find(|connection| connection.id == job.connection_id)
+            .cloned()
+        else {
+            job.state = ProviderVerificationState::Stale;
+            job.message = self.t("setup.verify.stale").to_string();
+            job.task = None;
+            job.reservation_id = None;
+            self.provider_verification_job = Some(job);
+            return;
+        };
+        let model: Option<ModelProfile> = job.model_id.as_ref().and_then(|wanted| {
+            self.settings
+                .agent
+                .model_catalog
+                .models
+                .iter()
+                .find(|model| {
+                    model.connection_id == connection.id
+                        && (model.id == *wanted || model.model_id == *wanted)
+                })
+                .cloned()
+        });
+        if job.scope.generation && model.is_none() {
+            job.state = ProviderVerificationState::Stale;
+            job.message = self.t("setup.verify.stale").to_string();
+            job.task = None;
+            self.provider_verification_job = Some(job);
+            return;
+        }
+        let adapter = rc_core::provider_operations::builtin::for_kind(connection.kind);
+        let digest = self.connection_definition_digest(&connection);
+        let provider = self.provider_for_connection(&connection);
+        let credentials = self.provider_credentials([&connection]);
+        let ledger = if job.scope.generation {
+            match self.load_quota_ledger() {
+                Ok(ledger) => Some(ledger),
+                Err(reason) => {
+                    job.state = ProviderVerificationState::Failed;
+                    job.message = reason;
+                    job.task = None;
+                    job.reservation_id = None;
+                    self.provider_verification_job = Some(job);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let catalogue = self.settings.agent.model_catalog.clone();
+        let proxy = self.settings.proxy.clone();
+        let allow_remote_models = self.settings.agent.allow_remote_models;
+        let now = chrono::Local::now().timestamp();
+        let reservation_id = lease.as_ref().map(ReservationLease::id);
+        let input = WorkerInput {
+            connection,
+            model,
+            catalogue,
+            provider,
+            proxy,
+            credentials,
+            ledger,
+            scope: job.scope,
+            allow_remote: job.allow_remote,
+            allow_remote_models,
+            adapter_id: adapter.id,
+            adapter_version: adapter.version,
+            definition_digest: digest,
+            evidence_path: job.temp_path.clone(),
+            now,
+        };
+        let timeout = if job.scope.generation {
+            Duration::from_secs(45)
+        } else {
+            Duration::from_secs(15)
+        };
+        let scratch_path = job.temp_path.clone();
+        let task = WizardTask::start(timeout, move |control| {
+            // The reservation lease is released only when this worker exits (normal return,
+            // cancellation or unwind), so the UI cannot advertise capacity free too early.
+            let _lease = lease;
+            let scratch = ScratchGuard { path: scratch_path };
+            let report = run_worker(input, control)?;
+            let store = ProviderEvidenceStore::load(&scratch.path);
+            Ok(VerificationWorkerOutcome {
+                report,
+                evidence: store.entries,
+                health: store.health,
+            })
+        });
+        job.state = ProviderVerificationState::Running;
+        job.message = self.t("setup.verify.running").to_string();
+        job.task = Some(task);
+        job.reservation_id = reservation_id;
+        job.block = None;
+        job.waiting = None;
+        self.provider_verification_job = Some(job);
+    }
+
+    /// Start an opt-in active verification. Metadata and cloud checks reserve no local memory;
+    /// local inference uses the shared coordinator and may return a `Blocked` job with explicit
+    /// Wait / Defer / Cancel choices (never a silent dispatch).
     pub fn start_provider_verification(
         &mut self,
         connection_id: &str,
@@ -650,70 +927,113 @@ impl Model {
         if scope.generation && model.is_none() {
             return Err("an inference verification needs an explicitly selected model".to_string());
         }
-        let remote = !connection.looks_local() && !connection.is_native_process();
-        if remote && !allow_remote && !self.settings.agent.allow_remote_models {
-            return Err(
-                "the configured endpoint is remote; explicit owner remote access is required"
-                    .to_string(),
-            );
+        let route = classify_route(
+            &self.settings.agent.model_catalog,
+            model.as_ref().map(|profile| profile.id.as_str()),
+            scope.generation,
+        )?;
+        let remote_endpoint = !connection.looks_local() && !connection.is_native_process();
+        let remote_authorized = allow_remote || self.settings.agent.allow_remote_models;
+        if remote_endpoint && !remote_authorized {
+            return Err(self.t("ai.strata.remote_denied").to_string());
         }
-        if scope.generation && (self.chat_is_running() || self.verification_gate.is_busy()) {
-            return Err(self.t("setup.verify.busy").to_string());
+        if route == VerificationRoute::CloudInference && !remote_authorized {
+            return Err(self.t("ai.strata.remote_denied").to_string());
         }
-        let temporary = self.provider_verification_temp_path(&connection.id);
-        let _ = std::fs::remove_file(&temporary);
+        let attempt = self.next_provider_attempt();
+        let temporary = self.provider_verification_temp_path(&connection.id, attempt);
+        // A previous attempt's scratch file is never removed here; it is attempt-unique and its
+        // own worker guard owns cleanup.
         let connection_fingerprint = verification_fingerprint(self, &connection, None);
         let model_fingerprint = model
             .as_ref()
             .map(|profile| verification_fingerprint(self, &connection, Some(profile)));
-        let adapter = rc_core::provider_operations::builtin::for_kind(connection.kind);
-        let digest = self.connection_definition_digest(&connection);
-        let provider = self.provider_for_connection(&connection);
-        let credentials = self.provider_credentials([&connection]);
-        let ledger = if scope.generation {
-            Some(self.load_quota_ledger()?)
-        } else {
-            None
-        };
-        let catalogue = self.settings.agent.model_catalog.clone();
-        let proxy = self.settings.proxy.clone();
-        let allow_remote_models = self.settings.agent.allow_remote_models;
-        let now = chrono::Local::now().timestamp();
-        let input = WorkerInput {
-            connection: connection.clone(),
-            model: model.clone(),
-            catalogue,
-            provider,
-            proxy,
-            credentials,
-            ledger,
+        let key_generation = credential_generation_for(self, &connection);
+        let mut job = ProviderVerificationJob {
+            connection_id: connection.id.clone(),
+            model_id: model.as_ref().map(|profile| profile.id.clone()),
+            attempt,
             scope,
-            allow_remote,
-            allow_remote_models,
-            adapter_id: adapter.id,
-            adapter_version: adapter.version,
-            definition_digest: digest,
-            evidence_path: temporary.clone(),
-            now,
-        };
-        let timeout = if scope.generation {
-            Duration::from_secs(45)
-        } else {
-            Duration::from_secs(15)
-        };
-        let task = WizardTask::start(timeout, move |control| run_worker(input, control));
-        self.provider_verification_job = Some(ProviderVerificationJob {
-            connection_id: connection.id,
-            model_id: model.as_ref().map(|model| model.id.clone()),
-            scope,
+            route,
             state: ProviderVerificationState::Running,
             message: self.t("setup.verify.running").to_string(),
             report: None,
+            block: None,
+            demand: None,
+            reservation_id: None,
+            waiting: None,
             connection_fingerprint,
             model_fingerprint,
+            key_generation,
+            allow_remote,
             temp_path: temporary,
-            task: Some(task),
-        });
+            task: None,
+        };
+
+        if scope.generation && (self.chat_is_running() || self.verification_gate.is_busy()) {
+            job.state = ProviderVerificationState::Blocked;
+            job.block = Some(VerificationAdmissionBlock::BusyInference);
+            job.message = self
+                .t(VerificationAdmissionBlock::BusyInference.message_key())
+                .to_string();
+            self.provider_verification_job = Some(job);
+            return Ok(());
+        }
+
+        if route == VerificationRoute::LocalInference {
+            let Some(profile) = model.as_ref() else {
+                return Err("an inference verification needs an explicitly selected model".into());
+            };
+            let snapshot = self.resource_snapshot();
+            let demand = estimate_local_demand(profile, &snapshot);
+            let request = base_reservation_request(
+                &connection.id,
+                connection.kind.label(),
+                connection.kind.label(),
+                &profile.model_id,
+                attempt,
+                &demand,
+            );
+            let now_secs = self.resource_now_seconds();
+            match admit_local(
+                &self.resource_coordinator,
+                &snapshot,
+                demand.clone(),
+                request,
+                now_secs,
+            ) {
+                crate::model::provider_verification_job::LocalAdmissionOutcome::Blocked {
+                    block,
+                    demand,
+                } => {
+                    job.state = ProviderVerificationState::Blocked;
+                    job.message = self.t(block.message_key()).to_string();
+                    job.block = Some(block);
+                    job.demand = Some(demand);
+                    self.provider_verification_job = Some(job);
+                    return Ok(());
+                }
+                crate::model::provider_verification_job::LocalAdmissionOutcome::Admitted(lease) => {
+                    job.demand = Some(demand);
+                    let fresh = self.resource_snapshot();
+                    match lease.recheck_before_dispatch(&fresh) {
+                        Ok(lease) => {
+                            self.spawn_verification_worker(job, Some(lease));
+                            return Ok(());
+                        }
+                        Err((block, lease)) => {
+                            lease.release(now_secs);
+                            job.state = ProviderVerificationState::Blocked;
+                            job.message = self.t(block.message_key()).to_string();
+                            job.block = Some(block);
+                            self.provider_verification_job = Some(job);
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+        self.spawn_verification_worker(job, None);
         Ok(())
     }
 
@@ -731,42 +1051,197 @@ impl Model {
         if verification_fingerprint(self, connection, None) != job.connection_fingerprint {
             return false;
         }
+        if credential_generation_for(self, connection) != job.key_generation {
+            return false;
+        }
         match &job.model_fingerprint {
             None => true,
-            Some(expected) => job
-                .model_id
-                .as_ref()
-                .and_then(|id| {
-                    self.settings
-                        .agent
-                        .model_catalog
-                        .models
-                        .iter()
-                        .find(|model| model.id == *id && model.connection_id == connection.id)
-                })
-                .is_some_and(|profile| {
-                    verification_fingerprint(self, connection, Some(profile)) == *expected
-                }),
+            Some(expected) => {
+                let Some(model_id) = job.model_id.as_ref() else {
+                    return false;
+                };
+                let Some(profile) = self
+                    .settings
+                    .agent
+                    .model_catalog
+                    .models
+                    .iter()
+                    .find(|model| model.id == *model_id && model.connection_id == connection.id)
+                else {
+                    return false;
+                };
+                if verification_fingerprint(self, connection, Some(profile)) != *expected {
+                    return false;
+                }
+                if job.scope.generation
+                    && providers::resolve(&self.settings.agent.model_catalog, model_id).is_err()
+                {
+                    return false;
+                }
+                true
+            }
         }
     }
 
-    fn merge_verification_evidence(&self, temporary: &Path) {
-        let store = ProviderEvidenceStore::load(temporary);
+    fn merge_verification_outcome(&self, outcome: VerificationWorkerOutcome) {
         let real = self.provider_evidence_path();
-        for entry in store.entries {
+        for entry in outcome.evidence {
             let _ = ProviderEvidenceStore::record_at(&real, entry);
         }
-        for health in store.health {
+        for health in outcome.health {
             let _ = ProviderEvidenceStore::record_health_at(&real, health);
         }
     }
 
+    fn poll_waiting_verification(&mut self, mut job: ProviderVerificationJob) -> bool {
+        let Some(mut wait) = job.waiting.clone() else {
+            job.state = ProviderVerificationState::Stopped;
+            job.message = self.t("setup.verify.stopped").to_string();
+            self.provider_verification_job = Some(job);
+            return true;
+        };
+        let now = self.resource_now_seconds();
+        if !self.provider_verification_baseline_current(&job) {
+            job.waiting = None;
+            job.block = None;
+            job.state = ProviderVerificationState::Stale;
+            job.message = self.t("setup.verify.stale").to_string();
+            self.provider_verification_job = Some(job);
+            return true;
+        }
+        if wait.expired(now) {
+            job.waiting = None;
+            job.state = ProviderVerificationState::TimedOut;
+            job.message = self.t("setup.verify.wait_expired").to_string();
+            self.provider_verification_job = Some(job);
+            return true;
+        }
+        if !wait.due(now) {
+            return false;
+        }
+        if self.chat_is_running() || self.verification_gate.is_busy() {
+            job.block = Some(VerificationAdmissionBlock::BusyInference);
+            wait.reschedule(now);
+            job.waiting = Some(wait);
+            job.message = self.t("setup.verify.waiting").to_string();
+            self.provider_verification_job = Some(job);
+            return true;
+        }
+        if job.route != VerificationRoute::LocalInference {
+            // Metadata and cloud inference hold no local-memory reservation; once the shared
+            // inference guard is clear they dispatch under their own remote policy/quota rules.
+            job.waiting = None;
+            job.block = None;
+            self.spawn_verification_worker(job, None);
+            return true;
+        }
+        let profile = job.model_id.as_ref().and_then(|wanted| {
+            self.settings
+                .agent
+                .model_catalog
+                .models
+                .iter()
+                .find(|model| model.id == *wanted && model.connection_id == job.connection_id)
+                .cloned()
+        });
+        let snapshot = self.resource_snapshot();
+        let demand = profile
+            .as_ref()
+            .map(|profile| estimate_local_demand(profile, &snapshot))
+            .unwrap_or_else(|| wait.demand.clone());
+        let request = base_reservation_request(
+            &job.connection_id,
+            "verification",
+            "verification",
+            job.model_id.as_deref().unwrap_or("model"),
+            job.attempt,
+            &demand,
+        );
+        match admit_local(
+            &self.resource_coordinator,
+            &snapshot,
+            demand.clone(),
+            request,
+            now,
+        ) {
+            crate::model::provider_verification_job::LocalAdmissionOutcome::Blocked {
+                block,
+                demand: blocked_demand,
+            } => {
+                job.block = Some(block);
+                job.demand = Some(blocked_demand.clone());
+                wait.demand = blocked_demand;
+                wait.reschedule(now);
+                job.waiting = Some(wait);
+                job.message = self.t("setup.verify.waiting").to_string();
+                self.provider_verification_job = Some(job);
+                true
+            }
+            crate::model::provider_verification_job::LocalAdmissionOutcome::Admitted(lease) => {
+                let fresh = self.resource_snapshot();
+                match lease.recheck_before_dispatch(&fresh) {
+                    Ok(lease) => {
+                        job.demand = Some(demand);
+                        self.spawn_verification_worker(job, Some(lease));
+                        true
+                    }
+                    Err((block, lease)) => {
+                        lease.release(now);
+                        job.block = Some(block);
+                        job.demand = Some(demand.clone());
+                        wait.demand = demand;
+                        wait.reschedule(now);
+                        job.waiting = Some(wait);
+                        job.message = self.t("setup.verify.waiting").to_string();
+                        self.provider_verification_job = Some(job);
+                        true
+                    }
+                }
+            }
+        }
+    }
+
     /// Poll the background verification job from the app update loop. Returns true when the job
-    /// finished this frame (including failure/cancellation/staleness).
+    /// changed this frame (finished, failed, cancelled, stale, waited or dispatched).
     pub fn poll_provider_verification(&mut self) -> bool {
         let Some(mut job) = self.provider_verification_job.take() else {
             return false;
         };
+        match job.state {
+            ProviderVerificationState::WaitingResource => {
+                return self.poll_waiting_verification(job);
+            }
+            ProviderVerificationState::CancelRequested => {
+                let result = {
+                    let Some(task) = &job.task else {
+                        job.state = ProviderVerificationState::Stopped;
+                        job.message = self.t("setup.verify.stopped").to_string();
+                        self.provider_verification_job = Some(job);
+                        return true;
+                    };
+                    task.poll()
+                };
+                return match result {
+                    Some(_) => {
+                        job.task = None;
+                        job.reservation_id = None;
+                        job.state = ProviderVerificationState::Stopped;
+                        job.message = self.t("setup.verify.stopped").to_string();
+                        self.provider_verification_job = Some(job);
+                        true
+                    }
+                    None => {
+                        self.provider_verification_job = Some(job);
+                        false
+                    }
+                };
+            }
+            ProviderVerificationState::Running => {}
+            _ => {
+                self.provider_verification_job = Some(job);
+                return false;
+            }
+        }
         let result = {
             let Some(task) = &job.task else {
                 self.provider_verification_job = Some(job);
@@ -781,38 +1256,40 @@ impl Model {
             }
         };
         job.task = None;
-        let temporary = job.temp_path.clone();
+        job.reservation_id = None;
+        let mut changed = true;
         match result {
-            Ok(report) => {
+            Ok(outcome) => {
                 if !self.provider_verification_baseline_current(&job) {
-                    let _ = std::fs::remove_file(&temporary);
                     job.state = ProviderVerificationState::Stale;
                     job.message = self.t("setup.verify.stale").to_string();
-                    self.provider_verification_job = Some(job);
-                    return true;
+                    changed = true;
+                } else {
+                    let report = outcome.report.clone();
+                    self.merge_verification_outcome(outcome);
+                    job.message = self.t("setup.verify.finished").to_string();
+                    job.state = ProviderVerificationState::Finished;
+                    job.report = Some(report);
                 }
-                self.merge_verification_evidence(&temporary);
-                let _ = std::fs::remove_file(&temporary);
-                job.message = self.t("setup.verify.finished").to_string();
-                job.state = ProviderVerificationState::Finished;
-                job.report = Some(report);
             }
-            Err(fault) => {
-                let _ = std::fs::remove_file(&temporary);
+            Err(ProviderVerificationFault::TimedOut) => {
+                job.state = ProviderVerificationState::TimedOut;
+                job.message = self.t("setup.verify.timed_out").to_string();
+            }
+            Err(ProviderVerificationFault::Interrupted) => {
                 job.state = ProviderVerificationState::Failed;
-                job.message = match fault {
-                    ProviderVerificationFault::TimedOut => {
-                        self.t("setup.verify.timed_out").to_string()
-                    }
-                    ProviderVerificationFault::Interrupted => {
-                        self.t("setup.verify.interrupted").to_string()
-                    }
-                    ProviderVerificationFault::Failed(reason) => reason,
-                };
+                job.message = self.t("setup.verify.interrupted").to_string();
+            }
+            Err(ProviderVerificationFault::Failed(reason)) => {
+                job.state = ProviderVerificationState::Failed;
+                job.message = reason;
             }
         }
+        if !changed {
+            changed = false;
+        }
         self.provider_verification_job = Some(job);
-        true
+        changed
     }
 }
 
