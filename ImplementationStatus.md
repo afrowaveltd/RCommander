@@ -54,7 +54,7 @@ Delivered:
   independent recovery, invariants, credential masking, UI form/review interaction and
   EN/CS/AR locale completeness; design doc and separate 2D assessment.
 
-Verification (working tree on base `0752bf7249f4`; code commit recorded below):
+Verification (working tree on base `0752bf7249f4`; implementation commit `5dda4911a39dbe4c94c2dca0babc02cf26e638d2` pushed to `origin/main`):
 - Preliminary environment/repository: `origin/main` = `0752bf7249f4`; hosted CI for
   `0752bf72` Quality gates run 52094941125 succeeded; hosted CI for 2C `b19fb30e` Quality
   gates 52091334107 and Linux UI regressions 52091334090 succeeded. WSL health check:
@@ -87,7 +87,14 @@ Verification (working tree on base `0752bf7249f4`; code commit recorded below):
   `reservation_scope: process_local`, `cross_process_reservations_visible: false`,
   `active_reservations: 0`; `providers guide-tree --json` → ok/passive/19 chapters;
   `config list --level=simple --json` → ok. Owner profile untouched.
-- Hosted CI on the pushed 2C.1 commit: pending at commit time; final hosted CI results recorded in the follow-up docs/status commit.
+- Hosted CI on implementation commit `5dda4911a39dbe4c94c2dca0babc02cf26e638d2`:
+  [Quality gates run 52105677289](https://github.com/afrowaveltd/RCommander/actions/runs/52105677289)
+  succeeded (Linux workspace: formatting, auth guard, model/tool contracts, full workspace
+  tests, strict clippy, release build; Windows authentication guard; opt-in jobs skipped as
+  configured);
+  [Linux UI regressions run 52105677338](https://github.com/afrowaveltd/RCommander/actions/runs/52105677338)
+  succeeded. This docs-only follow-up records the results; remote integration was confirmed
+  by `git rev-parse HEAD == origin/main` after push.
 
 ## 2026-12-27 — Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals
 

@@ -7,7 +7,10 @@ serving model, an owner review surface over runtime-held original typed repair p
 safe independent configuration recovery that preserves global invariants and unrelated
 invalid states. Milestone 2D was assessed separately and not started.
 
-**Branch / commits.** `main`, based on `0752bf7249f4`; commits/integration recorded below.
+**Branch / commits.** `main`, based on `0752bf7249f4`, pushed to `origin/main`:
+- `5dda4911a39dbe4c94c2dca0babc02cf26e638d2` — Milestone 2C.1 implementation, tests, locales,
+  docs, plan/status/handoff.
+- This docs-only verification/CI update follows on `main`.
 
 **Changed / new files.**
 - New: `Docs/AgentPermissionsAndRecovery-2026-12-27.md`,
@@ -42,7 +45,7 @@ invalid states. Milestone 2D was assessed separately and not started.
   stays unchanged, unrelated findings remain visible, global invariants are still enforced
   with explicit finding detail/subject on refusal.
 
-**Verification (working tree on base `0752bf7249f4`; code commit recorded below).**
+**Verification (implementation SHA `5dda4911a39dbe4c94c2dca0babc02cf26e638d2`).**
 - Preliminary: `origin/main` = `0752bf7249f4`; hosted CI 0752bf72 Quality gates
   52094941125 success; 2C b19fb30e Quality gates 52091334107 + Linux UI regressions
   52091334090 success. WSL health check passed (ext4 rw, 897G free, `/mnt/e` 29G free,
@@ -65,7 +68,10 @@ invalid states. Milestone 2D was assessed separately and not started.
 - Release workspace build finished (6m 02s under initial load); release CLI smoke on
   isolated profile succeeded (`--version`, providers list ok/empty, resources status
   process-local, guide-tree ok/passive/19 chapters, config list ok).
-- Hosted CI on pushed 2C.1 commit: pending at commit time; final hosted CI results recorded in the follow-up docs/status commit.
+- Hosted CI on `5dda4911a39dbe4c94c2dca0babc02cf26e638d2`:
+  [Quality gates run 52105677289](https://github.com/afrowaveltd/RCommander/actions/runs/52105677289)
+  succeeded; [Linux UI regressions run 52105677338](https://github.com/afrowaveltd/RCommander/actions/runs/52105677338)
+  succeeded. Remote contains the implementation commit (`origin/main` confirmed after push).
 
 **Remaining limitations / unverified.**
 - Proposals are session-scoped and not persisted; restart clears them.
