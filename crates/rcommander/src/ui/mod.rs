@@ -1,6 +1,7 @@
 //! egui view layer (filled in by the widget modules below).
 
 pub mod agent_panel;
+pub(crate) mod agent_proposal_view;
 mod ai_wizards;
 pub mod app;
 pub mod assignment_review;

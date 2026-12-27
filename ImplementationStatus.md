@@ -1,3 +1,70 @@
+## 2026-12-27 — Milestone 2D.2 — Contextual repair proposals and assisted configuration recovery
+
+Design, proposal lifecycle, trust boundaries, UI workflow, acceptance mapping A–X and honest
+limits: [Docs/SetupGuideRepairProposals-2026-12-27.md](Docs/SetupGuideRepairProposals-2026-12-27.md).
+Engineering assessment for future agent cooperation (documentation only, not implemented):
+[Docs/AgentCooperationAssessment-2026-12-27.md](Docs/AgentCooperationAssessment-2026-12-27.md).
+Status: implemented and fixture-verified with isolated temporary profiles, deterministic
+in-process loopback Ollama-protocol fixtures and no live providers, paid inference, model
+downloads, owner wallet/configuration writes or engine starts. Autonomous configuration changes,
+durable task/proposal persistence, MCP/ACP, Workplace, SQL knowledge storage, executable plugins
+and media generation were not started.
+
+Delivered:
+- **Repair proposal preparation in the authorized assistant workflow**
+  (`crates/rc-runtime/src/setup_assistant.rs`): `SetupAssistantRequest.repair_workflow`,
+  `SetupAssistantTurn.proposal_ids`, repair-mode system instructions (never claim applied/
+  approved/reverted; action-only is a recommendation), and `offered_tools` appends
+  `propose_provider_repair` only when both the turn is explicitly repair-authorized and the
+  assistant identity holds `provider.repair.propose` for the target. Read-only turns keep the
+  existing five-tool surface even with the grant. Tool results stay compact: runtime-held
+  proposal ids/summaries only, never full `config_patch`, binding or fingerprints.
+- **Contextual permissions, repair intent and per-turn staging**
+  (`crates/rcommander/src/model/setup_assistant.rs`): deterministic EN/CZ/AR repair-intent
+  detection plus explicit `setup_assistant_prepare_repair`; contextual permission request with
+  allow/open detailed settings/continue manual/decline; `setup_assistant_grant_repair_access`
+  reuses an existing active repair grant (including split read-only + repair grants) without
+  extending or widening and otherwise creates a narrow assistant/connection-scoped one-hour grant
+  for only the missing permissions. Worker turns stage typed proposals in a per-turn
+  `AgentProposalRegistry`; only an accepted, non-cancelled turn revalidates and publishes them.
+  `setup_assistant_proposals`, recommended-proposal selection and explicit metadata-only
+  verification wrapper added.
+- **Contextual proposal cards and shared review presentation**
+  (`crates/rcommander/src/ui/setup_assistant_view.rs`, new `ui/agent_proposal_view.rs`,
+  `ui/setup_guide_view.rs`): progressive-disclosure cards for problem/solution/connection/model/
+  benefit/change/reversibility/status/validity/recommendation plus collapsible technical details
+  (setting/target, masked current/proposed values, affected settings, evidence, assumptions,
+  unknowns, verification procedure, proposal id, grant, baseline revision, credential generation,
+  definition digest, logical assistant, serving model) and owner actions (review/apply or review
+  recommendation, reject, open manual settings, return to Guide chapter, revert, verify
+  metadata, fresh repair/diagnosis). Unknown registry entries show an honest explanation. Guide
+  and Options → Security share `proposal_state_key`, `config_value_display` and
+  `mask_sensitive_text` so the same runtime proposal/state reads consistently on both surfaces.
+  New EN/CS/AR keys added in both locale trees; RTL rendering tested.
+- **Defects found and corrected**: deterministic `repair_id` collision on repeated preparation
+  (fresh unique per-preparation suffix; regression tests in `agent_provider_tools/tests.rs`);
+  duplicate grant creation when read-only and repair permissions were split; secret-bearing
+  provider chapter descriptions reaching assistant context/UI (URL credential/query scrubbing in
+  context snapshot, runtime context message, chapter display and audit-safe fields); duplicated/
+  truncated owner-decision audit note status (status/decision now lead the bounded note).
+- **Regression coverage** (`crates/rcommander/tests/setup_assistant_repair.rs`, 15 tests):
+  missing-permission request & narrow scope/reuse/revocation, read-only five-tool invariant and
+  smuggled-patch rejection, decline/offline manual recovery, end-to-end diagnosis → proposal →
+  approval → passive reinspection → revert with audit check, rejection/re-preparation new binding,
+  stale/revoked/changed binding refusal, multiple alternatives/mutual invalidation/action-only
+  review-only, stale revert preserving later changes, remote consent/compact context/secret
+  redaction, cancellation/late worker gating, EN/CS/AR RTL cards, progressive card UI actions,
+  unknown registry entry, and UI repair permission prompt. Runtime tests added for expiry
+  review refusal and context URL/secret scrubbing.
+
+Focused verification so far (Windows, isolated temp profile/loopback fixtures):
+- `cargo fmt --all --check` clean; `cargo clippy --locked -p rc-core -p rc-runtime -p rcommander
+  --all-targets -- -D warnings` clean.
+- `rc-runtime --lib setup_assistant::tests` 11/11; `rc-runtime --lib agent_provider_tools::tests`
+  28/28; `rcommander --test setup_assistant_repair` 15/15; `--test setup_guide_assistant` 13/13;
+  `--test i18n_keys` 5/5; `--test agent_provider_tools` 7/7;
+  `rcommander --lib ui::dialogs::plugins_tests` 7/7.
+
 ## 2026-12-27 — Milestone 2D.1 — Contextual Setup Guide Assistant
 
 Design, deterministic offline path, scoped permissions, context budgeting, temporary provider

@@ -57,7 +57,45 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+/// Monotonic per-process sequence appended to each prepared proposal id. The deterministic
+/// `RepairProposal::id` describes the kind/target/baseline, but repeated preparation of the same
+/// repair (after rejection, grant replacement, another agent/session, configuration revert or
+/// registry eviction) must never reuse an identifier held by an older runtime proposal with a
+/// different binding or terminal state.
+static PROPOSAL_ID_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+fn unique_proposal_id(base: &str) -> String {
+    let sequence = PROPOSAL_ID_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    format!("{base}~{sequence:x}")
+}
+
+/// Stable digest of the grant identity/scope a proposal was prepared under. Expiry is checked
+/// live, while permissions, connections and agent scope are bound to the proposal.
+pub fn grant_scope_fingerprint(grant: &rc_core::agent_tools::AgentToolGrant) -> String {
+    use rc_core::checksum::{Algorithm, hash_bytes};
+    let mut permissions: Vec<&str> = grant
+        .permissions
+        .iter()
+        .map(|permission| permission.code())
+        .collect();
+    permissions.sort_unstable();
+    let mut connections = grant.connections.clone();
+    connections.sort();
+    let mut agents = grant.agents.clone();
+    agents.sort();
+    let canonical = format!(
+        "permissions={};connections={};any_connection={};agents={};any_agent={}",
+        permissions.join(","),
+        connections.join(","),
+        grant.allow_any_connection,
+        agents.join(","),
+        grant.allow_any_agent
+    );
+    hash_bytes(canonical.as_bytes(), Algorithm::Sha256)
+}
 
 /// Version of the structured tool response envelopes in this module.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -1269,7 +1307,7 @@ fn not_found(
 
 /// Remove credentials, query strings and fragments from any URL embedded in untrusted text so
 /// an endpoint detail accidentally quoted in a message cannot leak a token or password.
-fn scrub_urls(text: &str) -> String {
+pub fn scrub_urls(text: &str) -> String {
     text.split_whitespace()
         .map(|token| match token.find("://") {
             Some(index) => {
@@ -2430,12 +2468,18 @@ pub struct ProposalBinding {
     pub credential_generation: u64,
     pub permission: AgentToolPermission,
     pub grant_id: String,
+    /// Digest of the grant's permission/connection/agent scope at preparation time.
+    #[serde(default)]
+    pub grant_fingerprint: String,
     /// Stable logical agent that prepared the proposal (authorization uses this identity).
     #[serde(default)]
     pub agent_id: String,
     /// Serving model id at preparation time (audit/display only, never authorization).
     #[serde(default)]
     pub serving_model_id: String,
+    /// Provider definition digest at preparation time, when a definition was resolved.
+    #[serde(default)]
+    pub definition_digest: Option<String>,
     pub baseline_revision: u64,
     pub created_at: i64,
 }
@@ -2453,6 +2497,7 @@ pub enum ProposalProblem {
     PermissionRevoked,
     PermissionExpired,
     PermissionOutOfScope,
+    PermissionChanged,
     ConnectionMissing,
     ConnectionChanged,
     ModelMissing,
@@ -2473,6 +2518,7 @@ impl ProposalProblem {
             ProposalProblem::PermissionRevoked => "permission_revoked",
             ProposalProblem::PermissionExpired => "permission_expired",
             ProposalProblem::PermissionOutOfScope => "permission_out_of_scope",
+            ProposalProblem::PermissionChanged => "permission_changed",
             ProposalProblem::ConnectionMissing => "connection_missing",
             ProposalProblem::ConnectionChanged => "connection_changed",
             ProposalProblem::ModelMissing => "model_missing",
@@ -2502,6 +2548,9 @@ impl ProposalProblem {
             }
             ProposalProblem::PermissionOutOfScope => {
                 "the permission no longer covers this proposal's target"
+            }
+            ProposalProblem::PermissionChanged => {
+                "the permission grant changed scope after the proposal was prepared"
             }
             ProposalProblem::ConnectionMissing => "the target connection no longer exists",
             ProposalProblem::ConnectionChanged => {
@@ -2709,6 +2758,13 @@ fn propose_repair(
         .copied()
         .unwrap_or(0);
     let baseline = crate::configuration::revision(&context.settings);
+    let grant_fingerprint = context
+        .permissions
+        .snapshot()
+        .into_iter()
+        .find(|grant| grant.id == authorization.grant_id)
+        .map(|grant| grant_scope_fingerprint(&grant))
+        .unwrap_or_default();
     let filtered: Vec<RepairProposal> = repairs
         .into_iter()
         .filter(|repair| {
@@ -2719,9 +2775,19 @@ fn propose_repair(
         .collect();
     let total = filtered.len();
     let page: Vec<&RepairProposal> = filtered.iter().take(args.limit).collect();
+    // The runtime recommends the first configuration patch that follows the existing diagnostic
+    // ordering; when only action-only alternatives exist the first one is the recommendation.
+    let recommended_index = page
+        .iter()
+        .position(|proposal| proposal.config_patch.is_some())
+        .unwrap_or(0);
     let typed_proposals: Vec<AgentRepairProposal> = page
         .iter()
         .map(|proposal| {
+            let mut typed = (*proposal).clone();
+            // A fresh preparation always receives a unique runtime identifier so a new proposal
+            // can never be associated with an older entry holding another binding/terminal state.
+            typed.id = unique_proposal_id(&typed.id);
             let binding = ProposalBinding {
                 connection_id: connection.id.clone(),
                 connection_fingerprint: connection_fingerprint.clone(),
@@ -2730,20 +2796,23 @@ fn propose_repair(
                 credential_generation,
                 permission: AgentToolPermission::ProviderRepairPropose,
                 grant_id: authorization.grant_id.clone(),
+                grant_fingerprint: grant_fingerprint.clone(),
                 agent_id: context.agent_id.clone(),
                 serving_model_id: context.model_id.clone(),
-                baseline_revision: proposal.baseline_revision,
+                definition_digest: definition_digest.clone(),
+                baseline_revision: typed.baseline_revision,
                 created_at: context.now,
             };
             AgentRepairProposal {
-                proposal: (*proposal).clone(),
+                proposal: typed,
                 binding,
             }
         })
         .collect();
     let proposals: Vec<Value> = typed_proposals
         .iter()
-        .map(|agent_proposal| {
+        .enumerate()
+        .map(|(index, agent_proposal)| {
             let proposal = &agent_proposal.proposal;
             let change_type = if proposal.config_patch.is_some() {
                 "configuration_patch"
@@ -2769,6 +2838,7 @@ fn propose_repair(
                 "change_type": change_type,
                 "changes_configuration": proposal.config_patch.is_some(),
                 "applies_automatically": false,
+                "recommended": index == recommended_index,
                 "status": "proposed",
                 "binding": agent_proposal.binding,
                 "proposal": agent_proposal.proposal,
@@ -2834,6 +2904,21 @@ pub fn review_proposal(
                     ProposalProblem::PermissionOutOfScope
                 }
             });
+        }
+    }
+    // The proposal stays bound to the exact grant identity and scope it was prepared under; a
+    // grant whose scope was edited after preparation cannot silently authorize this proposal.
+    if !binding.grant_fingerprint.is_empty() {
+        let current_grant = environment
+            .permissions
+            .snapshot()
+            .into_iter()
+            .find(|grant| grant.id == binding.grant_id);
+        let Some(current_grant) = current_grant else {
+            return Err(ProposalProblem::PermissionRevoked);
+        };
+        if grant_scope_fingerprint(&current_grant) != binding.grant_fingerprint {
+            return Err(ProposalProblem::PermissionChanged);
         }
     }
     let Some(connection) = settings

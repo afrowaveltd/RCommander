@@ -1882,14 +1882,30 @@ fn proposals_bind_the_preparing_agent_and_are_never_published_when_withheld() {
         .unwrap()
         .to_string();
 
-    // Re-proposing the same baseline never overwrites an existing entry.
+    // Re-proposing the same baseline produces a fresh unique proposal id and binding; it never
+    // overwrites or re-associates an existing registry entry (M).
     let again = call_tool(
         &context,
         ProviderAgentTool::ProposeRepair,
         &json!({ "connection": "ollama-broken" }),
     );
     assert_eq!(again["status"], "ok");
-    assert_eq!(registry.snapshot().len(), stored.len());
+    let again_ids: Vec<String> = again["data"]["proposals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_string())
+        .collect();
+    let stored_ids: Vec<String> = stored
+        .iter()
+        .map(|entry| entry.proposal.proposal.id.clone())
+        .collect();
+    assert!(again_ids.iter().all(|id| !stored_ids.contains(id)));
+    assert_eq!(registry.snapshot().len(), stored.len() + again_ids.len());
+    assert_eq!(
+        registry.get(&first_id).unwrap().state,
+        AgentProposalState::Pending
+    );
 
     // Withholding the result (revocation before publication) leaves no actionable proposal.
     let withheld_registry = AgentProposalRegistry::new();
@@ -1935,6 +1951,7 @@ fn proposals_bind_the_preparing_agent_and_are_never_published_when_withheld() {
         &json!({ "connection": "ollama-broken" }),
     );
     let proposal = proposal_from_response(&response, "fix_endpoint");
+    let scoped_id = proposal.proposal.id.clone();
     let base_now = context.now;
     let allowed_env = ProposalReviewEnvironment {
         definition_dirs: &context.definition_dirs,
@@ -1972,9 +1989,58 @@ fn proposals_bind_the_preparing_agent_and_are_never_published_when_withheld() {
     ));
     assert!(!registry.snapshot().is_empty(), "withheld path separate");
     assert_eq!(
-        registry.get(&first_id).unwrap().state,
+        registry.get(&scoped_id).unwrap().state,
         AgentProposalState::Pending
     );
+}
+
+#[test]
+fn expired_grant_refuses_pending_proposal_review() {
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair-expiring",
+            "repair expiring",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .connection("ollama-broken")
+        .until(NOW + 10),
+    );
+    let response = call_tool(
+        &fixture.context(),
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    assert_eq!(response["status"], "ok", "{response}");
+    let proposal = proposal_from_response(&response, "fix_endpoint");
+    let definition_dirs = fixture.context().definition_dirs;
+    let plugin_root = fixture.context().plugin_root;
+    let original = fixture.settings.clone();
+    let mut settings = original.clone();
+    let expired = ProposalReviewEnvironment {
+        definition_dirs: &definition_dirs,
+        plugin_root: &plugin_root,
+        credential_generation: 0,
+        permissions: &fixture.permissions,
+        now: NOW + 11,
+    };
+    assert_eq!(
+        review_proposal(&settings, &proposal, &expired),
+        Err(ProposalProblem::PermissionExpired)
+    );
+    assert_eq!(
+        apply_reviewed_proposal(&mut settings, &proposal, &expired),
+        Err(ProposalReviewError::Invalid(
+            ProposalProblem::PermissionExpired
+        ))
+    );
+    assert_eq!(settings, original);
+    // Before expiry the same proposal is still valid.
+    let current = ProposalReviewEnvironment {
+        now: NOW + 9,
+        ..expired
+    };
+    assert_eq!(review_proposal(&settings, &proposal, &current), Ok(()));
 }
 
 #[test]
@@ -2039,6 +2105,260 @@ fn proposal_registry_tracks_review_states_without_overwriting_original() {
         registry.publish(proposal, NOW + 100 + index as i64);
     }
     assert!(registry.snapshot().len() <= MAX_STORED_AGENT_PROPOSALS);
+}
+
+#[test]
+fn repeated_preparation_never_reuses_an_older_proposal_binding_or_state() {
+    let fixture = Fixture::new(base_settings());
+    let registry = AgentProposalRegistry::new();
+    let grant_ids = |suffix: &str, agent: &str| format!("g-repair-{suffix}-{agent}");
+    let base_grant = |id: &str, agent: &str| {
+        AgentToolGrant::new(id, "repair", &[AgentToolPermission::ProviderRepairPropose])
+            .connection("ollama-broken")
+            .agent(agent)
+    };
+    let mut context = fixture.context();
+    context.agent_id = "agent-a".into();
+    context.model_id = "serving-a".into();
+    context.proposal_registry = Some(registry.clone());
+
+    // 1. After rejection, a new preparation must be a fresh pending entry with the same binding.
+    fixture.permissions.grant(base_grant("g-a", "agent-a"));
+    let first = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let first_proposal = proposal_from_response(&first, "fix_endpoint");
+    let first_id = first_proposal.proposal.id.clone();
+    assert!(registry.reject(&first_id, NOW + 1));
+    let after_reject = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let second_proposal = proposal_from_response(&after_reject, "fix_endpoint");
+    let second_id = second_proposal.proposal.id.clone();
+    assert_ne!(first_id, second_id, "a re-prepared repair gets a new id");
+    assert_eq!(
+        registry.get(&first_id).unwrap().state,
+        AgentProposalState::Rejected,
+        "the rejected original keeps its own state"
+    );
+    assert_eq!(
+        registry.get(&second_id).unwrap().state,
+        AgentProposalState::Pending
+    );
+    assert_eq!(registry.get(&second_id).unwrap().proposal, second_proposal);
+
+    // 2. Grant revocation and replacement: the new proposal binds the new grant id and passes
+    // review under it; the old proposal stays bound to the revoked grant and is refused.
+    assert!(fixture.permissions.revoke("g-a"));
+    let replacement_id = grant_ids("replacement", "agent-a");
+    fixture
+        .permissions
+        .grant(base_grant(&replacement_id, "agent-a"));
+    let after_replace = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let third_proposal = proposal_from_response(&after_replace, "fix_endpoint");
+    let third_id = third_proposal.proposal.id.clone();
+    assert_ne!(third_id, second_id);
+    assert_eq!(third_proposal.binding.grant_id, replacement_id);
+    assert_eq!(
+        registry.get(&second_id).unwrap().proposal.binding.grant_id,
+        "g-a"
+    );
+    let definition_dirs = context.definition_dirs.clone();
+    let plugin_root = context.plugin_root.clone();
+    let env = ProposalReviewEnvironment {
+        definition_dirs: &definition_dirs,
+        plugin_root: &plugin_root,
+        credential_generation: 0,
+        permissions: &fixture.permissions,
+        now: NOW + 2,
+    };
+    assert_eq!(
+        review_proposal(&fixture.settings, &third_proposal, &env),
+        Ok(())
+    );
+    assert!(matches!(
+        review_proposal(&fixture.settings, &second_proposal, &env),
+        Err(ProposalProblem::PermissionRevoked)
+    ));
+
+    // 3. Another agent preparing the same repair under the same baseline gets its own id and
+    // binding and never collides with the first agent's entry.
+    let other_grant = grant_ids("replacement", "agent-b");
+    fixture
+        .permissions
+        .grant(base_grant(&other_grant, "agent-b"));
+    let mut other_context = context.clone();
+    other_context.agent_id = "agent-b".into();
+    other_context.model_id = "serving-b".into();
+    let by_other = call_tool(
+        &other_context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let other_proposal = proposal_from_response(&by_other, "fix_endpoint");
+    let other_id = other_proposal.proposal.id.clone();
+    assert_ne!(other_id, third_id);
+    assert_eq!(other_proposal.binding.agent_id, "agent-b");
+    assert_eq!(other_proposal.binding.grant_id, other_grant);
+    assert_eq!(
+        registry.get(&third_id).unwrap().proposal.binding.agent_id,
+        "agent-a"
+    );
+
+    // 4. Configuration change and revert: the identifier includes the baseline, and after a
+    // revert to the same baseline a new preparation still gets a fresh id rather than colliding
+    // with the older applied/reverted entry.
+    let mut changed = fixture.settings.clone();
+    changed.language = "cs".into();
+    let mut changed_context = context.clone();
+    changed_context.settings = changed.clone();
+    let after_change = call_tool(
+        &changed_context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let changed_proposal = proposal_from_response(&after_change, "fix_endpoint");
+    assert_ne!(changed_proposal.proposal.id, third_id);
+    assert_eq!(
+        changed_proposal.binding.baseline_revision,
+        crate::configuration::revision(&changed)
+    );
+    // Mark the older entry applied/reverted to represent the revert cycle.
+    registry.publish(changed_proposal.clone(), NOW + 3);
+    assert!(registry.mark_applied(&changed_proposal.proposal.id, None, NOW + 4));
+    assert!(registry.mark_reverted(&changed_proposal.proposal.id, NOW + 5));
+    let after_revert = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let reverted_again = proposal_from_response(&after_revert, "fix_endpoint");
+    assert_ne!(reverted_again.proposal.id, changed_proposal.proposal.id);
+    assert_eq!(
+        registry.get(&changed_proposal.proposal.id).unwrap().state,
+        AgentProposalState::Reverted
+    );
+    assert_eq!(
+        registry.get(&reverted_again.proposal.id).unwrap().state,
+        AgentProposalState::Pending
+    );
+
+    // 5. After registry eviction (terminal entries pruned), the next preparation is fresh and
+    // still unique relative to every earlier id.
+    assert!(registry.reject(&reverted_again.proposal.id, NOW + 6));
+    for index in 0..(MAX_STORED_AGENT_PROPOSALS + 4) {
+        let mut filler = reverted_again.clone();
+        filler.proposal.id = format!("filler-{index:03}");
+        assert!(registry.publish(filler, NOW + 100 + index as i64));
+        assert!(registry.reject(&format!("filler-{index:03}"), NOW + 100 + index as i64));
+    }
+    assert!(registry.get(&reverted_again.proposal.id).is_none());
+    let after_eviction = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let eviction_proposal = proposal_from_response(&after_eviction, "fix_endpoint");
+    assert_ne!(eviction_proposal.proposal.id, reverted_again.proposal.id);
+    assert_eq!(
+        registry.get(&eviction_proposal.proposal.id).unwrap().state,
+        AgentProposalState::Pending
+    );
+}
+
+#[test]
+fn proposal_review_refuses_a_grant_whose_scope_changed_after_preparation() {
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair",
+            "repair",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .connection("ollama-broken")
+        .agent("fixture-agent"),
+    );
+    let registry = AgentProposalRegistry::new();
+    let mut context = fixture.context();
+    context.proposal_registry = Some(registry.clone());
+    let response = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    let proposal = proposal_from_response(&response, "fix_endpoint");
+    assert!(!proposal.binding.grant_fingerprint.is_empty());
+    let definition_dirs = context.definition_dirs.clone();
+    let plugin_root = context.plugin_root.clone();
+    let env = ProposalReviewEnvironment {
+        definition_dirs: &definition_dirs,
+        plugin_root: &plugin_root,
+        credential_generation: 0,
+        permissions: &fixture.permissions,
+        now: NOW,
+    };
+    assert_eq!(review_proposal(&fixture.settings, &proposal, &env), Ok(()));
+    // Same grant id, widened connection scope: still covers the target, but no longer the exact
+    // scope the proposal was prepared under.
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair",
+            "repair widened",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .any_connection()
+        .agent("fixture-agent"),
+    );
+    assert!(matches!(
+        review_proposal(&fixture.settings, &proposal, &env),
+        Err(ProposalProblem::PermissionChanged)
+    ));
+}
+
+#[test]
+fn proposals_mark_one_existing_option_as_recommended_without_applying_anything() {
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair",
+            "repair",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .connection("ollama-broken"),
+    );
+    let registry = AgentProposalRegistry::new();
+    let mut context = fixture.context();
+    context.proposal_registry = Some(registry.clone());
+    let response = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken" }),
+    );
+    assert_eq!(response["status"], "ok", "{response}");
+    let rows = response["data"]["proposals"].as_array().unwrap();
+    assert!(
+        rows.len() >= 2,
+        "multiple legitimate alternatives exist: {response}"
+    );
+    let recommended: Vec<&Value> = rows
+        .iter()
+        .filter(|row| row["recommended"] == true)
+        .collect();
+    assert_eq!(recommended.len(), 1, "{rows:?}");
+    assert_eq!(recommended[0]["change_type"], "configuration_patch");
+    assert!(rows.iter().all(|row| row["applies_automatically"] == false));
+    assert_eq!(
+        crate::configuration::revision(&fixture.settings),
+        crate::configuration::revision(&base_settings())
+    );
 }
 
 #[test]

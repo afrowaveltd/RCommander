@@ -46,6 +46,7 @@ pub(crate) enum GuideAction {
     ApplyRepair(Box<RepairProposal>),
     DismissRepair,
     OpenStep(String),
+    OpenOptionsTab(crate::model::dialogs::OptionsTab),
     DiscoverConnection(String),
 }
 
@@ -975,6 +976,9 @@ fn apply_action(model: &mut Model, action: GuideAction) {
             model.setup_guide.message = model.t("setup.repair.dismissed").to_string();
         }
         GuideAction::OpenStep(step) => model.setup_guide_select_step_from_chapter(&step),
+        GuideAction::OpenOptionsTab(tab) => {
+            model.open_options_on(tab);
+        }
         GuideAction::DiscoverConnection(id) => {
             let _ = model.discover_models_background(&id);
             model.setup_guide.message = model.status.clone();
@@ -1088,7 +1092,8 @@ fn draw_chapter_panel(
     if let Some(key) = &chapter.description_key {
         ui.add(egui::Label::new(model.t(key)).wrap());
     } else if !chapter.description.is_empty() {
-        ui.add(egui::Label::new(&chapter.description).wrap());
+        let safe = crate::ui::agent_proposal_view::mask_sensitive_text(&chapter.description);
+        ui.add(egui::Label::new(safe).wrap());
     }
     ui.horizontal_wrapped(|ui| {
         ui.label(egui::RichText::new(model.t("setup.status")).strong());

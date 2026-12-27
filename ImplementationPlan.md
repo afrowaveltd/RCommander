@@ -16179,6 +16179,8 @@ verification record. The following roadmap also records the longer-term owner di
 | 2C | Expose existing provider inspection, diagnosis and typed proposals through scoped agent tools. Test identical results across callers, denial without effects, stale proposals, audit and revocation. |
 | 2C.1 | Bind agent-tool permissions to explicit connection and agent scopes with owner UI/revocation/expiry, separate the requesting agent from its serving model, add owner review/reject/apply/revert of runtime-held typed repair proposals, and allow independent configuration recovery while preserving global invariants and existing invalid findings. |
 | 2D | Contextual Guide assistant uses those tools with manual recovery always available. Separate authorization for temporary remote assistance. Verify local recovery and return control to the user. |
+| 2D.1 | Read-only contextual Setup Guide assistant: deterministic offline/manual assistance, stable `setup.guide.assistant` identity, scoped temporary read-only grant, bounded compact context/tool loop, temporary local/remote provider help with explicit consent and return, EN/CS/AR RTL UI. No repair proposals or active operations. |
+| 2D.2 | Contextual preparation of typed repair proposals by the authorized assistant: independent `provider.repair.propose` permission workflow, runtime-held originals, contextual progressive-disclosure cards shared with the Security review, alternatives, action-only recommendations, stale/revoked/expired recovery, verification and receipt-based revert, EN/CS/AR RTL, deterministic acceptance coverage. No autonomous apply or active provider operations. |
 
 ## Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals (implemented and fixture-verified 2026-12-27)
 
@@ -16258,6 +16260,62 @@ management were not started:
 - **Existing 2C guarantees preserved**: passive tools, permission-gated offering,
   immediate revocation, loopback zero-request fixture, capability catalogue, EN/CS/AR keys
   in both locale trees, existing 2C tests adapted where origins/UI toggles changed.
+
+## Milestone 2D.1 — Contextual Setup Guide Assistant (implemented and fixture-verified 2026-12-27)
+
+Design, deterministic prerequisite table, identity/permission model, context budgeting,
+temporary provider help, UI/localization, acceptance mapping and honest limits:
+[Docs/SetupGuideAssistant-2026-12-27.md](Docs/SetupGuideAssistant-2026-12-27.md).
+
+Completed bounded read-only slice; repair proposals, autonomous configuration writes and
+MCP/ACP integration were not started:
+
+- Headless read-only assistant loop (`rc-runtime::setup_assistant`) with compact typed Guide
+  context, only granted read-only tools, bounded four-round loop, tool-result bounds and
+  consistent obsolete-exchange pruning, model-window budgeting including tool schemas,
+  SIMPLE/ADVANCED/FULL wording depth and untrusted-data prompt rules.
+- Stable `setup.guide.assistant` identity independent of serving model; assistant/connection
+  scoped one-hour read-only grant that reuses valid grants, is visible/revocable in Security and
+  fails closed on revocation/expiry.
+- Deterministic offline/manual, missing-permission, remote-consent, unavailable-provider,
+  unreachable-provider and context-too-small fallbacks; manual Guide never depends on AI.
+- Optional Setup Guide panel with conversational input, cancel/return-to-manual, session-only
+  temporary provider selection (local first, explicit per-model remote consent, original
+  provider preserved and revalidated for explicit return), EN/CS/AR RTL UI.
+
+## Milestone 2D.2 — Contextual repair proposals and assisted configuration recovery (implemented and fixture-verified 2026-12-27)
+
+Design, proposal lifecycle, trust boundaries, UI workflow, acceptance mapping A–X and honest
+limits: [Docs/SetupGuideRepairProposals-2026-12-27.md](Docs/SetupGuideRepairProposals-2026-12-27.md).
+Engineering assessment for future agent cooperation (documentation only, not implemented):
+[Docs/AgentCooperationAssessment-2026-12-27.md](Docs/AgentCooperationAssessment-2026-12-27.md).
+
+Completed bounded slice over the existing 2C/2C.1 runtime and review infrastructure; autonomous
+configuration changes, durable persistence, MCP/ACP, Workplace, SQL knowledge storage, plugins,
+media generation and unrelated refactors were not started:
+
+- Repair preparation is available only in an explicit conversational repair request or the
+  **Prepare a repair** action, and only when the independent `provider.repair.propose` permission is
+  granted to `setup.guide.assistant` for the target connection; read-only turns keep the five
+  read-only tools. A contextual permission prompt explains scope, allowed/prohibited actions and
+  one-hour expiry and offers allow/open settings/manual/decline; valid grants are reused without
+  extension or widening.
+- `propose_provider_repair` reuses the existing typed runtime proposals and `AgentProposalRegistry`
+  with per-turn staging, revalidation before publication and review/application. The model receives
+  only compact proposal summaries/ids; model-authored patches/JSON are rejected and never executed.
+  Proposal ids get a fresh per-preparation suffix so repeated preparation (rejection, grant
+  replacement, other agent, eviction) never reuses an older binding or terminal state.
+- Contextual Setup Guide proposal cards use shared safe presentation helpers (masking, state labels)
+  with Options → Security: basic problem/solution/benefit/change/reversibility/validity plus
+  progressive technical details (current/proposed values, evidence, assumptions, unknowns,
+  affected settings, verification, binding, assistant/model) and owner actions (review/apply,
+  reject, open manual settings, return to Guide chapter, revert, explicit metadata-only verify,
+  fresh repair/diagnosis). Stale, revoked, expired, changed, rejected, action-only and missing
+  registry entries are explained without effects; alternatives are listed with one recommended and
+  mutual invalidation; action-only proposals never execute external operations.
+- URL credentials/query secrets are scrubbed from assistant context, runtime context messages,
+  chapter descriptions and audit notes; both locale trees carry EN/CS/AR RTL keys; deterministic
+  loopback fixtures and unit/integration tests map acceptance A–X.
 
 ### P2 and HERM.3 follow-up — durable tasks and accountable handoff
 

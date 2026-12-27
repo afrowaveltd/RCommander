@@ -5380,20 +5380,7 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
     let mut open_tab: Option<OptionsTab> = None;
     for stored in &proposals {
         let proposal = &stored.proposal;
-        let state_key = match stored.state {
-            rc_runtime::agent_provider_tools::AgentProposalState::Pending => {
-                "agent.proposals.state.pending"
-            }
-            rc_runtime::agent_provider_tools::AgentProposalState::Rejected => {
-                "agent.proposals.state.rejected"
-            }
-            rc_runtime::agent_provider_tools::AgentProposalState::Applied { .. } => {
-                "agent.proposals.state.applied"
-            }
-            rc_runtime::agent_provider_tools::AgentProposalState::Reverted => {
-                "agent.proposals.state.reverted"
-            }
-        };
+        let state_key = proposal_state_key(&stored.state);
         let review = if matches!(
             stored.state,
             rc_runtime::agent_provider_tools::AgentProposalState::Pending
@@ -5796,62 +5783,12 @@ fn expiry_text(model: &Model, expires: Option<i64>) -> String {
 }
 
 /// URL credentials, query strings and fragments are never shown in the proposal review UI.
-fn mask_sensitive_text(text: &str) -> String {
-    text.split_whitespace()
-        .map(|token| match token.find("://") {
-            Some(index) => {
-                let mut scheme_start = index;
-                for (position, character) in token[..index].char_indices().rev() {
-                    if character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.') {
-                        scheme_start = position;
-                    } else {
-                        break;
-                    }
-                }
-                let url = &token[scheme_start..];
-                let scheme_end = url.find("://").map(|index| index + 3).unwrap_or(0);
-                let scheme = &url[..scheme_end];
-                let rest = &url[scheme_end..];
-                let rest = rest.split(['?', '#']).next().unwrap_or(rest);
-                let (authority, path) = match rest.find('/') {
-                    Some(index) => (&rest[..index], &rest[index..]),
-                    None => (rest, ""),
-                };
-                let host = authority.rsplit('@').next().unwrap_or(authority);
-                format!("{}{}{}{}", &token[..scheme_start], scheme, host, path)
-            }
-            None => token.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn config_value_display(model: &Model, value: &rc_runtime::configuration::ConfigValue) -> String {
-    use rc_runtime::configuration::ConfigValue;
-    match value {
-        ConfigValue::Text { value } | ConfigValue::Choice { value } => mask_sensitive_text(value),
-        ConfigValue::Bool { value } => {
-            if *value {
-                model.t("setup.yes").to_string()
-            } else {
-                model.t("setup.no").to_string()
-            }
-        }
-        ConfigValue::Number { value } => format!("{value}"),
-        ConfigValue::FontStyle { family, size } => match size {
-            Some(size) => format!("{family} {size}"),
-            None => family.clone(),
-        },
-        ConfigValue::SecretStatus { configured, .. } => {
-            if *configured {
-                model.t("agent.proposals.secret.configured").to_string()
-            } else {
-                model.t("agent.proposals.secret.missing").to_string()
-            }
-        }
-        ConfigValue::ActionOnly => model.t("setup.repair.action_only").to_string(),
-    }
-}
+/// Shared with the Setup Guide assistant cards so both owner surfaces present values and states
+/// alike.
+#[allow(unused_imports)]
+pub(crate) use super::agent_proposal_view::{
+    config_value_display, mask_sensitive_text, proposal_state_key,
+};
 
 fn date_text(unix_seconds: i64) -> String {
     match chrono::DateTime::from_timestamp(unix_seconds, 0) {

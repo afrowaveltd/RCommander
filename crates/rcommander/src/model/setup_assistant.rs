@@ -15,6 +15,7 @@ use rc_core::model_catalog::ModelCatalog;
 use rc_core::providers;
 use rc_core::quota::QuotaLedger;
 use rc_llm::{ChatReply, Message, StreamControl, ToolSpec};
+use rc_runtime::agent_provider_tools::{AgentProposalRegistry, StoredAgentProposal};
 use rc_runtime::dispatch::{DispatchOutcome, Dispatcher, LlmBackend};
 use rc_runtime::setup_assistant::{
     AssistantContextStats, AssistantHistoryItem, AssistantHistoryRole, AssistantToolEvidence,
@@ -58,6 +59,18 @@ pub struct SetupAssistantModelChoice {
 pub struct SetupAssistantTask {
     control: StreamControl,
     receiver: Mutex<mpsc::Receiver<Result<SetupAssistantTurn, SetupAssistantError>>>,
+    /// Per-turn staging registry: typed proposals are published into the profile's registry
+    /// only after the owner thread accepts a non-cancelled turn and revalidates them.
+    staging: AgentProposalRegistry,
+}
+
+/// One contextual proposal card shown in the Setup Guide assistant panel. `stored` is absent
+/// when the runtime no longer holds the id (evicted, restart or withheld stale result); the UI
+/// then explains why the proposal can no longer be used.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupAssistantProposalCard {
+    pub id: String,
+    pub stored: Option<StoredAgentProposal>,
 }
 
 #[derive(Default)]
@@ -80,6 +93,15 @@ pub struct SetupAssistantState {
     pub active_model_id: Option<String>,
     pub active_connection_id: Option<String>,
     pub active_temporary: bool,
+    /// True while the in-flight turn was authorized to prepare typed repair proposals.
+    pub active_repair: bool,
+    /// Show the contextual `provider.repair.propose` permission request in the panel.
+    pub repair_permission_prompt: bool,
+    /// The owner declined repair preparation in this session; manual and read-only help stay
+    /// available and an explicit Allow action can still clear this.
+    pub repair_declined: bool,
+    /// Runtime proposal ids referenced/prepared in this panel session, newest last.
+    pub proposal_ids: Vec<String>,
     task: Option<SetupAssistantTask>,
 }
 
@@ -160,6 +182,7 @@ impl Model {
         self.setup_assistant_cancel();
         self.setup_assistant.task = None;
         self.setup_assistant.busy = false;
+        self.setup_assistant.active_repair = false;
         self.setup_assistant.open = false;
     }
 
@@ -168,6 +191,7 @@ impl Model {
         self.setup_assistant_cancel();
         self.setup_assistant.task = None;
         self.setup_assistant.busy = false;
+        self.setup_assistant.active_repair = false;
         self.setup_assistant.open = false;
         self.setup_assistant.status_message = self.t("setup.assistant.manual_mode").to_string();
         self.setup_assistant.status_is_error = false;
@@ -422,6 +446,169 @@ impl Model {
         }
     }
 
+    /// Permissions required to prepare a typed repair proposal for the current target
+    /// connection: the existing read-only diagnostics plus the independent repair permission.
+    pub fn setup_assistant_repair_required_permissions(&self) -> Vec<AgentToolPermission> {
+        let mut permissions = TEMPORARY_GRANT_PERMISSIONS.to_vec();
+        permissions.push(AgentToolPermission::ProviderRepairPropose);
+        permissions
+    }
+
+    /// True when the current target has the independent `provider.repair.propose` permission and
+    /// the read-only diagnostics it needs, all scoped to the assistant identity and connection.
+    pub fn setup_assistant_repair_permissions_satisfied(&self) -> bool {
+        let Some(target) = self.setup_assistant_target_connection() else {
+            return false;
+        };
+        let now = now_seconds();
+        self.setup_assistant_repair_required_permissions()
+            .into_iter()
+            .all(|permission| {
+                self.agent_tool_permissions.is_granted_for(
+                    SETUP_ASSISTANT_AGENT_ID,
+                    permission,
+                    Some(&target),
+                    now,
+                )
+            })
+    }
+
+    /// Deterministic conversational repair intent detection (English, Czech, Arabic). Explicit
+    /// UI actions pass the repair flag directly; a conversational request still needs the
+    /// granted permission and never approves/applies anything.
+    pub fn setup_assistant_repair_intent(&self, text: &str) -> bool {
+        let normalized = text.trim().to_lowercase();
+        if normalized.is_empty() {
+            return false;
+        }
+        const PHRASES: &[&str] = &[
+            "prepare a repair",
+            "prepare repair",
+            "show me what you would change",
+            "help me correct",
+            "correct this configuration",
+            "can you fix",
+            "could you fix",
+            "fix the problem",
+            "fix this problem",
+            "help me fix",
+            "repair this",
+            "propose a repair",
+            "suggest a repair",
+            "připrav opravu",
+            "připravit opravu",
+            "můžeš to opravit",
+            "můžeš opravit",
+            "pomoz opravit",
+            "pomoz mi opravit",
+            "oprav tuto konfiguraci",
+            "co bys změnil",
+            "navrhni opravu",
+            "أعد إصلاح",
+            "جهز إصلاح",
+            "جهّز إصلاح",
+            "أصلح هذا",
+            "أصلح المشكلة",
+            "ما الذي ستغيره",
+            "ساعدني في تصحيح",
+            "صحح هذا",
+            "اقترح إصلاح",
+        ];
+        PHRASES.iter().any(|phrase| normalized.contains(phrase))
+    }
+
+    /// Request the missing repair permission only, unless the read-only diagnostics are also
+    /// missing; the new grant is always assistant- and connection-scoped, expires after one
+    /// hour and never widens or extends an existing grant.
+    pub fn setup_assistant_grant_repair_access(&mut self) -> Result<String, &'static str> {
+        let Some(target) = self.setup_assistant_target_connection() else {
+            return Err("setup.assistant.repair.no_target");
+        };
+        let now = now_seconds();
+        let required = self.setup_assistant_repair_required_permissions();
+        if self.setup_assistant_repair_permissions_satisfied()
+            && let Some(grant) = self
+                .agent_tool_permissions
+                .snapshot()
+                .into_iter()
+                .find(|grant| {
+                    grant.allows_agent(SETUP_ASSISTANT_AGENT_ID)
+                        && grant.is_active(now)
+                        // With a split read-only + repair grant the repair permission lives in
+                        // its own existing grant; reuse it instead of creating a duplicate.
+                        && (required
+                            .iter()
+                            .all(|permission| grant.covers(*permission, Some(&target), now))
+                            || grant.covers(
+                                AgentToolPermission::ProviderRepairPropose,
+                                Some(&target),
+                                now,
+                            ))
+                })
+        {
+            self.setup_assistant.repair_permission_prompt = false;
+            self.setup_assistant.repair_declined = false;
+            return Ok(grant.id);
+        }
+        let missing: Vec<AgentToolPermission> = required
+            .into_iter()
+            .filter(|permission| {
+                !self.agent_tool_permissions.is_granted_for(
+                    SETUP_ASSISTANT_AGENT_ID,
+                    *permission,
+                    Some(&target),
+                    now,
+                )
+            })
+            .collect();
+        let permissions = if missing.is_empty() {
+            vec![AgentToolPermission::ProviderRepairPropose]
+        } else {
+            missing
+        };
+        let request = AgentToolGrantRequest {
+            permissions,
+            connections: vec![target],
+            any_connection: false,
+            agents: vec![SETUP_ASSISTANT_AGENT_ID.to_string()],
+            any_agent: false,
+            expires: Some(now + ASSISTANT_TEMPORARY_GRANT_SECONDS),
+            label: self.t("setup.assistant.repair.grant_label").to_string(),
+        };
+        let id = self.grant_agent_tool_scope(&request)?;
+        self.setup_assistant.repair_permission_prompt = false;
+        self.setup_assistant.repair_declined = false;
+        self.setup_assistant.status_message = self
+            .t("setup.assistant.repair.permission.granted")
+            .to_string();
+        self.setup_assistant.status_is_error = false;
+        Ok(id)
+    }
+
+    /// Owner declines repair preparation for now. Read-only help and the manual Guide remain
+    /// fully usable; an explicit Allow action later clears the declined state.
+    pub fn setup_assistant_decline_repair_access(&mut self) {
+        self.setup_assistant.repair_permission_prompt = false;
+        self.setup_assistant.repair_declined = true;
+        self.setup_assistant.status_message =
+            self.t("setup.assistant.repair.declined_status").to_string();
+        self.setup_assistant.status_is_error = false;
+    }
+
+    /// Continue with manual assistance without granting repair preparation or marking a
+    /// permanent decline.
+    pub fn setup_assistant_continue_manual_repair(&mut self) {
+        self.setup_assistant.repair_permission_prompt = false;
+        self.setup_assistant.status_message =
+            self.t("setup.assistant.repair.manual_status").to_string();
+        self.setup_assistant.status_is_error = false;
+    }
+
+    /// Open the existing owner-controlled permission settings for detailed scope management.
+    pub fn setup_assistant_open_permission_settings(&mut self) {
+        self.open_options_on(super::dialogs::OptionsTab::Security);
+    }
+
     pub fn setup_assistant_permissions_satisfied(&self) -> bool {
         let target = self.setup_assistant_target_connection();
         self.setup_assistant_required_permissions()
@@ -605,7 +792,14 @@ impl Model {
     }
 
     pub fn setup_assistant_context_snapshot(&self) -> SetupAssistantContext {
-        let (step_id, guide_title, guide_help, chapter_id) = self.setup_assistant_guide_context();
+        let (mut step_id, mut guide_title, mut guide_help, chapter_id) =
+            self.setup_assistant_guide_context();
+        // Provider chapter descriptions can contain the configured endpoint (including URL
+        // credentials or query tokens). Scrub those before the context reaches a model or the
+        // owner-facing assistant panel.
+        step_id = rc_runtime::agent_provider_tools::scrub_urls(&step_id);
+        guide_title = rc_runtime::agent_provider_tools::scrub_urls(&guide_title);
+        guide_help = rc_runtime::agent_provider_tools::scrub_urls(&guide_help);
         let target_connection = self.setup_assistant_target_connection();
         let target_model = self.setup_assistant_target_model();
         let mut diagnosis_status = None;
@@ -626,7 +820,7 @@ impl Model {
                 summary.push_str(": ");
                 summary.push_str(detail);
             }
-            diagnosis_summary = Some(summary);
+            diagnosis_summary = Some(rc_runtime::agent_provider_tools::scrub_urls(&summary));
             diagnosis_blocker = diagnosis.first_blocker.clone();
         }
         let selected = self.setup_assistant_selected_model();
@@ -681,9 +875,52 @@ impl Model {
         self.setup_assistant_send()
     }
 
+    /// Explicit owner action: prepare a repair for the current Guide target. It uses the same
+    /// authorized repair workflow as a conversational repair request; it never approves,
+    /// applies or changes configuration by itself.
+    pub fn setup_assistant_prepare_repair(&mut self) -> bool {
+        if self.setup_assistant_pending() {
+            return false;
+        }
+        let prompt = self.t("setup.assistant.repair.prompt").to_string();
+        self.setup_assistant.input = prompt;
+        self.setup_assistant_send_internal(true)
+    }
+
+    fn setup_assistant_repair_permission_reply(&self) -> String {
+        let target = self
+            .setup_assistant_target_connection()
+            .unwrap_or_else(|| self.t("setup.guide.context.none").to_string());
+        let summary = self
+            .setup_assistant_context_snapshot()
+            .diagnosis_summary
+            .filter(|summary| !summary.trim().is_empty());
+        match summary {
+            Some(summary) => self
+                .tf(
+                    "setup.assistant.repair.permission.reply",
+                    &[
+                        ("connection", target.as_str()),
+                        ("summary", summary.as_str()),
+                    ],
+                )
+                .to_string(),
+            None => self
+                .tf(
+                    "setup.assistant.repair.permission.reply_plain",
+                    &[("connection", target.as_str())],
+                )
+                .to_string(),
+        }
+    }
+
     /// Explicitly send the typed question. Only this method starts assistant inference; opening
     /// or navigating Setup Guide never does.
     pub fn setup_assistant_send(&mut self) -> bool {
+        self.setup_assistant_send_internal(false)
+    }
+
+    fn setup_assistant_send_internal(&mut self, explicit_repair: bool) -> bool {
         if self.setup_assistant_pending() {
             return false;
         }
@@ -691,6 +928,7 @@ impl Model {
         if question.is_empty() {
             return false;
         }
+        let repair_requested = explicit_repair || self.setup_assistant_repair_intent(&question);
         let history = self.setup_assistant_history();
         self.setup_assistant.messages.push(SetupAssistantMessage {
             role: SetupAssistantRole::User,
@@ -713,7 +951,25 @@ impl Model {
             self.setup_assistant_push_reply(reply, true, Vec::new(), false);
             return true;
         };
-        if !self.setup_assistant_permissions_satisfied() {
+        if repair_requested {
+            if self.setup_assistant_target_connection().is_none() {
+                let reply = self.t("setup.assistant.repair.no_target").to_string();
+                self.setup_assistant_push_reply(reply, true, Vec::new(), false);
+                return true;
+            }
+            if !self.setup_assistant_repair_permissions_satisfied() {
+                if self.setup_assistant.repair_declined {
+                    let reply = self.t("setup.assistant.repair.declined_reply").to_string();
+                    self.setup_assistant_push_reply(reply, true, Vec::new(), false);
+                    return true;
+                }
+                self.setup_assistant.repair_permission_prompt = true;
+                let reply = self.setup_assistant_repair_permission_reply();
+                self.setup_assistant_push_reply(reply, true, Vec::new(), false);
+                return true;
+            }
+            self.setup_assistant.repair_permission_prompt = false;
+        } else if !self.setup_assistant_permissions_satisfied() {
             let reply = self.t("setup.assistant.denied.permission").to_string();
             self.setup_assistant_push_reply(reply, true, Vec::new(), false);
             return true;
@@ -759,6 +1015,8 @@ impl Model {
             window_tokens,
             max_output_tokens,
         };
+        let repair_workflow =
+            repair_requested && self.setup_assistant_repair_permissions_satisfied();
         let context_snapshot = self.setup_assistant_context_snapshot();
         let request = SetupAssistantRequest {
             user_message: question,
@@ -767,11 +1025,15 @@ impl Model {
             language: self.settings.language.clone(),
             level: self.setup_guide.level,
             limits,
+            repair_workflow,
         };
+        let staging = AgentProposalRegistry::new();
         let mut tool_context = self.provider_tool_context();
         tool_context.agent_id = SETUP_ASSISTANT_AGENT_ID.to_string();
         tool_context.model_id = selected.model_id.clone();
-        tool_context.proposal_registry = None;
+        // The worker never writes to the profile's proposal registry directly: it stages the
+        // authorized typed proposals, and only an accepted, non-cancelled turn publishes them.
+        tool_context.proposal_registry = Some(staging.clone());
         tool_context.now = now_seconds();
         let ledger = match self.load_quota_ledger() {
             Ok(ledger) => ledger,
@@ -822,12 +1084,46 @@ impl Model {
         self.setup_assistant.task = Some(SetupAssistantTask {
             control,
             receiver: Mutex::new(receiver),
+            staging,
         });
         self.setup_assistant.busy = true;
         self.setup_assistant.active_model_id = Some(selected.model_id);
         self.setup_assistant.active_connection_id = Some(selected.connection_id);
         self.setup_assistant.active_temporary = self.setup_assistant_temporary_help();
+        self.setup_assistant.active_repair = repair_workflow;
         true
+    }
+
+    fn setup_assistant_publish_staged_proposals(
+        &mut self,
+        task: &SetupAssistantTask,
+        turn: &SetupAssistantTurn,
+    ) {
+        // Revalidate every staged proposal against the live grant, connection/model fingerprint,
+        // credential generation and baseline right before it becomes owner-actionable. A stale,
+        // revoked or withheld result never enters the profile registry.
+        let mut publishable = Vec::new();
+        for stored in task.staging.snapshot() {
+            if self.review_agent_repair_proposal(&stored.proposal).is_ok() {
+                publishable.push(stored.proposal);
+            }
+        }
+        let now = chrono::Local::now().timestamp();
+        for proposal in publishable {
+            let id = proposal.proposal.id.clone();
+            if self.agent_proposal_registry.publish(proposal, now)
+                && !self.setup_assistant.proposal_ids.contains(&id)
+            {
+                self.setup_assistant.proposal_ids.push(id);
+            }
+        }
+        // Keep referenced ids even when publication was withheld/stale so the panel can show an
+        // honest stale/unknown explanation instead of silently ignoring the model's answer.
+        for id in &turn.proposal_ids {
+            if !self.setup_assistant.proposal_ids.contains(id) {
+                self.setup_assistant.proposal_ids.push(id.clone());
+            }
+        }
     }
 
     /// Poll the assistant worker without blocking the UI. Returns true while a turn is pending
@@ -853,11 +1149,22 @@ impl Model {
         let Some(result) = finished else {
             return true;
         };
-        self.setup_assistant.task = None;
+        let Some(task) = self.setup_assistant.task.take() else {
+            return false;
+        };
         self.setup_assistant.busy = false;
+        self.setup_assistant.active_repair = false;
         self.drain_chat_audit();
+        // A cancelled turn discards its staged proposals and any late worker answer, even if a
+        // worker finished computing before observing the cancellation.
+        if task.control.is_cancelled() {
+            let reply = self.t("setup.assistant.cancelled").to_string();
+            self.setup_assistant_push_reply(reply, true, Vec::new(), false);
+            return false;
+        }
         match result {
             Ok(turn) => {
+                self.setup_assistant_publish_staged_proposals(&task, &turn);
                 self.setup_assistant.last_stats = Some(turn.stats);
                 let text = if turn.answer.trim().is_empty() {
                     self.t("setup.assistant.empty_answer").to_string()
@@ -889,6 +1196,82 @@ impl Model {
             }
         }
         false
+    }
+
+    /// Runtime-held proposals shown as contextual cards in the Setup Guide assistant panel:
+    /// ids prepared/referenced in this panel session plus any proposal for the current target
+    /// connection, newest first. The Security page reads the same registry and states.
+    pub fn setup_assistant_proposals(&self) -> Vec<SetupAssistantProposalCard> {
+        let target = self.setup_assistant_target_connection();
+        let mut ordered: Vec<String> = Vec::new();
+        for id in self.setup_assistant.proposal_ids.iter().rev() {
+            if !ordered.contains(id) {
+                ordered.push(id.clone());
+            }
+        }
+        let mut registry_proposals = self.agent_repair_proposals();
+        registry_proposals.sort_by(|left, right| {
+            right
+                .proposal
+                .binding
+                .created_at
+                .cmp(&left.proposal.binding.created_at)
+                .then_with(|| right.proposal.proposal.id.cmp(&left.proposal.proposal.id))
+        });
+        for stored in registry_proposals {
+            if target.as_deref() == Some(stored.proposal.binding.connection_id.as_str())
+                && !ordered.contains(&stored.proposal.proposal.id)
+            {
+                ordered.push(stored.proposal.proposal.id.clone());
+            }
+        }
+        ordered
+            .into_iter()
+            .take(8)
+            .map(|id| SetupAssistantProposalCard {
+                stored: self.agent_proposal_registry.get(&id),
+                id,
+            })
+            .collect()
+    }
+
+    /// Recommended pending proposal id for the contextual cards: the first pending
+    /// configuration patch, otherwise the first pending recommendation.
+    pub fn setup_assistant_recommended_proposal_id(&self) -> Option<String> {
+        let cards = self.setup_assistant_proposals();
+        let pending: Vec<&SetupAssistantProposalCard> = cards
+            .iter()
+            .filter(|card| {
+                card.stored.as_ref().is_some_and(|stored| {
+                    stored.state == rc_runtime::agent_provider_tools::AgentProposalState::Pending
+                })
+            })
+            .collect();
+        pending
+            .iter()
+            .find(|card| {
+                card.stored
+                    .as_ref()
+                    .is_some_and(|stored| stored.proposal.proposal.config_patch.is_some())
+            })
+            .or_else(|| pending.first())
+            .map(|card| card.id.clone())
+    }
+
+    /// Explicit owner action offered after an applied configuration repair: start the existing
+    /// metadata-only verification for the connection through the normal policy/resource owner.
+    /// Nothing is started automatically and inference is never used here.
+    pub fn setup_assistant_verify_connection_metadata(
+        &mut self,
+        connection_id: &str,
+        model_id: Option<&str>,
+    ) -> Result<(), String> {
+        self.start_provider_verification(
+            connection_id,
+            model_id,
+            rc_runtime::provider_verification::VerificationScope::metadata_only(),
+            false,
+        )
     }
 
     /// Summary for the temporary-help banner: `(assisting_label, target_label)`.

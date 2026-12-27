@@ -475,14 +475,14 @@ impl Model {
     ) {
         let origin = format!("agent:{}", proposal.binding.agent_id);
         let note = format!(
-            "agent={}; model={}; permission={}; grant={}; proposal={}; connection={}; status={}; decision=owner",
+            "decision=owner; status={}; agent={}; model={}; permission={}; grant={}; proposal={}; connection={}",
+            sanitize_audit_field(status),
             sanitize_audit_field(&proposal.binding.agent_id),
             sanitize_audit_field(&proposal.binding.serving_model_id),
             proposal.binding.permission.code(),
             sanitize_audit_field(&proposal.binding.grant_id),
             sanitize_audit_field(&proposal.proposal.id),
             sanitize_audit_field(&proposal.binding.connection_id),
-            status,
         );
         let compact: String = note
             .chars()
@@ -529,15 +529,15 @@ impl Model {
                     "agent-repair:apply",
                     &proposal,
                     Verdict::Denied,
-                    "status=refused",
+                    "refused",
                 );
                 return Err(error);
             }
         };
         let status = if receipt.is_some() {
-            "status=applied"
+            "applied"
         } else {
-            "status=action_only_reviewed"
+            "action_only_reviewed"
         };
         self.audit_agent_proposal_decision(
             "agent-repair:apply",
@@ -564,7 +564,7 @@ impl Model {
             "agent-repair:reject",
             &stored.proposal,
             Verdict::Denied,
-            "status=rejected",
+            "rejected",
         );
         true
     }
@@ -595,7 +595,7 @@ impl Model {
                     "agent-repair:revert",
                     &stored.proposal,
                     Verdict::Approved,
-                    "status=reverted",
+                    "reverted",
                 );
                 Ok(())
             }
