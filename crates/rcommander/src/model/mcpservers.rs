@@ -564,6 +564,9 @@ mod tests {
                             Err(error) => panic!("MCP fixture failed to accept: {error}"),
                         }
                     };
+                    // A nonblocking listener can hand out a nonblocking socket on Windows;
+                    // clear it before the fixture's blocking HTTP read (a load-dependent race).
+                    socket.set_nonblocking(false).unwrap();
                     socket
                         .set_read_timeout(Some(Duration::from_secs(30)))
                         .unwrap();
