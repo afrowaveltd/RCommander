@@ -1438,7 +1438,10 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
             threads: None,
             parallel: 1,
             gpu: GpuSelection::Auto,
-            startup_timeout: Duration::from_secs(2),
+            // The fixture exits immediately; a generous startup window prevents loaded CI
+            // runners from timing out before the child is scheduled. The assertion still
+            // requires the typed early-exit error with captured stderr.
+            startup_timeout: Duration::from_secs(10),
             request_timeout: Duration::from_secs(2),
         };
         let error = LlamaServer::launch(
@@ -1449,6 +1452,9 @@ http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
         )
         .err()
         .unwrap();
-        assert!(matches!(error, LlamaCppError::Exited(detail) if detail.contains("broken")));
+        assert!(
+            matches!(&error, LlamaCppError::Exited(detail) if detail.contains("broken")),
+            "unexpected llama error: {error:?}"
+        );
     }
 }
