@@ -1818,8 +1818,14 @@ impl eframe::App for RCommanderApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         // A local service start can take minutes, so it reports on a worker thread too.
-        let _ = self.model.poll_provider_verification();
-        if self.model.poll_provider_discovery() {
+        // Keep repainting while a provider job is pending or waiting for a resource wake so its
+        // completion, cancellation cleanup or scheduled recheck arrives without user input.
+        let verification_changed = self.model.poll_provider_verification();
+        if verification_changed || self.model.provider_verification_pending() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        let discovery_changed = self.model.poll_provider_discovery();
+        if discovery_changed || self.model.provider_discovery_running() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
         if self.model.poll_local_service() {

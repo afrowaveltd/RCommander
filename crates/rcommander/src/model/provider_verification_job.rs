@@ -640,6 +640,19 @@ impl Model {
         })
     }
 
+    /// True while polling the job is needed for completion, cancellation cleanup or a scheduled
+    /// resource-wait wake. Blocked/Deferred jobs wait for an explicit owner choice instead.
+    pub fn provider_verification_pending(&self) -> bool {
+        self.provider_verification_job.as_ref().is_some_and(|job| {
+            matches!(
+                job.state,
+                ProviderVerificationState::Running
+                    | ProviderVerificationState::WaitingResource
+                    | ProviderVerificationState::CancelRequested
+            )
+        })
+    }
+
     pub fn provider_verification_view(&self) -> Option<ProviderVerificationView> {
         self.provider_verification_job
             .as_ref()

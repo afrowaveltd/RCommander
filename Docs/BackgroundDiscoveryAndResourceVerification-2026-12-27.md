@@ -177,7 +177,9 @@ moves the lease into the worker.
 - Setup Guide connection chapter and Providers view show verification state, block reason,
   localized Wait / Defer / Cancel buttons, cancellation/stopped/timed-out/stale distinction,
   reservation demand provenance at Full level, discovery state/message and Cancel discovery /
-  retry while cancelling.
+  retry while cancelling. The app update loop keeps repainting while a verification or discovery
+  job is pending, cancelling or waiting for a scheduled resource recheck, so completion and wake
+  admission do not require mouse/keyboard input.
 - New strings were added to both locale trees (`locales/{en,cs,ar}.toml` and
   `crates/rc-i18n/locales/{en,cs,ar}.toml`); Arabic strings are RTL-safe plain text. `i18n_keys`
   passes all 5 checks.

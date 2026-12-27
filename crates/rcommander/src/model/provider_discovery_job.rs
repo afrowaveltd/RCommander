@@ -164,6 +164,13 @@ impl Model {
             })
     }
 
+    /// True while any discovery worker still needs polling (running or unwinding cancellation).
+    pub fn provider_discovery_running(&self) -> bool {
+        self.provider_discovery_jobs
+            .values()
+            .any(|job| job.state.active())
+    }
+
     pub fn provider_discovery_active(&self, connection_id: &str) -> bool {
         self.provider_discovery_jobs
             .get(connection_id)
