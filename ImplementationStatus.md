@@ -80,8 +80,36 @@ isolated temporary `RCOMMANDER_CONFIG_DIR`; no live providers/paid inference):
   `rcommander --test agent_provider_tools` 7/7; `rcommander --test i18n_keys` 5/5.
 - Full Windows workspace pre-fix run: 82 test targets, 4589 passed, 1 failed (the mcpservers
   fixture race above), 45 ignored; the two previously failing tests passed in that full run.
-- Full WSL Debian workspace/all-targets runs, clean-HEAD release build + isolated CLI smoke and
-  hosted CI for pushed revisions: recorded in the final verification update / handoff below.
+- Test follow-up commit `7984533738a409ee1d45abb75d10e506c4b79eee` strengthened the
+  authorized-diagnosis test to two tool rounds verifying model-context pruning with both
+  tool audit records preserved, and gave the Unix `llama_cpp` early-exit fixture a generous
+  startup window after hosted CI's loaded Linux runner saw a scheduling timeout race
+  (`llama_cpp.rs:1452`); no production code behavior weakened. Focused retest: `setup_guide_assistant`
+  13/13, `i18n_keys` 5/5, `rc-runtime setup_assistant` 7/7; WSL `llama_cpp` test passed.
+- Full workspace clippy `cargo clippy --locked --workspace --all-targets -- -D warnings` clean;
+  `cargo fmt --all --check` clean.
+- Windows full workspace on clean commits (`--all-targets`, isolated temp profile): 68 test
+  targets, **4567 passed, 0 failed, 45 ignored**, exit 0; plain `cargo test --locked --workspace
+  --no-fail-fast` (including doctests): 82 test targets, **4590 passed, 0 failed, 45 ignored**,
+  exit 0 (previously observed `mcpservers` fixture race fixed and verified 5/5 isolated).
+  `ui_smoke` 140 passed / 0 failed / 1 ignored.
+- WSL Debian full workspace on clean implementation commit `5902186c8bca992ecca52c79916f154796697eff`
+  using healthy isolated `~/.cache/rc-2c1-target` with `CARGO_INCREMENTAL=0`, isolated
+  `RCOMMANDER_CONFIG_DIR`: 82 test targets, **4696 passed, 0 failed, 55 ignored**, exit 0.
+- Clean-HEAD release build (`CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release`,
+  clean `5902186c8bca...` tree): exit 0 (4m21s), `target/release/rcommander.exe --version` =
+  `rcommander 20261227-142351-0.1.0-alpha-local (commit 5902186c8bca)` — **no `+dirty`**.
+  Isolated-profile release CLI smoke: `providers list --json` (`connections: []`, ok),
+  `providers guide-tree --json` (chapters returned), `resources status --json` (ok, passive),
+  `config list --level=simple --json` (steps returned); profile directory remained empty after
+  these read-only commands; owner profile untouched.
+- Hosted CI: `d9f533e509607cd7c7a2720a785788876bc4512f` Quality gates run 52115129060
+  **success**; `5902186c` Linux UI regressions run 52120920933 **success** (Quality gates run
+  52120920861 Linux workspace exposed the `llama_cpp` fixture timeout race before being
+  superseded/cancelled by the follow-up push); `79845337` Quality gates run 52124583603
+  **success** and Linux UI regressions run 52124583655 **success** (Linux workspace
+  including the stabilized `llama_cpp` test, clippy and release build all green; Windows
+  authentication guard green). A final documentation-only status commit follows.
 
 ## 2026-12-27 — Workplace design reference (documentation only)
 

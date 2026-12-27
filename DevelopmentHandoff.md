@@ -61,8 +61,30 @@ providers/paid inference/downloads).**
 - Full Windows workspace pre-fix run: 82 targets, 4589 passed / 1 failed (mcpservers fixture
   race, fixed in f8b9d4b5) / 45 ignored; the two §0 tests passed in that full run and 5/5
   isolated repeats.
-- Clean committed-HEAD full WSL/Windows gates, all-targets, release build + isolated CLI
-  smoke, UI smoke and hosted CI results are appended in the final verification update.
+- Clean-HEAD local verification (implementation commit `5902186c`; test follow-up `79845337`):
+  - Windows `cargo test --locked --workspace --all-targets --no-fail-fast`: 68 targets,
+    4567 passed / 0 failed / 45 ignored, exit 0.
+  - Windows `cargo test --locked --workspace --no-fail-fast` (with doctests): 82 targets,
+    4590 passed / 0 failed / 45 ignored, exit 0. `ui_smoke` 140 passed / 0 failed / 1 ignored.
+  - WSL Debian full workspace (`CARGO_TARGET_DIR=$HOME/.cache/rc-2c1-target`,
+    `CARGO_INCREMENTAL=0`, isolated `RCOMMANDER_CONFIG_DIR`): 82 targets, 4696 passed /
+    0 failed / 55 ignored, exit 0.
+  - `cargo fmt --all --check` clean; full workspace
+    `cargo clippy --locked --workspace --all-targets -- -D warnings` clean.
+  - Release build clean `5902186c`: exit 0, version
+    `rcommander 20261227-142351-0.1.0-alpha-local (commit 5902186c8bca)` (not dirty);
+    isolated-profile CLI smoke passed for `providers list --json`,
+    `providers guide-tree --json`, `resources status --json`,
+    `config list --level=simple --json`; profile stayed empty and owner profile untouched.
+  - Hosted CI: `d9f533e5` Quality gates 52115129060 success; `5902186c` Linux UI regressions
+    52120920933 success; Quality gates 52120920861 Linux workspace failed in the Unix
+    `llama_cpp::tests::early_exit_and_startup_timeout_are_typed_and_leave_no_child` fixture
+    (loaded-runner scheduling race around the 2 s startup window) and was cancelled when the
+    test follow-up was pushed. `79845337` strengthens assistant evidence pruning coverage and
+    uses a 10 s fixture window (assertion unchanged). Hosted CI for `79845337`: Quality
+    gates run 52124583603 **success**, Linux UI regressions run 52124583655 **success**.
+  - A final documentation-only status/handoff commit follows on `main`; its hosted CI is
+    verified and reported in the handoff response.
 
 **Limitations / next step.**
 - Assistant answers are non-streaming in 2D.1; panel is bounded/scrollable at small heights;
