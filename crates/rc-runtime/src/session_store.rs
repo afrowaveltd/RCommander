@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 1;
+pub const SESSION_SCHEMA_VERSION: u32 = 2;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -162,9 +162,10 @@ struct Migration {
     sql: &'static str,
 }
 
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: r#"
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: r#"
 CREATE TABLE IF NOT EXISTS durable_proposals (
     id TEXT PRIMARY KEY NOT NULL,
     schema_version INTEGER NOT NULL,
@@ -210,7 +211,31 @@ CREATE TABLE IF NOT EXISTS durable_proposal_events (
 CREATE INDEX IF NOT EXISTS idx_durable_proposal_events_proposal
     ON durable_proposal_events(proposal_id, id);
 "#,
-}];
+    },
+    Migration {
+        version: 2,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS proposal_recovery_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    phase TEXT NOT NULL,
+    cursor TEXT,
+    processed INTEGER NOT NULL DEFAULT 0,
+    superseded INTEGER NOT NULL DEFAULT 0,
+    total_eligible INTEGER NOT NULL DEFAULT 0,
+    state TEXT NOT NULL,
+    finished_at INTEGER,
+    resumed_after_interruption INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    CHECK (length(phase) > 0),
+    CHECK (state IN ('in_progress', 'completed', 'interrupted'))
+);
+CREATE INDEX IF NOT EXISTS idx_proposal_recovery_runs_state
+    ON proposal_recovery_runs(state, id DESC);
+"#,
+    },
+];
 
 /// SQLite connection wrapper for the shared local session database.
 ///
@@ -615,15 +640,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fresh_database_initializes_schema_version_one_and_reopens() {
+    fn fresh_database_initializes_the_current_schema_version_and_reopens() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(SESSION_DATABASE_FILE);
         let database = SessionDatabase::open_or_create(&path).unwrap();
-        assert_eq!(database.schema_version().unwrap(), 1);
+        assert_eq!(database.schema_version().unwrap(), SESSION_SCHEMA_VERSION);
         assert_eq!(database.path(), path);
         drop(database);
         let reopened = SessionDatabase::open_or_create(&path).unwrap();
-        assert_eq!(reopened.schema_version().unwrap(), 1);
+        assert_eq!(reopened.schema_version().unwrap(), SESSION_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn version_one_database_migrates_to_the_current_schema_without_losing_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(SESSION_DATABASE_FILE);
+        // Simulate a genuine 2E.1 database: version 1 metadata plus only the v1 tables.
+        let connection = Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE session_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);\
+                 INSERT INTO session_meta(key, value) VALUES ('schema_version', '1');",
+            )
+            .unwrap();
+        connection.execute_batch(MIGRATIONS[0].sql).unwrap();
+        connection
+            .execute(
+                "INSERT INTO durable_proposals(id, schema_version, proposal_type, domain, \
+                 repair_kind, state, recovery_state, connection_id, preparing_agent_id, \
+                 serving_model_id, baseline_revision, created_at, updated_at, record_revision, \
+                 record_digest, record_json) VALUES ('legacy', 1, 'provider.repair', 'provider', \
+                 'fix_endpoint', 'pending', 'valid', 'c', 'a', 'm', '0', 1, 1, 1, 'd', \
+                 '{\"legacy\":true}')",
+                [],
+            )
+            .unwrap();
+        drop(connection);
+        let database = SessionDatabase::open_or_create(&path).unwrap();
+        assert_eq!(database.schema_version().unwrap(), SESSION_SCHEMA_VERSION);
+        let migrated = database
+            .read(|connection| {
+                let count: i64 = connection
+                    .query_row(
+                        "SELECT count(*) FROM durable_proposals WHERE id = 'legacy'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(map_sql_error)?;
+                let has_runs = table_exists(connection, "proposal_recovery_runs")?;
+                Ok((count, has_runs))
+            })
+            .unwrap();
+        assert_eq!(migrated, (1, true));
     }
 
     #[test]
@@ -645,7 +713,7 @@ mod tests {
             error,
             StorageError::UnsupportedSchema {
                 found: 99,
-                supported: 1
+                supported: SESSION_SCHEMA_VERSION
             }
         );
         let connection = Connection::open(&path).unwrap();
@@ -682,7 +750,7 @@ mod tests {
         assert!(!table_exists(&connection, "durable_proposals").unwrap());
         drop(connection);
         let recovered = SessionDatabase::open_or_create(&path).unwrap();
-        assert_eq!(recovered.schema_version().unwrap(), 1);
+        assert_eq!(recovered.schema_version().unwrap(), SESSION_SCHEMA_VERSION);
     }
 
     #[test]

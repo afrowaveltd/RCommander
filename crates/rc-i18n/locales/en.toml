@@ -4751,6 +4751,7 @@ authors = ["RCommander contributors"]
 "setup.assistant.proposal.reason.reconciliation_required" = "RCommander was interrupted while applying or reverting this correction. The result could not be confirmed; review the current configuration before continuing."
 "setup.assistant.proposal.reason.revert_material_missing" = "The saved recovery material for this correction is no longer available, so it cannot be reverted safely."
 "setup.assistant.proposal.reason.storage_unavailable" = "Durable proposal storage is unavailable. Manual recovery remains available."
+"setup.assistant.proposal.reason.awaiting_revalidation" = "This saved proposal is still being checked after startup, so it cannot be used yet. Review it again in a moment."
 "agent.proposals.storage_failure" = "Proposal storage error"
 "agent.proposals.storage.failure_banner" = "Durable proposal storage is unavailable ({code}). Existing proposals were left untouched and manual recovery is still available."
 "agent.proposals.recovered.title" = "Proposals from earlier sessions"

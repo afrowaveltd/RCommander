@@ -100,6 +100,9 @@ pub fn recovery_for_problem(
             (RecoveryState::Uncertain, "reconciliation_required")
         }
         ProposalProblem::StorageUnavailable => (RecoveryState::Unavailable, "storage_unavailable"),
+        ProposalProblem::AwaitingRevalidation => {
+            (RecoveryState::Unavailable, "awaiting_revalidation")
+        }
         ProposalProblem::RevertMaterialMissing => {
             (RecoveryState::Unavailable, "revert_material_missing")
         }

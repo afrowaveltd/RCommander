@@ -2655,6 +2655,8 @@ pub enum ProposalProblem {
     ReconciliationRequired,
     RevertMaterialMissing,
     StorageUnavailable,
+    /// Startup recovery has not yet revalidated this record against current reality.
+    AwaitingRevalidation,
 }
 
 impl ProposalProblem {
@@ -2683,6 +2685,7 @@ impl ProposalProblem {
             ProposalProblem::ReconciliationRequired => "reconciliation_required",
             ProposalProblem::RevertMaterialMissing => "revert_material_missing",
             ProposalProblem::StorageUnavailable => "storage_unavailable",
+            ProposalProblem::AwaitingRevalidation => "awaiting_revalidation",
         }
     }
 
@@ -2754,6 +2757,9 @@ impl ProposalProblem {
             }
             ProposalProblem::StorageUnavailable => {
                 "durable proposal storage is unavailable; manual recovery remains available"
+            }
+            ProposalProblem::AwaitingRevalidation => {
+                "this saved proposal is still awaiting startup revalidation; review it again shortly"
             }
         }
     }

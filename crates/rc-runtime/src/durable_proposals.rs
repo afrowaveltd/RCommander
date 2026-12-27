@@ -301,6 +301,11 @@ pub struct DurableProposalRecord {
     pub grant_id: String,
     #[serde(default)]
     pub grant_fingerprint: String,
+    /// Settings this proposal would change, sorted and deduplicated. Older 2E.1 records have
+    /// this absent (empty) and derive it from the sealed proposal payload when a supersession
+    /// scope is computed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_settings: Vec<String>,
     pub roles: ProposalRoles,
     pub state: DurableProposalState,
     pub recovery_state: RecoveryState,
@@ -346,6 +351,9 @@ impl DurableProposalRecord {
             ));
         }
         let binding = &proposal.binding;
+        let mut affected_settings = proposal.proposal.affected_settings.clone();
+        affected_settings.sort();
+        affected_settings.dedup();
         let mut record = Self {
             id: proposal.proposal.id.clone(),
             schema_version: PROPOSAL_SCHEMA_VERSION,
@@ -365,6 +373,7 @@ impl DurableProposalRecord {
             permission: binding.permission.code().to_string(),
             grant_id: binding.grant_id.clone(),
             grant_fingerprint: binding.grant_fingerprint.clone(),
+            affected_settings,
             roles: ProposalRoles {
                 requesting_agent_id: None,
                 preparing_agent_id: binding.agent_id.clone(),
@@ -422,6 +431,39 @@ impl DurableProposalRecord {
 
     pub fn awaiting_owner(&self) -> bool {
         self.state == DurableProposalState::Pending && self.recovery_state == RecoveryState::Valid
+    }
+
+    /// Settings this proposal targets, preferring the stored projection and falling back to the
+    /// sealed proposal payload for records created before the projection existed.
+    pub fn effective_affected_settings(&self) -> Vec<String> {
+        let mut settings = self.affected_settings.clone();
+        if settings.is_empty()
+            && let Ok(proposal) = self.parse_proposal()
+        {
+            settings = proposal.proposal.affected_settings.clone();
+        }
+        settings.sort();
+        settings.dedup();
+        settings
+    }
+
+    /// Explicit supersession scope (owner investigation 1.2, 2026-12-27).
+    ///
+    /// A newer proposal supersedes an older pending/valid one only when both describe the same
+    /// concrete repair target for the same logical agent under the same permission grant:
+    /// connection, model (exactly, including "no specific model"), repair kind, preparing agent,
+    /// grant identity and the exact set of affected settings. Different models on one connection,
+    /// two agents, two grants, different settings and different repair kinds are independent
+    /// proposals and never invalidate each other.
+    pub fn supersession_scope(&self) -> SupersessionScope {
+        SupersessionScope {
+            connection_id: self.connection_id.clone(),
+            model_id: self.model_id.clone(),
+            repair_kind: self.repair_kind.clone(),
+            preparing_agent_id: self.roles.preparing_agent_id.clone(),
+            grant_id: self.grant_id.clone(),
+            affected_settings: self.effective_affected_settings(),
+        }
     }
 }
 
@@ -671,6 +713,160 @@ pub struct ProposalPage {
     pub has_more: bool,
 }
 
+/// Supersession scope of one proposal (see `DurableProposalRecord::supersession_scope`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupersessionScope {
+    pub connection_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    pub repair_kind: String,
+    pub preparing_agent_id: String,
+    pub grant_id: String,
+    #[serde(default)]
+    pub affected_settings: Vec<String>,
+}
+
+/// Priority bucket used by complete paginated startup recovery. Lower value is examined first:
+/// 0 = interrupted effects (applying/reverting/uncertain), 1 = pending proposals, 2 = remaining
+/// integrity-invalid rows. Within a bucket records are ordered by stable id, never by a mutable
+/// timestamp, so a record changing state during recovery cannot make the cursor skip an
+/// unvisited row.
+pub fn recovery_priority(state: DurableProposalState, recovery: RecoveryState) -> u8 {
+    if matches!(
+        state,
+        DurableProposalState::Applying | DurableProposalState::Reverting
+    ) || recovery == RecoveryState::Uncertain
+    {
+        0
+    } else if state == DurableProposalState::Pending {
+        1
+    } else {
+        2
+    }
+}
+
+/// Keyset cursor for [`ProposalStore::load_recovery_page`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryCursor {
+    pub priority: u8,
+    pub id: String,
+}
+
+impl RecoveryCursor {
+    pub fn encode(&self) -> String {
+        format!("{}:{}", self.priority, self.id)
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let (priority, id) = text.split_once(':')?;
+        let priority = priority.parse::<u8>().ok()?;
+        if priority > 2 || id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            priority,
+            id: id.to_string(),
+        })
+    }
+}
+
+/// One bounded page of startup recovery candidates. `next_cursor` addresses the next eligible
+/// record after the last returned one; `has_more` says whether another page exists.
+#[derive(Clone, Debug, Default)]
+pub struct RecoveryPage {
+    pub candidates: Vec<RecoveryCandidate>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+/// Durable state of one startup recovery run across pages and restarts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryRunState {
+    InProgress,
+    Completed,
+    Interrupted,
+}
+
+impl RecoveryRunState {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Interrupted => "interrupted",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "in_progress" => Some(Self::InProgress),
+            "completed" => Some(Self::Completed),
+            "interrupted" => Some(Self::Interrupted),
+            _ => None,
+        }
+    }
+}
+
+/// Ordered phases of a complete recovery run. Revalidation classifies every eligible record
+/// against current reality; supersession then marks older duplicates among the survivors (so a
+/// newer proposal that failed revalidation never suppresses an older valid one); the final phase
+/// verifies that applied records with revert receipts still have usable history material.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryPhase {
+    Revalidate,
+    Supersede,
+    VerifyRevert,
+}
+
+impl RecoveryPhase {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Revalidate => "revalidate",
+            Self::Supersede => "supersede",
+            Self::VerifyRevert => "verify_revert",
+        }
+    }
+
+    fn from_code(code: &str) -> Option<Self> {
+        match code {
+            "revalidate" => Some(Self::Revalidate),
+            "supersede" => Some(Self::Supersede),
+            "verify_revert" => Some(Self::VerifyRevert),
+            _ => None,
+        }
+    }
+}
+
+/// One persisted recovery run. Progress survives restart; an interrupted run is retained and a
+/// fresh complete run starts from the beginning so no eligible record is skipped.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RecoveryRun {
+    pub id: i64,
+    pub started_at: i64,
+    pub updated_at: i64,
+    pub phase: RecoveryPhase,
+    pub cursor: Option<String>,
+    pub processed: u64,
+    pub superseded: u64,
+    pub total_eligible: u64,
+    pub state: RecoveryRunState,
+    pub finished_at: Option<i64>,
+    pub resumed_after_interruption: bool,
+    pub last_error: Option<String>,
+}
+
+/// One bounded page of surviving pending/valid records (newest-first by `created_at`, then id)
+/// examined by the supersession phase.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SupersessionPage {
+    pub entries: Vec<(String, i64)>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
 /// A candidate examined during startup recovery. If parsing/integrity verification failed the
 /// safe column summary is still available for `integrity_invalid` reporting.
 #[derive(Clone, Debug)]
@@ -711,6 +907,28 @@ pub trait ProposalStore: Send + Sync {
         &self,
         limit: usize,
     ) -> Result<Vec<RecoveryCandidate>, StorageError>;
+    /// Complete, deterministic paginated recovery across all eligible records. Priority first
+    /// (interrupted effects, then pending, then remaining invalid rows), stable id order inside
+    /// each bucket, keyset cursor that does not depend on a mutable `updated_at`.
+    fn load_recovery_page(
+        &self,
+        cursor: Option<&RecoveryCursor>,
+        limit: usize,
+    ) -> Result<RecoveryPage, StorageError>;
+    /// Page the pending/valid records that survived revalidation, newest first.
+    fn load_supersession_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<SupersessionPage, StorageError>;
+    /// True (as `Some(other_id)`) when another pending/valid record in the same explicit
+    /// supersession scope is strictly newer by `(created_at, id)`.
+    fn find_newer_pending_in_scope(
+        &self,
+        scope: &SupersessionScope,
+        created_at: i64,
+        id: &str,
+    ) -> Result<Option<String>, StorageError>;
     fn query(&self, query: &ProposalQuery) -> Result<ProposalPage, StorageError>;
     fn update_recovery(
         &self,
@@ -864,6 +1082,164 @@ impl SqliteProposalStore {
         self.database.inject_fault_once(fault);
     }
 
+    /// Number of records currently eligible for startup recovery.
+    pub fn count_recovery_eligible(&self) -> Result<u64, StorageError> {
+        self.database.read(|connection| {
+            let count: i64 = connection
+                .query_row(
+                    "SELECT count(*) FROM durable_proposals \
+                     WHERE state IN ('pending', 'applying', 'reverting') \
+                        OR recovery_state IN ('uncertain', 'integrity_invalid')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(map_sql_error)?;
+            Ok(count.max(0) as u64)
+        })
+    }
+
+    /// Most recent persisted recovery run, if any (newest id first).
+    pub fn latest_recovery_run(&self) -> Result<Option<RecoveryRun>, StorageError> {
+        self.database.read(|connection| {
+            connection
+                .query_row(
+                    &format!("{RECOVERY_RUN_COLUMNS} ORDER BY id DESC LIMIT 1"),
+                    [],
+                    parse_recovery_run_row,
+                )
+                .optional()
+                .map_err(map_sql_error)
+        })
+    }
+
+    /// Begin a new complete recovery run. Old completed/interrupted runs are retained only up to
+    /// a small bounded history so the table cannot grow without limit.
+    pub fn begin_recovery_run(
+        &self,
+        now: i64,
+        resumed_after_interruption: bool,
+    ) -> Result<RecoveryRun, StorageError> {
+        self.database.write(|transaction| {
+            let eligible: i64 = transaction
+                .query_row(
+                    "SELECT count(*) FROM durable_proposals \
+                     WHERE state IN ('pending', 'applying', 'reverting') \
+                        OR recovery_state IN ('uncertain', 'integrity_invalid')",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(map_sql_error)?;
+            transaction
+                .execute(
+                    "INSERT INTO proposal_recovery_runs(started_at, updated_at, phase, cursor, \
+                        processed, superseded, total_eligible, state, resumed_after_interruption) \
+                     VALUES (?1, ?2, 'revalidate', NULL, 0, 0, ?3, 'in_progress', ?4)",
+                    params![
+                        now,
+                        now,
+                        eligible.max(0),
+                        i64::from(resumed_after_interruption)
+                    ],
+                )
+                .map_err(map_sql_error)?;
+            let id = transaction.last_insert_rowid();
+            transaction
+                .execute(
+                    "DELETE FROM proposal_recovery_runs WHERE id NOT IN \
+                     (SELECT id FROM proposal_recovery_runs ORDER BY id DESC LIMIT 20)",
+                    [],
+                )
+                .map_err(map_sql_error)?;
+            fetch_recovery_run(transaction, id)?
+                .ok_or_else(|| StorageError::NotFound("recovery run".into()))
+        })
+    }
+
+    /// Persist progress after one bounded recovery page.
+    pub fn update_recovery_run(
+        &self,
+        id: i64,
+        phase: RecoveryPhase,
+        cursor: Option<&str>,
+        processed: u64,
+        superseded: u64,
+        now: i64,
+    ) -> Result<RecoveryRun, StorageError> {
+        self.database.write(|transaction| {
+            transaction
+                .execute(
+                    "UPDATE proposal_recovery_runs SET updated_at = ?1, phase = ?2, cursor = ?3, \
+                        processed = ?4, superseded = ?5 WHERE id = ?6",
+                    params![
+                        now,
+                        phase.code(),
+                        cursor,
+                        processed as i64,
+                        superseded as i64,
+                        id,
+                    ],
+                )
+                .map_err(map_sql_error)?;
+            fetch_recovery_run(transaction, id)?
+                .ok_or_else(|| StorageError::NotFound(format!("recovery run {id}")))
+        })
+    }
+
+    /// Mark a run as completed with its final cursor.
+    pub fn finish_recovery_run(&self, id: i64, now: i64) -> Result<RecoveryRun, StorageError> {
+        self.database.write(|transaction| {
+            transaction
+                .execute(
+                    "UPDATE proposal_recovery_runs SET updated_at = ?1, state = 'completed', \
+                        finished_at = ?1, cursor = NULL WHERE id = ?2",
+                    params![now, id],
+                )
+                .map_err(map_sql_error)?;
+            fetch_recovery_run(transaction, id)?
+                .ok_or_else(|| StorageError::NotFound(format!("recovery run {id}")))
+        })
+    }
+
+    /// Mark an in-progress run as interrupted (for example because the application exited before
+    /// finishing it) without losing its last recorded progress.
+    pub fn interrupt_recovery_run(
+        &self,
+        id: i64,
+        now: i64,
+        reason: Option<&str>,
+    ) -> Result<RecoveryRun, StorageError> {
+        self.database.write(|transaction| {
+            transaction
+                .execute(
+                    "UPDATE proposal_recovery_runs SET updated_at = ?1, state = 'interrupted', \
+                        finished_at = ?1, last_error = COALESCE(?2, last_error) WHERE id = ?3",
+                    params![now, reason.map(|text| bounded_text(text, 160)), id],
+                )
+                .map_err(map_sql_error)?;
+            fetch_recovery_run(transaction, id)?
+                .ok_or_else(|| StorageError::NotFound(format!("recovery run {id}")))
+        })
+    }
+
+    /// Record a bounded, secret-free failure message for an in-progress run.
+    pub fn record_recovery_run_error(
+        &self,
+        id: i64,
+        error: &str,
+        now: i64,
+    ) -> Result<(), StorageError> {
+        self.database.write(|transaction| {
+            transaction
+                .execute(
+                    "UPDATE proposal_recovery_runs SET updated_at = ?1, last_error = ?2 \
+                     WHERE id = ?3",
+                    params![now, bounded_text(error, 160), id],
+                )
+                .map_err(map_sql_error)?;
+            Ok(())
+        })
+    }
+
     fn mutate_valid<T>(
         &self,
         id: &str,
@@ -975,6 +1351,162 @@ impl ProposalStore for SqliteProposalStore {
                 candidates.push(raw.into_candidate());
             }
             Ok(candidates)
+        })
+    }
+
+    fn load_recovery_page(
+        &self,
+        cursor: Option<&RecoveryCursor>,
+        limit: usize,
+    ) -> Result<RecoveryPage, StorageError> {
+        let limit = limit.clamp(1, MAX_PAGE_LIMIT);
+        const PRIORITY: &str = "CASE WHEN state IN ('applying', 'reverting') \
+             OR recovery_state = 'uncertain' THEN 0 WHEN state = 'pending' THEN 1 ELSE 2 END";
+        let sql = format!(
+            "SELECT id, schema_version, proposal_type, domain, repair_kind, state, \
+                    recovery_state, recovery_reason, connection_id, model_id, \
+                    requesting_agent_id, preparing_agent_id, serving_model_id, \
+                    parent_task_id, attempt_id, baseline_revision, created_at, \
+                    updated_at, record_revision, record_digest, record_json \
+             FROM durable_proposals \
+             WHERE (state IN ('pending', 'applying', 'reverting') \
+                    OR recovery_state IN ('uncertain', 'integrity_invalid')) \
+               AND (?1 IS NULL OR {PRIORITY} > ?2 OR ({PRIORITY} = ?2 AND id > ?3)) \
+             ORDER BY {PRIORITY} ASC, id ASC LIMIT ?4"
+        );
+        self.database.read(|connection| {
+            let mut statement = connection.prepare(&sql).map_err(map_sql_error)?;
+            let rows = statement
+                .query_map(
+                    params![
+                        cursor.map(|_| 1i64),
+                        cursor.map(|cursor| cursor.priority as i64),
+                        cursor.map(|cursor| cursor.id.clone()),
+                        (limit as i64) + 1,
+                    ],
+                    RawRow::from_row,
+                )
+                .map_err(map_sql_error)?;
+            let mut candidates = Vec::new();
+            let mut priority_of = Vec::new();
+            for row in rows {
+                let raw = row.map_err(map_sql_error)?;
+                priority_of.push(recovery_priority(
+                    raw.summary.state,
+                    raw.summary.recovery_state,
+                ));
+                candidates.push(raw.into_candidate());
+            }
+            let has_more = candidates.len() > limit;
+            if has_more {
+                candidates.truncate(limit);
+                priority_of.truncate(limit);
+            }
+            let next_cursor = candidates.last().map(|candidate| {
+                RecoveryCursor {
+                    priority: *priority_of.last().unwrap_or(&2),
+                    id: candidate.summary.id.clone(),
+                }
+                .encode()
+            });
+            Ok(RecoveryPage {
+                candidates,
+                next_cursor,
+                has_more,
+            })
+        })
+    }
+
+    fn load_supersession_page(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<SupersessionPage, StorageError> {
+        let limit = limit.clamp(1, MAX_PAGE_LIMIT);
+        let parsed = cursor.and_then(parse_cursor);
+        self.database.read(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT id, created_at FROM durable_proposals \
+                     WHERE state = 'pending' AND recovery_state = 'valid' \
+                       AND (?1 IS NULL OR created_at < ?2 OR (created_at = ?2 AND id < ?3)) \
+                     ORDER BY created_at DESC, id DESC LIMIT ?4",
+                )
+                .map_err(map_sql_error)?;
+            let rows = statement
+                .query_map(
+                    params![
+                        cursor.map(|_| 1i64),
+                        parsed.as_ref().map(|(created, _)| *created),
+                        parsed.as_ref().map(|(_, id)| id.clone()),
+                        (limit as i64) + 1,
+                    ],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .map_err(map_sql_error)?;
+            let mut entries = Vec::new();
+            for row in rows {
+                entries.push(row.map_err(map_sql_error)?);
+            }
+            let has_more = entries.len() > limit;
+            if has_more {
+                entries.truncate(limit);
+            }
+            let next_cursor = entries
+                .last()
+                .map(|(id, created)| encode_cursor(*created, id));
+            Ok(SupersessionPage {
+                entries,
+                next_cursor,
+                has_more,
+            })
+        })
+    }
+
+    fn find_newer_pending_in_scope(
+        &self,
+        scope: &SupersessionScope,
+        created_at: i64,
+        id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.database.read(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT record_json FROM durable_proposals \
+                     WHERE state = 'pending' AND recovery_state = 'valid' \
+                       AND connection_id = ?1 AND repair_kind = ?2 \
+                       AND preparing_agent_id = ?3 \
+                       AND ((model_id IS NULL AND ?4 IS NULL) OR model_id = ?4) \
+                       AND (created_at > ?5 OR (created_at = ?5 AND id > ?6)) \
+                     ORDER BY created_at ASC, id ASC",
+                )
+                .map_err(map_sql_error)?;
+            let rows = statement
+                .query_map(
+                    params![
+                        scope.connection_id,
+                        scope.repair_kind,
+                        scope.preparing_agent_id,
+                        scope.model_id,
+                        created_at,
+                        id,
+                    ],
+                    |row| row.get::<_, String>(0),
+                )
+                .map_err(map_sql_error)?;
+            for row in rows {
+                let json = row.map_err(map_sql_error)?;
+                let Ok(record) = serde_json::from_str::<DurableProposalRecord>(&json) else {
+                    continue;
+                };
+                if !record.verify_digest() || record.parse_proposal().is_err() {
+                    continue;
+                }
+                if record.supersession_scope() == *scope {
+                    return Ok(Some(record.id));
+                }
+            }
+            Ok(None)
         })
     }
 
@@ -1563,6 +2095,44 @@ fn parse_cursor(cursor: &str) -> Option<(i64, String)> {
     (!id.is_empty()).then(|| (updated, id.to_string()))
 }
 
+const RECOVERY_RUN_COLUMNS: &str = "SELECT id, started_at, updated_at, phase, cursor, processed, \
+     superseded, total_eligible, state, finished_at, resumed_after_interruption, last_error \
+     FROM proposal_recovery_runs";
+
+fn parse_recovery_run_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RecoveryRun> {
+    let phase_code: String = row.get(3)?;
+    let state_code: String = row.get(8)?;
+    let resumed: i64 = row.get(10)?;
+    Ok(RecoveryRun {
+        id: row.get(0)?,
+        started_at: row.get(1)?,
+        updated_at: row.get(2)?,
+        phase: RecoveryPhase::from_code(&phase_code).unwrap_or(RecoveryPhase::Revalidate),
+        cursor: row.get(4)?,
+        processed: row.get::<_, i64>(5)?.max(0) as u64,
+        superseded: row.get::<_, i64>(6)?.max(0) as u64,
+        total_eligible: row.get::<_, i64>(7)?.max(0) as u64,
+        state: RecoveryRunState::from_code(&state_code).unwrap_or(RecoveryRunState::Interrupted),
+        finished_at: row.get(9)?,
+        resumed_after_interruption: resumed != 0,
+        last_error: row.get(11)?,
+    })
+}
+
+fn fetch_recovery_run(
+    connection: &rusqlite::Connection,
+    id: i64,
+) -> Result<Option<RecoveryRun>, StorageError> {
+    connection
+        .query_row(
+            &format!("{RECOVERY_RUN_COLUMNS} WHERE id = ?1"),
+            [id],
+            parse_recovery_run_row,
+        )
+        .optional()
+        .map_err(map_sql_error)
+}
+
 fn insert_record(
     transaction: &Transaction<'_>,
     record: &DurableProposalRecord,
@@ -1936,7 +2506,10 @@ mod tests {
     #[test]
     fn durable_record_round_trips_and_is_bounded() {
         let (dir, store) = store();
-        assert_eq!(store.schema_version().unwrap(), 1);
+        assert_eq!(
+            store.schema_version().unwrap(),
+            crate::session_store::SESSION_SCHEMA_VERSION
+        );
         let proposal = fixture_proposal("repair:test~1", 100);
         let record = DurableProposalRecord::from_proposal(&proposal, 100).unwrap();
         store.insert_prepared(&record).unwrap();
@@ -2120,5 +2693,324 @@ mod tests {
         assert!(text_contains_secret_material(
             config_value_text(&query.proposal.config_patch.as_ref().unwrap().value).unwrap()
         ));
+    }
+
+    fn scoped_record(
+        id: &str,
+        agent: &str,
+        model_id: Option<&str>,
+        grant_id: &str,
+        affected_settings: &[&str],
+        created_at: i64,
+    ) -> DurableProposalRecord {
+        let mut proposal = fixture_proposal(id, created_at);
+        proposal.binding.agent_id = agent.into();
+        proposal.binding.model_id = model_id.map(str::to_string);
+        proposal.proposal.model_id = model_id.map(str::to_string);
+        proposal.binding.grant_id = grant_id.into();
+        proposal.proposal.affected_settings = affected_settings
+            .iter()
+            .map(|value| value.to_string())
+            .collect();
+        DurableProposalRecord::from_proposal(&proposal, created_at).unwrap()
+    }
+
+    #[test]
+    fn complete_recovery_pagination_covers_every_eligible_record_with_stable_priority_cursor() {
+        let (_dir, store) = store();
+        let now = 1_000;
+        for index in 0..260 {
+            let id = format!("repair:page~{index:04}");
+            let record = DurableProposalRecord::from_proposal(
+                &fixture_proposal(&id, now + index),
+                now + index,
+            )
+            .unwrap();
+            store.insert_prepared(&record).unwrap();
+        }
+        let applying =
+            DurableProposalRecord::from_proposal(&fixture_proposal("repair:page~9999", now), now)
+                .unwrap();
+        store.insert_prepared(&applying).unwrap();
+        let intent = ApplyIntent {
+            attempt_id: "attempt-page".into(),
+            expected_before_revision: applying.baseline_revision,
+            expected_after_revision: applying.baseline_revision + 1,
+            before_file_digest: Some("before".into()),
+            expected_after_file_digest: Some("after".into()),
+            action_only: false,
+        };
+        store
+            .claim_apply(
+                &applying.id,
+                applying.record_revision,
+                &intent,
+                Some("owner"),
+                "rcommander",
+                now,
+                &ProposalDecisionRecord::new(now, "approved", "owner"),
+            )
+            .unwrap();
+        assert_eq!(store.count_recovery_eligible().unwrap(), 261);
+
+        let mut cursor: Option<RecoveryCursor> = None;
+        let mut seen: Vec<String> = Vec::new();
+        let mut pages = 0;
+        loop {
+            let page = store.load_recovery_page(cursor.as_ref(), 25).unwrap();
+            pages += 1;
+            for candidate in &page.candidates {
+                seen.push(candidate.summary.id.clone());
+            }
+            if pages == 1 {
+                assert_eq!(
+                    seen[0], "repair:page~9999",
+                    "interrupted effects must be examined before ordinary pending proposals"
+                );
+            }
+            if pages == 2 {
+                // State changes during recovery: reject one record that has not been visited yet
+                // and move the visited interrupted record to uncertain. The keyset cursor on the
+                // stable id must neither duplicate nor skip records.
+                let target = "repair:page~0250";
+                let record = store.load(target).unwrap().unwrap();
+                store
+                    .reject(
+                        target,
+                        record.record_revision,
+                        now + 500,
+                        &ProposalDecisionRecord::new(now + 500, "rejected", "owner"),
+                    )
+                    .unwrap();
+                let applying_now = store.load(&applying.id).unwrap().unwrap();
+                store
+                    .abort_apply(
+                        &applying.id,
+                        applying_now.record_revision,
+                        DurableProposalState::Uncertain,
+                        RecoveryState::Uncertain,
+                        "configuration_changed_during_apply",
+                        None,
+                        now + 500,
+                        None,
+                    )
+                    .unwrap();
+            }
+            if page.has_more {
+                cursor = Some(RecoveryCursor::parse(&page.next_cursor.unwrap()).unwrap());
+            } else {
+                break;
+            }
+        }
+        assert!(pages >= 10, "several complete pages are required: {pages}");
+        let unique: std::collections::BTreeSet<&String> = seen.iter().collect();
+        assert_eq!(unique.len(), seen.len(), "no record may be returned twice");
+        assert_eq!(
+            seen.len(),
+            260,
+            "rejected-before-visit row leaves the eligible set"
+        );
+        assert!(!seen.contains(&"repair:page~0250".to_string()));
+        let pending: Vec<&String> = seen.iter().skip(1).collect();
+        let mut sorted = pending.clone();
+        sorted.sort();
+        assert_eq!(pending, sorted, "stable id order inside a priority bucket");
+    }
+
+    #[test]
+    fn recovery_run_progress_is_persisted_and_restart_marks_interruption() {
+        let (_dir, store) = store();
+        let now = 3_000;
+        let record =
+            DurableProposalRecord::from_proposal(&fixture_proposal("repair:run~1", now), now)
+                .unwrap();
+        store.insert_prepared(&record).unwrap();
+        let run = store.begin_recovery_run(now, false).unwrap();
+        assert_eq!(run.state, RecoveryRunState::InProgress);
+        assert_eq!(run.total_eligible, 1);
+        store
+            .update_recovery_run(
+                run.id,
+                RecoveryPhase::Revalidate,
+                Some("1:repair:run~1"),
+                1,
+                0,
+                now + 1,
+            )
+            .unwrap();
+        let latest = store.latest_recovery_run().unwrap().unwrap();
+        assert_eq!(latest.phase, RecoveryPhase::Revalidate);
+        assert_eq!(latest.cursor.as_deref(), Some("1:repair:run~1"));
+        assert_eq!(latest.processed, 1);
+        let interrupted = store
+            .interrupt_recovery_run(run.id, now + 2, Some("application_restarted"))
+            .unwrap();
+        assert_eq!(interrupted.state, RecoveryRunState::Interrupted);
+        assert!(interrupted.finished_at.is_some());
+        let resumed = store.begin_recovery_run(now + 3, true).unwrap();
+        assert!(resumed.resumed_after_interruption);
+        let completed = store.finish_recovery_run(resumed.id, now + 4).unwrap();
+        assert_eq!(completed.state, RecoveryRunState::Completed);
+        assert!(completed.finished_at.is_some());
+        assert_eq!(
+            store.latest_recovery_run().unwrap().unwrap().id,
+            completed.id
+        );
+    }
+
+    #[test]
+    fn supersession_scope_respects_agent_model_grant_and_settings() {
+        let (_dir, store) = store();
+        let now = 2_000;
+        let base = scoped_record(
+            "repair:scope-base",
+            "agent-a",
+            None,
+            "grant-1",
+            &["ai.connection.url"],
+            now,
+        );
+        store.insert_prepared(&base).unwrap();
+        let independents = [
+            scoped_record(
+                "repair:scope-agent",
+                "agent-b",
+                None,
+                "grant-1",
+                &["ai.connection.url"],
+                now + 10,
+            ),
+            scoped_record(
+                "repair:scope-model",
+                "agent-a",
+                Some("model-x"),
+                "grant-1",
+                &["ai.connection.url"],
+                now + 11,
+            ),
+            scoped_record(
+                "repair:scope-grant",
+                "agent-a",
+                None,
+                "grant-2",
+                &["ai.connection.url"],
+                now + 12,
+            ),
+            scoped_record(
+                "repair:scope-settings",
+                "agent-a",
+                None,
+                "grant-1",
+                &["ai.connection.timeout"],
+                now + 13,
+            ),
+        ];
+        for record in &independents {
+            store.insert_prepared(record).unwrap();
+        }
+        // Independent identities never invalidate the baseline proposal.
+        assert_eq!(
+            store
+                .find_newer_pending_in_scope(&base.supersession_scope(), base.created_at, &base.id)
+                .unwrap(),
+            None
+        );
+        // No independent pair supersedes its own counterpart either.
+        for record in &independents {
+            assert_eq!(
+                store
+                    .find_newer_pending_in_scope(
+                        &record.supersession_scope(),
+                        record.created_at,
+                        &record.id
+                    )
+                    .unwrap(),
+                None,
+                "{} must stay independent",
+                record.id
+            );
+        }
+        // Same timestamp resolution: deterministic id tie-break, newer id wins.
+        let tie_a = scoped_record(
+            "repair:scope-tie~a",
+            "agent-a",
+            None,
+            "grant-1",
+            &["ai.connection.url"],
+            now + 20,
+        );
+        let tie_b = scoped_record(
+            "repair:scope-tie~b",
+            "agent-a",
+            None,
+            "grant-1",
+            &["ai.connection.url"],
+            now + 20,
+        );
+        store.insert_prepared(&tie_a).unwrap();
+        store.insert_prepared(&tie_b).unwrap();
+        assert_eq!(
+            store
+                .find_newer_pending_in_scope(
+                    &tie_a.supersession_scope(),
+                    tie_a.created_at,
+                    &tie_a.id
+                )
+                .unwrap()
+                .as_deref(),
+            Some("repair:scope-tie~b")
+        );
+        assert_eq!(
+            store
+                .find_newer_pending_in_scope(
+                    &tie_b.supersession_scope(),
+                    tie_b.created_at,
+                    &tie_b.id
+                )
+                .unwrap(),
+            None
+        );
+        assert!(
+            store
+                .find_newer_pending_in_scope(&base.supersession_scope(), base.created_at, &base.id)
+                .unwrap()
+                .is_some()
+        );
+        // Once the newer records are invalidated they must stop suppressing the older one.
+        for id in ["repair:scope-tie~a", "repair:scope-tie~b"] {
+            let record = store.load(id).unwrap().unwrap();
+            store
+                .reject(
+                    id,
+                    record.record_revision,
+                    now + 30,
+                    &ProposalDecisionRecord::new(now + 30, "rejected", "owner"),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            store
+                .find_newer_pending_in_scope(&base.supersession_scope(), base.created_at, &base.id)
+                .unwrap(),
+            None
+        );
+        // Newest-first supersession pages cover every surviving pending/valid record once.
+        let mut collected = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut pages = 0;
+        loop {
+            let page = store.load_supersession_page(cursor.as_deref(), 2).unwrap();
+            pages += 1;
+            collected.extend(page.entries.iter().map(|(id, _)| id.clone()));
+            if !page.has_more {
+                break;
+            }
+            cursor = page.next_cursor;
+        }
+        assert_eq!(collected.len(), 5);
+        assert_eq!(pages, 3);
+        let unique: std::collections::BTreeSet<&String> = collected.iter().collect();
+        assert_eq!(unique.len(), 5);
+        assert_eq!(collected[0], "repair:scope-settings");
     }
 }

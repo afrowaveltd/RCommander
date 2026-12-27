@@ -17,7 +17,8 @@ use rc_runtime::configuration::{ApplyReceipt, ApplyReceiptReference, ConfigError
 use rc_runtime::durable_proposals::{
     ApplyIntent, DurableProposalRecord, DurableProposalState, DurableReceipt,
     DurableRevertReference, PROPOSAL_SCHEMA_VERSION, ProposalDecisionRecord, ProposalQuery,
-    ProposalStore, RecoveryState, SqliteProposalStore, VerificationStatus,
+    ProposalStore, RecoveryCursor, RecoveryPhase, RecoveryRunState, RecoveryState,
+    SqliteProposalStore, VerificationStatus,
 };
 use rc_runtime::proposal_recovery::{
     RecoveryContext, RecoveryDecision, classify_recovery, classify_unreadable_record,
@@ -30,7 +31,60 @@ use rc_runtime::workplace_view::{
     WorkplaceProposalDetail, WorkplaceProposalFilter, WorkplaceProposalItem, WorkplaceProposalPage,
     WorkplaceProposalService,
 };
+
 use std::collections::BTreeMap;
+
+/// Bounded startup recovery page size and per-call page budgets. Startup processes two pages
+/// synchronously and the rest from the UI loop, so even thousands of records never block the
+/// graphical interface or hold the whole database in memory.
+pub const RECOVERY_PAGE_SIZE: usize = 25;
+pub const RECOVERY_BOOT_PAGES: usize = 2;
+pub const RECOVERY_POLL_PAGES: usize = 4;
+const RECOVERED_NOTICE_ID_LIMIT: usize = 500;
+
+/// Read-only recovery progress exposed to the UI, diagnostics and tests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposalRecoveryStatus {
+    pub run_id: i64,
+    pub state: RecoveryRunState,
+    pub phase: RecoveryPhase,
+    pub total_eligible: u64,
+    pub processed: u64,
+    pub superseded: u64,
+    pub resumed_after_interruption: bool,
+    pub last_error: Option<StorageFailure>,
+}
+
+impl ProposalRecoveryStatus {
+    pub fn is_complete(&self) -> bool {
+        self.state == RecoveryRunState::Completed
+    }
+}
+
+enum RecoveryStep {
+    /// One bounded page was processed; continue from this cursor.
+    Page {
+        cursor: Option<String>,
+        processed: u64,
+        superseded: u64,
+    },
+    /// The current phase has no more pages.
+    PhaseComplete,
+}
+
+fn read_persisted_settings(path: &std::path::Path) -> (Option<Settings>, Option<String>) {
+    match std::fs::read(path) {
+        Ok(bytes) => match std::str::from_utf8(&bytes)
+            .map_err(|error| error.to_string())
+            .and_then(|text| Settings::from_toml(text).map_err(|error| error.to_string()))
+        {
+            Ok(settings) => (Some(settings), None),
+            Err(error) => (None, Some(error)),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
+        Err(error) => (None, Some(error.to_string())),
+    }
+}
 
 /// One bounded durable-proposal notice for the Setup Guide / Security surfaces.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,7 +141,7 @@ impl Model {
                     .set_durability(Some(std::sync::Arc::new(ModelProposalDurability {
                         store: store.clone(),
                     })));
-                self.recover_durable_proposals();
+                self.start_durable_proposal_recovery();
             }
             Err(error) => {
                 let failure = error.failure();
@@ -284,6 +338,19 @@ impl Model {
         if record.schema_version != PROPOSAL_SCHEMA_VERSION {
             return Some(ProposalProblem::ProposalUnsupported);
         }
+        // A record that is still awaiting startup revalidation must never become actionable
+        // early: while a recovery run is active every eligible record keeps this refusal until
+        // the complete run (all pages, all phases) has finished.
+        if self.durable_proposal_recovery_in_progress()
+            && (matches!(
+                record.state,
+                DurableProposalState::Applying | DurableProposalState::Reverting
+            ) || record.recovery_state == RecoveryState::Uncertain
+                || record.recovery_state == RecoveryState::IntegrityInvalid
+                || record.state == DurableProposalState::Pending)
+        {
+            return Some(ProposalProblem::AwaitingRevalidation);
+        }
         match record.state {
             DurableProposalState::Rejected => return Some(ProposalProblem::ProposalRejected),
             DurableProposalState::Applied => return Some(ProposalProblem::ProposalAlreadyApplied),
@@ -298,60 +365,209 @@ impl Model {
         self.durable_recovery_problem(record)
     }
 
-    fn recover_durable_proposals(&mut self) {
+    /// Read-only progress of the current/last startup proposal recovery run.
+    pub fn durable_proposal_recovery_status(&self) -> Option<&ProposalRecoveryStatus> {
+        self.durable_recovery_status.as_ref()
+    }
+
+    /// True while the bounded startup recovery run still has pages to process.
+    pub fn durable_proposal_recovery_in_progress(&self) -> bool {
+        self.durable_recovery_status
+            .as_ref()
+            .is_some_and(|status| status.state == RecoveryRunState::InProgress)
+    }
+
+    /// Begin a complete paginated recovery run. The first bounded page budget runs here; the
+    /// remaining pages continue from [`Model::poll_durable_proposal_recovery`] so a large
+    /// database never blocks startup or the graphical interface.
+    pub(crate) fn start_durable_proposal_recovery(&mut self) {
         let Some(store) = self.durable_proposal_store.clone() else {
             return;
         };
         let now = now_unix();
-        let history = SettingsHistory::in_profile(&self.config_dir());
-        let settings_path = self.config_file("settings.toml");
-        let persisted_digest = file_digest(&settings_path);
-        let (persisted_settings, persisted_error) = match std::fs::read(&settings_path) {
-            Ok(bytes) => match std::str::from_utf8(&bytes)
-                .map_err(|error| error.to_string())
-                .and_then(|text| Settings::from_toml(text).map_err(|error| error.to_string()))
-            {
-                Ok(settings) => (Some(settings), None),
-                Err(error) => (None, Some(error)),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, None),
-            Err(error) => (None, Some(error.to_string())),
-        };
-        let candidates = match store.load_recovery_candidates(MAX_PAGE_LIMIT) {
-            Ok(candidates) => candidates,
+        let mut resumed_after_interruption = false;
+        match store.latest_recovery_run() {
+            Ok(Some(run)) if run.state == RecoveryRunState::InProgress => {
+                // The previous process exited before finishing its run. Keep the record as
+                // interrupted and start a fresh complete run from the beginning so no eligible
+                // record is skipped.
+                let _ = store.interrupt_recovery_run(run.id, now, Some("application_restarted"));
+                resumed_after_interruption = true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                self.durable_recovery_errors
+                    .insert("recovery-run".into(), error.failure());
+            }
+        }
+        let run = match store.begin_recovery_run(now, resumed_after_interruption) {
+            Ok(run) => run,
             Err(error) => {
                 self.durable_storage_failure = Some(error.failure());
                 return;
             }
         };
+        self.durable_recovery_status = Some(ProposalRecoveryStatus {
+            run_id: run.id,
+            state: RecoveryRunState::InProgress,
+            phase: RecoveryPhase::Revalidate,
+            total_eligible: run.total_eligible,
+            processed: 0,
+            superseded: 0,
+            resumed_after_interruption: run.resumed_after_interruption,
+            last_error: None,
+        });
+        self.durable_recovery_cursor = None;
+        let _ = self.run_recovery_pages(store.as_ref(), RECOVERY_BOOT_PAGES);
+    }
 
-        // Newer proposals for the exact same connection and repair kind supersede older ones.
-        let mut newest: BTreeMap<(String, String), Vec<(i64, String)>> = BTreeMap::new();
-        for candidate in &candidates {
-            if let Ok(record) = &candidate.record
-                && record.state == DurableProposalState::Pending
-                && record.recovery_state == RecoveryState::Valid
-            {
-                newest
-                    .entry((record.connection_id.clone(), record.repair_kind.clone()))
-                    .or_default()
-                    .push((record.created_at, record.id.clone()));
+    /// Continue the bounded startup recovery run. Returns true when a page was processed (or the
+    /// run finished); the UI schedules another repaint while this returns true. Calling it when
+    /// no run is active or a page failed returns false.
+    pub fn poll_durable_proposal_recovery(&mut self) -> bool {
+        let Some(store) = self.durable_proposal_store.clone() else {
+            return false;
+        };
+        if !self.durable_proposal_recovery_in_progress() {
+            return false;
+        }
+        self.run_recovery_pages(store.as_ref(), RECOVERY_POLL_PAGES)
+    }
+
+    fn run_recovery_pages(&mut self, store: &SqliteProposalStore, max_pages: usize) -> bool {
+        let mut did_work = false;
+        let mut pages_left = max_pages;
+        // Empty-phase transitions do not consume the page budget, so small databases finish
+        // within one startup call while large ones still stop after a bounded number of pages.
+        for _ in 0..(max_pages.saturating_mul(4).saturating_add(8)) {
+            let Some(status) = self.durable_recovery_status.clone() else {
+                return did_work;
+            };
+            if status.state != RecoveryRunState::InProgress {
+                return did_work;
+            }
+            let mut consumed_page = false;
+            let now = now_unix();
+            let step = match status.phase {
+                RecoveryPhase::Revalidate => self.recovery_step_revalidate(store, &status, now),
+                RecoveryPhase::Supersede => self.recovery_step_supersede(store, &status, now),
+                RecoveryPhase::VerifyRevert => {
+                    self.recovery_step_verify_revert(store, &status, now)
+                }
+            };
+            let step = match step {
+                Ok(step) => step,
+                Err(error) => {
+                    let failure = error.failure();
+                    let _ = store.interrupt_recovery_run(
+                        status.run_id,
+                        now,
+                        Some("recovery_step_failed"),
+                    );
+                    if let Some(current) = self.durable_recovery_status.as_mut() {
+                        current.state = RecoveryRunState::Interrupted;
+                        current.last_error = Some(failure.clone());
+                    }
+                    self.durable_recovery_errors
+                        .insert(format!("recovery:{}", status.run_id), failure);
+                    return did_work;
+                }
+            };
+            did_work = true;
+            match step {
+                RecoveryStep::Page {
+                    cursor,
+                    processed,
+                    superseded,
+                } => {
+                    consumed_page = true;
+                    if let Some(current) = self.durable_recovery_status.as_mut() {
+                        current.processed = processed;
+                        current.superseded = superseded;
+                    }
+                    self.durable_recovery_cursor = cursor.clone();
+                    if let Err(error) = store.update_recovery_run(
+                        status.run_id,
+                        status.phase,
+                        cursor.as_deref(),
+                        processed,
+                        superseded,
+                        now,
+                    ) {
+                        if let Some(current) = self.durable_recovery_status.as_mut() {
+                            current.state = RecoveryRunState::Interrupted;
+                            current.last_error = Some(error.failure());
+                        }
+                        self.durable_recovery_errors
+                            .insert(format!("recovery:{}", status.run_id), error.failure());
+                        return did_work;
+                    }
+                }
+                RecoveryStep::PhaseComplete => {
+                    self.durable_recovery_cursor = None;
+                    let next = match status.phase {
+                        RecoveryPhase::Revalidate => Some(RecoveryPhase::Supersede),
+                        RecoveryPhase::Supersede => Some(RecoveryPhase::VerifyRevert),
+                        RecoveryPhase::VerifyRevert => None,
+                    };
+                    match next {
+                        Some(phase) => {
+                            if let Some(current) = self.durable_recovery_status.as_mut() {
+                                current.phase = phase;
+                            }
+                            let _ = store.update_recovery_run(
+                                status.run_id,
+                                phase,
+                                None,
+                                status.processed,
+                                status.superseded,
+                                now,
+                            );
+                        }
+                        None => {
+                            let _ = store.finish_recovery_run(status.run_id, now);
+                            if let Some(current) = self.durable_recovery_status.as_mut() {
+                                current.state = RecoveryRunState::Completed;
+                            }
+                            self.finish_durable_proposal_recovery(store, now);
+                        }
+                    }
+                }
+            }
+            if consumed_page {
+                pages_left = pages_left.saturating_sub(1);
+                if pages_left == 0 {
+                    return did_work;
+                }
             }
         }
+        did_work
+    }
 
+    /// Phase 1: classify every eligible record against current reality, ignoring supersession so
+    /// a newer proposal that fails revalidation can never suppress an older valid one.
+    fn recovery_step_revalidate(
+        &mut self,
+        store: &SqliteProposalStore,
+        status: &ProposalRecoveryStatus,
+        now: i64,
+    ) -> Result<RecoveryStep, StorageError> {
+        let cursor = self
+            .durable_recovery_cursor
+            .as_deref()
+            .and_then(RecoveryCursor::parse);
+        let page = store.load_recovery_page(cursor.as_ref(), RECOVERY_PAGE_SIZE)?;
+        let history = SettingsHistory::in_profile(&self.config_dir());
+        let settings_path = self.config_file("settings.toml");
+        let persisted_digest = file_digest(&settings_path);
+        let (persisted_settings, persisted_error) = read_persisted_settings(&settings_path);
         let definition_dirs = self.provider_definition_dirs();
         let plugin_root = self.plugin_dir();
-        for candidate in &candidates {
+        let mut errors: Vec<(String, StorageFailure)> = Vec::new();
+        let mut recovered: Vec<String> = Vec::new();
+        for candidate in &page.candidates {
             match &candidate.record {
                 Ok(record) => {
-                    let newer = newest
-                        .get(&(record.connection_id.clone(), record.repair_kind.clone()))
-                        .is_some_and(|entries| {
-                            entries.iter().any(|(created, id)| {
-                                *created > record.created_at
-                                    || (*created == record.created_at && *id > record.id)
-                            })
-                        });
                     let credential_generation =
                         self.proposal_review_generation(&record.connection_id);
                     let credential_fingerprint =
@@ -368,14 +584,12 @@ impl Model {
                         settings_file_digest: persisted_digest.as_deref(),
                         settings_file_error: persisted_error.as_deref(),
                         history: &history,
-                        newer_proposal_exists: newer,
+                        // Supersession is decided in phase 2 over the survivors, never here.
+                        newer_proposal_exists: false,
                     };
                     let decision = classify_recovery(record, &context);
-                    if let Err(error) =
-                        apply_recovery_decision(store.as_ref(), record, decision, now)
-                    {
-                        self.durable_recovery_errors
-                            .insert(record.id.clone(), error.failure());
+                    if let Err(error) = apply_recovery_decision(store, record, decision, now) {
+                        errors.push((record.id.clone(), error.failure()));
                     }
                     self.audit().record(
                         "durable-proposals",
@@ -389,6 +603,8 @@ impl Model {
                             record.state.code()
                         ),
                     );
+                    recovered.push(record.id.clone());
+                    self.hydrate_registry_from_record(record);
                 }
                 Err(error) => {
                     let (_, reason) = classify_unreadable_record(error.code(), &error.detail());
@@ -405,84 +621,168 @@ impl Model {
                             reason
                         ),
                     );
+                    recovered.push(candidate.summary.id.clone());
                 }
             }
         }
+        for id in recovered {
+            self.remember_recovered(&id);
+        }
+        for (id, failure) in errors {
+            self.durable_recovery_errors.insert(id, failure);
+        }
+        let processed = status.processed + page.candidates.len() as u64;
+        if !page.has_more {
+            return Ok(RecoveryStep::PhaseComplete);
+        }
+        Ok(RecoveryStep::Page {
+            cursor: page.next_cursor,
+            processed,
+            superseded: status.superseded,
+        })
+    }
 
-        // Hydrate the bounded cache from the authoritative store. Integrity-invalid rows are
-        // deliberately not hydrated into actionable proposals; they stay visible as notices.
+    /// Phase 2: among the pending/valid survivors, walk newest-first and mark older duplicates in
+    /// exactly the same supersession scope as superseded. A record whose newer sibling failed
+    /// phase 1 is no longer pending/valid, so it cannot suppress the older valid proposal.
+    fn recovery_step_supersede(
+        &mut self,
+        store: &SqliteProposalStore,
+        status: &ProposalRecoveryStatus,
+        now: i64,
+    ) -> Result<RecoveryStep, StorageError> {
+        let page = store
+            .load_supersession_page(self.durable_recovery_cursor.as_deref(), RECOVERY_PAGE_SIZE)?;
+        let mut superseded = status.superseded;
+        for (id, created_at) in &page.entries {
+            let Some(record) = store.load(id)? else {
+                continue;
+            };
+            if record.state != DurableProposalState::Pending
+                || record.recovery_state != RecoveryState::Valid
+            {
+                continue;
+            }
+            let scope = record.supersession_scope();
+            if let Some(newer) = store.find_newer_pending_in_scope(&scope, *created_at, id)? {
+                let updated = store.update_recovery(
+                    id,
+                    record.record_revision,
+                    RecoveryState::Superseded,
+                    Some("superseded_by_newer_proposal"),
+                    Some(&format!("newer={}", sanitize_field(&newer))),
+                    Some(DurableProposalState::Pending),
+                    now,
+                )?;
+                superseded += 1;
+                self.audit().record(
+                    "durable-proposals",
+                    "recovery:superseded",
+                    &record.connection_id,
+                    "profile",
+                    rc_core::audit::Verdict::Approved,
+                    &format!(
+                        "proposal={}; newer={}; action=superseded",
+                        sanitize_field(&record.id),
+                        sanitize_field(&newer)
+                    ),
+                );
+                self.hydrate_registry_from_record(&updated);
+            }
+        }
+        if !page.has_more {
+            return Ok(RecoveryStep::PhaseComplete);
+        }
+        Ok(RecoveryStep::Page {
+            cursor: page.next_cursor,
+            processed: status.processed,
+            superseded,
+        })
+    }
+
+    /// Phase 3: applied records with durable revert references must still have usable history
+    /// material; otherwise disable revert honestly before the owner tries it. Bounded pages, not
+    /// only the first 200 applied records.
+    fn recovery_step_verify_revert(
+        &mut self,
+        store: &SqliteProposalStore,
+        status: &ProposalRecoveryStatus,
+        now: i64,
+    ) -> Result<RecoveryStep, StorageError> {
+        let history = SettingsHistory::in_profile(&self.config_dir());
+        let page = store.query(&ProposalQuery {
+            state: Some(DurableProposalState::Applied),
+            recovery: Some(RecoveryState::Valid),
+            cursor: self.durable_recovery_cursor.clone(),
+            limit: RECOVERY_PAGE_SIZE,
+            ..Default::default()
+        })?;
+        let mut recovered: Vec<String> = Vec::new();
+        for summary in &page.summaries {
+            if summary.state != DurableProposalState::Applied
+                || summary.recovery_state != RecoveryState::Valid
+                || !summary.receipt_present
+            {
+                continue;
+            }
+            let Some(mut record) = store.load(&summary.id)? else {
+                continue;
+            };
+            let Some(revert) = record
+                .receipt
+                .as_ref()
+                .and_then(|receipt| receipt.revert.as_ref())
+            else {
+                continue;
+            };
+            let available = history.entries().into_iter().any(|entry| {
+                entry.version == revert.history_version
+                    && entry.digest == revert.history_digest
+                    && history.verify_entry(&entry)
+            });
+            if available {
+                continue;
+            }
+            let _ = store.update_recovery(
+                &record.id,
+                record.record_revision,
+                RecoveryState::Unavailable,
+                Some("revert_material_missing"),
+                None,
+                Some(DurableProposalState::Applied),
+                now,
+            );
+            if let Ok(Some(updated)) = store.load(&record.id) {
+                record = updated;
+                recovered.push(record.id.clone());
+                self.hydrate_registry_from_record(&record);
+            }
+        }
+        for id in recovered {
+            self.remember_recovered(&id);
+        }
+        if !page.has_more {
+            return Ok(RecoveryStep::PhaseComplete);
+        }
+        Ok(RecoveryStep::Page {
+            cursor: page.next_cursor,
+            processed: status.processed,
+            superseded: status.superseded,
+        })
+    }
+
+    /// Bounded cache hydration and terminal retention once every page has been examined.
+    fn finish_durable_proposal_recovery(&mut self, store: &SqliteProposalStore, now: i64) {
         if let Ok(page) = store.query(&ProposalQuery {
             limit: MAX_PAGE_LIMIT,
             ..Default::default()
         }) {
             for summary in page.summaries {
-                self.durable_recovered_ids.insert(summary.id.clone());
+                self.remember_recovered(&summary.id);
                 if !summary.integrity_ok {
                     continue;
                 }
                 if let Ok(Some(record)) = store.load(&summary.id) {
-                    self.hydrate_registry_from_record(&record);
-                }
-            }
-        }
-        // Include older pending/uncertain candidates not present in the first page.
-        for candidate in &candidates {
-            if self.durable_recovered_ids.contains(&candidate.summary.id) {
-                continue;
-            }
-            if let Ok(Some(record)) = store.load(&candidate.summary.id) {
-                self.durable_recovered_ids.insert(record.id.clone());
-                self.hydrate_registry_from_record(&record);
-            }
-        }
-        // Applied records with a durable revert reference must have usable recovery material;
-        // otherwise disable revert honestly before the owner tries it.
-        if let Ok(page) = store.query(&ProposalQuery {
-            state: Some(DurableProposalState::Applied),
-            limit: MAX_PAGE_LIMIT,
-            ..Default::default()
-        }) {
-            for summary in page.summaries {
-                if summary.state != DurableProposalState::Applied
-                    || summary.recovery_state != RecoveryState::Valid
-                    || !summary.receipt_present
-                {
-                    continue;
-                }
-                let Ok(Some(mut record)) = store.load(&summary.id) else {
-                    continue;
-                };
-                let Some(revert) = record
-                    .receipt
-                    .as_ref()
-                    .and_then(|receipt| receipt.revert.as_ref())
-                else {
-                    continue;
-                };
-                let available = history
-                    .entries()
-                    .into_iter()
-                    .any(|entry| entry.version == revert.history_version)
-                    && history.entries().into_iter().any(|entry| {
-                        entry.version == revert.history_version
-                            && entry.digest == revert.history_digest
-                            && history.verify_entry(&entry)
-                    });
-                if available {
-                    continue;
-                }
-                let _ = store.update_recovery(
-                    &record.id,
-                    record.record_revision,
-                    RecoveryState::Unavailable,
-                    Some("revert_material_missing"),
-                    None,
-                    Some(DurableProposalState::Applied),
-                    now,
-                );
-                if let Ok(Some(updated)) = store.load(&record.id) {
-                    record = updated;
-                    self.durable_recovered_ids.insert(record.id.clone());
                     self.hydrate_registry_from_record(&record);
                 }
             }
@@ -493,6 +793,16 @@ impl Model {
             &rc_runtime::durable_proposals::RetentionPolicy::default(),
             now,
         );
+    }
+
+    fn remember_recovered(&mut self, id: &str) {
+        if self.durable_recovered_ids.len() >= RECOVERED_NOTICE_ID_LIMIT
+            && !self.durable_recovered_ids.contains(id)
+            && let Some(oldest) = self.durable_recovered_ids.iter().next().cloned()
+        {
+            self.durable_recovered_ids.remove(&oldest);
+        }
+        self.durable_recovered_ids.insert(id.to_string());
     }
 
     fn hydrate_registry_from_record(&self, record: &DurableProposalRecord) -> bool {

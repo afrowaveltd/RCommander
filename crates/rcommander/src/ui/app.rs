@@ -1790,6 +1790,12 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_workload_runs() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // Completing paginated durable-proposal recovery is bounded per frame: a few small
+        // pages continue here so a large database never blocks the window or holds everything
+        // in memory.
+        if self.model.poll_durable_proposal_recovery() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(30));
+        }
         // The agent scheduler runs provider steps on its own thread; polling never blocks
         // the render thread and keeps progress/telemetry visible.
         if self.model.poll_agent_jobs() || self.model.agent_worker_running() {

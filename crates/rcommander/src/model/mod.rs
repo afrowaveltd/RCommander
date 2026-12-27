@@ -836,6 +836,11 @@ pub struct Model {
     pub durable_storage_failure: Option<rc_runtime::session_store::StorageFailure>,
     /// Proposal ids loaded from disk during this startup (prepared in an earlier session).
     pub durable_recovered_ids: std::collections::BTreeSet<String>,
+    /// Read-only progress of the complete paginated startup proposal recovery run.
+    pub durable_recovery_status: Option<durable_proposals::ProposalRecoveryStatus>,
+    /// Keyset cursor inside the current recovery phase (session state; the durable copy lives in
+    /// `proposal_recovery_runs` and is written after every bounded page).
+    pub durable_recovery_cursor: Option<String>,
     /// Recovery transition failures retained for diagnostics without blocking manual recovery.
     pub durable_recovery_errors:
         std::collections::BTreeMap<String, rc_runtime::session_store::StorageFailure>,
@@ -1268,6 +1273,8 @@ impl Model {
             durable_proposal_store: None,
             durable_storage_failure: None,
             durable_recovered_ids: std::collections::BTreeSet::new(),
+            durable_recovery_status: None,
+            durable_recovery_cursor: None,
             durable_recovery_errors: std::collections::BTreeMap::new(),
             durable_boot_nonce: format!(
                 "{}-{}",

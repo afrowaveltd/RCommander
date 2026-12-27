@@ -4746,6 +4746,7 @@ authors = ["RCommander contributors"]
 "setup.assistant.proposal.reason.reconciliation_required" = "RCommander byl přerušen při ukládání nebo vracení této opravy. Výsledek nebylo možné potvrdit; před pokračováním zkontrolujte aktuální konfiguraci."
 "setup.assistant.proposal.reason.revert_material_missing" = "Uložený materiál pro vrácení této opravy již není k dispozici, takže ji nelze bezpečně vrátit."
 "setup.assistant.proposal.reason.storage_unavailable" = "Trvalé úložiště návrhů není dostupné. Ruční obnova je stále možná."
+"setup.assistant.proposal.reason.awaiting_revalidation" = "Tento uložený návrh se po spuštění ještě ověřuje, takže jej zatím nelze použít. Zkuste jej zkontrolovat za chvíli znovu."
 "agent.proposals.storage_failure" = "Chyba úložiště návrhů"
 "agent.proposals.storage.failure_banner" = "Trvalé úložiště návrhů není dostupné ({code}). Stávající návrhy zůstaly nedotčené a ruční obnova je stále možná."
 "agent.proposals.recovered.title" = "Návrhy z dřívějších relací"

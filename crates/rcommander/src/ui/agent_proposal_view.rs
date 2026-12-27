@@ -127,6 +127,9 @@ pub(crate) fn proposal_problem_key(problem: ProposalProblem) -> &'static str {
         ProposalProblem::StorageUnavailable => {
             "setup.assistant.proposal.reason.storage_unavailable"
         }
+        ProposalProblem::AwaitingRevalidation => {
+            "setup.assistant.proposal.reason.awaiting_revalidation"
+        }
     }
 }
 
