@@ -110,7 +110,9 @@ impl Fixture {
             resource_coordinator: Some(self.coordinator.clone()),
             permissions: self.permissions.clone(),
             audit: None,
-            agent_identity: "agent:fixture".into(),
+            agent_id: "fixture-agent".into(),
+            model_id: "fixture-model".into(),
+            proposal_registry: Some(AgentProposalRegistry::new()),
             now: NOW,
         }
     }
@@ -220,7 +222,7 @@ fn unauthorized_agent_receives_no_protected_data_and_audit_records_denial() {
     let recorded = events.lock().unwrap();
     assert_eq!(recorded.len(), 6);
     for (origin, operation, _target, destination, verdict, note) in recorded.iter() {
-        assert_eq!(origin, "agent:fixture");
+        assert_eq!(origin, "agent:fixture-agent");
         assert!(operation.starts_with("provider-tool:"));
         assert_eq!(destination, "agent-tool");
         assert_eq!(*verdict, Verdict::Denied);
@@ -1530,7 +1532,7 @@ fn audit_records_agent_scope_target_operation_grant_proposal_and_no_secrets() {
                 && event.4 == Verdict::Approved
         })
         .expect("repair audit event");
-    assert_eq!(repair_event.0, "agent:fixture");
+    assert_eq!(repair_event.0, "agent:fixture-agent");
     assert_eq!(repair_event.3, "agent-tool");
     assert!(
         repair_event
@@ -1771,4 +1773,289 @@ fn shared_diagnostic_environment_matches_the_model_bridge_inputs() {
     assert_eq!(env.ram_available_bytes, Some(16_000));
     assert_eq!(env.vram_available_bytes, None);
     let _ = (DiagnosticStatus::Ok, propose_repairs);
+}
+
+#[test]
+fn agent_identity_is_independent_of_the_serving_model_for_tools_and_audit() {
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-chat-inventory",
+            "chat inventory",
+            &[AgentToolPermission::ProviderInventory],
+        )
+        .any_connection()
+        .agent("chat"),
+    );
+    let (audit, events) = recording_audit();
+    let mut first = fixture.context_with_audit(audit);
+    first.agent_id = "chat".into();
+    first.model_id = "catalogue-model-a".into();
+    let ok_a = call_tool(&first, ProviderAgentTool::Inventory, &json!({}));
+    assert_eq!(ok_a["status"], "ok", "{ok_a}");
+
+    // The same agent served by a different model keeps its permission; the model only appears
+    // in the audit record.
+    let mut same_agent_other_model = fixture.context();
+    same_agent_other_model.agent_id = "chat".into();
+    same_agent_other_model.model_id = "catalogue-model-b".into();
+    let ok_b = call_tool(
+        &same_agent_other_model,
+        ProviderAgentTool::Inventory,
+        &json!({}),
+    );
+    assert_eq!(ok_b["status"], "ok", "{ok_b}");
+
+    // A different agent using the exact same model gets no data and no permission.
+    let mut other_agent_same_model = fixture.context();
+    other_agent_same_model.agent_id = "other-agent".into();
+    other_agent_same_model.model_id = "catalogue-model-a".into();
+    let denied = call_tool(
+        &other_agent_same_model,
+        ProviderAgentTool::Inventory,
+        &json!({}),
+    );
+    assert_eq!(denied["status"], "denied");
+    assert_eq!(denied["reason_code"], "agent_out_of_scope");
+    assert!(denied["data"].is_null());
+    assert!(
+        !denied.to_string().contains("chat"),
+        "the refusal does not reveal which agent owns the grant"
+    );
+
+    let recorded = events.lock().unwrap();
+    assert_eq!(
+        recorded.len(),
+        1,
+        "only the authorized call is audited here"
+    );
+    assert_eq!(recorded[0].0, "agent:chat");
+    assert!(
+        recorded[0]
+            .5
+            .contains("agent=chat; model=catalogue-model-a;")
+    );
+    assert!(recorded[0].5.contains("passive=true"));
+    assert!(!recorded[0].0.contains("catalogue-model-a"));
+}
+
+#[test]
+fn proposals_bind_the_preparing_agent_and_are_never_published_when_withheld() {
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair-chat",
+            "chat repair",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .connection("ollama-broken")
+        .agent("chat"),
+    );
+    let registry = AgentProposalRegistry::new();
+    let mut context = fixture.context();
+    context.agent_id = "chat".into();
+    context.model_id = "model-serving-chat".into();
+    context.proposal_registry = Some(registry.clone());
+
+    let ok = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken" }),
+    );
+    assert_eq!(ok["status"], "ok", "{ok}");
+    let stored = registry.snapshot();
+    assert!(!stored.is_empty());
+    for entry in &stored {
+        assert_eq!(entry.state, AgentProposalState::Pending);
+        assert_eq!(entry.proposal.binding.agent_id, "chat");
+        assert_eq!(
+            entry.proposal.binding.serving_model_id,
+            "model-serving-chat"
+        );
+        assert_eq!(entry.proposal.binding.grant_id, "g-repair-chat");
+    }
+    let first_json_binding = &ok["data"]["proposals"][0]["binding"];
+    assert_eq!(first_json_binding["agent_id"], "chat");
+    assert_eq!(first_json_binding["serving_model_id"], "model-serving-chat");
+    let first_id = ok["data"]["proposals"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Re-proposing the same baseline never overwrites an existing entry.
+    let again = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken" }),
+    );
+    assert_eq!(again["status"], "ok");
+    assert_eq!(registry.snapshot().len(), stored.len());
+
+    // Withholding the result (revocation before publication) leaves no actionable proposal.
+    let withheld_registry = AgentProposalRegistry::new();
+    let mut withheld = fixture.context();
+    withheld.agent_id = "chat".into();
+    withheld.model_id = "model-serving-chat".into();
+    withheld.proposal_registry = Some(withheld_registry.clone());
+    let mut revoked = false;
+    let response = call_tool_with_publish_hook(
+        &withheld,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken" }),
+        &mut || {
+            if !revoked {
+                revoked = true;
+                assert!(fixture.permissions.revoke("g-repair-chat"));
+            }
+        },
+    );
+    assert_eq!(response["status"], "denied");
+    assert_eq!(response["reason_code"], "grant_revoked");
+    assert!(withheld_registry.snapshot().is_empty());
+
+    // Agent-scoped review: the same proposal cannot be applied under another agent's grant.
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair-chat",
+            "chat repair",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .connection("ollama-broken")
+        .agent("chat"),
+    );
+    let registry = AgentProposalRegistry::new();
+    let mut context = fixture.context();
+    context.agent_id = "chat".into();
+    context.model_id = "model-serving-chat".into();
+    context.proposal_registry = Some(registry.clone());
+    let response = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken" }),
+    );
+    let proposal = proposal_from_response(&response, "fix_endpoint");
+    let base_now = context.now;
+    let allowed_env = ProposalReviewEnvironment {
+        definition_dirs: &context.definition_dirs,
+        plugin_root: &context.plugin_root,
+        credential_generation: 0,
+        permissions: &context.permissions,
+        now: base_now,
+    };
+    assert_eq!(
+        review_proposal(&context.settings, &proposal, &allowed_env),
+        Ok(())
+    );
+    // Narrow the live store to another agent: the original chat grant is gone/revoked.
+    fixture.permissions.revoke("g-repair-chat");
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair-other",
+            "other repair",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .connection("ollama-broken")
+        .agent("other-agent"),
+    );
+    let refused_env = ProposalReviewEnvironment {
+        definition_dirs: &context.definition_dirs,
+        plugin_root: &context.plugin_root,
+        credential_generation: 0,
+        permissions: &fixture.permissions,
+        now: base_now,
+    };
+    let refused = review_proposal(&context.settings, &proposal, &refused_env).unwrap_err();
+    assert!(matches!(
+        refused,
+        ProposalProblem::PermissionRevoked | ProposalProblem::PermissionOutOfScope
+    ));
+    assert!(!registry.snapshot().is_empty(), "withheld path separate");
+    assert_eq!(
+        registry.get(&first_id).unwrap().state,
+        AgentProposalState::Pending
+    );
+}
+
+#[test]
+fn proposal_registry_tracks_review_states_without_overwriting_original() {
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-repair",
+            "repair",
+            &[AgentToolPermission::ProviderRepairPropose],
+        )
+        .connection("ollama-broken"),
+    );
+    let registry = AgentProposalRegistry::new();
+    let mut context = fixture.context();
+    context.proposal_registry = Some(registry.clone());
+    let response = call_tool(
+        &context,
+        ProviderAgentTool::ProposeRepair,
+        &json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    assert_eq!(response["status"], "ok", "{response}");
+    let original = proposal_from_response(&response, "fix_endpoint");
+    let id = original.proposal.id.clone();
+    assert_eq!(registry.snapshot().len(), 1);
+    // A different proposal with the same id cannot replace the stored original.
+    let mut tampered = original.clone();
+    tampered.binding.created_at += 1;
+    assert!(!registry.publish(tampered, NOW + 1));
+    assert_eq!(registry.get(&id).unwrap().proposal, original);
+
+    assert!(registry.reject(&id, NOW + 2));
+    assert_eq!(
+        registry.get(&id).unwrap().state,
+        AgentProposalState::Rejected
+    );
+    assert!(!registry.reject(&id, NOW + 3));
+    assert!(!registry.mark_applied(&id, None, NOW + 4));
+    // Re-publishing after rejection is refused for the same id.
+    assert!(!registry.publish(original.clone(), NOW + 5));
+
+    // A fresh id can be applied and reverted.
+    let mut other = original.clone();
+    other.proposal.id = "proposal-second".into();
+    assert!(registry.publish(other, NOW + 6));
+    assert!(registry.mark_applied("proposal-second", None, NOW + 7));
+    assert_eq!(
+        registry.get("proposal-second").unwrap().state,
+        AgentProposalState::Applied { receipt: None }
+    );
+    assert!(registry.mark_reverted("proposal-second", NOW + 8));
+    assert_eq!(
+        registry.get("proposal-second").unwrap().state,
+        AgentProposalState::Reverted
+    );
+    assert!(!registry.mark_reverted("proposal-second", NOW + 9));
+
+    // The registry is bounded: oldest terminal entries are pruned before pending ones.
+    for index in 0..(MAX_STORED_AGENT_PROPOSALS + 5) {
+        let mut proposal = original.clone();
+        proposal.proposal.id = format!("proposal-{index:03}");
+        registry.publish(proposal, NOW + 100 + index as i64);
+    }
+    assert!(registry.snapshot().len() <= MAX_STORED_AGENT_PROPOSALS);
+}
+
+#[test]
+fn an_expired_agent_scoped_grant_publishes_no_data() {
+    let fixture = Fixture::new(base_settings());
+    fixture.permissions.grant(
+        AgentToolGrant::new(
+            "g-expired-chat",
+            "expired chat inventory",
+            &[AgentToolPermission::ProviderInventory],
+        )
+        .any_connection()
+        .agent("fixture-agent")
+        .until(NOW - 1),
+    );
+    let response = call_tool(&fixture.context(), ProviderAgentTool::Inventory, &json!({}));
+    assert_eq!(response["status"], "denied");
+    assert_eq!(response["reason_code"], "grant_expired");
+    assert!(response["data"].is_null());
 }

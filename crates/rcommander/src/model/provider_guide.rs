@@ -204,9 +204,8 @@ impl Model {
         let receipt = provider_diagnostics::apply_repair(&mut self.settings, repair)?;
         if let Some(receipt) = receipt {
             let _ = self.reload_quota_ledger();
-            if let Err(error) = self.settings.agent.model_catalog.validate() {
-                return Err(ConfigError::InvalidValue(format!("{error:?}")));
-            }
+            // `configuration::apply` already re-checks that the change introduced no new
+            // catalogue finding while keeping unrelated pre-existing findings untouched.
             self.refresh_chat_context_indicator();
             self.mark_settings_dirty();
             self.setup_guide.receipt = Some(receipt.clone());

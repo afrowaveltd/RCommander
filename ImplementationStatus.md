@@ -1,3 +1,94 @@
+## 2026-12-27 — Milestone 2C.1 — Scoped agent permissions, human repair review and independent configuration recovery
+
+Design, identity/migration semantics, proposal lifecycle, findings model, acceptance mapping and
+limits: [Docs/AgentPermissionsAndRecovery-2026-12-27.md](Docs/AgentPermissionsAndRecovery-2026-12-27.md).
+Milestone 2D engineering assessment (separate, no implementation):
+[Docs/Milestone2DSetupAssistantAssessment-2026-12-27.md](Docs/Milestone2DSetupAssistantAssessment-2026-12-27.md).
+Status: implemented and fixture-verified with isolated temporary profiles, deterministic
+in-process loopback fixtures (zero requests) and temporary files. No live provider, engine,
+cloud service, paid inference, model download or owner profile/wallet/model/service was
+contacted or modified. Milestone 2D, MCP/ACP integration and active provider management were
+not started.
+
+Delivered:
+- **Agent scope on permissions** (`crates/rc-core/src/agent_tools.rs`,
+  `crates/rc-core/src/agent_soul.rs`): `AgentToolGrant` adds `agents` and `allow_any_agent`;
+  legacy 2C settings without those fields deserialize profile-wide (`allow_any_agent = true`)
+  so existing grants keep their exact scope. Tools authorize with the live logical `agent_id`
+  (`chat` SOUL identity, Bootstrap qualification while specialized, or explicit custom
+  existing identity) independently of the serving catalogue model id; agent-only checks fail
+  closed with `agent_out_of_scope` (no other agent id revealed); legacy agent-less checks
+  only accept broad grants; audit origin is `agent:<agent_id>` and notes separate
+  `agent=…; model=…`.
+- **Owner permission management UI** (`ui/dialogs.rs`, `model/dialogs.rs`,
+  `model/agent_provider_tools.rs`, both locale trees): Security page lists grants with
+  permissions, effective connections, effective agents, expiry and status, per-grant revoke
+  and revoke all; progressive “Create a scoped grant” form selects individual read-only
+  permissions, one/multiple/all explicit connections, specific/all agents (chat, Bootstrap,
+  custom id) and optional expiry under Advanced; model-side validation refuses incomplete,
+  unknown or expired requests without granting anything; creation never widens an existing
+  grant.
+- **Runtime-held human repair review** (`rc-runtime/src/agent_provider_tools.rs` +
+  `tests.rs`, `model/agent_provider_tools.rs`, `ui/dialogs.rs`): `AgentProposalRegistry`
+  (session-scoped, bounded 64) retains the original typed proposal with
+  Pending/Rejected/Applied{receipt?}/Reverted state and preparing agent/serving model binding.
+  Results publish only after permission and result-scope revalidation. Security page review
+  shows preparing agent, serving model, affected connection/model, problem/evidence/
+  assumptions, safely displayed current/proposed values (URL credentials/query/fragment
+  masked; secret values never shown), consequences, reversibility and verification; owner
+  actions approve/apply by stored id, reject, open manual settings (Models/Wallet) and revert
+  through the existing `ApplyReceipt`/revert contract. Stale, changed, rejected or revoked
+  proposals have no effect; owner decisions audit `agent-repair:apply|reject|revert` without
+  secrets; nothing applies automatically.
+- **Independent configuration recovery** (`rc-core/src/model_catalog.rs`,
+  `rc-runtime/src/configuration.rs`, `model/provider_guide.rs`):
+  `ModelCatalog::validate_findings()` enumerates all `CatalogFinding { code, subject,
+  URL-safe detail }`; `configuration::propose` and `apply` compare candidate findings with
+  the baseline (multiset subset) and refuse only newly introduced or changed findings with
+  an explicit reason. An unrelated pre-existing invalid connection no longer blocks repair
+  of another connection; it remains visible/diagnosable and is never deleted, disabled or
+  rewritten; duplicate ids/bindings, dangling quota/route references and invalid limits
+  remain enforced before any write. Existing `validate()` behavior is unchanged.
+- **2C guarantees preserved** and **tests/docs**: new tests for scoped grants, agent/model
+  separation, expiry, migration, proposal review/reject/approve/revert/stale/revoked/tampered,
+  independent recovery, invariants, credential masking, UI form/review interaction and
+  EN/CS/AR locale completeness; design doc and separate 2D assessment.
+
+Verification (working tree on base `0752bf7249f4`; code commit recorded below):
+- Preliminary environment/repository: `origin/main` = `0752bf7249f4`; hosted CI for
+  `0752bf72` Quality gates run 52094941125 succeeded; hosted CI for 2C `b19fb30e` Quality
+  gates 52091334107 and Linux UI regressions 52091334090 succeeded. WSL health check:
+  Debian ext4 `/` rw with 897G free (7% used), `/mnt/e` 29G free (88% used), `$HOME`
+  writable, current-boot dmesg no I/O or read-only errors; no filesystem recovery, distro
+  reset or user data removal was performed. The previous WSL run's stale incremental cache
+  (`~/.cache/rc-2c-target`) caused rustc 1.101.0 ICE loading a disk-cached green node; a
+  fresh target directory `~/.cache/rc-2c1-target` with `CARGO_INCREMENTAL=0` was used.
+- `cargo fmt --all --check` — clean.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0
+  (“Finished dev profile … in 18.26s”).
+- Focused regressions: `rc-core` agent_tools 8/8, model_catalog 12/12; `rc-runtime`
+  agent_provider_tools 24/24, configuration 21/21; `rcommander` model agent_provider_tools
+  6/6, `ui::dialogs::plugins_tests` 7/7, integration `agent_provider_tools` 7/7,
+  `i18n_keys` 5/5.
+- Windows 11 full workspace (`RCOMMANDER_CONFIG_DIR` isolated, clean run with no concurrent
+  builds, `--no-fail-fast`): **4568 passed / 2 failed / 45 ignored / 81 targets**. Both
+  failures are pre-existing timing/race-sensitive tests unrelated to 2C.1 and passed
+  immediately in isolation: `model::hf_download::tests::queue_defaults_to_one_transfer_and_recovers_the_whole_queue_after_restart`
+  (1 passed) and `provider_capability_inspection` `cancelled_metadata_attempt_cannot_overwrite_or_remove_retried_evidence`
+  (1 passed). Every 2C.1 test passed; `rc-research` 135/135 passed in this clean run
+  (recurring instability not reproduced). An earlier run concurrent with release/WSL builds
+  produced extra deadline/timeout failures in clipboard/progressive and broker tests; all
+  passed immediately when rerun in isolation.
+- WSL Debian 13 Rust 1.101.0 full workspace clean run: Debian 13 Rust 1.101.0 full workspace clean run with fresh target and `CARGO_INCREMENTAL=0`: **4676 passed / 0 failed / 55 ignored / 81 targets**, exit 0 (Unix-only tests included; ignore counts differ from Windows).
+- `CARGO_BUILD_JOBS=6 cargo build --locked --workspace --release` — Finished in 6m 02s;
+  release CLI smoke on an isolated profile: `--version` →
+  `rcommander 20261227-114210-0.1.0-alpha-local+dirty (commit 0752bf7249f4)`; `providers
+  list --json` → `{"connections": [], "ok": true}`; `resources status --json` → ok,
+  `reservation_scope: process_local`, `cross_process_reservations_visible: false`,
+  `active_reservations: 0`; `providers guide-tree --json` → ok/passive/19 chapters;
+  `config list --level=simple --json` → ok. Owner profile untouched.
+- Hosted CI on the pushed 2C.1 commit: pending at commit time; final hosted CI results recorded in the follow-up docs/status commit.
+
 ## 2026-12-27 — Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals
 
 Design, tool contracts, authorization matrix, passive guarantees, audit behaviour, proposal

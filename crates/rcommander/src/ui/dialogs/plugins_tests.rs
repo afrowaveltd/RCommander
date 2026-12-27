@@ -228,3 +228,191 @@ fn the_security_page_names_the_gateway_of_each_approved_target() {
         "and so does the other target of the same gateway: {left:?}"
     );
 }
+
+/// 2C.1: proposal review and grant UI redact credentials and never expose hidden values.
+#[test]
+fn credential_bearing_values_are_masked_in_the_owner_review_display() {
+    use super::{config_value_display, mask_sensitive_text};
+    use rc_runtime::configuration::ConfigValue;
+
+    let masked = mask_sensitive_text(
+        "endpoint https://alice:hunter2@example.invalid:8443/v1?token=fixture-secret#frag ready",
+    );
+    assert_eq!(masked, "endpoint https://example.invalid:8443/v1 ready");
+    assert!(!masked.contains("alice"));
+    assert!(!masked.contains("hunter2"));
+    assert!(!masked.contains("fixture-secret"));
+
+    let (_dir, model) = model_with(CREDITED);
+    assert_eq!(
+        config_value_display(
+            &model,
+            &ConfigValue::SecretStatus {
+                configured: true,
+                unlocked: false,
+            }
+        ),
+        model.t("agent.proposals.secret.configured"),
+        "a configured secret never renders a value"
+    );
+    assert_eq!(
+        config_value_display(&model, &ConfigValue::text("https://u:p@host.invalid/x?k=v")),
+        "https://host.invalid/x"
+    );
+}
+
+/// 2C.1: the Security page draws existing scoped grants, the progressive grant form and a
+/// pending agent proposal without panicking or showing any credential.
+#[test]
+fn security_page_lists_scoped_grants_and_agent_repair_proposals() {
+    use crate::model::dialogs::{OptionsState, OptionsTab};
+    use rc_core::providers::{ProviderConnection, ProviderKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut settings = Settings {
+        language: "en".into(),
+        ..Settings::default()
+    };
+    settings
+        .agent
+        .model_catalog
+        .connections
+        .push(ProviderConnection {
+            id: "ollama-broken".into(),
+            kind: ProviderKind::Ollama,
+            base_url: "not-a-valid-url".into(),
+            ..ProviderConnection::default()
+        });
+    let mut model = Model::for_test(
+        settings,
+        Location::local(workspace.path()),
+        Location::local(workspace.path()),
+    );
+    model.config_dir_override = Some(dir.path().to_path_buf());
+    model
+        .grant_agent_tool_scope(&crate::model::agent_provider_tools::AgentToolGrantRequest {
+            permissions: vec![rc_core::agent_tools::AgentToolPermission::ProviderRepairPropose],
+            any_connection: false,
+            connections: vec!["ollama-broken".into()],
+            any_agent: false,
+            agents: vec!["chat".into()],
+            expires: Some(chrono::Local::now().timestamp() + 3600),
+            label: "owner scoped repair".into(),
+        })
+        .expect("scoped grant");
+    let response = model.call_provider_agent_tool(
+        rc_runtime::agent_provider_tools::ProviderAgentTool::ProposeRepair,
+        &serde_json::json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    assert_eq!(response["status"], "ok", "{response}");
+    assert!(!model.agent_repair_proposals().is_empty());
+    let state = OptionsState::new(&model.settings.clone(), OptionsTab::Security);
+    let mut harness = Harness::builder()
+        .with_size([950.0, 8000.0])
+        .build_ui_state(
+            |ui, (model, state): &mut (Model, OptionsState)| {
+                super::security_page(ui, model, state);
+            },
+            (model, state),
+        );
+    harness.run();
+    harness.get_by_label("agent.proposals.title");
+    harness.get_by_label("agent.tools.grant.title");
+    // The existing grant header names its permission, connection scope and status.
+    assert!(
+        harness
+            .query_all_by_label_contains("ollama-broken")
+            .next()
+            .is_some(),
+        "the grant/proposal names the scoped connection"
+    );
+    assert!(
+        harness
+            .query_all_by_label_contains("agent.proposals.state.pending")
+            .next()
+            .is_some(),
+        "the pending proposal shows its state"
+    );
+    // Progressive disclosure: opening the form reveals the explicit scope choices.
+    harness.get_by_label("agent.tools.grant.title").click();
+    harness.run();
+    harness.get_by_label("agent.tools.grant.connections");
+    harness.get_by_label("agent.tools.grant.agents");
+    harness.get_by_label("agent.tools.grant.advanced");
+    // Review details, approve and apply, then revert the applied change through the page,
+    // before creating another grant (a settings change would make the proposal stale).
+    harness
+        .query_all_by_label_contains("agent.proposals.state.pending")
+        .next()
+        .expect("pending proposal header")
+        .click();
+    harness.run();
+    harness.get_by_label("agent.proposals.approve").click();
+    harness.run();
+    let (model, _) = harness.state();
+    let applied = model.agent_repair_proposals();
+    assert!(matches!(
+        applied[0].state,
+        rc_runtime::agent_provider_tools::AgentProposalState::Applied { .. }
+    ));
+    let connection = model
+        .settings
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .find(|connection| connection.id == "ollama-broken")
+        .unwrap();
+    assert_eq!(connection.base_url, "http://127.0.0.1:11434");
+    harness.get_by_label("agent.proposals.revert").click();
+    harness.run();
+    let (model, _) = harness.state();
+    let reverted = model
+        .settings
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .find(|connection| connection.id == "ollama-broken")
+        .unwrap();
+    assert_eq!(reverted.base_url, "not-a-valid-url");
+    assert!(matches!(
+        model.agent_repair_proposals()[0].state,
+        rc_runtime::agent_provider_tools::AgentProposalState::Reverted
+    ));
+    // Select one permission, one connection and one agent, then create the grant.
+    harness
+        .get_by_label("agent.tools.permission.inventory")
+        .click();
+    harness
+        .get_by_label("ollama-broken (ollama-broken)")
+        .click();
+    harness
+        .get_by_label("agent.tools.agent.chat (chat)")
+        .click();
+    harness.get_by_label("agent.tools.grant.create").click();
+    harness.run();
+    let created = harness
+        .state()
+        .0
+        .agent_tool_grants()
+        .into_iter()
+        .find(|grant| {
+            grant
+                .permissions
+                .contains(&rc_core::agent_tools::AgentToolPermission::ProviderInventory)
+        })
+        .expect("the form created the scoped grant");
+    assert_eq!(created.connections, vec!["ollama-broken".to_string()]);
+    assert_eq!(created.agents, vec!["chat".to_string()]);
+    assert!(!created.allow_any_connection && !created.allow_any_agent);
+    assert!(!created.revoked);
+    // Nothing in the rendered page exposes credential-like fragments.
+    assert!(
+        harness
+            .query_all_by_label_contains("hunter2")
+            .next()
+            .is_none()
+    );
+}

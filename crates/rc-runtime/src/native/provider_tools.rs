@@ -115,7 +115,9 @@ mod tests {
             resource_coordinator: None,
             permissions: AgentToolPermissions::default(),
             audit: None,
-            agent_identity: "agent:test".into(),
+            agent_id: "test-agent".into(),
+            model_id: "test-model".into(),
+            proposal_registry: None,
             now: 1_000,
         }
     }

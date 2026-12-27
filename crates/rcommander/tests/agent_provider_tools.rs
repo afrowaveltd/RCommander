@@ -1206,3 +1206,229 @@ fn resource_inspection_reports_process_local_scope_without_private_workloads() {
     );
     assert_eq!(fx.server.request_count(), 0);
 }
+
+// ---------------------------------------------------------------------------
+// 2C.1: scoped owner grants, agent identity and independent configuration recovery with an
+// unrelated invalid connection kept visible.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn owner_scoped_grants_agent_identity_and_independent_recovery_preserve_unrelated_invalid_state() {
+    let mut fx = fixture();
+    // Add a connection that makes the whole catalogue invalid today (empty base URL), unrelated
+    // to the connection we ask the agent to repair.
+    fx.model
+        .settings
+        .agent
+        .model_catalog
+        .connections
+        .push(ProviderConnection {
+            id: "catalog-broken".into(),
+            kind: ProviderKind::Ollama,
+            base_url: String::new(),
+            ..ProviderConnection::default()
+        });
+    let baseline_findings = fx.model.settings.agent.model_catalog.validate_findings();
+    assert!(baseline_findings.iter().any(|finding| {
+        finding.code == "connection.invalid" && finding.subject == "catalog-broken"
+    }));
+    assert!(fx.model.settings.agent.model_catalog.validate().is_err());
+    let before_settings = fx.model.settings.clone();
+
+    // Single connection, single agent, expiring grant.
+    let single_id = fx
+        .model
+        .grant_agent_tool_scope(
+            &rcommander::model::agent_provider_tools::AgentToolGrantRequest {
+                permissions: vec![rc_core::agent_tools::AgentToolPermission::ProviderRepairPropose],
+                any_connection: false,
+                connections: vec!["ollama-broken".into()],
+                any_agent: false,
+                agents: vec!["chat".into()],
+                expires: Some(chrono::Local::now().timestamp() + 3600),
+                label: "repair broken connection".into(),
+            },
+        )
+        .expect("scoped grant created");
+    // Multiple selected connections and explicit all-connections/all-agents grants are recorded
+    // exactly as chosen, never broadened from a narrow request.
+    let multi_id = fx
+        .model
+        .grant_agent_tool_scope(
+            &rcommander::model::agent_provider_tools::AgentToolGrantRequest {
+                permissions: vec![
+                    rc_core::agent_tools::AgentToolPermission::ProviderInventory,
+                    rc_core::agent_tools::AgentToolPermission::ProviderInspect,
+                ],
+                any_connection: false,
+                connections: vec!["ollama-main".into(), "ollama-broken".into()],
+                any_agent: true,
+                agents: Vec::new(),
+                expires: None,
+                label: "two connections all agents".into(),
+            },
+        )
+        .expect("multi-connection grant created");
+    let all_id = fx
+        .model
+        .grant_agent_tool_scope(
+            &rcommander::model::agent_provider_tools::AgentToolGrantRequest {
+                permissions: vec![rc_core::agent_tools::AgentToolPermission::ResourceInspect],
+                any_connection: true,
+                connections: Vec::new(),
+                any_agent: true,
+                agents: Vec::new(),
+                expires: None,
+                label: "all connections all agents".into(),
+            },
+        )
+        .expect("all-connection grant created");
+    let grants = fx.model.agent_tool_grants();
+    let single = grants.iter().find(|grant| grant.id == single_id).unwrap();
+    assert_eq!(single.connections, vec!["ollama-broken".to_string()]);
+    assert_eq!(single.agents, vec!["chat".to_string()]);
+    assert!(!single.allow_any_connection && !single.allow_any_agent);
+    let multi = grants.iter().find(|grant| grant.id == multi_id).unwrap();
+    assert_eq!(
+        multi.connections,
+        vec!["ollama-main".to_string(), "ollama-broken".to_string()]
+    );
+    assert!(multi.allow_any_agent && !multi.allow_any_connection);
+    let all = grants.iter().find(|grant| grant.id == all_id).unwrap();
+    assert!(all.allow_any_connection && all.allow_any_agent);
+    // Independent revocation: revoking one grant leaves the others in place.
+    assert!(fx.model.revoke_agent_tool_grant(&multi_id));
+    let after_revoke = fx.model.agent_tool_grants();
+    assert!(
+        after_revoke
+            .iter()
+            .any(|grant| grant.id == single_id && !grant.revoked)
+    );
+    assert!(
+        after_revoke
+            .iter()
+            .any(|grant| grant.id == multi_id && grant.revoked)
+    );
+    assert!(
+        after_revoke
+            .iter()
+            .any(|grant| grant.id == all_id && !grant.revoked)
+    );
+    assert!(fx.model.revoke_agent_tool_grant(&all_id));
+
+    let proposal_baseline_revision = rc_runtime::configuration::revision(&fx.model.settings);
+    // Propose a repair for ollama-broken although catalog-broken makes the whole catalogue
+    // invalid: the unrelated baseline finding must not block the independent proposal.
+    let response = call(
+        &fx.model,
+        ProviderAgentTool::ProposeRepair,
+        json!({ "connection": "ollama-broken", "kind": "fix_endpoint" }),
+    );
+    assert_eq!(response["status"], "ok", "{response}");
+    let proposals = response["data"]["proposals"].as_array().unwrap();
+    assert!(!proposals.is_empty(), "independent repair is proposed");
+    assert_eq!(
+        fx.model.settings.agent.model_catalog.validate_findings(),
+        baseline_findings,
+        "proposing changed nothing"
+    );
+    let stored = fx.model.agent_repair_proposals();
+    assert_eq!(stored.len(), proposals.len());
+    let stored_proposal = stored
+        .iter()
+        .find(|entry| entry.proposal.proposal.connection_id == "ollama-broken")
+        .expect("stored proposal");
+    let proposal_id = stored_proposal.proposal.proposal.id.clone();
+    assert_eq!(stored_proposal.proposal.binding.agent_id, "chat");
+    assert_eq!(
+        stored_proposal.proposal.binding.connection_id,
+        "ollama-broken"
+    );
+    assert_eq!(
+        stored_proposal.proposal.binding.serving_model_id,
+        fx.model.current_serving_model_id()
+    );
+
+    // Approve by id: applies the exact typed proposal, keeps unrelated invalid state visible.
+    let before_apply_settings = fx.model.settings.clone();
+    let receipt = fx
+        .model
+        .approve_agent_repair_proposal(&proposal_id)
+        .expect("owner approval applies")
+        .expect("configuration patch receipt");
+    assert_eq!(receipt.step_id, "ai.connection.url");
+    let repaired = fx
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .find(|connection| connection.id == "ollama-broken")
+        .unwrap();
+    assert_eq!(repaired.base_url, "http://127.0.0.1:11434");
+    let unchanged_invalid = fx
+        .model
+        .settings
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .find(|connection| connection.id == "catalog-broken")
+        .unwrap();
+    let original_invalid = before_settings
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .find(|connection| connection.id == "catalog-broken")
+        .unwrap();
+    assert_eq!(unchanged_invalid, original_invalid);
+    assert_eq!(
+        fx.model.settings.agent.model_catalog.validate_findings(),
+        baseline_findings,
+        "the unrelated invalid connection remains visible and unchanged"
+    );
+    assert!(fx.model.settings.agent.model_catalog.validate().is_err());
+    // Only the target connection's URL changed in the whole settings tree.
+    let mut expected = before_apply_settings.clone();
+    expected
+        .agent
+        .model_catalog
+        .connections
+        .iter_mut()
+        .find(|connection| connection.id == "ollama-broken")
+        .unwrap()
+        .base_url = "http://127.0.0.1:11434".into();
+    assert_eq!(fx.model.settings, expected);
+    // Applied change is audited with agent and serving model separated, and no credentials.
+    let events = fx.model.audit().read();
+    let apply_event = events
+        .iter()
+        .find(|event| event.operation == "agent-repair:apply")
+        .expect("apply audit event");
+    assert_eq!(apply_event.origin, "agent:chat");
+    assert!(apply_event.note.contains("agent=chat;"));
+    assert!(apply_event.note.contains("model="));
+    assert!(apply_event.note.contains("status=applied"));
+    assert!(apply_event.note.contains("decision=owner"));
+    assert!(!apply_event.note.to_lowercase().contains("not-a-valid-url"));
+    assert!(!apply_event.note.contains("http://"));
+    assert!(!apply_event.note.contains("http://127.0.0.1"));
+    assert!(rc_core::audit::verify(&fx.profile.path().join("audit.log")).is_intact());
+
+    // Revert restores the exact previous settings and leaves the unrelated invalid state visible.
+    fx.model
+        .revert_agent_repair_proposal(&proposal_id)
+        .expect("owner revert");
+    assert_eq!(
+        rc_runtime::configuration::revision(&fx.model.settings),
+        proposal_baseline_revision
+    );
+    assert_eq!(
+        fx.model.settings.agent.model_catalog.validate_findings(),
+        baseline_findings
+    );
+    // Passive guarantee: the loopback fixture received zero requests throughout.
+    assert_eq!(fx.server.request_count(), 0);
+}

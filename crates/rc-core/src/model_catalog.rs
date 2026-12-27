@@ -401,6 +401,35 @@ pub struct SharedQuotaModel {
     pub quota_ids: Vec<String>,
 }
 
+/// One independent validation finding in a model catalogue.
+///
+/// `validate` keeps returning the first error for existing callers; `validate_findings`
+/// enumerates every finding with a stable subject so a configuration change can compare the
+/// baseline with the candidate and refuse only findings the change would newly introduce.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CatalogFinding {
+    /// Stable machine code (`connection.bad_url`, `model.unknown_connection`, …).
+    pub code: String,
+    /// Stable subject (connection/quota/model id or route task).
+    pub subject: String,
+    /// Human-readable detail safe to show: no URL credentials or query string.
+    pub detail: String,
+}
+
+impl CatalogFinding {
+    pub fn new(
+        code: impl Into<String>,
+        subject: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        CatalogFinding {
+            code: code.into(),
+            subject: subject.into(),
+            detail: detail.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogError {
     MissingIdentity,
@@ -652,6 +681,239 @@ impl ModelCatalog {
             }
         }
         Ok(())
+    }
+
+    /// Enumerate every validation finding independently instead of stopping at the first error.
+    ///
+    /// Findings carry stable codes, subjects and URL-safe details so a candidate configuration
+    /// can be compared with its baseline: a repair may remove or leave existing findings but
+    /// must never add a new one (including a changed pre-existing finding). The order is
+    /// deterministic.
+    pub fn validate_findings(&self) -> Vec<CatalogFinding> {
+        use crate::providers::ConnectionError;
+        let mut findings = Vec::new();
+        let mut connections = BTreeSet::new();
+        for connection in &self.connections {
+            let subject = connection.id.clone();
+            if connection.id.trim().is_empty() || connection.id.trim() != connection.id {
+                findings.push(CatalogFinding::new(
+                    "connection.invalid_id",
+                    subject.clone(),
+                    "a connection needs an unpadded, non-empty id",
+                ));
+            }
+            if let Err(error) = connection.validate() {
+                let (code, detail) = match error {
+                    ConnectionError::NoId => {
+                        ("connection.invalid", "the connection has no id".to_string())
+                    }
+                    ConnectionError::PaddedId(id) => (
+                        "connection.invalid",
+                        format!("the connection id “{id}” has surrounding whitespace"),
+                    ),
+                    ConnectionError::NoUrl(id) => (
+                        "connection.invalid",
+                        format!("the connection “{id}” has no base URL"),
+                    ),
+                    ConnectionError::BadUrl { why, .. } => (
+                        "connection.bad_url",
+                        format!("the base URL cannot be used: {why}"),
+                    ),
+                    ConnectionError::QuotaGroupMalformed(id) => (
+                        "connection.invalid",
+                        format!(
+                            "the shared-capacity group of “{id}” is empty or has surrounding whitespace"
+                        ),
+                    ),
+                };
+                findings.push(CatalogFinding::new(code, subject.clone(), detail));
+            }
+            if !connections.insert(connection.id.as_str()) {
+                findings.push(CatalogFinding::new(
+                    "connection.duplicate_id",
+                    subject.clone(),
+                    format!("another connection already uses the id “{subject}”"),
+                ));
+            }
+        }
+        let registry = !self.connections.is_empty();
+        let mut quotas = BTreeSet::new();
+        for quota in &self.quotas {
+            if quota.id.trim().is_empty() {
+                findings.push(CatalogFinding::new(
+                    "quota.missing_id",
+                    quota.id.clone(),
+                    "a quota needs a non-empty id",
+                ));
+            } else if quota.tokens == 0 {
+                findings.push(CatalogFinding::new(
+                    "quota.invalid",
+                    quota.id.clone(),
+                    "a quota must allow at least one token",
+                ));
+            }
+            if !quota.id.trim().is_empty() && !quotas.insert(quota.id.as_str()) {
+                findings.push(CatalogFinding::new(
+                    "quota.duplicate_id",
+                    quota.id.clone(),
+                    format!("another quota already uses the id “{}”", quota.id),
+                ));
+            }
+        }
+        let mut models = BTreeSet::new();
+        let mut bindings = BTreeSet::new();
+        for model in &self.models {
+            let subject = if model.id.trim().is_empty() {
+                format!("{}:{}", model.connection_id, model.model_id)
+            } else {
+                model.id.clone()
+            };
+            let empty_fields: Vec<&str> = [
+                ("id", model.id.as_str()),
+                ("connection_id", model.connection_id.as_str()),
+                ("model_id", model.model_id.as_str()),
+            ]
+            .into_iter()
+            .filter(|(_, value)| value.trim().is_empty())
+            .map(|(name, _)| name)
+            .collect();
+            if !empty_fields.is_empty() {
+                findings.push(CatalogFinding::new(
+                    "model.missing_identity",
+                    subject.clone(),
+                    format!("a model needs {}", empty_fields.join(", ")),
+                ));
+            }
+            if !model.id.trim().is_empty() {
+                let duplicate_id = !models.insert(model.id.as_str());
+                let duplicate_binding =
+                    !bindings.insert((model.connection_id.as_str(), model.model_id.as_str()));
+                if duplicate_id {
+                    findings.push(CatalogFinding::new(
+                        "model.duplicate_id",
+                        model.id.clone(),
+                        format!("another model already uses the id “{}”", model.id),
+                    ));
+                } else if duplicate_binding {
+                    findings.push(CatalogFinding::new(
+                        "model.duplicate_binding",
+                        model.id.clone(),
+                        format!(
+                            "another model already binds connection “{}” to model “{}”",
+                            model.connection_id, model.model_id
+                        ),
+                    ));
+                }
+            }
+            if registry && !connections.contains(model.connection_id.as_str()) {
+                findings.push(CatalogFinding::new(
+                    "model.unknown_connection",
+                    subject.clone(),
+                    format!(
+                        "the model names connection “{}”, which is not configured",
+                        model.connection_id
+                    ),
+                ));
+            }
+            if model.price_class.is_some_and(|price| price > 5) {
+                findings.push(CatalogFinding::new(
+                    "model.invalid_price",
+                    subject.clone(),
+                    "a price class must be between 0 and 5",
+                ));
+            }
+            if model.peak_prices.as_ref().is_some_and(|peak| {
+                peak.start_minute_utc >= 1440
+                    || peak.end_minute_utc > 1440
+                    || peak.start_minute_utc == peak.end_minute_utc
+            }) || model
+                .credit
+                .as_ref()
+                .is_some_and(|credit| credit.observed_at >= credit.valid_until)
+            {
+                findings.push(CatalogFinding::new(
+                    "model.invalid_price",
+                    subject.clone(),
+                    "a price period or credit validity window is invalid",
+                ));
+            }
+            if model.context_tokens == Some(0)
+                || model.provider_context_tokens == Some(0)
+                || model.max_output_tokens == Some(0)
+                || model.probed.as_ref().is_some_and(|probed| {
+                    probed.probed_at <= 0
+                        || probed.architecture_context == Some(0)
+                        || probed.effective_context == Some(0)
+                        || probed.max_generated == Some(0)
+                })
+                || model
+                    .context_tokens
+                    .into_iter()
+                    .chain(model.provider_context_tokens)
+                    .min()
+                    .zip(model.max_output_tokens)
+                    .is_some_and(|(context, output)| output > context)
+            {
+                findings.push(CatalogFinding::new(
+                    "model.invalid_context",
+                    subject.clone(),
+                    "a context or output limit is zero or larger than the context",
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for id in &model.quota_ids {
+                if !quotas.contains(id.as_str()) {
+                    findings.push(CatalogFinding::new(
+                        "model.unknown_quota",
+                        subject.clone(),
+                        format!("the model names quota “{id}”, which is not configured"),
+                    ));
+                }
+                if !seen.insert(id.as_str()) {
+                    findings.push(CatalogFinding::new(
+                        "model.duplicate_quota_reference",
+                        subject.clone(),
+                        format!("the model names quota “{id}” more than once"),
+                    ));
+                }
+            }
+        }
+        let mut tasks = BTreeSet::new();
+        for route in &self.routes {
+            let subject = route.task.clone();
+            if route.task.trim().is_empty() {
+                findings.push(CatalogFinding::new(
+                    "route.missing_identity",
+                    subject.clone(),
+                    "a route needs a non-empty task name",
+                ));
+            } else if !tasks.insert(route.task.as_str()) {
+                findings.push(CatalogFinding::new(
+                    "route.duplicate_task",
+                    subject.clone(),
+                    format!("another route already uses the task “{}”", route.task),
+                ));
+            }
+            let mut seen = BTreeSet::new();
+            for id in &route.model_ids {
+                if !models.contains(id.as_str()) {
+                    findings.push(CatalogFinding::new(
+                        "route.unknown_model",
+                        subject.clone(),
+                        format!("the route names model “{id}”, which is not in the catalogue"),
+                    ));
+                }
+                if !seen.insert(id.as_str()) {
+                    findings.push(CatalogFinding::new(
+                        "route.duplicate_model_reference",
+                        subject.clone(),
+                        format!("the route names model “{id}” more than once"),
+                    ));
+                }
+            }
+        }
+        findings.sort();
+        findings
     }
 }
 

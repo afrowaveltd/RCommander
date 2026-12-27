@@ -1,3 +1,85 @@
+## 2026-12-27 — Milestone 2C.1: Scoped agent permissions, human repair review and independent configuration recovery
+
+**Goal.** Extend the 2C passive provider tools with explicit connection- and agent-scoped
+owner permission management, a clear separation between the requesting agent and its
+serving model, an owner review surface over runtime-held original typed repair proposals
+(approve/apply, reject, open manual settings, revert) with full revalidation and audit, and
+safe independent configuration recovery that preserves global invariants and unrelated
+invalid states. Milestone 2D was assessed separately and not started.
+
+**Branch / commits.** `main`, based on `0752bf7249f4`; commits/integration recorded below.
+
+**Changed / new files.**
+- New: `Docs/AgentPermissionsAndRecovery-2026-12-27.md`,
+  `Docs/Milestone2DSetupAssistantAssessment-2026-12-27.md`.
+- Changed: `crates/rc-core/src/{agent_soul.rs,agent_tools.rs,model_catalog.rs}`,
+  `crates/rc-runtime/src/{agent_provider_tools.rs,agent_provider_tools/tests.rs,configuration.rs,native/provider_tools.rs}`,
+  `crates/rcommander/src/model/{agent_provider_tools.rs,agentflow.rs,dialogs.rs,mod.rs,provider_guide.rs,souls.rs}`,
+  `crates/rcommander/src/ui/dialogs.rs`, `ui/dialogs/plugins_tests.rs`,
+  `crates/rcommander/tests/agent_provider_tools.rs`,
+  both locale trees `{locales,crates/rc-i18n/locales}/{en,cs,ar}.toml`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+
+**Decisions.**
+- Agent scope is an additive field on the existing grant store (`agents` +
+  `allow_any_agent`), not a new identity/permission system. Missing fields in 2C settings
+  deserialize as profile-wide (`true`), preserving prior effective scope. Logical identities
+  reuse `chat` (SOUL key), the Bootstrap qualification and explicit existing ids; the serving
+  catalogue model is audit/display only. Legacy agent-less authorization accepts only broad
+  grants; tools use `authorize_for`/`revalidate_for` with the live agent.
+- The owner UI creates new grants from explicit form choices (never widens an existing one);
+  individual/collective revocation updates the live store and options draft. Progressive
+  disclosure keeps ordinary use simple; validation errors grant nothing.
+- Original typed proposals live in `AgentProposalRegistry` (session-scoped, bounded 64),
+  published only after authorization/revalidation; duplicate id does not overwrite. Owner
+  actions address ids and apply the stored original; registry integrity rejects changed
+  copies. `ProposalBinding` adds preparing agent and serving model; existing fingerprint,
+  credential-generation, grant and baseline revalidation remains authoritative before apply.
+  `ApplyReceipt`/revert behavior preserved; owner decisions add `agent-repair:apply|reject|revert`
+  hash-chained audit events (no values/URLs/secrets).
+- Independent recovery is implemented as baseline-vs-candidate catalogue finding comparison
+  (`CatalogFinding` multiset subset) in both `propose` and `apply`; existing `validate()`
+  stays unchanged, unrelated findings remain visible, global invariants are still enforced
+  with explicit finding detail/subject on refusal.
+
+**Verification (working tree on base `0752bf7249f4`; code commit recorded below).**
+- Preliminary: `origin/main` = `0752bf7249f4`; hosted CI 0752bf72 Quality gates
+  52094941125 success; 2C b19fb30e Quality gates 52091334107 + Linux UI regressions
+  52091334090 success. WSL health check passed (ext4 rw, 897G free, `/mnt/e` 29G free,
+  home writable, no current-boot I/O/read-only errors); previous WSL incremental cache in
+  `~/.cache/rc-2c-target` caused a rustc 1.101.0 ICE, so a fresh `~/.cache/rc-2c1-target`
+  with `CARGO_INCREMENTAL=0` was used without deleting user data or resetting the distro.
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  exit 0.
+- Focused: rc-core agent_tools 8/8, model_catalog 12/12; rc-runtime agent_provider_tools
+  24/24, configuration 21/21; rcommander model agent_provider_tools 6/6,
+  `ui::dialogs::plugins_tests` 7/7, integration `agent_provider_tools` 7/7, `i18n_keys` 5/5.
+- Windows 11 clean full workspace (isolated profile, no concurrent builds, `--no-fail-fast`):
+  4568 passed / 2 failed / 45 ignored / 81 targets. The two failures are pre-existing
+  timing/race-sensitive tests unrelated to 2C.1 (`model::hf_download::tests::queue_defaults_to_one_transfer_and_recovers_the_whole_queue_after_restart`,
+  `provider_capability_inspection::cancelled_metadata_attempt_cannot_overwrite_or_remove_retried_evidence`);
+  both passed immediately in isolation (1/1 each). All 2C.1 tests passed; rc-research
+  135/135 passed (instability not reproduced). An earlier concurrent run had additional
+  timeout failures in clipboard/broker tests, all passing in isolation.
+- WSL Debian 13 Rust 1.101.0 full workspace clean run: Debian 13 Rust 1.101.0 full workspace clean run with fresh target and `CARGO_INCREMENTAL=0`: **4676 passed / 0 failed / 55 ignored / 81 targets**, exit 0 (Unix-only tests included; ignore counts differ from Windows).
+- Release workspace build finished (6m 02s under initial load); release CLI smoke on
+  isolated profile succeeded (`--version`, providers list ok/empty, resources status
+  process-local, guide-tree ok/passive/19 chapters, config list ok).
+- Hosted CI on pushed 2C.1 commit: pending at commit time; final hosted CI results recorded in the follow-up docs/status commit.
+
+**Remaining limitations / unverified.**
+- Proposals are session-scoped and not persisted; restart clears them.
+- Owner review lives in `Options → Security`; dedicated Setup Guide/chat surface is 2D.
+- Revert follows the existing `ApplyReceipt` rule: a later settings edit (including grant
+  creation/revocation, which writes settings) makes revert stale instead of overwriting newer
+  settings.
+- Independent recovery compares model-catalogue validation findings; there was no separate
+  general settings validator. New global invariants must be expressed as findings.
+- No live provider/engine/cloud contact, paid inference, download or publication; MCP/ACP,
+  active provider management and 2D are not started. Full clean Windows workspace still has
+  the two unrelated pre-existing flaky tests above; hosted CI is the final cross-platform
+  gate for the pushed revision.
+
 ## 2026-12-27 — Milestone 2C: Agent-facing provider inspection, diagnostics and typed repair proposals
 
 **Goal.** Let authorized agents passively inspect provider connections/models, reuse the staged

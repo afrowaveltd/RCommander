@@ -150,6 +150,19 @@ pub struct AgentToolGrant {
     /// Cover every configured connection, present and future.
     #[serde(default)]
     pub allow_any_connection: bool,
+    /// Agent identities this grant covers. Empty with `allow_any_agent` covers every agent in
+    /// this profile (the 2C legacy semantics).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<String>,
+    /// Cover every agent in this profile, present and future.
+    ///
+    /// A grant saved by 2C has no such field; it was profile-wide (one built-in chat agent), so
+    /// a missing value deserialises as `true` rather than silently narrowing existing grants.
+    /// A newly constructed grant defaults to the same profile-wide scope until narrowed with
+    /// [`AgentToolGrant::agent`] / [`AgentToolGrant::agents`]; the owner UI always selects a
+    /// scope explicitly.
+    #[serde(default = "legacy_allow_any_agent")]
+    pub allow_any_agent: bool,
     /// Unix timestamp after which the grant is dead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<i64>,
@@ -158,8 +171,16 @@ pub struct AgentToolGrant {
     pub revoked: bool,
 }
 
+fn legacy_allow_any_agent() -> bool {
+    true
+}
+
 impl AgentToolGrant {
     /// A grant for one or more exact permissions, with no connection scope until one is added.
+    ///
+    /// The agent scope stays profile-wide (`allow_any_agent: true`) until narrowed with
+    /// [`AgentToolGrant::agent`] or [`AgentToolGrant::agents`]. This preserves the effective
+    /// scope of every 2C grant; the owner-facing form chooses the agent scope explicitly.
     pub fn new(
         id: impl Into<String>,
         label: impl Into<String>,
@@ -171,6 +192,8 @@ impl AgentToolGrant {
             permissions: permissions.iter().copied().collect(),
             connections: Vec::new(),
             allow_any_connection: false,
+            agents: Vec::new(),
+            allow_any_agent: true,
             expires: None,
             revoked: false,
         }
@@ -189,6 +212,60 @@ impl AgentToolGrant {
     pub fn any_connection(mut self) -> Self {
         self.allow_any_connection = true;
         self
+    }
+
+    /// Restrict the grant to one agent identity, replacing any broader agent scope.
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.allow_any_agent = false;
+        self.agents.clear();
+        let agent = agent.into();
+        if !agent.is_empty() {
+            self.agents.push(agent);
+        }
+        self
+    }
+
+    /// Restrict the grant to an explicit list of agent identities.
+    pub fn agents<I, S>(mut self, agents: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allow_any_agent = false;
+        self.agents.clear();
+        for agent in agents {
+            let agent = agent.into();
+            if !agent.is_empty() && !self.agents.contains(&agent) {
+                self.agents.push(agent);
+            }
+        }
+        self
+    }
+
+    /// Cover every agent in this profile (explicit broader group).
+    pub fn any_agent(mut self) -> Self {
+        self.allow_any_agent = true;
+        self.agents.clear();
+        self
+    }
+
+    /// True when this grant's agent scope covers `agent`.
+    pub fn allows_agent(&self, agent: &str) -> bool {
+        if self.allow_any_agent {
+            return true;
+        }
+        !agent.is_empty() && self.agents.iter().any(|known| known == agent)
+    }
+
+    /// True when this grant covers `permission`, `agent` and `connection` at `now`.
+    pub fn covers_for(
+        &self,
+        permission: AgentToolPermission,
+        agent: &str,
+        connection: Option<&str>,
+        now: i64,
+    ) -> bool {
+        self.covers(permission, connection, now) && self.allows_agent(agent)
     }
 
     /// Expire the grant after the given unix timestamp.
@@ -237,6 +314,8 @@ pub enum AgentToolDenialReason {
     PermissionRequired,
     /// A grant carries the permission, but not for this connection target.
     TargetOutOfScope,
+    /// A grant carries the permission, but not for the requesting agent.
+    AgentOutOfScope,
     /// The grant that covered this permission was revoked.
     GrantRevoked,
     /// The grant that covered this permission expired.
@@ -248,6 +327,7 @@ impl AgentToolDenialReason {
         match self {
             AgentToolDenialReason::PermissionRequired => "permission_required",
             AgentToolDenialReason::TargetOutOfScope => "target_out_of_scope",
+            AgentToolDenialReason::AgentOutOfScope => "agent_out_of_scope",
             AgentToolDenialReason::GrantRevoked => "grant_revoked",
             AgentToolDenialReason::GrantExpired => "grant_expired",
         }
@@ -258,6 +338,7 @@ impl AgentToolDenialReason {
         match self {
             AgentToolDenialReason::PermissionRequired => "agent.tool.deny.permission_required",
             AgentToolDenialReason::TargetOutOfScope => "agent.tool.deny.target_out_of_scope",
+            AgentToolDenialReason::AgentOutOfScope => "agent.tool.deny.agent_out_of_scope",
             AgentToolDenialReason::GrantRevoked => "agent.tool.deny.grant_revoked",
             AgentToolDenialReason::GrantExpired => "agent.tool.deny.grant_expired",
         }
@@ -270,6 +351,8 @@ pub struct AgentToolDenial {
     pub reason: AgentToolDenialReason,
     pub permission: AgentToolPermission,
     pub connection: Option<String>,
+    /// Requesting agent identity, when the refusal is about the agent scope or for audit.
+    pub agent: Option<String>,
 }
 
 impl AgentToolDenial {
@@ -298,6 +381,10 @@ impl AgentToolDenial {
             (AgentToolDenialReason::TargetOutOfScope, None) => format!(
                 "The permission “{permission}” does not cover this target. Ask the owner for a \
                  grant that includes it; nothing was inspected, contacted or changed."
+            ),
+            (AgentToolDenialReason::AgentOutOfScope, _) => format!(
+                "The permission “{permission}” is not granted to this agent. Ask the owner for a \
+                 grant that includes this agent; nothing was inspected, contacted or changed."
             ),
             (AgentToolDenialReason::GrantRevoked, _) => format!(
                 "The grant for permission “{permission}” was revoked. No result was published and \
@@ -395,9 +482,37 @@ impl AgentToolPermissions {
         changed
     }
 
-    /// Check one operation at execution time.
+    /// Check one operation at execution time for a known requesting agent.
+    ///
+    /// The agent identity is independent of the model serving it: a grant scoped to agent A
+    /// works for A under any model and never for agent B under the same model.
+    pub fn authorize_for(
+        &self,
+        agent: &str,
+        permission: AgentToolPermission,
+        connection: Option<&str>,
+        now: i64,
+    ) -> Result<AgentToolAuthorization, AgentToolDenial> {
+        self.authorize_inner(Some(agent), permission, connection, now)
+    }
+
+    /// Backward-compatible one-shot check without an agent identity.
+    ///
+    /// Only a grant that explicitly covers every agent (`allow_any_agent`) can satisfy this, so
+    /// an agent-scoped grant is never silently treated as broad. Tools always call
+    /// [`Self::authorize_for`] with the live requesting agent.
     pub fn authorize(
         &self,
+        permission: AgentToolPermission,
+        connection: Option<&str>,
+        now: i64,
+    ) -> Result<AgentToolAuthorization, AgentToolDenial> {
+        self.authorize_inner(None, permission, connection, now)
+    }
+
+    fn authorize_inner(
+        &self,
+        agent: Option<&str>,
         permission: AgentToolPermission,
         connection: Option<&str>,
         now: i64,
@@ -407,10 +522,16 @@ impl AgentToolPermissions {
             .iter()
             .filter(|grant| grant.permissions.contains(&permission))
             .collect();
-        if let Some(active) = matching
-            .iter()
-            .find(|grant| grant.covers(permission, connection, now))
-        {
+        let agent_matches = |grant: &&AgentToolGrant| match agent {
+            Some(agent) => grant.allows_agent(agent),
+            None => grant.allow_any_agent,
+        };
+        let active = matching.iter().find(|grant| {
+            agent_matches(grant)
+                && grant.covers(permission, connection, now)
+                && agent.is_none_or(|agent| grant.covers_for(permission, agent, connection, now))
+        });
+        if let Some(active) = active {
             return Ok(AgentToolAuthorization {
                 permission,
                 connection: connection.map(str::to_string),
@@ -421,15 +542,29 @@ impl AgentToolPermissions {
             reason,
             permission,
             connection: connection.map(str::to_string),
+            agent: agent.map(str::to_string),
         };
+        if matching.is_empty() {
+            return Err(denial(AgentToolDenialReason::PermissionRequired));
+        }
+        let agent_targeted: Vec<&&AgentToolGrant> = matching
+            .iter()
+            .filter(|grant| agent_matches(grant))
+            .collect();
+        if agent_targeted.is_empty() {
+            return Err(denial(AgentToolDenialReason::AgentOutOfScope));
+        }
         let could_cover = |grant: &&AgentToolGrant| match connection {
             None => true,
             Some(id) => {
                 grant.allow_any_connection || grant.connections.iter().any(|known| known == id)
             }
         };
-        let targeted: Vec<&&AgentToolGrant> =
-            matching.iter().filter(|grant| could_cover(grant)).collect();
+        let targeted: Vec<&&AgentToolGrant> = agent_targeted
+            .iter()
+            .copied()
+            .filter(|grant| could_cover(grant))
+            .collect();
         if targeted.iter().any(|grant| grant.revoked) {
             return Err(denial(AgentToolDenialReason::GrantRevoked));
         }
@@ -439,16 +574,26 @@ impl AgentToolPermissions {
         {
             return Err(denial(AgentToolDenialReason::GrantExpired));
         }
-        if !matching.is_empty() {
-            return Err(denial(AgentToolDenialReason::TargetOutOfScope));
-        }
-        Err(denial(AgentToolDenialReason::PermissionRequired))
+        Err(denial(AgentToolDenialReason::TargetOutOfScope))
     }
 
-    /// Re-check an authorization obtained earlier, immediately before publishing a result.
+    /// Re-check an authorization obtained earlier, for the exact requesting agent, immediately
+    /// before publishing a result.
     ///
-    /// Revocation, expiry, a removed grant or a changed target all fail here. A pending result
-    /// must be discarded rather than returned when this fails.
+    /// Revocation, expiry, a removed grant, a changed target or a changed agent scope all fail
+    /// here. A pending result must be discarded rather than returned when this fails.
+    pub fn revalidate_for(
+        &self,
+        authorization: &AgentToolAuthorization,
+        permission: AgentToolPermission,
+        agent: &str,
+        connection: Option<&str>,
+        now: i64,
+    ) -> Result<(), AgentToolDenial> {
+        self.revalidate_inner(authorization, permission, Some(agent), connection, now)
+    }
+
+    /// Backward-compatible re-check without an agent identity; only a broad grant can match.
     pub fn revalidate(
         &self,
         authorization: &AgentToolAuthorization,
@@ -456,10 +601,22 @@ impl AgentToolPermissions {
         connection: Option<&str>,
         now: i64,
     ) -> Result<(), AgentToolDenial> {
+        self.revalidate_inner(authorization, permission, None, connection, now)
+    }
+
+    fn revalidate_inner(
+        &self,
+        authorization: &AgentToolAuthorization,
+        permission: AgentToolPermission,
+        agent: Option<&str>,
+        connection: Option<&str>,
+        now: i64,
+    ) -> Result<(), AgentToolDenial> {
         let denial = |reason| AgentToolDenial {
             reason,
             permission,
             connection: connection.map(str::to_string),
+            agent: agent.map(str::to_string),
         };
         if authorization.permission != permission
             || authorization.connection.as_deref() != connection
@@ -483,13 +640,34 @@ impl AgentToolPermissions {
         if grant.expires.is_some_and(|expires| now >= expires) {
             return Err(denial(AgentToolDenialReason::GrantExpired));
         }
-        if !grant.covers(permission, connection, now) {
+        let agent_ok = match agent {
+            Some(agent) => grant.allows_agent(agent),
+            None => grant.allow_any_agent,
+        };
+        if !agent_ok {
+            return Err(denial(AgentToolDenialReason::AgentOutOfScope));
+        }
+        if !grant.covers(permission, connection, now)
+            || agent.is_some_and(|agent| !grant.covers_for(permission, agent, connection, now))
+        {
             return Err(denial(AgentToolDenialReason::TargetOutOfScope));
         }
         Ok(())
     }
 
-    /// Convenience for a one-shot check.
+    /// Convenience for a one-shot check for a known agent.
+    pub fn is_granted_for(
+        &self,
+        agent: &str,
+        permission: AgentToolPermission,
+        connection: Option<&str>,
+        now: i64,
+    ) -> bool {
+        self.authorize_for(agent, permission, connection, now)
+            .is_ok()
+    }
+
+    /// Convenience for a one-shot check; only a broad grant can satisfy it.
     pub fn is_granted(
         &self,
         permission: AgentToolPermission,
@@ -801,6 +979,247 @@ mod tests {
                 .grants_for(AgentToolPermission::ProviderInventory)
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn agent_scoped_grant_allows_only_named_agents_and_legacy_grants_stay_profile_wide() {
+        let permissions = AgentToolPermissions::from_grants(vec![
+            AgentToolGrant::new(
+                "g-chat",
+                "chat only",
+                &[AgentToolPermission::ProviderInspect],
+            )
+            .connection("ollama")
+            .agent("chat"),
+        ]);
+        let now = 1_000;
+        assert!(permissions.is_granted_for(
+            "chat",
+            AgentToolPermission::ProviderInspect,
+            Some("ollama"),
+            now
+        ));
+        assert_eq!(
+            permissions
+                .authorize_for(
+                    "other-agent",
+                    AgentToolPermission::ProviderInspect,
+                    Some("ollama"),
+                    now
+                )
+                .unwrap_err()
+                .reason,
+            AgentToolDenialReason::AgentOutOfScope
+        );
+        // The legacy agent-less authorize never treats an agent-scoped grant as broad.
+        assert_eq!(
+            permissions
+                .authorize(AgentToolPermission::ProviderInspect, Some("ollama"), now)
+                .unwrap_err()
+                .reason,
+            AgentToolDenialReason::AgentOutOfScope
+        );
+        let message = permissions
+            .authorize_for(
+                "other-agent",
+                AgentToolPermission::ProviderInspect,
+                Some("ollama"),
+                now,
+            )
+            .unwrap_err()
+            .message();
+        assert!(message.contains("provider.inspect"));
+        assert!(
+            !message.contains("chat"),
+            "the refusal must not reveal another agent id: {message}"
+        );
+
+        // Old 2C JSON has no agent fields and stays profile-wide (it was already broad).
+        let legacy: AgentToolGrant = serde_json::from_value(serde_json::json!({
+            "id": "g-legacy",
+            "label": "legacy",
+            "permissions": ["provider.inspect"],
+            "connections": ["ollama"],
+            "allow_any_connection": false,
+            "expires": null,
+            "revoked": false
+        }))
+        .unwrap();
+        assert!(legacy.allow_any_agent);
+        let restored = AgentToolPermissions::from_grants(vec![legacy]);
+        assert!(restored.is_granted_for(
+            "anything",
+            AgentToolPermission::ProviderInspect,
+            Some("ollama"),
+            now
+        ));
+
+        // A narrowed grant round-trips with its explicit agents and never covers anyone else.
+        let scoped = AgentToolGrant::new("g-two", "two", &[AgentToolPermission::ResourceInspect])
+            .any_connection()
+            .agents(["agent-a", "agent-b"]);
+        let encoded = serde_json::to_value(&scoped).unwrap();
+        assert_eq!(encoded["allow_any_agent"], false);
+        assert_eq!(encoded["agents"], serde_json::json!(["agent-a", "agent-b"]));
+        let decoded: AgentToolGrant = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, scoped);
+        let two = AgentToolPermissions::from_grants(vec![decoded]);
+        assert!(two.is_granted_for("agent-a", AgentToolPermission::ResourceInspect, None, now));
+        assert!(!two.is_granted_for("agent-c", AgentToolPermission::ResourceInspect, None, now));
+        // Explicit broad selection clears the specific list.
+        let broad = AgentToolGrant::new(
+            "g-all-agents",
+            "all",
+            &[AgentToolPermission::ResourceInspect],
+        )
+        .any_connection()
+        .agent("agent-a")
+        .any_agent();
+        assert!(broad.allow_any_agent);
+        assert!(broad.agents.is_empty());
+        assert!(broad.allows_agent("agent-z"));
+    }
+
+    #[test]
+    fn revalidation_tracks_agent_scope_changes_and_independent_revocation() {
+        let permissions = AgentToolPermissions::from_grants(vec![
+            AgentToolGrant::new(
+                "g-a",
+                "agent a",
+                &[
+                    AgentToolPermission::ProviderDiagnostics,
+                    AgentToolPermission::ProviderInventory,
+                ],
+            )
+            .connection("ollama")
+            .agent("agent-a"),
+            AgentToolGrant::new(
+                "g-b",
+                "agent b",
+                &[AgentToolPermission::ProviderDiagnostics],
+            )
+            .connection("ollama")
+            .agent("agent-b"),
+        ]);
+        let now = 1_000;
+        let authorization = permissions
+            .authorize_for(
+                "agent-a",
+                AgentToolPermission::ProviderDiagnostics,
+                Some("ollama"),
+                now,
+            )
+            .unwrap();
+        assert_eq!(authorization.grant_id, "g-a");
+        assert!(
+            permissions
+                .revalidate_for(
+                    &authorization,
+                    AgentToolPermission::ProviderDiagnostics,
+                    "agent-a",
+                    Some("ollama"),
+                    now
+                )
+                .is_ok()
+        );
+        // The same authorization cannot be revalidated for another agent.
+        assert_eq!(
+            permissions
+                .revalidate_for(
+                    &authorization,
+                    AgentToolPermission::ProviderDiagnostics,
+                    "agent-b",
+                    Some("ollama"),
+                    now
+                )
+                .unwrap_err()
+                .reason,
+            AgentToolDenialReason::AgentOutOfScope
+        );
+        // Revoking agent A's grant leaves agent B's independent grant untouched.
+        assert!(permissions.revoke("g-a"));
+        assert_eq!(
+            permissions
+                .revalidate_for(
+                    &authorization,
+                    AgentToolPermission::ProviderDiagnostics,
+                    "agent-a",
+                    Some("ollama"),
+                    now
+                )
+                .unwrap_err()
+                .reason,
+            AgentToolDenialReason::GrantRevoked
+        );
+        assert!(permissions.is_granted_for(
+            "agent-b",
+            AgentToolPermission::ProviderDiagnostics,
+            Some("ollama"),
+            now
+        ));
+        // Expiry is reported for the requesting agent and fails closed.
+        let expiring = AgentToolPermissions::from_grants(vec![
+            AgentToolGrant::new("g-exp", "expiring", &[AgentToolPermission::ProviderInspect])
+                .connection("ollama")
+                .agent("agent-a")
+                .until(2_000),
+        ]);
+        assert_eq!(
+            expiring
+                .authorize_for(
+                    "agent-a",
+                    AgentToolPermission::ProviderInspect,
+                    Some("ollama"),
+                    2_000
+                )
+                .unwrap_err()
+                .reason,
+            AgentToolDenialReason::GrantExpired
+        );
+    }
+
+    #[test]
+    fn settings_with_2c_grants_load_without_silently_narrowing_or_broadening_them() {
+        let mut settings = crate::config::Settings::default();
+        let mut encoded = serde_json::to_value(&settings).unwrap();
+        encoded["agent"]["agent_tool_grants"] = serde_json::json!([
+            {
+                "id": "legacy-grant",
+                "label": "2C owner grant",
+                "permissions": ["provider.inventory", "provider.inspect"],
+                "connections": ["ollama"],
+                "allow_any_connection": false,
+                "expires": null,
+                "revoked": false
+            }
+        ]);
+        settings = serde_json::from_value(encoded).unwrap();
+        assert_eq!(settings.agent.agent_tool_grants.len(), 1);
+        let grant = &settings.agent.agent_tool_grants[0];
+        assert!(grant.allow_any_agent);
+        assert!(grant.agents.is_empty());
+        let permissions =
+            AgentToolPermissions::from_grants(settings.agent.agent_tool_grants.clone());
+        assert!(permissions.is_granted_for(
+            "chat",
+            AgentToolPermission::ProviderInventory,
+            Some("ollama"),
+            100
+        ));
+        assert!(permissions.is_granted_for(
+            "any-future-agent",
+            AgentToolPermission::ProviderInspect,
+            Some("ollama"),
+            100
+        ));
+        // Saving and loading keeps the explicit profile-wide marker instead of losing it.
+        let round_trip: crate::config::Settings =
+            toml::from_str(&toml::to_string(&settings).unwrap()).unwrap();
+        assert!(round_trip.agent.agent_tool_grants[0].allow_any_agent);
+        assert_eq!(
+            round_trip.agent.agent_tool_grants,
+            settings.agent.agent_tool_grants
         );
     }
 }

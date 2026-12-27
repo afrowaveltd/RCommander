@@ -2301,6 +2301,37 @@ impl SoulOptionsState {
     }
 }
 
+/// Owner-facing form for scoped provider-tool grants (Milestone 2C.1).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderToolGrantForm {
+    pub permissions: std::collections::BTreeSet<rc_core::agent_tools::AgentToolPermission>,
+    pub all_connections: bool,
+    pub connections: std::collections::BTreeSet<String>,
+    pub all_agents: bool,
+    pub agents: std::collections::BTreeSet<String>,
+    pub custom_agent: String,
+    /// 0 = no expiry; otherwise hours (1, 24, 168).
+    pub expiry_hours: u64,
+    pub status: String,
+    pub status_ok: bool,
+}
+
+impl Default for ProviderToolGrantForm {
+    fn default() -> Self {
+        Self {
+            permissions: std::collections::BTreeSet::new(),
+            all_connections: false,
+            connections: std::collections::BTreeSet::new(),
+            all_agents: false,
+            agents: std::collections::BTreeSet::new(),
+            custom_agent: String::new(),
+            expiry_hours: 0,
+            status: String::new(),
+            status_ok: true,
+        }
+    }
+}
+
 /// Options dialog state: the settings are edited in a copy so Cancel works.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OptionsState {
@@ -2349,6 +2380,9 @@ pub struct OptionsState {
     pub github_view: Option<rc_research::ConnectionView>,
     /// Confirmation typed by the owner before raising MCP trust.
     pub mcp_confirmation: String,
+    /// Scoped provider-tool grant form (2C.1): explicit permissions, connections, agents,
+    /// optional expiry and status; never widens an existing grant.
+    pub provider_tool_form: ProviderToolGrantForm,
 }
 
 impl OptionsState {
@@ -2421,6 +2455,7 @@ impl OptionsState {
             github_status: String::new(),
             github_view: None,
             mcp_confirmation: String::new(),
+            provider_tool_form: ProviderToolGrantForm::default(),
         }
     }
 

@@ -402,10 +402,179 @@ pub struct ProviderToolContext {
     pub permissions: AgentToolPermissions,
     /// Existing audit sink, when audit is enabled.
     pub audit: Option<SharedAuditSink>,
-    /// Which agent is requesting (used in audit records and reservation ownership only).
-    pub agent_identity: String,
+    /// The stable logical agent requesting the operation (for example `chat` or the Bootstrap
+    /// agent qualification). Authorization and audit use this identity; it is independent of
+    /// the model currently serving that agent.
+    pub agent_id: String,
+    /// The catalogue model id currently serving the requesting agent. Audit-only: it never
+    /// grants, widens or narrows a permission.
+    pub model_id: String,
+    /// Runtime-owned store of typed repair proposals prepared by authorized agents. Proposals
+    /// are published here only after the call is authorized and revalidated for publication.
+    pub proposal_registry: Option<AgentProposalRegistry>,
     /// Unix timestamp of this call (controlled clock in tests).
     pub now: i64,
+}
+
+/// Maximum typed agent repair proposals held by the runtime; older terminal entries are pruned
+/// first so the registry stays bounded.
+pub const MAX_STORED_AGENT_PROPOSALS: usize = 64;
+
+/// Owner-review state of one runtime-held typed proposal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AgentProposalState {
+    Pending,
+    Rejected,
+    Applied { receipt: Option<Box<ApplyReceipt>> },
+    Reverted,
+}
+
+impl AgentProposalState {
+    pub fn code(&self) -> &'static str {
+        match self {
+            AgentProposalState::Pending => "pending",
+            AgentProposalState::Rejected => "rejected",
+            AgentProposalState::Applied { .. } => "applied",
+            AgentProposalState::Reverted => "reverted",
+        }
+    }
+
+    pub fn receipt(&self) -> Option<&ApplyReceipt> {
+        match self {
+            AgentProposalState::Applied { receipt } => receipt.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+/// One original typed proposal held under runtime ownership with its owner-review state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StoredAgentProposal {
+    pub proposal: AgentRepairProposal,
+    pub state: AgentProposalState,
+    pub updated_at: i64,
+}
+
+/// Session-scoped runtime ownership of agent-prepared repair proposals.
+///
+/// The UI and owner actions address a proposal by its id; the runtime applies the stored
+/// original, never a copy reconstructed from model output or chat text. Clones share one map.
+/// Proposals are not persisted: after an application restart they are gone, and a stale
+/// baseline could not be applied anyway.
+#[derive(Clone, Debug, Default)]
+pub struct AgentProposalRegistry {
+    inner: Arc<Mutex<BTreeMap<String, StoredAgentProposal>>>,
+}
+
+impl AgentProposalRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Store a proposal after a successful authorized call. An existing id keeps its state
+    /// (an owner rejection or an applied change is never replaced by a re-proposal of the same
+    /// baseline). Returns true when a new entry was inserted.
+    pub fn publish(&self, proposal: AgentRepairProposal, now: i64) -> bool {
+        let id = proposal.proposal.id.clone();
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if map.contains_key(&id) {
+            return false;
+        }
+        map.insert(
+            id,
+            StoredAgentProposal {
+                proposal,
+                state: AgentProposalState::Pending,
+                updated_at: now,
+            },
+        );
+        while map.len() > MAX_STORED_AGENT_PROPOSALS {
+            let oldest_terminal = map
+                .iter()
+                .filter(|(_, stored)| stored.state != AgentProposalState::Pending)
+                .min_by_key(|(_, stored)| stored.updated_at)
+                .map(|(id, _)| id.clone())
+                .or_else(|| map.keys().next().cloned());
+            match oldest_terminal {
+                Some(id) => {
+                    map.remove(&id);
+                }
+                None => break,
+            }
+        }
+        true
+    }
+
+    pub fn get(&self, id: &str) -> Option<StoredAgentProposal> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(id)
+            .cloned()
+    }
+
+    pub fn snapshot(&self) -> Vec<StoredAgentProposal> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Mark a pending proposal rejected. Returns false when it is unknown or not pending.
+    pub fn reject(&self, id: &str, now: i64) -> bool {
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match map.get_mut(id) {
+            Some(stored) if stored.state == AgentProposalState::Pending => {
+                stored.state = AgentProposalState::Rejected;
+                stored.updated_at = now;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Record a successful application of a pending proposal (receipt when the change was a
+    /// configuration patch). Returns false when it is unknown or not pending.
+    pub fn mark_applied(&self, id: &str, receipt: Option<ApplyReceipt>, now: i64) -> bool {
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match map.get_mut(id) {
+            Some(stored) if stored.state == AgentProposalState::Pending => {
+                stored.state = AgentProposalState::Applied {
+                    receipt: receipt.map(Box::new),
+                };
+                stored.updated_at = now;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Record a successful revert of an applied configuration proposal.
+    pub fn mark_reverted(&self, id: &str, now: i64) -> bool {
+        let mut map = self
+            .inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match map.get_mut(id) {
+            Some(stored) if matches!(stored.state, AgentProposalState::Applied { .. }) => {
+                stored.state = AgentProposalState::Reverted;
+                stored.updated_at = now;
+                true
+            }
+            _ => false,
+        }
+    }
 }
 
 /// Run one tool call with the passive service.
@@ -436,7 +605,8 @@ pub fn call_tool_with_publish_hook(
                 "-",
                 Verdict::Denied,
                 &format!(
-                    "permission={}; grant=-; status=denied; reason={}",
+                    "{}permission={}; grant=-; status=denied; reason={}",
+                    audit_identity_prefix(context),
                     permission.code(),
                     problem.reason_code
                 ),
@@ -450,17 +620,18 @@ pub fn call_tool_with_publish_hook(
         request,
     } = target;
     let label = target_name.unwrap_or_else(|| "-".to_string());
-    let authorization =
-        match context
-            .permissions
-            .authorize(permission, target_connection.as_deref(), context.now)
-        {
-            Ok(authorization) => authorization,
-            Err(denial) => {
-                audit_denial(context, tool, &denial, "denied");
-                return denied_envelope(tool, &denial);
-            }
-        };
+    let authorization = match context.permissions.authorize_for(
+        &context.agent_id,
+        permission,
+        target_connection.as_deref(),
+        context.now,
+    ) {
+        Ok(authorization) => authorization,
+        Err(denial) => {
+            audit_denial(context, tool, &denial, "denied");
+            return denied_envelope(tool, &denial);
+        }
+    };
     let computed = match request {
         ParsedRequest::Inventory(args) => inventory(context, &authorization, args),
         ParsedRequest::Inspect(args) => inspect(context, &authorization, args),
@@ -471,9 +642,10 @@ pub fn call_tool_with_publish_hook(
     };
     hook();
     // Revalidate the exact authorization before publishing anything that was computed.
-    if let Err(denial) = context.permissions.revalidate(
+    if let Err(denial) = context.permissions.revalidate_for(
         &authorization,
         permission,
+        &context.agent_id,
         target_connection.as_deref(),
         context.now,
     ) {
@@ -481,18 +653,27 @@ pub fn call_tool_with_publish_hook(
         return denied_envelope(tool, &denial);
     }
     match computed {
-        Computed::Ok(data) => {
+        Computed::Ok { data, proposals } => {
             if !result_scope_still_authorized(context, tool, &authorization, &data) {
                 let denial = AgentToolDenial {
                     reason: rc_core::agent_tools::AgentToolDenialReason::GrantRevoked,
                     permission,
                     connection: target_connection.clone(),
+                    agent: Some(context.agent_id.clone()),
                 };
                 audit_denial(context, tool, &denial, "stale");
                 return denied_envelope(tool, &denial);
             }
+            // Publish typed proposals only after every authorization check has passed; a
+            // withheld or revoked result must not leave an actionable proposal in the registry.
+            if let Some(registry) = &context.proposal_registry {
+                for proposal in &proposals {
+                    registry.publish(proposal.clone(), context.now);
+                }
+            }
             let note = format!(
-                "permission={}; grant={}; status=ok; target={}; passive=true{}",
+                "{}permission={}; grant={}; status=ok; target={}; passive=true{}",
+                audit_identity_prefix(context),
                 permission.code(),
                 authorization.grant_id,
                 label,
@@ -507,7 +688,8 @@ pub fn call_tool_with_publish_hook(
             message,
         } => {
             let note = format!(
-                "permission={}; grant={}; status=not_found; reason={}; target={}",
+                "{}permission={}; grant={}; status=not_found; reason={}; target={}",
+                audit_identity_prefix(context),
                 permission.code(),
                 authorization.grant_id,
                 reason_code,
@@ -536,7 +718,8 @@ fn result_scope_still_authorized(
                     row.get("connection_id")
                         .and_then(Value::as_str)
                         .is_some_and(|id| {
-                            context.permissions.is_granted(
+                            context.permissions.is_granted_for(
+                                &context.agent_id,
                                 AgentToolPermission::ProviderInventory,
                                 Some(id),
                                 context.now,
@@ -557,7 +740,8 @@ fn result_scope_still_authorized(
             }
             rows.iter().all(
                 |row| match row.get("connection_id").and_then(Value::as_str) {
-                    Some(id) => context.permissions.is_granted(
+                    Some(id) => context.permissions.is_granted_for(
+                        &context.agent_id,
                         AgentToolPermission::SetupGuideInspect,
                         Some(id),
                         context.now,
@@ -570,6 +754,35 @@ fn result_scope_still_authorized(
     }
 }
 
+/// Audit identity prefix: the logical agent and the model currently serving it are recorded
+/// separately, so an agent is never equated with its model and both remain accountable.
+fn audit_identity_prefix(context: &ProviderToolContext) -> String {
+    format!(
+        "agent={}; model={}; ",
+        safe_audit_id(&context.agent_id),
+        safe_audit_id(&context.model_id)
+    )
+}
+
+fn safe_audit_id(id: &str) -> String {
+    let cleaned: String = id
+        .chars()
+        .map(|character| {
+            if character.is_control() || character == ';' || character == '=' {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() <= 80 {
+        trimmed.to_string()
+    } else {
+        trimmed.chars().take(79).collect::<String>() + "…"
+    }
+}
+
 fn audit_event(
     context: &ProviderToolContext,
     tool: ProviderAgentTool,
@@ -579,7 +792,7 @@ fn audit_event(
 ) {
     if let Some(audit) = &context.audit {
         audit.record(
-            &context.agent_identity,
+            &format!("agent:{}", context.agent_id),
             &format!("provider-tool:{}", tool.permission().code()),
             target,
             "agent-tool",
@@ -596,7 +809,8 @@ fn audit_denial(
     status: &str,
 ) {
     let note = format!(
-        "permission={}; grant=-; status={}; reason={}",
+        "{}permission={}; grant=-; status={}; reason={}",
+        audit_identity_prefix(context),
         denial.permission.code(),
         status,
         denial.code()
@@ -1023,12 +1237,22 @@ fn parse_call(
 // ---------------------------------------------------------------------------
 
 enum Computed {
-    Ok(Value),
+    Ok {
+        data: Value,
+        proposals: Vec<AgentRepairProposal>,
+    },
     NotFound {
         reason_code: &'static str,
         message_key: &'static str,
         message: String,
     },
+}
+
+fn ok_value(data: Value) -> Computed {
+    Computed::Ok {
+        data,
+        proposals: Vec::new(),
+    }
 }
 
 fn not_found(
@@ -1252,7 +1476,7 @@ fn inventory(
     let next = args.offset + page.len();
     let next_cursor = (next < total).then(|| format!("v1:{next}"));
     let _ = authorization;
-    Computed::Ok(json!({
+    ok_value(json!({
         "total": total,
         "returned": page.len(),
         "next_cursor": next_cursor,
@@ -1587,7 +1811,7 @@ fn inspect(
             .collect();
         data["operations"] = json!(rows);
     }
-    Computed::Ok(data)
+    ok_value(data)
 }
 
 fn sanitized_url(url: &str) -> String {
@@ -1843,7 +2067,7 @@ fn diagnose(context: &ProviderToolContext, args: DiagnoseArgs) -> Computed {
         model.as_ref(),
         &environment,
     );
-    Computed::Ok(diagnosis_view(
+    ok_value(diagnosis_view(
         &diagnosis,
         model.as_ref().map(|model| model.id.as_str()),
     ))
@@ -1973,7 +2197,7 @@ fn guide(
                     "goal_aliases": step.goal_aliases,
                 })
             });
-        return Computed::Ok(json!({
+        return ok_value(json!({
             "level": level_code(args.level),
             "chapter": chapter_view(chapter, true),
             "children": children.iter().map(|chapter| chapter_view(chapter, false)).collect::<Vec<_>>(),
@@ -2022,7 +2246,7 @@ fn guide(
         .map(|chapter| chapter_view(chapter, false))
         .collect();
     let next = args.offset + page.len();
-    Computed::Ok(json!({
+    ok_value(json!({
         "level": level_code(args.level),
         "query": args.search,
         "total": total,
@@ -2158,7 +2382,7 @@ fn resources(context: &ProviderToolContext, args: ResourcesArgs) -> Computed {
     } else {
         Vec::new()
     };
-    Computed::Ok(json!({
+    ok_value(json!({
         "visibility": {
             "reservation_scope": "process_local",
             "cross_process_reservations_visible": false,
@@ -2206,6 +2430,12 @@ pub struct ProposalBinding {
     pub credential_generation: u64,
     pub permission: AgentToolPermission,
     pub grant_id: String,
+    /// Stable logical agent that prepared the proposal (authorization uses this identity).
+    #[serde(default)]
+    pub agent_id: String,
+    /// Serving model id at preparation time (audit/display only, never authorization).
+    #[serde(default)]
+    pub serving_model_id: String,
     pub baseline_revision: u64,
     pub created_at: i64,
 }
@@ -2229,6 +2459,12 @@ pub enum ProposalProblem {
     ModelChanged,
     CredentialChanged,
     ConfigurationChanged,
+    ProposalUnknown,
+    ProposalRejected,
+    ProposalAlreadyApplied,
+    ProposalReverted,
+    ProposalChanged,
+    ProposalNotReversible,
 }
 
 impl ProposalProblem {
@@ -2243,6 +2479,12 @@ impl ProposalProblem {
             ProposalProblem::ModelChanged => "model_changed",
             ProposalProblem::CredentialChanged => "credential_changed",
             ProposalProblem::ConfigurationChanged => "configuration_changed",
+            ProposalProblem::ProposalUnknown => "proposal_unknown",
+            ProposalProblem::ProposalRejected => "proposal_rejected",
+            ProposalProblem::ProposalAlreadyApplied => "proposal_already_applied",
+            ProposalProblem::ProposalReverted => "proposal_reverted",
+            ProposalProblem::ProposalChanged => "proposal_changed",
+            ProposalProblem::ProposalNotReversible => "proposal_not_reversible",
         }
     }
 
@@ -2274,6 +2516,22 @@ impl ProposalProblem {
             }
             ProposalProblem::ConfigurationChanged => {
                 "configuration changed after the proposal was prepared"
+            }
+            ProposalProblem::ProposalUnknown => "no proposal with this id is held by the runtime",
+            ProposalProblem::ProposalRejected => {
+                "the owner rejected this proposal; nothing was changed"
+            }
+            ProposalProblem::ProposalAlreadyApplied => {
+                "this proposal was already applied; prepare a new proposal for a further change"
+            }
+            ProposalProblem::ProposalReverted => {
+                "this proposal was already reverted; prepare a new proposal for a further change"
+            }
+            ProposalProblem::ProposalChanged => {
+                "this proposal does not match the original authorized proposal"
+            }
+            ProposalProblem::ProposalNotReversible => {
+                "this proposal made no configuration change that can be reverted"
             }
         }
     }
@@ -2461,7 +2719,7 @@ fn propose_repair(
         .collect();
     let total = filtered.len();
     let page: Vec<&RepairProposal> = filtered.iter().take(args.limit).collect();
-    let proposals: Vec<Value> = page
+    let typed_proposals: Vec<AgentRepairProposal> = page
         .iter()
         .map(|proposal| {
             let binding = ProposalBinding {
@@ -2472,13 +2730,21 @@ fn propose_repair(
                 credential_generation,
                 permission: AgentToolPermission::ProviderRepairPropose,
                 grant_id: authorization.grant_id.clone(),
+                agent_id: context.agent_id.clone(),
+                serving_model_id: context.model_id.clone(),
                 baseline_revision: proposal.baseline_revision,
                 created_at: context.now,
             };
-            let agent_proposal = AgentRepairProposal {
+            AgentRepairProposal {
                 proposal: (*proposal).clone(),
                 binding,
-            };
+            }
+        })
+        .collect();
+    let proposals: Vec<Value> = typed_proposals
+        .iter()
+        .map(|agent_proposal| {
+            let proposal = &agent_proposal.proposal;
             let change_type = if proposal.config_patch.is_some() {
                 "configuration_patch"
             } else {
@@ -2509,23 +2775,26 @@ fn propose_repair(
             })
         })
         .collect();
-    Computed::Ok(json!({
-        "connection_id": connection.id,
-        "model_id": model.as_ref().map(|profile| profile.id.clone()),
-        "baseline_revision": baseline,
-        "diagnosis": {
-            "summary_key": diagnosis.summary_key,
-            "summary_detail": diagnosis.summary_detail.as_deref().map(|detail| safe_text(detail, 200)),
-            "first_blocker": diagnosis.first_blocker,
-            "independent_issues": diagnosis.independent_issues,
-        },
-        "proposals_total": total,
-        "returned": proposals.len(),
-        "proposals": proposals,
-        "status": if total == 0 { "no_repairs" } else { "proposed" },
-        "message_key": "agent.tool.repair.review_required",
-        "message": "These are proposals only. Nothing was applied or changed. The owner must review a proposal in the application; a stale or revoked proposal is refused without effects.",
-    }))
+    Computed::Ok {
+        data: json!({
+            "connection_id": connection.id,
+            "model_id": model.as_ref().map(|profile| profile.id.clone()),
+            "baseline_revision": baseline,
+            "diagnosis": {
+                "summary_key": diagnosis.summary_key,
+                "summary_detail": diagnosis.summary_detail.as_deref().map(|detail| safe_text(detail, 200)),
+                "first_blocker": diagnosis.first_blocker,
+                "independent_issues": diagnosis.independent_issues,
+            },
+            "proposals_total": total,
+            "returned": proposals.len(),
+            "proposals": proposals,
+            "status": if total == 0 { "no_repairs" } else { "proposed" },
+            "message_key": "agent.tool.repair.review_required",
+            "message": "These are proposals only. Nothing was applied or changed. The owner must review a proposal in the application; a stale or revoked proposal is refused without effects.",
+        }),
+        proposals: typed_proposals,
+    }
 }
 
 /// Review one prepared proposal against current settings, target identity, credential generation
@@ -2541,9 +2810,10 @@ pub fn review_proposal(
         connection: Some(binding.connection_id.clone()),
         grant_id: binding.grant_id.clone(),
     };
-    match environment.permissions.revalidate(
+    match environment.permissions.revalidate_for(
         &authorization,
         binding.permission,
+        &binding.agent_id,
         Some(&binding.connection_id),
         environment.now,
     ) {
@@ -2559,7 +2829,8 @@ pub fn review_proposal(
                 rc_core::agent_tools::AgentToolDenialReason::PermissionRequired => {
                     ProposalProblem::PermissionRevoked
                 }
-                rc_core::agent_tools::AgentToolDenialReason::TargetOutOfScope => {
+                rc_core::agent_tools::AgentToolDenialReason::TargetOutOfScope
+                | rc_core::agent_tools::AgentToolDenialReason::AgentOutOfScope => {
                     ProposalProblem::PermissionOutOfScope
                 }
             });

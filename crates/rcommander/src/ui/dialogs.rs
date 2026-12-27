@@ -5050,9 +5050,10 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
     }
     ui.separator();
 
-    // ---- provider inspection tools (2C) ----------------------------------
-    // Every permission is separate and read-only: none allows contacting a provider, running
-    // inference, downloading or changing configuration. Revocation takes effect immediately.
+    // ---- provider tool permissions (2C.1) --------------------------------
+    // Every grant is explicit: the owner selects the permissions, the connections and the
+    // agent(s). Existing grants are shown with their effective scope, expiry and status and are
+    // revoked individually or together; nothing is ever widened automatically.
     ui.label(
         egui::RichText::new(model.t("agent.security.provider_tools"))
             .strong()
@@ -5063,42 +5064,567 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
             .small()
             .color(palette.hidden),
     );
-    let mut grant_tool: Option<rc_core::agent_tools::AgentToolPermission> = None;
-    let mut revoke_tool: Option<String> = None;
-    for permission in rc_core::agent_tools::AgentToolPermission::READ_ONLY {
-        let granted = model.agent_tool_permission_active(permission);
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new(model.t(permission.label_key())).strong());
-            ui.label(
-                egui::RichText::new(model.t(permission.help_key()))
-                    .small()
-                    .color(palette.hidden),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if granted {
-                    if ui
+    let now = chrono::Local::now().timestamp();
+    let grants = model.agent_tool_grants();
+    if grants.is_empty() {
+        ui.label(
+            egui::RichText::new(model.t("agent.tools.grants.none"))
+                .italics()
+                .color(palette.hidden),
+        );
+    }
+    let mut revoke_grant: Option<String> = None;
+    let mut revoke_all = false;
+    for grant in &grants {
+        let status_key = if grant.revoked {
+            "agent.tools.grant.status.revoked"
+        } else if grant.expires.is_some_and(|expires| now >= expires) {
+            "agent.tools.grant.status.expired"
+        } else {
+            "agent.tools.grant.status.active"
+        };
+        let permissions: Vec<String> = grant
+            .permissions
+            .iter()
+            .map(|permission| model.t(permission.label_key()).to_string())
+            .collect();
+        let header = format!(
+            "{} — {} — {} — {} — {}",
+            permissions.join(" + "),
+            grant_connections_text(model, grant),
+            grant_agents_text(model, grant),
+            expiry_text(model, grant.expires),
+            model.t(status_key)
+        );
+        egui::CollapsingHeader::new(header)
+            .id_salt(("agent-grant", grant.id.as_str()))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.tools.grant.column.permissions"),
+                    permissions.join(", ")
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.tools.grant.column.connections"),
+                    grant_connections_text(model, grant)
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.tools.grant.column.agents"),
+                    grant_agents_text(model, grant)
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.tools.grant.column.expires"),
+                    expiry_text(model, grant.expires)
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.tools.grant.column.status"),
+                    model.t(status_key)
+                ));
+                ui.label(egui::RichText::new(&grant.id).small().color(palette.hidden));
+                if !grant.revoked
+                    && ui
                         .button(
                             egui::RichText::new(model.t("agent.security.provider_tools.revoke"))
                                 .color(palette.warning),
                         )
                         .clicked()
-                    {
-                        revoke_tool = Some(format!("agent-tool-{}", permission.code()));
-                    }
-                } else if ui
-                    .button(model.t("agent.security.provider_tools.grant"))
-                    .clicked()
                 {
-                    grant_tool = Some(permission);
+                    revoke_grant = Some(grant.id.clone());
                 }
             });
-        });
     }
-    if let Some(permission) = grant_tool {
-        model.grant_agent_tool_permission(permission);
+    if grants.iter().any(|grant| grant.is_active(now))
+        && ui
+            .button(
+                egui::RichText::new(model.t("agent.security.provider_tools.revoke_all"))
+                    .color(palette.warning),
+            )
+            .clicked()
+    {
+        revoke_all = true;
     }
-    if let Some(id) = revoke_tool {
+    if let Some(id) = revoke_grant {
         model.revoke_agent_tool_grant(&id);
+        state.draft.agent.agent_tool_grants = model.settings.agent.agent_tool_grants.clone();
+    }
+    if revoke_all {
+        model.revoke_all_agent_tool_grants();
+        state.draft.agent.agent_tool_grants = model.settings.agent.agent_tool_grants.clone();
+    }
+
+    // Progressive disclosure: the ordinary form asks what/where/who; expiry and the effective
+    // scope summary live under Advanced.
+    let available_connections: Vec<(String, String)> = state
+        .draft
+        .agent
+        .model_catalog
+        .connections
+        .iter()
+        .map(|connection| {
+            let label = match &connection.account {
+                Some(account) if !account.trim().is_empty() => {
+                    format!("{} ({})", connection.id, account)
+                }
+                _ => connection.id.clone(),
+            };
+            (connection.id.clone(), label)
+        })
+        .collect();
+    let mut create_request: Option<crate::model::agent_provider_tools::AgentToolGrantRequest> =
+        None;
+    let form = &mut state.provider_tool_form;
+    egui::CollapsingHeader::new(model.t("agent.tools.grant.title"))
+        .id_salt("agent-grant-form")
+        .default_open(false)
+        .show(ui, |ui| {
+            ui.label(egui::RichText::new(model.t("agent.tools.grant.permissions")).strong());
+            for permission in rc_core::agent_tools::AgentToolPermission::READ_ONLY {
+                let mut checked = form.permissions.contains(&permission);
+                if ui
+                    .checkbox(&mut checked, model.t(permission.label_key()))
+                    .on_hover_text(model.t(permission.help_key()))
+                    .changed()
+                {
+                    if checked {
+                        form.permissions.insert(permission);
+                    } else {
+                        form.permissions.remove(&permission);
+                    }
+                }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new(model.t("agent.tools.grant.connections")).strong());
+            ui.checkbox(
+                &mut form.all_connections,
+                model.t("agent.tools.scope.all_connections"),
+            );
+            if !form.all_connections {
+                if available_connections.is_empty() {
+                    ui.label(
+                        egui::RichText::new(model.t("agent.tools.grant.no_connections"))
+                            .small()
+                            .color(palette.hidden),
+                    );
+                } else {
+                    for (id, label) in &available_connections {
+                        let mut checked = form.connections.contains(id);
+                        if ui
+                            .checkbox(&mut checked, format!("{label} ({id})"))
+                            .changed()
+                        {
+                            if checked {
+                                form.connections.insert(id.clone());
+                            } else {
+                                form.connections.remove(id);
+                            }
+                        }
+                    }
+                }
+            }
+            ui.separator();
+            ui.label(egui::RichText::new(model.t("agent.tools.grant.agents")).strong());
+            ui.checkbox(
+                &mut form.all_agents,
+                model.t("agent.tools.scope.all_agents"),
+            );
+            if !form.all_agents {
+                let known = [
+                    (
+                        rc_core::agent_soul::CHAT_AGENT_ID,
+                        model.t("agent.tools.agent.chat").to_string(),
+                    ),
+                    (
+                        rc_runtime::bootstrap_agent::BOOTSTRAP_AGENT_QUALIFICATION,
+                        model.t("agent.tools.agent.bootstrap").to_string(),
+                    ),
+                ];
+                for (agent_id, label) in &known {
+                    let mut checked = form.agents.contains(*agent_id);
+                    if ui
+                        .checkbox(&mut checked, format!("{label} ({agent_id})"))
+                        .changed()
+                    {
+                        if checked {
+                            form.agents.insert((*agent_id).to_string());
+                        } else {
+                            form.agents.remove(*agent_id);
+                        }
+                    }
+                }
+                for agent in form.agents.clone() {
+                    if known.iter().any(|(id, _)| *id == agent) {
+                        continue;
+                    }
+                    let mut checked = true;
+                    if ui.checkbox(&mut checked, &agent).changed() && !checked {
+                        form.agents.remove(&agent);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.custom_agent)
+                            .hint_text(model.t("agent.tools.grant.custom_agent.hint"))
+                            .desired_width(200.0),
+                    );
+                    if ui.button(model.t("agent.tools.grant.add_agent")).clicked() {
+                        let value = form.custom_agent.trim().to_string();
+                        if !value.is_empty() && !value.chars().any(|c| c.is_control()) {
+                            form.agents.insert(value);
+                            form.custom_agent.clear();
+                        }
+                    }
+                });
+            }
+            egui::CollapsingHeader::new(model.t("agent.tools.grant.advanced"))
+                .id_salt("agent-grant-advanced")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.label(model.t("agent.tools.grant.expiry"));
+                    ui.horizontal_wrapped(|ui| {
+                        for (hours, key) in [
+                            (0u64, "agent.tools.grant.expiry.never"),
+                            (1, "agent.tools.grant.expiry.hour"),
+                            (24, "agent.tools.grant.expiry.day"),
+                            (168, "agent.tools.grant.expiry.week"),
+                        ] {
+                            if ui
+                                .selectable_label(form.expiry_hours == hours, model.t(key))
+                                .clicked()
+                            {
+                                form.expiry_hours = hours;
+                            }
+                        }
+                    });
+                    ui.label(format!(
+                        "{}: {} · {}: {}",
+                        model.t("agent.tools.grant.summary.permissions"),
+                        form.permissions.len(),
+                        model.t("agent.tools.grant.summary.scope"),
+                        if form.all_connections && form.all_agents {
+                            model.t("agent.tools.grant.summary.broad")
+                        } else {
+                            model.t("agent.tools.grant.summary.narrow")
+                        }
+                    ));
+                });
+            if ui.button(model.t("agent.tools.grant.create")).clicked() {
+                let expires = if form.expiry_hours == 0 {
+                    None
+                } else {
+                    Some(
+                        now + i64::try_from(form.expiry_hours)
+                            .unwrap_or(0)
+                            .saturating_mul(3600),
+                    )
+                };
+                create_request = Some(crate::model::agent_provider_tools::AgentToolGrantRequest {
+                    permissions: form.permissions.iter().copied().collect(),
+                    any_connection: form.all_connections,
+                    connections: form.connections.iter().cloned().collect(),
+                    any_agent: form.all_agents,
+                    agents: form.agents.iter().cloned().collect(),
+                    expires,
+                    label: String::new(),
+                });
+            }
+        });
+    if let Some(request) = create_request {
+        match model.grant_agent_tool_scope(&request) {
+            Ok(_) => {
+                state.draft.agent.agent_tool_grants =
+                    model.settings.agent.agent_tool_grants.clone();
+                state.provider_tool_form.permissions.clear();
+                state.provider_tool_form.connections.clear();
+                state.provider_tool_form.agents.clear();
+                state.provider_tool_form.all_connections = false;
+                state.provider_tool_form.all_agents = false;
+                state.provider_tool_form.expiry_hours = 0;
+                state.provider_tool_form.status = model.t("agent.tools.grant.created").to_string();
+                state.provider_tool_form.status_ok = true;
+            }
+            Err(key) => {
+                state.provider_tool_form.status = model.t(key).to_string();
+                state.provider_tool_form.status_ok = false;
+            }
+        }
+    }
+    ui.separator();
+
+    // ---- human review of agent repair proposals (2C.1) -------------------
+    ui.label(
+        egui::RichText::new(model.t("agent.proposals.title"))
+            .strong()
+            .color(palette.accent),
+    );
+    ui.label(
+        egui::RichText::new(model.t("agent.proposals.help"))
+            .small()
+            .color(palette.hidden),
+    );
+    let proposals = model.agent_repair_proposals();
+    if proposals.is_empty() {
+        ui.label(
+            egui::RichText::new(model.t("agent.proposals.none"))
+                .italics()
+                .color(palette.hidden),
+        );
+    }
+    let mut approve_id: Option<String> = None;
+    let mut reject_id: Option<String> = None;
+    let mut revert_id: Option<String> = None;
+    let mut open_tab: Option<OptionsTab> = None;
+    for stored in &proposals {
+        let proposal = &stored.proposal;
+        let state_key = match stored.state {
+            rc_runtime::agent_provider_tools::AgentProposalState::Pending => {
+                "agent.proposals.state.pending"
+            }
+            rc_runtime::agent_provider_tools::AgentProposalState::Rejected => {
+                "agent.proposals.state.rejected"
+            }
+            rc_runtime::agent_provider_tools::AgentProposalState::Applied { .. } => {
+                "agent.proposals.state.applied"
+            }
+            rc_runtime::agent_provider_tools::AgentProposalState::Reverted => {
+                "agent.proposals.state.reverted"
+            }
+        };
+        let review = if matches!(
+            stored.state,
+            rc_runtime::agent_provider_tools::AgentProposalState::Pending
+        ) {
+            Some(model.review_agent_repair_proposal(proposal))
+        } else {
+            None
+        };
+        let header = format!(
+            "{} — {}{} — {}",
+            model.t(proposal.proposal.kind.title_key()),
+            proposal.binding.connection_id,
+            proposal
+                .binding
+                .model_id
+                .as_deref()
+                .map(|model_id| format!(" / {model_id}"))
+                .unwrap_or_default(),
+            model.t(state_key)
+        );
+        egui::CollapsingHeader::new(header)
+            .id_salt(("agent-proposal", proposal.proposal.id.as_str()))
+            .default_open(matches!(review, Some(Err(_))))
+            .show(ui, |ui| {
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.proposals.prepared_by"),
+                    proposal.binding.agent_id
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.proposals.serving_model"),
+                    proposal.binding.serving_model_id
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("agent.proposals.connection"),
+                    proposal.binding.connection_id
+                ));
+                if let Some(model_id) = &proposal.binding.model_id {
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("agent.proposals.model"),
+                        model_id
+                    ));
+                }
+                ui.label(model.t(&proposal.proposal.problem_key));
+                for evidence in &proposal.proposal.evidence {
+                    ui.label(format!("• {}", model.t(evidence)));
+                }
+                for assumption in &proposal.proposal.assumptions {
+                    ui.label(format!("• {}", model.t(assumption)));
+                }
+                if let Some(patch) = &proposal.proposal.config_patch {
+                    let step_label = rc_runtime::configuration::find_step(&patch.step_id)
+                        .map(|step| model.t(step.title_key).to_string())
+                        .unwrap_or_else(|| patch.step_id.clone());
+                    ui.label(format!(
+                        "{}: {} ({})",
+                        model.t("agent.proposals.setting"),
+                        step_label,
+                        patch.step_id
+                    ));
+                    let current = rc_runtime::configuration::read_value(
+                        &model.settings,
+                        &patch.step_id,
+                        patch.target.as_deref(),
+                    )
+                    .map(|value| config_value_display(model, &value))
+                    .unwrap_or_else(|_| model.t("agent.proposals.current_unknown").to_string());
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("agent.proposals.current_value"),
+                        current
+                    ));
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("agent.proposals.proposed_value"),
+                        config_value_display(model, &patch.value)
+                    ));
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("agent.proposals.target"),
+                        patch.target.as_deref().unwrap_or("-")
+                    ));
+                } else {
+                    ui.label(model.t("agent.proposals.action_only"));
+                }
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("setup.repair.expected"),
+                    model.t(&proposal.proposal.expected_outcome_key)
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("setup.repair.reversible"),
+                    if proposal.proposal.reversible {
+                        model.t("setup.yes")
+                    } else {
+                        model.t("setup.no")
+                    }
+                ));
+                ui.label(format!(
+                    "{}: {}",
+                    model.t("setup.repair.verify_step"),
+                    proposal.proposal.verify_step
+                ));
+                if let Some(Err(problem)) = &review {
+                    ui.label(
+                        egui::RichText::new(model.t("agent.tool.repair.stale"))
+                            .color(palette.warning),
+                    );
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{} ({})",
+                            model.t(problem.message_key()),
+                            problem.code()
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+                if let Some(receipt) = stored.state.receipt() {
+                    ui.label(format!(
+                        "{}: {}",
+                        model.t("agent.proposals.receipt"),
+                        receipt.step_id
+                    ));
+                }
+                ui.horizontal_wrapped(|ui| {
+                    let pending = matches!(
+                        stored.state,
+                        rc_runtime::agent_provider_tools::AgentProposalState::Pending
+                    );
+                    let can_apply = pending && review.as_ref().is_some_and(|result| result.is_ok());
+                    if ui
+                        .add_enabled(
+                            can_apply,
+                            egui::Button::new(model.t("agent.proposals.approve")),
+                        )
+                        .clicked()
+                    {
+                        approve_id = Some(proposal.proposal.id.clone());
+                    }
+                    if ui
+                        .add_enabled(
+                            pending,
+                            egui::Button::new(model.t("agent.proposals.reject")),
+                        )
+                        .clicked()
+                    {
+                        reject_id = Some(proposal.proposal.id.clone());
+                    }
+                    if ui
+                        .button(model.t("agent.proposals.open_settings"))
+                        .clicked()
+                    {
+                        open_tab = Some(if proposal.proposal.kind.code() == "open_wallet" {
+                            OptionsTab::Wallet
+                        } else {
+                            OptionsTab::Models
+                        });
+                    }
+                    if stored.state.receipt().is_some()
+                        && ui
+                            .add_enabled(true, egui::Button::new(model.t("agent.proposals.revert")))
+                            .clicked()
+                    {
+                        revert_id = Some(proposal.proposal.id.clone());
+                    }
+                });
+            });
+    }
+    if let Some(tab) = open_tab {
+        state.tab = tab;
+    }
+    if let Some(id) = approve_id {
+        match model.approve_agent_repair_proposal(&id) {
+            Ok(Some(_)) => {
+                state.provider_tool_form.status = model.t("agent.proposals.applied").to_string();
+                state.provider_tool_form.status_ok = true;
+            }
+            Ok(None) => {
+                state.provider_tool_form.status =
+                    model.t("agent.proposals.action_reviewed").to_string();
+                state.provider_tool_form.status_ok = true;
+            }
+            Err(rc_runtime::agent_provider_tools::ProposalReviewError::Invalid(problem)) => {
+                state.provider_tool_form.status =
+                    format!("{} ({})", model.t(problem.message_key()), problem.code());
+                state.provider_tool_form.status_ok = false;
+            }
+            Err(rc_runtime::agent_provider_tools::ProposalReviewError::Config(error)) => {
+                state.provider_tool_form.status = error.to_string();
+                state.provider_tool_form.status_ok = false;
+            }
+        }
+    }
+    if let Some(id) = reject_id
+        && model.reject_agent_repair_proposal(&id)
+    {
+        state.provider_tool_form.status = model.t("agent.proposals.rejected").to_string();
+        state.provider_tool_form.status_ok = true;
+    }
+    if let Some(id) = revert_id {
+        match model.revert_agent_repair_proposal(&id) {
+            Ok(()) => {
+                state.provider_tool_form.status = model.t("agent.proposals.reverted").to_string();
+                state.provider_tool_form.status_ok = true;
+            }
+            Err(rc_runtime::agent_provider_tools::ProposalReviewError::Invalid(problem)) => {
+                state.provider_tool_form.status =
+                    format!("{} ({})", model.t(problem.message_key()), problem.code());
+                state.provider_tool_form.status_ok = false;
+            }
+            Err(rc_runtime::agent_provider_tools::ProposalReviewError::Config(error)) => {
+                state.provider_tool_form.status = error.to_string();
+                state.provider_tool_form.status_ok = false;
+            }
+        }
+    }
+    if !state.provider_tool_form.status.is_empty() {
+        ui.label(
+            egui::RichText::new(&state.provider_tool_form.status)
+                .small()
+                .color(if state.provider_tool_form.status_ok {
+                    palette.accent
+                } else {
+                    palette.warning
+                }),
+        );
     }
     ui.separator();
 
@@ -5242,6 +5768,91 @@ fn security_page(ui: &mut egui::Ui, model: &mut Model, state: &mut OptionsState)
 }
 
 /// A short local date for the audit and pre-approval rows.
+fn grant_connections_text(model: &Model, grant: &rc_core::agent_tools::AgentToolGrant) -> String {
+    if grant.allow_any_connection {
+        model.t("agent.tools.scope.all_connections").to_string()
+    } else if grant.connections.is_empty() {
+        model.t("agent.tools.scope.no_connections").to_string()
+    } else {
+        grant.connections.join(", ")
+    }
+}
+
+fn grant_agents_text(model: &Model, grant: &rc_core::agent_tools::AgentToolGrant) -> String {
+    if grant.allow_any_agent {
+        model.t("agent.tools.scope.all_agents").to_string()
+    } else if grant.agents.is_empty() {
+        model.t("agent.tools.scope.no_agents").to_string()
+    } else {
+        grant.agents.join(", ")
+    }
+}
+
+fn expiry_text(model: &Model, expires: Option<i64>) -> String {
+    match expires {
+        None => model.t("agent.tools.grant.expiry.never").to_string(),
+        Some(timestamp) => date_text(timestamp),
+    }
+}
+
+/// URL credentials, query strings and fragments are never shown in the proposal review UI.
+fn mask_sensitive_text(text: &str) -> String {
+    text.split_whitespace()
+        .map(|token| match token.find("://") {
+            Some(index) => {
+                let mut scheme_start = index;
+                for (position, character) in token[..index].char_indices().rev() {
+                    if character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.') {
+                        scheme_start = position;
+                    } else {
+                        break;
+                    }
+                }
+                let url = &token[scheme_start..];
+                let scheme_end = url.find("://").map(|index| index + 3).unwrap_or(0);
+                let scheme = &url[..scheme_end];
+                let rest = &url[scheme_end..];
+                let rest = rest.split(['?', '#']).next().unwrap_or(rest);
+                let (authority, path) = match rest.find('/') {
+                    Some(index) => (&rest[..index], &rest[index..]),
+                    None => (rest, ""),
+                };
+                let host = authority.rsplit('@').next().unwrap_or(authority);
+                format!("{}{}{}{}", &token[..scheme_start], scheme, host, path)
+            }
+            None => token.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn config_value_display(model: &Model, value: &rc_runtime::configuration::ConfigValue) -> String {
+    use rc_runtime::configuration::ConfigValue;
+    match value {
+        ConfigValue::Text { value } | ConfigValue::Choice { value } => mask_sensitive_text(value),
+        ConfigValue::Bool { value } => {
+            if *value {
+                model.t("setup.yes").to_string()
+            } else {
+                model.t("setup.no").to_string()
+            }
+        }
+        ConfigValue::Number { value } => format!("{value}"),
+        ConfigValue::FontStyle { family, size } => match size {
+            Some(size) => format!("{family} {size}"),
+            None => family.clone(),
+        },
+        ConfigValue::SecretStatus { configured, .. } => {
+            if *configured {
+                model.t("agent.proposals.secret.configured").to_string()
+            } else {
+                model.t("agent.proposals.secret.missing").to_string()
+            }
+        }
+        ConfigValue::ActionOnly => model.t("setup.repair.action_only").to_string(),
+    }
+}
+
 fn date_text(unix_seconds: i64) -> String {
     match chrono::DateTime::from_timestamp(unix_seconds, 0) {
         Some(utc) => utc

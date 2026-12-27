@@ -828,6 +828,9 @@ pub struct Model {
     /// Shared live with chat workers so revocation is immediate for follow-up calls and pending
     /// results.
     pub agent_tool_permissions: rc_core::agent_tools::AgentToolPermissions,
+    /// Runtime-owned typed repair proposals prepared by authorized agents (2C.1), with their
+    /// owner-review state. Shared live with chat worker contexts; never persisted.
+    pub agent_proposal_registry: rc_runtime::agent_provider_tools::AgentProposalRegistry,
     /// Capability policy for everything with side effects (Phase 16.0).
     pub policy: rc_core::policy::Policy,
     /// Append-only trail of what was allowed, refused and approved.
@@ -1240,6 +1243,7 @@ impl Model {
             agent_tool_permissions: rc_core::agent_tools::AgentToolPermissions::from_grants(
                 settings.agent.agent_tool_grants.clone(),
             ),
+            agent_proposal_registry: rc_runtime::agent_provider_tools::AgentProposalRegistry::new(),
             policy: rc_core::policy::Policy::restrictive(),
             audit: rc_core::audit::shared(rc_core::audit::AuditLog::new(&audit_file, false)),
             egress: std::sync::Arc::new(crate::model::egress::AppEgress::new(

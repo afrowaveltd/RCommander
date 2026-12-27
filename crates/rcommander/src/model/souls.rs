@@ -32,7 +32,7 @@ impl Model {
         }
         state.owner = profile_owner();
         if state.agent.trim().is_empty() {
-            state.agent = "chat".into();
+            state.agent = rc_core::agent_soul::CHAT_AGENT_ID.into();
         }
         let profile = self
             .soul_store()

@@ -16086,6 +16086,7 @@ verification record. The following roadmap also records the longer-term owner di
 | --- | --- |
 | 2B.1 | Interactive provider discovery runs off the UI thread. Only the current attempt can apply observations. Guide and verification share reservation state. A blocked test can wait, defer or cancel. Demonstrate zero requests while waiting and at most one valid dispatch on wake. |
 | 2C | Expose existing provider inspection, diagnosis and typed proposals through scoped agent tools. Test identical results across callers, denial without effects, stale proposals, audit and revocation. |
+| 2C.1 | Bind agent-tool permissions to explicit connection and agent scopes with owner UI/revocation/expiry, separate the requesting agent from its serving model, add owner review/reject/apply/revert of runtime-held typed repair proposals, and allow independent configuration recovery while preserving global invariants and existing invalid findings. |
 | 2D | Contextual Guide assistant uses those tools with manual recovery always available. Separate authorization for temporary remote assistance. Verify local recovery and return control to the user. |
 
 ## Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals (implemented and fixture-verified 2026-12-27)
@@ -16121,6 +16122,51 @@ Completed bounded implementation of the 2C roadmap row below; 2D was not started
   inference, downloads, engine starts, configuration/evidence changes, reservations).
 - Owner UI security toggles per permission; EN/CS/AR keys in both locale trees; comprehensive
   unit/integration/dispatch-path acceptance tests mapped A–Q in the design document.
+
+## Milestone 2C.1 — Scoped agent permissions, human repair review and independent configuration recovery (implemented and fixture-verified 2026-12-27)
+
+Owner-approved smaller slice before 2D. Design, identity/migration semantics, proposal
+lifecycle, independent-recovery findings model, acceptance mapping and honest limits:
+[Docs/AgentPermissionsAndRecovery-2026-12-27.md](Docs/AgentPermissionsAndRecovery-2026-12-27.md).
+Milestone 2D engineering assessment (separate, no 2D implementation):
+[Docs/Milestone2DSetupAssistantAssessment-2026-12-27.md](Docs/Milestone2DSetupAssistantAssessment-2026-12-27.md).
+
+Completed bounded implementation of the 2C.1 roadmap row above; 2D/MCP/ACP/active provider
+management were not started:
+
+- **Agent scope on grants**: `AgentToolGrant` carries `agents` and `allow_any_agent`; 2C
+  settings without those fields deserialize profile-wide (`allow_any_agent = true`), so
+  existing grants keep their exact prior scope. Tools authorize with the live logical
+  `agent_id` (`chat`, Bootstrap qualification or an explicit existing identity string)
+  independently of the serving catalogue `model_id`; agent-scoped grants fail closed with
+  `agent_out_of_scope` for other agents and are never treated as broad by legacy checks.
+  Audit records `agent:<agent_id>` and separates `agent=…; model=…`.
+- **Owner permission UI**: `Options → Security` lists grants with effective
+  permissions/connections/agents/expiry/status, per-grant and collective revocation, and a
+  progressive grant form (one/multiple/all explicit connections, read-only permissions,
+  specific/all agents, optional expiration, advanced scope summary); validation refuses
+  incomplete or unknown scopes without granting anything.
+- **Runtime-held human repair review**: `AgentProposalRegistry` (session-scoped, bounded 64)
+  stores the original typed proposal with state Pending/Rejected/Applied{receipt?}/Reverted
+  and the preparing agent/serving model binding. Results publish only after permission and
+  scope revalidation. Security page review shows agent, model, connection/target,
+  problem/evidence/assumptions, safely displayed current/proposed values (URL
+  credentials/query/fragment masked; secret values never shown), consequences,
+  reversibility and verification; owner actions approve/apply by id (exact stored original),
+  reject, open manual settings and revert through the existing `ApplyReceipt`/revert
+  contract. Stale, changed, rejected, expired or revoked proposals have no effect; owner
+  decisions audit `agent-repair:apply|reject|revert` without secrets. No autonomous apply.
+- **Independent configuration recovery**: `ModelCatalog::validate_findings()` enumerates all
+  catalog findings (`CatalogFinding { code, subject, url-safe detail }`);
+  `configuration::propose` and `apply` compare candidate findings against the baseline and
+  refuse only newly introduced or changed findings, naming the explicit reason. An unrelated
+  pre-existing invalid connection no longer blocks repair of another connection; it is
+  never deleted, disabled or rewritten and remains visible/diagnosable; global invariants
+  (duplicate ids/bindings, missing identity, quota/route references, invalid limits) remain
+  enforced before any write.
+- **Existing 2C guarantees preserved**: passive tools, permission-gated offering,
+  immediate revocation, loopback zero-request fixture, capability catalogue, EN/CS/AR keys
+  in both locale trees, existing 2C tests adapted where origins/UI toggles changed.
 
 ### P2 and HERM.3 follow-up — durable tasks and accountable handoff
 

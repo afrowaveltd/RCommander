@@ -218,7 +218,7 @@ impl Model {
         let owner = super::github_connections::profile_owner();
         let store = rc_core::agent_soul::AgentSoulStore::for_profile(self.config_dir()).ok()?;
         store
-            .resolve_explicit(&owner, "chat")
+            .resolve_explicit(&owner, rc_core::agent_soul::CHAT_AGENT_ID)
             .map(|profile| profile.render(false))
     }
 

@@ -2424,6 +2424,32 @@ fn apply_patch(
     Ok(changes)
 }
 
+/// Refuse a candidate configuration only when it would introduce a validation finding that
+/// the baseline did not already have.
+///
+/// This keeps independent recovery safe: an unrelated pre-existing broken connection stays
+/// visible and diagnosable, while a repair of another connection can proceed as long as it
+/// removes or leaves existing findings untouched. Global invariants (duplicate ids, dangling
+/// references, quota/route dependencies, invalid limits) are still enforced: introducing or
+/// changing any finding fails the proposal/apply with that finding named.
+fn ensure_no_new_catalog_findings(
+    baseline: &Settings,
+    candidate: &Settings,
+) -> Result<(), ConfigError> {
+    let mut remaining = baseline.agent.model_catalog.validate_findings();
+    for finding in candidate.agent.model_catalog.validate_findings() {
+        if let Some(index) = remaining.iter().position(|known| known == &finding) {
+            remaining.remove(index);
+        } else {
+            return Err(ConfigError::InvalidValue(format!(
+                "the resulting model catalogue is not valid: {} ({})",
+                finding.detail, finding.subject
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Prepare a reviewed change without writing. Detects direct and derived changes.
 pub fn propose(
     settings: &Settings,
@@ -2485,11 +2511,7 @@ pub fn propose(
         }
         _ => {}
     }
-    if draft.agent.model_catalog.validate().is_err() {
-        return Err(ConfigError::InvalidValue(
-            "the resulting model catalogue is not valid".into(),
-        ));
-    }
+    ensure_no_new_catalog_findings(settings, &draft)?;
     Ok(ConfigProposal {
         id: format!("cfg-{baseline_revision:x}-{:x}", revision(&draft)),
         step_id: patch.step_id.clone(),
@@ -2519,6 +2541,7 @@ pub fn apply(
     if changes != proposal.changes {
         return Err(ConfigError::Stale);
     }
+    ensure_no_new_catalog_findings(settings, &draft)?;
     *settings = draft;
     Ok(ApplyReceipt {
         proposal_id: proposal.id.clone(),
@@ -3247,5 +3270,261 @@ mod tests {
         assert_eq!(ai.status, StepStatus::Skipped);
         let language = inspect(&settings, "language.ui", None, &[]).unwrap();
         assert_eq!(language.status, StepStatus::Ok);
+    }
+
+    #[test]
+    fn independent_connection_repair_succeeds_while_unrelated_invalid_connection_stays_visible() {
+        let mut settings = ai_settings();
+        settings
+            .agent
+            .model_catalog
+            .connections
+            .push(ProviderConnection {
+                id: "broken".into(),
+                kind: ProviderKind::Ollama,
+                base_url: String::new(),
+                ..ProviderConnection::default()
+            });
+        let baseline_findings = settings.agent.model_catalog.validate_findings();
+        assert!(baseline_findings.iter().any(|finding| {
+            finding.code == "connection.invalid" && finding.subject == "broken"
+        }));
+        assert!(
+            settings.agent.model_catalog.validate().is_err(),
+            "the unrelated invalid connection exists before the repair"
+        );
+        let baseline_revision = revision(&settings);
+        let before_lmx = settings
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .find(|connection| connection.id == "lmx")
+            .unwrap()
+            .clone();
+        let before_broken = settings
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .find(|connection| connection.id == "broken")
+            .unwrap()
+            .clone();
+        let proposal = propose(
+            &settings,
+            ConfigPatch {
+                step_id: "ai.connection.executable".into(),
+                target: Some("lmx".into()),
+                value: ConfigValue::text("C:/tools/lmx-engine-v2.exe"),
+            },
+            baseline_revision,
+        )
+        .expect("an unrelated pre-existing invalid connection must not block this repair");
+        // Proposing writes nothing: the baseline and its findings are unchanged.
+        assert_eq!(revision(&settings), baseline_revision);
+        assert_eq!(
+            settings.agent.model_catalog.validate_findings(),
+            baseline_findings
+        );
+        assert!(
+            proposal
+                .warnings
+                .iter()
+                .all(|warning| !warning.detail.contains("no base URL")),
+            "baseline findings are not rewritten into the candidate"
+        );
+        let mut updated = settings.clone();
+        let receipt = apply(&mut updated, &proposal).unwrap();
+        let lmx = updated
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .find(|connection| connection.id == "lmx")
+            .unwrap();
+        assert_eq!(
+            lmx.executable.as_deref(),
+            Some("C:/tools/lmx-engine-v2.exe")
+        );
+        // The unrelated broken connection is not deleted, disabled or rewritten.
+        let broken = updated
+            .agent
+            .model_catalog
+            .connections
+            .iter()
+            .find(|connection| connection.id == "broken")
+            .unwrap();
+        assert_eq!(broken, &before_broken);
+        assert_eq!(broken.base_url, "");
+        assert!(broken.enabled);
+        // Other fields of the target connection and all unrelated settings are unchanged.
+        let mut expected_lmx = before_lmx.clone();
+        expected_lmx.executable = Some("C:/tools/lmx-engine-v2.exe".into());
+        assert_eq!(lmx, &expected_lmx);
+        assert_eq!(updated.language, settings.language);
+        assert_eq!(updated.display, settings.display);
+        assert_eq!(updated.fonts, settings.fonts);
+        assert_eq!(
+            updated.agent.model_catalog.validate_findings(),
+            baseline_findings,
+            "the pre-existing invalid state remains visible and unchanged"
+        );
+        assert!(updated.agent.model_catalog.validate().is_err());
+        // The existing revert contract restores exactly the previous configuration.
+        let mut receipt = receipt;
+        revert(&mut updated, &mut receipt).unwrap();
+        assert_eq!(revision(&updated), baseline_revision);
+        assert_eq!(
+            updated.agent.model_catalog.validate_findings(),
+            baseline_findings
+        );
+    }
+
+    #[test]
+    fn a_change_that_introduces_a_new_catalogue_finding_is_refused_even_with_baseline_broken() {
+        let mut settings = ai_settings();
+        settings
+            .agent
+            .model_catalog
+            .connections
+            .push(ProviderConnection {
+                id: "broken".into(),
+                kind: ProviderKind::Ollama,
+                base_url: String::new(),
+                ..ProviderConnection::default()
+            });
+        settings
+            .agent
+            .model_catalog
+            .connections
+            .push(ProviderConnection {
+                id: "cloud".into(),
+                kind: ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                ..ProviderConnection::default()
+            });
+        settings.agent.model_catalog.models.push(ModelProfile {
+            id: "lmx-other".into(),
+            connection_id: "lmx".into(),
+            model_id: "other-model".into(),
+            enabled: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        });
+        let baseline = revision(&settings);
+        let baseline_findings = settings.agent.model_catalog.validate_findings();
+        assert_eq!(baseline_findings.len(), 1);
+        // Renaming an existing model to a model id already bound on the same connection creates
+        // a new `model.duplicate_binding` finding; this is refused even though the unrelated
+        // "broken" finding already exists.
+        let err = propose(
+            &settings,
+            ConfigPatch {
+                step_id: "ai.model.manual_id".into(),
+                target: Some("lmx-other".into()),
+                value: ConfigValue::text("qwen4-35b-a3b"),
+            },
+            baseline,
+        )
+        .expect_err("introducing a duplicate model binding must fail");
+        let message = format!("{err:?}");
+        assert!(matches!(err, ConfigError::InvalidValue(_)), "{message}");
+        let message = err.to_string();
+        assert!(message.contains("binds"), "{message}");
+        assert!(message.contains("lmx-other"), "{message}");
+        assert_eq!(revision(&settings), baseline);
+        // A valid change to another connection still succeeds with the unrelated broken
+        // connection present.
+        let good = propose(
+            &settings,
+            ConfigPatch {
+                step_id: "ai.connection.executable".into(),
+                target: Some("lmx".into()),
+                value: ConfigValue::text("C:/tools/lmx-engine-v3.exe"),
+            },
+            baseline,
+        )
+        .expect("valid repair still allowed");
+        let mut updated = settings.clone();
+        apply(&mut updated, &good).unwrap();
+        let findings = updated.agent.model_catalog.validate_findings();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].subject, "broken");
+        assert_eq!(findings[0].code, "connection.invalid");
+        assert!(
+            findings[0].detail.contains("no base URL"),
+            "{}",
+            findings[0].detail
+        );
+        assert!(
+            !findings[0].detail.contains("http"),
+            "finding details must not expose endpoint URLs: {}",
+            findings[0].detail
+        );
+    }
+
+    #[test]
+    fn apply_rechecks_new_catalog_findings_before_writing_anything() {
+        let mut settings = ai_settings();
+        settings
+            .agent
+            .model_catalog
+            .connections
+            .push(ProviderConnection {
+                id: "broken".into(),
+                kind: ProviderKind::Ollama,
+                base_url: String::new(),
+                ..ProviderConnection::default()
+            });
+        settings
+            .agent
+            .model_catalog
+            .connections
+            .push(ProviderConnection {
+                id: "cloud".into(),
+                kind: ProviderKind::Ollama,
+                base_url: "http://127.0.0.1:11434".into(),
+                ..ProviderConnection::default()
+            });
+        settings.agent.model_catalog.models.push(ModelProfile {
+            id: "lmx-other".into(),
+            connection_id: "lmx".into(),
+            model_id: "other-model".into(),
+            enabled: true,
+            capabilities: [Capability::Text].into_iter().collect(),
+            ..ModelProfile::default()
+        });
+        let baseline = revision(&settings);
+        let patch = ConfigPatch {
+            step_id: "ai.model.manual_id".into(),
+            target: Some("lmx-other".into()),
+            value: ConfigValue::text("qwen4-35b-a3b"),
+        };
+        let mut draft = settings.clone();
+        let changes = apply_patch(&mut draft, &patch).unwrap();
+        let forged = ConfigProposal {
+            id: "forged".into(),
+            step_id: patch.step_id.clone(),
+            target: patch.target.clone(),
+            baseline_revision: baseline,
+            patch,
+            changes,
+            warnings: Vec::new(),
+            verification: Vec::new(),
+            reversible: true,
+            requires_owner_approval: true,
+        };
+        let err = apply(&mut settings, &forged).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidValue(_)), "{err:?}");
+        assert_eq!(
+            revision(&settings),
+            baseline,
+            "apply must not write on refusal"
+        );
+        assert_eq!(
+            settings.agent.model_catalog.validate_findings().len(),
+            1,
+            "the baseline finding is unchanged"
+        );
     }
 }
