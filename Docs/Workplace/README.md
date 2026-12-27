@@ -1,0 +1,65 @@
+# Workplace · interactive design reference
+
+**Owner-approved direction, 27 December 2026.** The examples use fictional data.
+The native Workplace view remains planned under POL.2 and POL.5, building on
+the P2 Task Board and RCHarness project offices.
+
+| Standalone preview | What to try |
+| --- | --- |
+| [English](RC-Workplace-EN.html) | Help Gemma choose between “Task” and “Job”. |
+| [Česky](RC-Workplace-CS.html) | Pomoz Gemmě vybrat mezi „Úloha“ a „Úkol“. |
+
+On GitHub, open the desired file and choose **Download raw file**. Open the saved
+HTML in a browser. Each file works offline on its own. It needs no build, API key
+or RC installation. Messages stay in the page until reset or reload.
+
+## Try the workflow
+
+1. Select **DeepSeek**. Follow the current task **T–104** to the Windows build,
+   then open **Process output**. The Cargo tab shows the output of **P–81**.
+   Notice how the person who requested the task and the agent that started
+   the process appear separately.
+2. Select **All** and open the event where **Qwen** reports a second icon
+   design. Follow the requester link back to DeepSeek. The same task should be
+   reachable from its event, its agent and its process.
+3. Select **Gemma**, filter the feed to her activity and choose **Reply to Gemma**.
+   Pick either label. Her status changes and the feed gains one event. Open
+   the conversation again to see the choice. Other demo messages only appear
+   in their local conversation.
+4. Open **GitHub CI**. The tests have passed but the release build is still
+   running. Switch themes, then choose **Reset demo** to replay the scenario.
+
+## What the native view should preserve
+
+| Surface | Information and actions |
+| --- | --- |
+| Agent strip | Select a recognizable avatar, name and state. Show the current assignment, logical identity, serving model, host and permitted conversation controls. Keep the avatar and selection when the serving model changes. |
+| Shared activity | Show authorized events in order. Filter by agent or task. Selecting an event opens the corresponding task and attempt. Retain the reader's place when new events arrive. |
+| Task details | Show purpose, requester, current owner, parent, dependencies, state, evidence, and measured progress or the actual wait condition. Link to related agents, processes and results. |
+| Background tabs | Identify each job by a readable title and stable ID. Show bounded output and the actual outcome. Offer interactive attachment only for an available interactive session with permission. Closing a tab only detaches the viewer. |
+| Layout | Allow a left or right panel, a full workspace and a detachable window for a second monitor. Keep focus, filters, drafts and selections across these changes. |
+
+The examples simplify the data to one task per agent. In RC, bind selections
+to stable project, agent, task, attempt and process IDs. Support several tasks
+per agent, multiple attempts per task and jobs that outlive a conversation.
+Reuse the existing scheduler, event ledger, inbox, permissions and task controls.
+The native view should use RC components and themes. The HTML is a design reference.
+
+## Acceptance checks for native implementation
+
+- Open, filter, detach, reattach and restore an existing workspace. Verify zero
+  extra model calls, duplicate jobs, duplicate events or implicit permissions.
+- Run two agents on one model, change the serving model for one agent, then retry
+  a task. Keep the agents distinct and late output attached to the original attempt.
+- Answer a pending request once. Confirm that the intended task resumes once
+  and that another agent's draft and position survive.
+- Distinguish observing output, entering an interactive process, stopping
+  observation and cancelling the job. Recheck permissions before attachment
+  and stop showing protected output after revocation.
+- Exercise narrow panels, both themes, keyboard-only navigation, high contrast,
+  EN/CS/AR and RTL. Use text as well as color for state. Unknown progress stays
+  unknown. Show actual events and permitted summaries only.
+
+The mock-ups demonstrate navigation and sample state changes. They do not run
+commands, connect to agents, attach to terminals or implement the native window
+modes. Use the [implementation plan](../../ImplementationPlan.md) for scheduling.

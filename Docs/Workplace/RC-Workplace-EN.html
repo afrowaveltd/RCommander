@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workplace · RCommander | Interactive preview</title>
+<style>
+*{box-sizing:border-box}
+body{--bg:#0e1219;--bar:#141923;--s:#191f2c;--fg:#edf3ff;--muted:#a3b1c6;--line:#2b3547;--mint:#66dec2;--blue:#8ebeff;--orange:#ffc37e;--purple:#c7a2ff;--rose:#fd979b;--hover:#212b39;--code:#0e131c;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,sans-serif;margin:0;color-scheme:dark}
+body.light{--bg:#eef2f6;--bar:#fff;--s:#fff;--fg:#1a293e;--muted:#52647a;--line:#cfd9e4;--mint:#006e59;--blue:#1655a9;--orange:#914909;--purple:#6934ad;--rose:#a73747;--hover:#e8f1fa;--code:#f1f5fa;color-scheme:light}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;text-align:left;border-radius:6px}
+button:hover{background:var(--hover)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:-2px}
+h1,h2,p{margin:0}
+h1{font-size:27px;letter-spacing:-.8px}
+h2{font-size:16px;letter-spacing:-.3px}
+small,.muted,time,dt,footer{color:var(--muted);font-size:12px}
+svg{display:block;flex:none}
+.row,nav,header,footer,.title{display:flex;align-items:center;gap:12px}
+.wrap{max-width:1390px;padding:0 clamp(14px,3vw,48px);margin:auto}
+.auto{margin-left:auto}
+nav{height:56px;font-weight:650;font-size:14px}
+.top{background:var(--bar);border-bottom:1px solid var(--line)}
+.demo{color:var(--orange);font-size:12px;font-weight:500;display:flex;gap:6px;align-items:center}
+.logo{background:var(--mint);color:#0a2522;display:grid;place-items:center;width:32px;height:29px;font:bold 16px monospace;border-radius:6px;letter-spacing:-1px}
+.btn{border:1px solid var(--line);font-size:13px;font-weight:550;padding:7px 12px;display:inline-flex;align-items:center;justify-content:center;gap:7px}
+.pri{color:var(--bg);background:var(--mint);border-color:transparent}
+.pri:hover{background:var(--mint);filter:brightness(.91)}
+header{margin:25px 0 17px}
+.kicker{font-size:11px;letter-spacing:1.55px;font-weight:700;color:var(--muted);text-transform:uppercase}
+.agents{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.card,.panel,dialog{background:var(--s);border:1px solid var(--line);border-radius:12px;overflow:hidden}
+.card{padding:16px 16px 14px;display:flex;flex-direction:column;align-items:stretch;gap:14px;--accent:var(--mint)}
+.card.selected,.card:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--s))}
+.agentname{font-size:16px;font-weight:670;letter-spacing:-.35px}
+.portrait{width:53px;height:53px;color:var(--accent);background:color-mix(in srgb,var(--accent) 10%,var(--bg));border-radius:14px;padding:3px}
+.chip{font-size:12px;color:var(--accent);font-weight:550;display:flex;align-items:center;gap:6px}
+i{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+.desc{font-size:14px;line-height:1.4;font-weight:550}
+.card .row:last-child{gap:7px;margin-top:auto}
+.card .arrow{color:var(--muted);font-size:18px}
+.bar{height:4px;background:var(--line);border-radius:3px;overflow:hidden;flex:1}
+.bar div{height:100%;background:var(--accent)}
+main{display:grid;grid-template-columns:minmax(0,1fr) clamp(316px,30%,390px);gap:14px;margin-top:18px}
+.title{padding:15px 18px;border-bottom:1px solid var(--line);min-height:60px}
+.tabs{display:flex;align-items:end;overflow:auto;background:var(--bar);border-bottom:1px solid var(--line);gap:4px;padding:8px 8px 0}
+.tabs button{white-space:nowrap;display:flex;align-items:center;gap:8px;font-size:13px;padding:10px 13px;border-radius:7px 7px 0 0;color:var(--muted);border-bottom:2px solid transparent}
+.tabs .chosen{color:var(--fg);border-color:var(--mint);background:var(--s)}
+.tabs span{font:11px monospace}
+.feed{max-height:424px;overflow:auto}
+.event{width:100%;border-radius:0;display:grid;grid-template-columns:68px 94px 1fr 10px;align-items:baseline;gap:10px;border-bottom:1px solid var(--line);padding:12px 17px;line-height:1.5;font-size:13px}
+.event time,code,pre,.mono{font:12px/1.6 'Cascadia Mono',Consolas,monospace}
+.event b{font-weight:600}
+.event .hint{color:var(--muted)}
+.event.now{background:var(--hover);box-shadow:inset 3px 0 var(--accent)}
+.event:hover .hint{color:var(--fg)}
+.event:last-child{border-bottom:0}
+.detail{padding:18px 19px}
+.detail h2{margin:8px 0 4px;font-size:19px}
+.detail p{color:var(--muted);font-size:13px;line-height:1.6;margin:8px 0 12px}
+.detail dl{border-top:1px solid var(--line);padding-top:12px;display:grid;grid-template-columns:auto 1fr;gap:8px 11px;align-items:baseline;margin:14px 0}
+dd{font-size:13px;margin:0;overflow-wrap:anywhere}
+.link{color:var(--blue);font-size:13px}
+.actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:13px}
+.actions button{flex:auto}
+.state{color:var(--accent);display:inline-flex;gap:7px;align-items:center;font-size:13px;font-weight:600}
+footer{margin:17px 0 24px;flex-wrap:wrap}
+.terminal{background:var(--code);padding:18px;min-height:285px}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 10px;font-size:13px;line-height:1.95}
+.termHead{color:var(--mint);margin-bottom:13px}
+.close{font-size:22px;padding:0 8px}
+dialog{overflow:auto;max-height:88vh;overflow-wrap:anywhere;color:var(--fg);padding:0;max-width:min(94vw,560px);width:100%;box-shadow:0 24px 80px #0006}
+dialog::backdrop{background:#030918aa}
+.message{border-radius:8px;background:var(--bar);padding:12px 14px;font-size:14px;margin-top:10px}
+.me{margin-left:22px;background:color-mix(in srgb,var(--mint) 12%,var(--bar))}
+.input{display:flex;gap:6px;background:var(--code);border:1px solid var(--line);margin-top:14px;border-radius:8px;padding:6px}
+input{min-width:0;background:transparent;outline:0;flex:1;border:0;padding:6px}
+.hide{display:none!important}
+.panel{min-width:0}
+@media(min-width:1450px){body{font-size:15px}
+.event{font-size:14px}}
+@media(max-width:1050px){.agents{grid-template-columns:repeat(2,1fr);gap:10px}
+.card{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:8px 16px;padding:11px 15px}
+.card .row:last-child{grid-column:2}
+.card .row:first-child{grid-row:span 2}
+.arrow{display:none}
+.event{grid-template-columns:62px 1fr 12px;gap:3px 9px}
+.event .summary{grid-column:1/3;grid-row:2}
+.event .hint{grid-column:3;grid-row:1}
+.card .desc{font-size:13px}
+.card .portrait{width:42px;height:42px}}
+@media(max-width:800px){main{grid-template-columns:1fr}
+#side{grid-row:1}
+.detail dl{grid-template-columns:auto 1fr auto 1fr}
+.card{display:flex;gap:8px;align-items:stretch}
+header .muted,nav .path{display:none}
+.title{min-height:46px;padding:10px 14px}
+.detail{padding:13px 15px}
+.feed{max-height:345px}
+.actions button{flex:initial}}
+@media(max-width:510px){.card{padding:10px}
+.card .row{gap:7px}
+.card .portrait{width:33px;height:33px}
+.agentname{font-size:14px}
+.chip,.card small{font-size:11px}
+.card .desc{font-size:12px}
+.detail dl{grid-template-columns:auto 1fr}
+.demo{font-size:11px}
+nav{font-size:13px;gap:8px}
+header{margin:16px 0 10px}
+h1{font-size:23px}
+.title{gap:7px}
+.title h2{font-size:15px}
+.kicker{font-size:10px}
+footer{gap:5px}
+.tabs button{padding:9px}}
+</style>
+</head>
+<body>
+<div class="top">
+<nav class="wrap"><span class="logo">RC</span> RCommander <span class="path muted">/　 Afrowave　 /　 RCommander</span><span class="demo auto"><i></i> Demo data</span>
+<button class="btn" id="theme" title="Switch theme" aria-label="Switch theme">
+</button>
+</nav>
+</div>
+<div class="wrap">
+<header>
+<h1>Workplace</h1><span class="muted">4 agents · 3 background processes</span>
+<button class="btn auto" id="reset">↺ &nbsp; Reset demo</button>
+</header>
+<section class="agents" id="agents" aria-label="Agents">
+</section>
+<main>
+<section class="panel">
+<div class="title">
+<h2>Team activity</h2>
+<button class="btn auto" id="filter">Selected agent only</button>
+</div>
+<div class="tabs" id="tabs">
+</div>
+<div id="feed" class="feed">
+</div>
+</section>
+<aside id="side" class="panel" aria-live="polite">
+</aside>
+</main>
+<footer><span>Select an agent, an event or a process tab to see details.</span><span class="auto">Offline preview · No connection to RC</span>
+</footer>
+</div>
+<dialog id="dialog" aria-labelledby="dtitle">
+<div class="title">
+<h2 id="dtitle">
+</h2>
+<button id="close" class="close auto" aria-label="Close">×</button>
+</div>
+<div class="detail" id="content">
+</div>
+</dialog>
+<script>
+// All examples run locally. Only the two fixed reply choices update the activity feed.
+const $ = id => document.getElementById(id);
+const agents = [['DeepSeek', 'blue', 'Compiling', 'Windows build', 'Hermes · Work PC', 'You', 'I’m building RC for Windows. When the build finishes, I’ll check that it starts up.', 'Build RC', 68], ['Gemma', 'purple', 'Needs your input', 'Reviewing English labels', 'Ollama · Home PC', 'DeepSeek', 'Should I use “Task” or “Job” throughout the app?', 'Choose a label', null], ['Qwen', 'mint', 'Designing', 'Workplace icons', 'LocalMaxxer · Home PC', 'DeepSeek', 'Two designs are ready. I’m giving the third one bolder outlines for high contrast.', 'Icons', 67], ['Astra', 'orange', 'Monitoring CI', 'Linux test results', 'RCommander · Work PC', 'You', 'I’m monitoring the checks on GitHub. I’ll attach the results to the task when they finish.', 'GitHub CI', null]];
+const tasks = [['T–104', 'Windows build', 'Running', 'Build the current version of RC and check that it starts with a clean profile.', '12:39:10', 'P–81', 'Cargo', 'Local process · Read-only output', 'cargo build --locked --release', 'Compiling rc-core\nCompiling rc-runtime\nCompiling rcommander\nCompiled 68 of 100 packages.'], ['T–105', 'English task labels', 'Awaiting your reply', 'Use one label consistently across the English interface. Gemma needs your choice before she can continue.', '12:39:18', null], ['T–106', 'Workplace icons', 'Running', 'Create three icon designs for the Workplace panel. Two are ready to compare.', '12:39:40', 'P–82', 'Icons', 'Image generator · Read-only output', 'LocalMaxxer / Workplace', 'Design 1 · saved\nDesign 2 · saved\nDesign 3 · in progress'], ['T–107', 'Linux build checks', 'Waiting for GitHub', 'Monitor checks for the current revision. The watcher waits for results without occupying a model slot.', '12:40:00', 'P–83', 'GitHub CI', 'Remote task · Monitoring only', 'GitHub Actions / Quality gates', '✓ Format\n✓ Clippy\n✓ Linux workspace tests\n… Release build · running\nWaiting for a status update.']];
+const events = [['12:39:10', 0, 'Starting the Windows build.'], ['12:39:18', 1, 'DeepSeek asked me to review the English labels.'], ['12:39:40', 2, 'I’m designing three icons for Workplace.'], ['12:40:00', 3, 'Monitoring the checks on GitHub.'], ['12:41:08', 0, 'Cargo has compiled 68 of 100 packages.'], ['12:41:12', 2, 'The second icon design is ready.'], ['12:41:27', 3, 'Linux tests passed. Waiting for the release build.'], ['12:41:33', 1, 'Should I use “Task” or “Job”?']];
+let chosen = 0,
+  mode = 'task',
+  tab = -1,
+  filter = false,
+  ev = 4,
+  answered = '',
+  messages = [[], [], [], []];
+const color = i => 'var(--' + agents[i][1] + ')';
+function icon(i) {
+  return '<svg class="portrait" viewBox="0 0 52 52" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' + ['<path d="M26 16V9M8 24H5v9h3M44 24h3v9h-3"/><circle cx="26" cy="7" r="2"/><rect x="9" y="15" width="34" height="27" rx="9"/><path d="M17 25v4m18-4v4M21 34q5 4 10 0"/>', '<path d="m9 24 2-14 10 7a29 29 0 0 1 10 0l10-7 2 14q4 18-17 18T9 24Z"/><path d="M16 28q3-6 6 0m8 0q3-6 6 0M23 33q3 4 6 0M7 30l-4-1m4 6-4 1m42-6 4-1m-4 6 4 1"/>', '<path d="m26 6 18 10v20L26 46 8 36V16Z"/><rect x="12" y="20" width="28" height="13" rx="6"/><path d="M20 25v3m12-3v3M21 13l5 3 5-3m-7 25h4"/>', '<circle cx="25" cy="28" r="17"/><rect x="12" y="20" width="26" height="16" rx="8"/><path d="M20 27v3m10-3v3M22 40h6M41 4l1.5 5L48 11l-5.5 2-1.5 5-2-5-5-2 5-2Z"/>'][i] + '</g></svg>';
+}
+const agentState = i => i === 1 && answered ? 'Resumed' : agents[i][2];
+const fields = arr => '<dl>' + arr.map(([k, v]) => '<dt>' + k + '</dt><dd>' + v + '</dd>').join('') + '</dl>';
+const btn = (label, action, style = 'btn') => '<button class="' + style + '" onclick="' + action + '">' + label + '</button>';
+function pick(i, view = 'agent', event = -1) {
+  chosen = i;
+  mode = view;
+  ev = event;
+  tab = view === 'proc' ? i : -1;
+  draw();
+}
+function draw() {
+  $('agents').innerHTML = agents.map((a, i) => '<button aria-pressed="' + (i === chosen) + '" class="card ' + (i === chosen ? 'selected' : '') + '" style="--accent:' + color(i) + '" onclick="pick(' + i + ')"><div class="row">' + icon(i) + '<div><div class="agentname">' + a[0] + '</div><div class="chip"><i></i>' + agentState(i) + '</div></div><span class="auto arrow">↗</span></div><div class="desc">' + a[3] + '</div><div class="row"><small>' + tasks[i][0] + '</small>' + (a[8] ? '<div class="bar"><div style="width:' + a[8] + '%"></div></div><small>' + (i === 2 ? '2 / 3' : a[8] + ' %') + '</small>' : '<small class="auto">' + (i === 1 ? answered ? 'Reply received' : 'Decision needed' : 'Waiting for an update') + '</small>') + '</div></button>').join('');
+  $('tabs').innerHTML = '<button class="' + (tab < 0 ? 'chosen' : '') + '" onclick="showAllEvents()">≡ &nbsp; All <span>' + events.length + '</span></button>' + [0, 2, 3].map(i => '<button class="' + (tab === i ? 'chosen' : '') + '" onclick="pick(' + i + ',\'proc\')"><i style="color:' + color(i) + '"></i>' + tasks[i][6] + ' <span>' + tasks[i][5] + '</span></button>').join('');
+  let a = agents[chosen],
+    t = tasks[chosen],
+    p = mode === 'proc',
+    g = mode === 'agent',
+    who = btn(a[0], 'pick(' + chosen + ')', 'link'),
+    issuer = a[5] === 'DeepSeek' ? btn('DeepSeek', 'pick(0)', 'link') : a[5];
+  $('filter').classList.toggle('hide', p);
+  $('filter').textContent = filter ? 'Show everyone' : a[0] + ' only';
+  $('feed').innerHTML = p ? '<div class="terminal"><div class="termHead mono">› ' + t[8] + '</div><pre>' + t[9] + '</pre><small>' + t[7] + '</small></div>' : events.map(([time, i, msg], j) => filter && i !== chosen ? '' : '<button class="event ' + (ev === j ? 'now' : '') + '" style="--accent:' + color(i) + '" onclick="pick(' + i + ',\'task\',' + j + ')"><time>' + time + '</time><b style="color:' + color(i) + '">' + agents[i][0] + '</b><span class="summary">' + msg + '</span><span class="hint">›</span></button>').join('');
+  let pane = $('side');
+  pane.style.setProperty('--accent', color(chosen));
+  let state = g ? agentState(chosen) : answered && chosen === 1 ? 'Resumed' : t[2];
+  pane.innerHTML = '<div class="title"><span class="kicker">' + (g ? 'Agent' : p ? 'Background process' : 'Task details') + '</span><span class="mono auto muted">' + (g ? a[0] : p ? t[5] : t[0]) + '</span></div><section class="detail"><div class="state"><i></i>' + state + '</div><h2>' + (g ? a[0] : p ? t[6] : t[1]) + '</h2><p>' + (answered && chosen === 1 ? 'I’ll use “' + answered + '” and check the remaining labels.' : g ? a[6] : p ? t[7] : t[3]) + '</p>' + fields(g ? [['Environment', a[4]], ['Current task', btn(t[0] + ' · ' + a[7], 'showCurrentTask()', 'link')], ['Requested by', issuer], ['Since', t[4]]] : p ? [['Started by', who], ['Task', btn(t[0] + ' · ' + a[7], 'showCurrentTask()', 'link')], ['Requested by', issuer], ['Start time', t[4]], ['Input', 'Read-only']] : [['Requested by', issuer], ['Assigned to', who], ['Started', t[4]], ['Process', t[5] ? btn(t[6] + ' · ' + t[5], 'proc()', 'link') : 'None'], ['Environment', a[4]]]) + '<div class="actions">' + btn(chosen === 1 && !answered ? 'Reply to Gemma' : 'Open chat', 'chat()', 'btn pri') + (p ? btn('Back to task', 'showCurrentTask()') : t[5] ? btn('Process output', 'proc()') : btn(g ? 'Task details' : 'Agent details', g ? 'showCurrentTask()' : 'pick(chosen)')) + '</div></section>';
+  if (!p && ev === events.length - 1) $('feed').scrollTop = $('feed').scrollHeight;
+}
+function showAllEvents() {
+  filter = false;
+  pick(chosen, 'task');
+}
+function proc() {
+  filter = false;
+  pick(chosen, 'proc');
+}
+function showCurrentTask() {
+  pick(chosen, 'task');
+}
+$('filter').onclick = () => {
+  filter = !filter;
+  draw();
+};
+$('theme').onclick = () => {
+  $('theme').textContent = document.body.classList.toggle('light') ? '☾ Dark' : '☼ Light';
+};
+$('theme').textContent = '☼ Light';
+$('reset').onclick = () => {
+  answered = '';
+  messages = [[], [], [], []];
+  events.length = 8;
+  filter = false;
+  pick(0, 'task', 4);
+};
+$('close').onclick = () => $('dialog').close();
+function chat() {
+  let a = agents[chosen],
+    c = $('content');
+  $('dtitle').textContent = a[0] + ' · ' + tasks[chosen][0];
+  c.innerHTML = '<small>Demo chat · Messages stay on this page</small><div class="message">' + a[6] + '</div>';
+  for (let msg of messages[chosen]) {
+    let el = document.createElement('div');
+    el.className = 'message me';
+    el.textContent = msg;
+    c.appendChild(el);
+  }
+  if (chosen === 1 && !answered) c.insertAdjacentHTML('beforeend', '<div class="actions">' + btn('Use “Task”', 'answer(0)', 'btn pri') + btn('Use “Job”', 'answer(1)') + '</div>');else {
+    c.insertAdjacentHTML('beforeend', '<form class="input"><input required maxlength="250" placeholder="Write a message…" aria-label="Message"><button class="btn pri">Add to demo</button></form>');
+    c.querySelector('form').onsubmit = e => {
+      e.preventDefault();
+      let s = c.querySelector('input').value.trim();
+      if (s) {
+        messages[chosen].push(s);
+        chat();
+        $('dialog').scrollTop = $('dialog').scrollHeight;
+      }
+    };
+  }
+  if (!$('dialog').open) $('dialog').showModal();
+}
+function answer(n) {
+  answered = ['Task', 'Job'][n];
+  messages[1].push('Use “' + answered + '”.');
+  events.push(['12:42:00', 1, 'You chose “' + answered + '”. I’ll continue the review.']);
+  $('dialog').close();
+  pick(1, 'task', events.length - 1);
+}
+draw();
+</script></body></html>

@@ -2411,6 +2411,27 @@ stream, consent and job identity when switching panels, sessions
 or native windows. Reuse 25/32/44 for durable recovery; no extra worker,
 duplicate dispatch, automatic execution or authorization from UI state.
 
+##### Workplace — agents, tasks and background processes
+
+**Owner-approved visual direction · 2026-12-27 · native work planned.**
+[Design walkthrough and acceptance checks](Docs/Workplace/README.md) ·
+[English preview](Docs/Workplace/RC-Workplace-EN.html) ·
+[Czech preview](Docs/Workplace/RC-Workplace-CS.html).
+Download either HTML file and open it locally. Both use simulated data.
+
+Combine the P2 Task Board, POL.2 activity timeline, POL.5 process controls and
+RCHarness office identities in one optional native view. Place selectable agent
+icons with names and states above a shared, filterable activity feed. Compact
+tabs expose background job output. Follow an agent, event or tab to the same
+task and attempt, including requester, owner, purpose, state, progress or wait
+condition, and evidence. Keep logical identity independent of the serving model.
+
+Support panel, full-workspace and detached views. Preserve selection, draft
+and position when switching. Viewing must not dispatch work. Separate output
+inspection from authorized interactive attachment and cancellation. Reuse
+existing runtime records and permissions without duplicating jobs or events.
+This addition preserves the delivery order and the scope of milestone 2D.
+
 #### POL.6 — Completion popups and quiet notification history
 
 Add small in-app, nonmodal notifications for meaningful runtime events

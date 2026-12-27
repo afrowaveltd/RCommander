@@ -1,3 +1,14 @@
+## 2026-12-27 — Workplace design reference (documentation only)
+
+[English and Czech offline previews](Docs/Workplace/README.md) and the POL.5
+design entry record the approved layout and interaction examples. Native
+implementation remains planned. Local checks covered HTML parsing and a Node
+VM with a simulated DOM for both languages (agent and event navigation, process
+tabs, filters, both Gemma replies, local messages, theme and reset). Browser
+appearance and native integration remain unverified. No Rust changes or local
+workspace build. See GitHub Actions for the documentation commit's CI status.
+The next provider milestone remains 2D.
+
 ## 2026-12-27 — Milestone 2C.1 — Scoped agent permissions, human repair review and independent configuration recovery
 
 Design, identity/migration semantics, proposal lifecycle, findings model, acceptance mapping and
