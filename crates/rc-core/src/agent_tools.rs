@@ -807,6 +807,15 @@ impl AgentToolPermissions {
             .copied()
             .filter(|grant| task_ok(grant))
             .collect();
+        let active = targeted.iter().find(|grant| grant.is_active(now));
+        if let Some(active) = active {
+            return Ok(AgentToolAuthorization {
+                permission,
+                connection: None,
+                task: task.map(str::to_string),
+                grant_id: active.id.clone(),
+            });
+        }
         if targeted.iter().any(|grant| grant.revoked) {
             return Err(denial(AgentToolDenialReason::GrantRevoked));
         }
@@ -815,17 +824,6 @@ impl AgentToolPermissions {
             .any(|grant| grant.expires.is_some_and(|expires| now >= expires))
         {
             return Err(denial(AgentToolDenialReason::GrantExpired));
-        }
-        let active = targeted.iter().find(|grant| {
-            grant.is_active(now) && grant.permissions.contains(&permission) && task_ok(grant)
-        });
-        if let Some(active) = active {
-            return Ok(AgentToolAuthorization {
-                permission,
-                connection: None,
-                task: task.map(str::to_string),
-                grant_id: active.id.clone(),
-            });
         }
         Err(denial(AgentToolDenialReason::TaskOutOfScope))
     }

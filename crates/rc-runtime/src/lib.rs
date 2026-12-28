@@ -81,6 +81,7 @@ pub mod setup_assistant;
 pub mod task_continuation;
 pub mod task_events;
 pub mod task_wait_service;
+pub mod task_wait_tools;
 pub mod verification_admission;
 pub mod workload_approval;
 pub mod workload_board;

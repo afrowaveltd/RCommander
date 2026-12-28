@@ -7,6 +7,7 @@
 
 pub mod actions;
 pub mod agent_provider_tools;
+pub mod agent_wait_tools;
 pub mod agentworkspace;
 pub mod task_wait_worker;
 pub mod ai;

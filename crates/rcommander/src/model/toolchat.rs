@@ -1144,6 +1144,10 @@ impl Model {
             // window) but stays discoverable in the capability index, and the headless service
             // still re-checks the permission on every call.
             extra.extend(self.offered_provider_agent_tools());
+            // Agent-facing durable waiting and continuation tools join the registry only when the
+            // owner granted their independent scoped permission. Ungranted tools stay in the
+            // capability catalogue and cost no chat context window.
+            extra.extend(self.offered_wait_agent_tools());
             let mut registry = rc_runtime::native::NativeTools::with_discovery_and(
                 std::sync::Arc::new(self.capability_index()),
                 extra,

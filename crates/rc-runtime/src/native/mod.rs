@@ -20,6 +20,7 @@ mod developer;
 mod discovery;
 mod provider_tools;
 mod system_info;
+mod wait_tools;
 mod workspace;
 
 pub use developer::{
@@ -31,6 +32,7 @@ pub use developer::{
 pub use discovery::{DESCRIBE_TOOL, DescribeCapability, SEARCH_TOOL, SearchCapabilities};
 pub use provider_tools::ProviderAgentTools;
 pub use system_info::{SYSTEM_INFO_TOOL, Section, SystemInfoTool};
+pub use wait_tools::WaitAgentTools;
 pub use workspace::{REQUEST_WORKSPACE_TOOL, WorkspaceRequestContext, WorkspaceRequestTool};
 
 pub use crate::agent_provider_tools::{

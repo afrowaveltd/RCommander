@@ -100,6 +100,33 @@ impl Model {
             });
         }
 
+        // 2E.4 agent-facing waiting and continuation tools are discoverable by purpose even when
+        // not offered (the owner has not granted the independent permission yet).
+        for (wait_tool, name, description, definition) in
+            rc_runtime::task_wait_tools::tool_descriptors()
+        {
+            let summary: String = description.chars().take(240).collect();
+            records.push(CapabilityRecord {
+                server: rc_runtime::native::BUILTIN_SERVER.to_string(),
+                tool: name.clone(),
+                summary,
+                keywords: rc_core::capabilities::search_words(&name, &description),
+                categories: rc_core::capabilities::infer_categories(&[&name, &description]),
+                danger: if wait_tool.mutates_state() {
+                    Danger::Mutating
+                } else {
+                    Danger::ReadOnly
+                },
+                trust: ToolTrust::Allow,
+                locality: Locality::Local,
+                readiness: Readiness::Ready,
+                readiness_reason: String::new(),
+                revision: definition.fingerprint,
+                configuration: None,
+                schema: Some(definition.input_schema),
+            });
+        }
+
         let connector = super::mcpservers::ClientConnector::from_settings(&self.settings);
         let mut servers: Vec<_> = self.settings.agent.mcp_servers.iter().collect();
         servers.sort_by(|left, right| left.server.cmp(&right.server));
