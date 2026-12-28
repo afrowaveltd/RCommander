@@ -79,6 +79,7 @@ pub mod runtime_store;
 pub mod session_store;
 pub mod setup_assistant;
 pub mod task_continuation;
+pub mod task_events;
 pub mod verification_admission;
 pub mod workload_approval;
 pub mod workload_board;

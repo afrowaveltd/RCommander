@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 3;
+pub const SESSION_SCHEMA_VERSION: u32 = 4;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -386,6 +386,59 @@ CREATE INDEX IF NOT EXISTS idx_durable_task_activity_agent
     ON durable_task_activity(agent_id, id DESC);
 "#,
     },
+    Migration {
+        version: 4,
+        sql: r#"
+ALTER TABLE durable_waiting_conditions ADD COLUMN task_revision INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE durable_waiting_conditions ADD COLUMN due_at INTEGER;
+ALTER TABLE durable_waiting_conditions ADD COLUMN automatic_observation INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE durable_waiting_conditions ADD COLUMN deadline_at INTEGER;
+ALTER TABLE durable_waiting_conditions ADD COLUMN resumption_requires_owner INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_due
+    ON durable_waiting_conditions(state, due_at, id);
+CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_task_revision
+    ON durable_waiting_conditions(task_id, task_revision);
+CREATE TABLE IF NOT EXISTS task_continuation_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    event_key TEXT NOT NULL UNIQUE,
+    waiting_id TEXT,
+    task_id TEXT NOT NULL,
+    task_revision INTEGER NOT NULL,
+    attempt_id TEXT,
+    agent_id TEXT,
+    recipient TEXT NOT NULL,
+    category TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    observed_at INTEGER NOT NULL,
+    evidence_refs_json TEXT NOT NULL DEFAULT '[]',
+    summary TEXT NOT NULL,
+    required_next_action TEXT,
+    requires_reconciliation INTEGER NOT NULL DEFAULT 0,
+    fenced INTEGER NOT NULL DEFAULT 0,
+    delivery_state TEXT NOT NULL,
+    delivery_attempts INTEGER NOT NULL DEFAULT 0,
+    delivered_at INTEGER,
+    acknowledged_at INTEGER,
+    acknowledged_by TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_task_continuation_events_delivery
+    ON task_continuation_events(delivery_state, recipient, created_at ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_task_continuation_events_task
+    ON task_continuation_events(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_task_continuation_events_waiting
+    ON task_continuation_events(waiting_id, created_at DESC);
+"#,
+    },
 ];
 
 /// SQLite connection wrapper for the shared local session database.
@@ -704,6 +757,33 @@ pub fn test_only_replace_proposal_json(
 }
 
 #[doc(hidden)]
+/// Test-only: turn a current-schema session database into a faithful schema version 3 (2E.2)
+/// database: remove the 2E.3 continuation event table, restore the original
+/// durable_waiting_conditions table shape (keeping existing wait rows) and reset the recorded
+/// version. A subsequent open proves the real v4 migration adds the 2E.3 schema without losing
+/// task or wait records.
+pub fn test_only_strip_version_four(path: impl AsRef<Path>) -> Result<(), StorageError> {
+    let connection = Connection::open(path).map_err(map_sql_error)?;
+    connection
+        .execute_batch(
+            "DROP TABLE IF EXISTS task_continuation_events;\
+             CREATE TABLE durable_waiting_conditions_v3 AS \
+                 SELECT id, task_id, attempt_id, kind, state, started_at, updated_at, \
+                        record_revision, record_digest, record_json \
+                 FROM durable_waiting_conditions;\
+             DROP TABLE durable_waiting_conditions;\
+             ALTER TABLE durable_waiting_conditions_v3 RENAME TO durable_waiting_conditions;\
+             CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_task \
+                 ON durable_waiting_conditions(task_id, started_at ASC);\
+             CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_state \
+                 ON durable_waiting_conditions(state, started_at ASC);\
+             UPDATE session_meta SET value = '3' WHERE key = 'schema_version';",
+        )
+        .map_err(map_sql_error)?;
+    Ok(())
+}
+
+#[doc(hidden)]
 pub fn test_only_read_schema_version(path: impl AsRef<Path>) -> Result<u32, StorageError> {
     let connection = Connection::open(path).map_err(map_sql_error)?;
     read_schema_version(&connection)
@@ -717,12 +797,14 @@ pub fn test_only_read_schema_version(path: impl AsRef<Path>) -> Result<u32, Stor
 pub fn test_only_strip_version_three(path: impl AsRef<Path>) -> Result<(), StorageError> {
     let connection = Connection::open(path).map_err(map_sql_error)?;
     let tables = [
+        "task_continuation_events",
         "durable_task_activity",
         "durable_wait_notifications",
-        "durable_task_waiting_conditions",
+        "durable_waiting_conditions",
         "durable_task_results",
         "durable_task_evidence",
         "durable_task_relationships",
+        "durable_task_proposals",
         "durable_task_attempts",
         "durable_task_revisions",
         "durable_tasks",

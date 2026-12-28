@@ -2,6 +2,9 @@ use super::*;
 use crate::durable_tasks::EvidenceStore;
 use crate::session_store::StorageFault;
 use crate::task_continuation::{CONTINUATION_SCHEMA_VERSION, CONTINUATION_TARGET_BYTES};
+use crate::task_events::{
+    ContinuationDeliveryState, ContinuationEventCategory, ContinuationEventQuery,
+};
 use rc_core::process_identity::ProcessIdentity;
 
 fn store() -> (tempfile::TempDir, SqliteTaskStore) {
@@ -1201,4 +1204,717 @@ fn secret_material_and_invalid_input_are_refused_and_storage_faults_roll_back() 
         &format!("https://example.invalid/v1?token={secret}"),
     );
     assert!(matches!(event, Err(TaskError::InvalidInput(_))));
+}
+
+fn bound_wait(
+    store: &SqliteTaskStore,
+    id: &str,
+    task_id: &str,
+    attempt_id: Option<&str>,
+    task_revision: u32,
+    kind: WaitKind,
+    awaited: &str,
+    now: i64,
+) -> WaitingConditionRecord {
+    let mut wait =
+        WaitingConditionRecord::new(id, task_id, attempt_id, kind, awaited, now).unwrap();
+    wait.task_revision = task_revision;
+    wait.attribution_for_test();
+    wait.seal();
+    store.create_wait(&wait).unwrap();
+    wait
+}
+
+trait WaitTestAttribution {
+    fn attribution_for_test(&mut self);
+}
+
+impl WaitTestAttribution for WaitingConditionRecord {
+    fn attribution_for_test(&mut self) {
+        if let Some(attempt) = &self.attempt_id {
+            self.attempt_agent_id = Some(format!("agent-of-{attempt}"));
+        }
+        self.result_destination = Some("agent-a".into());
+    }
+}
+
+#[test]
+fn late_pending_observation_cannot_modify_closed_wait_or_diagnostic() {
+    let (_dir, store) = store();
+    let task = create(&store, "task:late-pending", 10);
+    let ready = store
+        .transition_task(&task.id, task.record_revision, TaskState::Ready, 11, None)
+        .unwrap();
+    let attempt = begin(&store, &ready, "attempt:late", 12);
+    let running = store.load_task(&task.id).unwrap().unwrap();
+    store
+        .transition_task(
+            &task.id,
+            running.record_revision,
+            TaskState::Waiting,
+            13,
+            None,
+        )
+        .unwrap();
+    bound_wait(
+        &store,
+        "wait:late-pending",
+        &task.id,
+        Some(&attempt.id),
+        1,
+        WaitKind::Compilation,
+        "cargo build",
+        13,
+    );
+    let satisfied = store
+        .observe_wait(
+            "wait:late-pending",
+            Some("done"),
+            &WaitObservation::Satisfied {
+                detail: "compilation_process_exited_zero".into(),
+            },
+            14,
+        )
+        .unwrap();
+    assert_eq!(satisfied.outcome, WaitObservationOutcome::Satisfied);
+    let closed = store.load_wait("wait:late-pending").unwrap().unwrap();
+    assert_eq!(closed.state, WaitingConditionState::Satisfied);
+    let closed_revision = closed.record_revision;
+    let closed_observed = closed.last_observed_at;
+    let closed_detail = closed.last_observation.clone();
+    let activity_before = store
+        .list_activity(&ActivityFilter {
+            task_id: Some(task.id.clone()),
+            ..Default::default()
+        })
+        .unwrap()
+        .events
+        .len();
+    // Late pending observations from a stale observer never rewrite the closed record.
+    for late in 0..3 {
+        let outcome = store
+            .observe_wait(
+                "wait:late-pending",
+                None,
+                &WaitObservation::Pending {
+                    detail: format!("stale pending {late}"),
+                },
+                20 + late,
+            )
+            .unwrap();
+        assert_eq!(outcome.outcome, WaitObservationOutcome::AlreadyClosed);
+        let after = store.load_wait("wait:late-pending").unwrap().unwrap();
+        assert_eq!(after.state, WaitingConditionState::Satisfied);
+        assert_eq!(after.record_revision, closed_revision);
+        assert_eq!(after.last_observed_at, closed_observed);
+        assert_eq!(after.last_observation, closed_detail);
+    }
+    assert_eq!(
+        store
+            .list_activity(&ActivityFilter {
+                task_id: Some(task.id.clone()),
+                ..Default::default()
+            })
+            .unwrap()
+            .events
+            .len(),
+        activity_before,
+        "late pending observations write no activity"
+    );
+    // Deterministic barriers: pending and satisfied observations racing on independent active
+    // waits are serialized by the database; the final state is always the closed satisfaction.
+    for round in 0..5i64 {
+        let task_id = format!("task:race-pending-{round}");
+        let wait_id = format!("wait:race-pending-{round}");
+        let task_round = create(&store, &task_id, 30 + round);
+        let ready_round = store
+            .transition_task(
+                &task_id,
+                task_round.record_revision,
+                TaskState::Ready,
+                31 + round,
+                None,
+            )
+            .unwrap();
+        let attempt_round = begin(
+            &store,
+            &ready_round,
+            &format!("attempt:race-{round}"),
+            32 + round,
+        );
+        let running_round = store.load_task(&task_id).unwrap().unwrap();
+        store
+            .transition_task(
+                &task_id,
+                running_round.record_revision,
+                TaskState::Waiting,
+                33 + round,
+                None,
+            )
+            .unwrap();
+        let mut wait = WaitingConditionRecord::new(
+            &wait_id,
+            &task_id,
+            Some(&attempt_round.id),
+            WaitKind::Tests,
+            "cargo test",
+            33 + round,
+        )
+        .unwrap();
+        wait.task_revision = 1;
+        wait.attempt_agent_id = Some("agent-race".into());
+        wait.result_destination = Some("agent-a".into());
+        wait.seal();
+        store.create_wait(&wait).unwrap();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let pending_store = store.clone();
+        let satisfy_store = store.clone();
+        let pending_barrier = barrier.clone();
+        let satisfy_barrier = barrier.clone();
+        let pending_wait = wait_id.clone();
+        let satisfy_wait = wait_id.clone();
+        let pending = std::thread::spawn(move || {
+            pending_barrier.wait();
+            pending_store
+                .observe_wait(
+                    &pending_wait,
+                    None,
+                    &WaitObservation::Pending {
+                        detail: "race pending".into(),
+                    },
+                    100 + round,
+                )
+                .unwrap()
+                .outcome
+        });
+        let satisfied = std::thread::spawn(move || {
+            satisfy_barrier.wait();
+            satisfy_store
+                .observe_wait(
+                    &satisfy_wait,
+                    Some("race-satisfied"),
+                    &WaitObservation::Satisfied {
+                        detail: "test_process_exited_zero".into(),
+                    },
+                    100 + round,
+                )
+                .unwrap()
+                .outcome
+        });
+        let pending_outcome = pending.join().unwrap();
+        let satisfied_outcome = satisfied.join().unwrap();
+        assert!(
+            matches!(
+                pending_outcome,
+                WaitObservationOutcome::Updated | WaitObservationOutcome::AlreadyClosed
+            ),
+            "{round}: {pending_outcome:?}"
+        );
+        assert!(
+            matches!(
+                satisfied_outcome,
+                WaitObservationOutcome::Satisfied | WaitObservationOutcome::AlreadySatisfied
+            ),
+            "{round}: {satisfied_outcome:?}"
+        );
+        let final_wait = store.load_wait(&wait_id).unwrap().unwrap();
+        assert_eq!(final_wait.state, WaitingConditionState::Satisfied);
+        assert_eq!(
+            final_wait.last_observation.as_deref(),
+            Some("test_process_exited_zero")
+        );
+        let events = store
+            .list_continuation_events(&ContinuationEventQuery {
+                waiting_id: Some(wait_id.clone()),
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(events.len(), 1, "one durable event per closed wait");
+        assert_eq!(events[0].category, ContinuationEventCategory::WaitSatisfied);
+    }
+}
+
+#[test]
+fn wait_results_bind_to_task_revision_and_fence_obsolete_attempts() {
+    let (_dir, store) = store();
+    let task = create(&store, "task:binding", 10);
+    let ready = store
+        .transition_task(&task.id, task.record_revision, TaskState::Ready, 11, None)
+        .unwrap();
+    let attempt1 = begin(&store, &ready, "attempt:binding-1", 12);
+    let running = store.load_task(&task.id).unwrap().unwrap();
+    store
+        .transition_task(
+            &task.id,
+            running.record_revision,
+            TaskState::Waiting,
+            13,
+            None,
+        )
+        .unwrap();
+    bound_wait(
+        &store,
+        "wait:binding-1",
+        &task.id,
+        Some(&attempt1.id),
+        1,
+        WaitKind::TaskCompletion,
+        "dependency task",
+        13,
+    );
+    // Revision change fences the active wait without creating a result or changing the new
+    // revision's state.
+    let revised = store
+        .revise_task(
+            &task.id,
+            store.load_task(&task.id).unwrap().unwrap().record_revision,
+            "Task binding revised",
+            "New objective",
+            Some("owner correction"),
+            14,
+        )
+        .unwrap();
+    assert_eq!(revised.current_revision, 2);
+    let fenced_wait = store.load_wait("wait:binding-1").unwrap().unwrap();
+    assert_eq!(fenced_wait.state, WaitingConditionState::Superseded);
+    assert_eq!(fenced_wait.task_revision, 1);
+    let late = store
+        .observe_wait(
+            "wait:binding-1",
+            Some("late"),
+            &WaitObservation::Satisfied {
+                detail: "dependency_completed".into(),
+            },
+            15,
+        )
+        .unwrap();
+    assert_eq!(late.outcome, WaitObservationOutcome::AlreadyClosed);
+    assert!(late.result.is_none());
+    let events = store
+        .list_continuation_events(&ContinuationEventQuery {
+            task_id: Some(task.id.clone()),
+            include_fenced: true,
+            limit: 20,
+            ..Default::default()
+        })
+        .unwrap();
+    let fence_event = events
+        .iter()
+        .find(|event| event.category == ContinuationEventCategory::WaitSuperseded)
+        .expect("fenced event recorded");
+    assert!(fence_event.fenced);
+    assert_eq!(fence_event.task_revision, 1);
+    assert_eq!(fence_event.recipient, "owner");
+    assert!(fence_event.required_next_action.is_none());
+    assert!(
+        events
+            .iter()
+            .all(|event| event.category != ContinuationEventCategory::WaitSatisfied),
+        "obsolete outcome never produced a satisfied event"
+    );
+    // A retried attempt fences the previous attempt's waits when a new attempt starts.
+    let ready2 = store.load_task(&task.id).unwrap().unwrap();
+    let attempt2 = begin(&store, &ready2, "attempt:binding-2", 20);
+    let running2 = store.load_task(&task.id).unwrap().unwrap();
+    store
+        .transition_task(
+            &task.id,
+            running2.record_revision,
+            TaskState::Waiting,
+            21,
+            None,
+        )
+        .unwrap();
+    bound_wait(
+        &store,
+        "wait:binding-2",
+        &task.id,
+        Some(&attempt2.id),
+        2,
+        WaitKind::Compilation,
+        "retry compilation",
+        21,
+    );
+    // Retry while the old observer bound to attempt 2 remains active.
+    let waiting = store.load_task(&task.id).unwrap().unwrap();
+    let mut attempt3 =
+        AttemptRecord::start("attempt:binding-3", &task.id, 2, "deepseek", 22).unwrap();
+    attempt3.seal();
+    store.start_attempt(&attempt3).unwrap();
+    let retried_wait = store.load_wait("wait:binding-2").unwrap().unwrap();
+    assert_eq!(retried_wait.state, WaitingConditionState::Superseded);
+    assert_eq!(
+        retried_wait.last_observation.as_deref(),
+        Some("attempt_superseded")
+    );
+    let late_attempt = store
+        .observe_wait(
+            "wait:binding-2",
+            Some("old-observer"),
+            &WaitObservation::Satisfied {
+                detail: "compilation_process_exited_zero".into(),
+            },
+            23,
+        )
+        .unwrap();
+    assert_eq!(late_attempt.outcome, WaitObservationOutcome::AlreadyClosed);
+    assert!(late_attempt.result.is_none());
+    // A task-level wait without an attempt binding still yields a revision-bound result. The
+    // task is running attempt 3 here; the wait itself is unbound to that attempt.
+    let attempt3_now = store.load_task(&task.id).unwrap().unwrap();
+    store
+        .transition_task(
+            &task.id,
+            attempt3_now.record_revision,
+            TaskState::Waiting,
+            25,
+            None,
+        )
+        .unwrap();
+    let unattempted = WaitingConditionRecord::new(
+        "wait:binding-unattempted",
+        &task.id,
+        None,
+        WaitKind::ScheduledTime,
+        "scheduled follow-up",
+        25,
+    )
+    .unwrap();
+    let mut unattempted = unattempted;
+    unattempted.task_revision = 2;
+    unattempted.seal();
+    store.create_wait(&unattempted).unwrap();
+    let satisfied = store
+        .observe_wait(
+            "wait:binding-unattempted",
+            Some("due"),
+            &WaitObservation::Satisfied {
+                detail: "scheduled_time_reached".into(),
+            },
+            26,
+        )
+        .unwrap();
+    assert_eq!(satisfied.outcome, WaitObservationOutcome::Satisfied);
+    let result = satisfied.result.expect("result reference");
+    assert_eq!(
+        result.task_revision, 2,
+        "result binds the waiting task revision"
+    );
+    assert_eq!(result.attempt_id, "");
+    let event = store
+        .list_continuation_events(&ContinuationEventQuery {
+            waiting_id: Some("wait:binding-unattempted".into()),
+            limit: 5,
+            ..Default::default()
+        })
+        .unwrap()
+        .remove(0);
+    assert_eq!(event.task_revision, 2);
+    assert_eq!(event.category, ContinuationEventCategory::WaitSatisfied);
+    // A wait on a cancelled task receives nothing; late event after cancellation is closed.
+    let cancel_task = create(&store, "task:cancel-wait", 40);
+    let cancel_ready = store
+        .transition_task(
+            &cancel_task.id,
+            cancel_task.record_revision,
+            TaskState::Ready,
+            41,
+            None,
+        )
+        .unwrap();
+    let cancel_attempt = begin(&store, &cancel_ready, "attempt:cancel", 42);
+    let cancel_running = store.load_task(&cancel_task.id).unwrap().unwrap();
+    store
+        .transition_task(
+            &cancel_task.id,
+            cancel_running.record_revision,
+            TaskState::Waiting,
+            43,
+            None,
+        )
+        .unwrap();
+    bound_wait(
+        &store,
+        "wait:cancel-late",
+        &cancel_task.id,
+        Some(&cancel_attempt.id),
+        1,
+        WaitKind::ExternalProcess,
+        "background process",
+        43,
+    );
+    let cancel_task_now = store.load_task(&cancel_task.id).unwrap().unwrap();
+    store
+        .cancel_task(
+            &cancel_task.id,
+            cancel_task_now.record_revision,
+            44,
+            Some("owner cancelled"),
+        )
+        .unwrap();
+    let cancelled_wait = store.load_wait("wait:cancel-late").unwrap().unwrap();
+    assert_eq!(cancelled_wait.state, WaitingConditionState::Cancelled);
+    let after_cancel = store
+        .observe_wait(
+            "wait:cancel-late",
+            Some("late-after-cancel"),
+            &WaitObservation::Satisfied {
+                detail: "process_exited_zero".into(),
+            },
+            45,
+        )
+        .unwrap();
+    assert_eq!(after_cancel.outcome, WaitObservationOutcome::AlreadyClosed);
+    assert!(after_cancel.result.is_none());
+    let cancel_events = store
+        .list_continuation_events(&ContinuationEventQuery {
+            waiting_id: Some("wait:cancel-late".into()),
+            limit: 5,
+            ..Default::default()
+        })
+        .unwrap();
+    assert!(
+        cancel_events
+            .iter()
+            .all(|event| event.category != ContinuationEventCategory::WaitSatisfied)
+    );
+}
+
+#[test]
+fn continuation_events_are_atomic_idempotent_and_deliver_until_acknowledged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.sqlite3");
+    let store = SqliteTaskStore::open_or_create(&path).unwrap();
+    let task = create(&store, "task:events", 10);
+    let ready = store
+        .transition_task(&task.id, task.record_revision, TaskState::Ready, 11, None)
+        .unwrap();
+    let attempt = begin(&store, &ready, "attempt:events", 12);
+    let running = store.load_task(&task.id).unwrap().unwrap();
+    store
+        .transition_task(
+            &task.id,
+            running.record_revision,
+            TaskState::Waiting,
+            13,
+            None,
+        )
+        .unwrap();
+    bound_wait(
+        &store,
+        "wait:events",
+        &task.id,
+        Some(&attempt.id),
+        1,
+        WaitKind::Tests,
+        "cargo test --workspace",
+        13,
+    );
+    // Crash/fault before commit: observation and event publication are one transaction, so
+    // neither the result nor the event appears and the retry records exactly one of each.
+    store.inject_fault_once(StorageFault::DiskFullOnCommit);
+    assert!(
+        store
+            .observe_wait(
+                "wait:events",
+                Some("test-exit"),
+                &WaitObservation::Satisfied {
+                    detail: "test_process_exited_zero".into(),
+                },
+                14,
+            )
+            .is_err()
+    );
+    assert_eq!(
+        store.load_wait("wait:events").unwrap().unwrap().state,
+        WaitingConditionState::Active
+    );
+    assert!(
+        store
+            .list_continuation_events(&ContinuationEventQuery {
+                waiting_id: Some("wait:events".into()),
+                limit: 5,
+                ..Default::default()
+            })
+            .unwrap()
+            .is_empty()
+    );
+    let satisfied = store
+        .observe_wait(
+            "wait:events",
+            Some("test-exit"),
+            &WaitObservation::Satisfied {
+                detail: "test_process_exited_zero".into(),
+            },
+            15,
+        )
+        .unwrap();
+    assert_eq!(satisfied.outcome, WaitObservationOutcome::Satisfied);
+    let result_id = satisfied.result.as_ref().unwrap().id.clone();
+    // A duplicate notification with the same key never creates a second event or result.
+    let duplicate = store
+        .observe_wait(
+            "wait:events",
+            Some("test-exit"),
+            &WaitObservation::Satisfied {
+                detail: "test_process_exited_zero".into(),
+            },
+            16,
+        )
+        .unwrap();
+    assert_eq!(duplicate.outcome, WaitObservationOutcome::AlreadySatisfied);
+    let events = store
+        .list_continuation_events(&ContinuationEventQuery {
+            waiting_id: Some("wait:events".into()),
+            limit: 10,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event.category, ContinuationEventCategory::WaitSatisfied);
+    assert_eq!(event.task_revision, 1);
+    assert_eq!(event.attempt_id.as_deref(), Some("attempt:events"));
+    assert_eq!(event.recipient, "agent-a");
+    assert_eq!(event.evidence_refs, vec![result_id.clone()]);
+    assert_eq!(event.delivery_state, ContinuationDeliveryState::Pending);
+    assert!(event.required_next_action.is_some());
+    assert!(!event.fenced);
+    assert!(event.verify_digest());
+    // Delivery: claim marks delivered; a consumer crash before acknowledgement leaves the event
+    // deliverable again (same id, delivery attempts increments) with no duplicate effect.
+    let first_claim = store
+        .claim_continuation_events(Some("agent-a"), 10, 20)
+        .unwrap();
+    assert_eq!(first_claim.len(), 1);
+    assert_eq!(first_claim[0].id, event.id);
+    assert_eq!(
+        first_claim[0].delivery_state,
+        ContinuationDeliveryState::Delivered
+    );
+    assert_eq!(first_claim[0].delivery_attempts, 1);
+    let redelivered = store
+        .claim_continuation_events(Some("agent-a"), 10, 21)
+        .unwrap();
+    assert_eq!(redelivered.len(), 1);
+    assert_eq!(redelivered[0].id, event.id);
+    assert_eq!(redelivered[0].delivery_attempts, 2);
+    let acknowledged = store
+        .acknowledge_continuation_event(&event.id, "agent-a", 22)
+        .unwrap();
+    assert_eq!(
+        acknowledged.delivery_state,
+        ContinuationDeliveryState::Acknowledged
+    );
+    assert_eq!(acknowledged.acknowledged_by.as_deref(), Some("agent-a"));
+    let acknowledged_revision = acknowledged.record_revision;
+    let repeat = store
+        .acknowledge_continuation_event(&event.id, "agent-a", 23)
+        .unwrap();
+    assert_eq!(repeat.record_revision, acknowledged_revision);
+    assert!(
+        store
+            .claim_continuation_events(Some("agent-a"), 10, 24)
+            .unwrap()
+            .is_empty()
+    );
+    // Reopen from disk: the authoritative event, result and acknowledgement survive.
+    drop(store);
+    let reopened = SqliteTaskStore::open_or_create(&path).unwrap();
+    let persisted = reopened
+        .load_continuation_event(&event.id)
+        .unwrap()
+        .expect("event durable");
+    assert_eq!(
+        persisted.delivery_state,
+        ContinuationDeliveryState::Acknowledged
+    );
+    assert_eq!(persisted.task_revision, 1);
+    // Cancelling an unacknowledged notification keeps the event record/evidence but prevents
+    // any accepted effect; a later acknowledgement cannot resurrect it.
+    let second = reopened
+        .observe_wait(
+            "wait:events",
+            Some("late-extra"),
+            &WaitObservation::Pending {
+                detail: "ignored".into(),
+            },
+            25,
+        )
+        .unwrap();
+    assert_eq!(second.outcome, WaitObservationOutcome::AlreadyClosed);
+    let task2 = create(&reopened, "task:events-2", 30);
+    let ready2 = reopened
+        .transition_task(&task2.id, task2.record_revision, TaskState::Ready, 31, None)
+        .unwrap();
+    let attempt2 = begin(&reopened, &ready2, "attempt:events-2", 32);
+    let running2 = reopened.load_task(&task2.id).unwrap().unwrap();
+    reopened
+        .transition_task(
+            &task2.id,
+            running2.record_revision,
+            TaskState::Waiting,
+            33,
+            None,
+        )
+        .unwrap();
+    bound_wait(
+        &reopened,
+        "wait:events-2",
+        &task2.id,
+        Some(&attempt2.id),
+        1,
+        WaitKind::Tests,
+        "second wait",
+        33,
+    );
+    let satisfied2 = reopened
+        .observe_wait(
+            "wait:events-2",
+            Some("done"),
+            &WaitObservation::Satisfied {
+                detail: "test_process_exited_zero".into(),
+            },
+            34,
+        )
+        .unwrap();
+    assert!(satisfied2.result.is_some());
+    let event2 = reopened
+        .list_continuation_events(&ContinuationEventQuery {
+            waiting_id: Some("wait:events-2".into()),
+            limit: 5,
+            ..Default::default()
+        })
+        .unwrap()
+        .remove(0);
+    let cancelled = reopened.cancel_continuation_event(&event2.id, 35).unwrap();
+    assert_eq!(
+        cancelled.delivery_state,
+        ContinuationDeliveryState::Cancelled
+    );
+    assert!(
+        reopened
+            .claim_continuation_events(Some("agent-a"), 10, 36)
+            .unwrap()
+            .is_empty()
+    );
+    let ack_cancelled = reopened
+        .acknowledge_continuation_event(&event2.id, "agent-a", 37)
+        .unwrap();
+    assert_eq!(
+        ack_cancelled.delivery_state,
+        ContinuationDeliveryState::Cancelled
+    );
+    let event2_loaded = reopened
+        .load_continuation_event(&event2.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(event2_loaded.evidence_refs, event2.evidence_refs);
+    assert_eq!(
+        event2_loaded.delivery_state,
+        ContinuationDeliveryState::Cancelled
+    );
+    let task2_after = reopened.load_task("task:events-2").unwrap().unwrap();
+    assert_ne!(task2_after.state, TaskState::Completed);
 }
