@@ -320,6 +320,7 @@ impl ExternalMcpServer {
                     &[
                         "operation",
                         "include_schemas",
+                        "schema_version",
                         "session_id",
                         "client_id",
                         "client_instance_id",
@@ -328,15 +329,25 @@ impl ExternalMcpServer {
                 )?;
                 let operation_query = opt_string(map, "operation")?;
                 let include_schemas = opt_bool(map, "include_schemas")?.unwrap_or(false);
+                let schema_version = match map.get("schema_version") {
+                    None | Some(Value::Null) => None,
+                    Some(value) => Some(value.as_u64().ok_or_else(|| {
+                        ExternalSessionError::new(
+                            "invalid_arguments",
+                            "`schema_version` must be a non-negative integer.",
+                        )
+                    })? as u32),
+                };
                 let credentials = if map.contains_key("session_id") {
                     Some(parse_credentials(map)?)
                 } else {
                     None
                 };
-                self.service.handshake(
+                self.service.handshake_with_schema(
                     credentials.as_ref(),
                     operation_query.as_deref(),
                     include_schemas,
+                    schema_version,
                     now,
                 )
             }

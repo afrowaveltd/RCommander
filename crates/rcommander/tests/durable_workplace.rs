@@ -1866,7 +1866,9 @@ fn workplace_external_session_owner_flow_approves_exact_scope_and_revokes() {
         detail.session.project_ref.as_deref(),
         Some("project-fixture")
     );
-    assert_eq!(detail.session.expires_at, Some(now + 600));
+    let approved_at = detail.session.approved_at.expect("approved_at");
+    assert!(approved_at >= now);
+    assert_eq!(detail.session.expires_at, Some(approved_at + 600));
 
     model.revoke_workplace_external_session(&session_id);
     assert_eq!(model.workplace.external_notice.as_deref(), Some("revoked"));

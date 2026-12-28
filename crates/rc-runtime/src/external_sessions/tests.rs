@@ -175,6 +175,19 @@ fn handshake_is_compact_versioned_and_reflects_authorization_state() {
         .handshake(None, Some("rc_not_a_real_operation"), false, at)
         .unwrap();
     assert_eq!(unknown["requested_operation"]["state"], "unknown");
+    assert_eq!(
+        service
+            .handshake_with_schema(None, None, false, Some(99), at)
+            .unwrap_err()
+            .code(),
+        "unsupported_schema_version"
+    );
+    assert_eq!(
+        service
+            .handshake_with_schema(None, None, false, Some(1), at)
+            .unwrap()["schema_version"],
+        1
+    );
     let one = service
         .handshake(None, Some("rc_task_submit"), false, at)
         .unwrap();
@@ -280,6 +293,54 @@ fn default_deny_identity_scope_and_cross_profile_are_enforced() {
         ],
         at,
     );
+    // Permission escalation is refused both at request time and at approval time.
+    let ungrantable = service
+        .request_session(
+            ExternalSessionRequest {
+                client: ExternalClientClaim {
+                    client_id: "escalate-client".into(),
+                    client_instance_id: "escalate-client-instance-1".into(),
+                    display_name: "Escalate client".into(),
+                    transport: "stdio_mcp".into(),
+                    logical_agent_id: "agent.escalate".into(),
+                    serving_provider_id: None,
+                    serving_model_id: None,
+                },
+                requested_permissions: vec![AgentToolPermission::ProviderInventory],
+                requested_task_types: ExternalTaskType::ALL.to_vec(),
+                requested_duration_seconds: Some(3600),
+                project_ref: None,
+                workspace_ref: None,
+                requested_task_ids: Vec::new(),
+                note: None,
+            },
+            at,
+        )
+        .unwrap_err();
+    assert_eq!(ungrantable.code(), "permission_not_grantable");
+    let (narrow_credentials, _) = request(
+        &service,
+        "narrow-client",
+        "agent.narrow",
+        &[AgentToolPermission::ExternalTaskInspect],
+        3600,
+        at,
+    );
+    let escalation = service
+        .approve_session(
+            &narrow_credentials.session_id,
+            "owner",
+            Some(ExternalSessionApproval {
+                permissions: Some(vec![
+                    AgentToolPermission::ExternalTaskSubmit,
+                    AgentToolPermission::ExternalTaskInspect,
+                ]),
+                ..ExternalSessionApproval::default()
+            }),
+            at,
+        )
+        .unwrap_err();
+    assert_eq!(escalation.code(), "scope_widening");
     let submitted = submit(
         &service,
         &credentials,

@@ -10073,10 +10073,15 @@ implementation documentation and standalone English engineering assessment.
 **Verification:** Windows focused: `external_sessions::tests` 12/12, `external_sessions_mcp` 3/3,
 Workplace external owner flow 1/1, `rc-i18n` 68/68. Full Windows: fmt clean; workspace clippy
 `-D warnings` exit 0; `cargo test --locked --workspace --no-fail-fast` **4,783 passed, 0 failed, 45
-ignored (93 targets)**; `--all-targets` **4,760 passed, 0 failed, 45 ignored (79 targets)**; release
-build result and WSL Debian result recorded in status/CI follow-up. One unrelated rc-research
-intermittent loopback HTTP test failure occurred in an earlier all-targets run and passed on
-standalone rerun and next full run.
+ignored (93 targets)**; `--all-targets` final **4,760 passed, 0 failed, 45 ignored (79 targets)**.
+Two unrelated intermittent local-loopback HTTP test failures occurred in separate earlier
+all-targets runs (rc-research cached-grant test and rcommander generic-provider test); both passed
+standalone and the final full all-targets run was green. Release build exit 0 (5m09s); isolated
+release CLI smoke ok (list JSON, missing approve error, `external-mcp --http` refused, stdio
+handshake response). WSL Debian full `cargo test --locked --workspace --no-fail-fast` exit 0
+(**4,889 passed, 0 failed, 55 ignored**, 93 targets) plus focused external tests; a Windows-only
+same-second assertion in the new Workplace test was fixed after WSL found it and re-verified on
+both platforms.
 
 **Known limits / next:** no live Hermes connection or Hermes config change; only deterministic
 typed tasks and explicit CLI execution; no autonomous wake-up/replay, arbitrary shell, public

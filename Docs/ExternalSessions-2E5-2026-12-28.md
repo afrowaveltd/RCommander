@@ -194,7 +194,8 @@ packs. Unknown origin facts are shown as recorded, not invented; the stdio adapt
 Implemented tests (focused):
 
 - `rc-runtime --lib external_sessions::tests`: **12 passed, 0 failed** — handshake/capability
-  states, default deny/identity/cross-profile/scope, idempotency/conflict, deterministic
+  states, unsupported schema version, default deny/identity/cross-profile/scope, escalation
+  refusal (`scope_widening`, `permission_not_grantable`), idempotency/conflict, deterministic
   execution/evidence/events/ack, cross-agent/task/project isolation, disconnect/reconnect/expiry/
   revocation, revocation stops wait/result access, waiting/continuation/stop-observation,
   uncertain never replayed, malicious text/secret rejection/bounds, stale revision, owner views
@@ -215,15 +216,18 @@ are real measured values for this environment, not release or universal guarante
 |---|---|
 | Compact unauthenticated handshake (MCP tool result) | 9,171 bytes |
 | Active authenticated capability summary | 9,821 bytes |
-| MCP `tools/list` payload (20 tools) | 11,033 bytes |
-| Session request response / registration | 1,008 bytes, ~4.9 ms |
-| 20 typed submissions | ~440 ms total (~22 ms each) |
-| Execute 20 queued deterministic tasks | ~228 ms total (~11.4 ms each) |
+| MCP `tools/list` payload (20 tools) | 11,155 bytes |
+| Session request response / registration | 1,008 bytes, ~3.8 ms (earlier run ~4.9 ms) |
+| 20 typed submissions | ~135 ms total (~6.7 ms each; earlier cold run ~440 ms / ~22 ms each) |
+| Execute 20 queued deterministic tasks | ~200 ms total (~10 ms each; earlier run ~228 ms) |
 | Result inspection | ~0.19 ms |
 | Poll 20 events | ~1.1 ms |
+| Create 24 pending sessions | ~27.6 ms (~1.15 ms each) |
+| List owner views for 25 sessions | ~0.44 ms |
 | 50 idle authenticated handshakes | ~5.8 ms total (~0.12 ms each) |
 
-Idle session overhead is dominated by storage/JSON verification; no background inference or
+Measurements vary with SQLite warm-up/cache state; both observed ranges are shown where
+relevant. Idle session overhead is dominated by storage/JSON verification; no background inference or
 network activity exists. Larger session/task counts are bounded by per-page limits and the
 32-submission session cap; 20 concurrent-session tasks and two concurrent clients were exercised
 in tests. Release-build and long-running multi-thousand-session measurements were not performed.

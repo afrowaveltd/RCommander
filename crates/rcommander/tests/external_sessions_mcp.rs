@@ -487,4 +487,45 @@ fn interoperability_measurements_are_recorded_on_a_fixture_profile() {
         started.elapsed().as_micros(),
         started.elapsed().as_micros() / 50
     );
+    // Many pending sessions are bounded and listed in one owner view query.
+    let started = Instant::now();
+    for index in 0..24 {
+        let response = service
+            .request_session(
+                rc_runtime::external_sessions::ExternalSessionRequest {
+                    client: rc_runtime::external_sessions::ExternalClientClaim {
+                        client_id: format!("measure-peer-{index}"),
+                        client_instance_id: format!("measure-peer-{index}-1"),
+                        display_name: format!("Measure peer {index}"),
+                        transport: "stdio_mcp".into(),
+                        logical_agent_id: format!("measure.peer{index}"),
+                        serving_provider_id: None,
+                        serving_model_id: None,
+                    },
+                    requested_permissions: vec![
+                        rc_core::agent_tools::AgentToolPermission::ExternalTaskInspect,
+                    ],
+                    requested_task_types: rc_runtime::external_sessions::ExternalTaskType::ALL
+                        .to_vec(),
+                    requested_duration_seconds: Some(600),
+                    project_ref: None,
+                    workspace_ref: None,
+                    requested_task_ids: Vec::new(),
+                    note: None,
+                },
+                at + 300 + index,
+            )
+            .unwrap();
+        assert!(response["session_id"].is_string());
+    }
+    let create_sessions = started.elapsed();
+    let started = Instant::now();
+    let views = service.list_owner_views(at + 400).unwrap();
+    let list_sessions = started.elapsed();
+    println!(
+        "measurement sessions_created=25 create24_us={} list_owner_views_us={} views={}",
+        create_sessions.as_micros(),
+        list_sessions.as_micros(),
+        views.len()
+    );
 }

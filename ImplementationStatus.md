@@ -21885,14 +21885,31 @@ model download or owner-profile modification was used. Authoritative documentati
   in the next full run and standalone rerun; recorded as an intermittent local-network test.
 - Measurements (Windows debug test build, isolated warm temp profile, single process, no
   network/inference): compact handshake 9,171 B; active capability summary 9,821 B; tools/list
-  11,033 B; session request 1,008 B / ~4.9 ms; 20 submissions ~440 ms (~22 ms each); execute 20
-  deterministic tasks ~228 ms (~11.4 ms each); result inspection ~0.19 ms; poll 20 events ~1.1 ms;
-  idle authenticated handshake ~0.12 ms. Environment-specific, not a release guarantee.
+  11,155 B; session request 1,008 B / ~3.8 ms (earlier run ~4.9 ms); 20 submissions ~135 ms
+  (~6.7 ms each; cold run ~440 ms / ~22 ms each); execute 20 deterministic tasks ~200 ms
+  (~10 ms each; earlier ~228 ms); result inspection ~0.19 ms; poll 20 events ~1.1 ms; idle
+  authenticated handshake ~0.12 ms; create 24 pending sessions ~27.6 ms; list 25 owner views
+  ~0.44 ms. Environment-specific, not a release guarantee.
 - Limits: only two deterministic task types and explicit `run-pending` execution; no live
   Hermes connection (stdlib MCP fixture client/server only); no public listener, arbitrary
   shell/execution, autonomous replay/wake-up, delegation, GPU/RAM management or distributed
   scheduler. Revocation during the exact middle of a blocking wait call is covered by a
   re-validation hook and before/after tests, not a timing-sensitive stress race.
+- Windows intermittent unrelated failures: one earlier all-targets run failed
+  `rc-research a_narrowed_grant_cannot_authorize_an_old_cached_document` (OS error 10053) and a
+  later run failed `rcommander generic_provider_acceptance malformed_responses_unsupported_capa-
+  bilities_auth_redirects_and_dead_servers_are_clear` (local loopback HTTP); both passed on
+  standalone rerun and the next full `--all-targets` run was green (**4,760 passed, 0 failed, 45
+  ignored**). Recorded as intermittent local-network test flakiness, not hidden as passes.
+- Release build: `cargo build --locked --workspace --release` exit 0 (5m09s); isolated-profile
+  release CLI smoke: `external-sessions list --json` empty list ok; missing approve returns
+  `session_not_found` exit 1; `external-mcp --http` refused exit 2 (stdio only); release
+  `external-mcp` handshake over stdio returned protocol JSON.
+- WSL Debian (rustc/cargo 1.101.0, OpenSSL 3.5.10, cached target): `cargo fmt --all --check`
+  clean; focused external-session tests 12/12 and separate-process MCP test 3/3 passed; full
+  `cargo test --locked --workspace --no-fail-fast` exit 0 (**4,889 passed, 0 failed, 55 ignored**,
+  93 targets). A Windows-only same-second assertion in the new Workplace test was found on WSL,
+  fixed to derive expiry from `approved_at`, and re-verified on both platforms.
 - Prior unresolved reference: Quality gates run `52298843075` (2E.4) Linux workspace failure
-  remains unreproducible; hosted logs require admin and local WSL/full reruns passed. This
-  milestone's WSL Debian verification and hosted CI results are recorded below after push.
+  remains unreproducible; hosted logs require admin and local WSL/full reruns passed. Hosted CI
+  results for this milestone are recorded below after push.

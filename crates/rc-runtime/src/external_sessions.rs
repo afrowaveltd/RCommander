@@ -921,6 +921,7 @@ impl ExternalOperation {
                 "properties": {
                     "operation": {"type": "string", "description": "optional single operation id to describe with its schema"},
                     "include_schemas": {"type": "boolean", "description": "include full schemas (default false)"},
+                    "schema_version": {"type": "integer", "description": "optional declared client schema version; unknown versions are refused"},
                     "session_id": {"type": "string"},
                     "client_id": {"type": "string"},
                     "client_instance_id": {"type": "string"},
@@ -2604,6 +2605,34 @@ impl ExternalSessionService {
         include_schemas: bool,
         now: i64,
     ) -> Result<Value, ExternalSessionError> {
+        self.handshake_with_schema(credentials, operation, include_schemas, None, now)
+    }
+
+    /// Versioned handshake: a client that declares a schema version must declare one this build
+    /// supports. Unknown versions are refused without running inference or exposing data.
+    pub fn handshake_with_schema(
+        &self,
+        credentials: Option<&ExternalSessionCredentials>,
+        operation: Option<&str>,
+        include_schemas: bool,
+        schema_version: Option<u32>,
+        now: i64,
+    ) -> Result<Value, ExternalSessionError> {
+        if let Some(version) = schema_version
+            && !EXTERNAL_SCHEMA_VERSIONS.contains(&version)
+        {
+            return Err(ExternalSessionError::new(
+                "unsupported_schema_version",
+                format!(
+                    "Unsupported external protocol schema version {version}; supported versions: {}.",
+                    EXTERNAL_SCHEMA_VERSIONS
+                        .iter()
+                        .map(u32::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            ));
+        }
         let authenticated = match credentials {
             Some(credentials) => {
                 let record = self.verify_credentials(credentials, now)?;
