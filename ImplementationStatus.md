@@ -1,3 +1,66 @@
+## 2026-12-27 — Milestone 2E.2 — Durable tasks, attempts, structured continuation and the first operational Workplace
+
+Architecture, database schema/migration, state ownership, lifecycle, continuation format and
+measured sizes, waiting semantics, restart recovery, Workplace data flow/presentation contracts,
+performance observations (500-task fixture: overview 6 ms / 18,751 B JSON, task page 1 ms,
+detail continuation 704 B), security/privacy boundaries, acceptance-test mapping A–Z and known
+limitations: [Docs/DurableTasks-2026-12-27.md](Docs/DurableTasks-2026-12-27.md).
+Engineering assessment (documentation only):
+[Docs/DurableTaskEngineeringAssessment-2E2-2026-12-27.md](Docs/DurableTaskEngineeringAssessment-2E2-2026-12-27.md).
+Status: implemented and fixture-verified with isolated temporary profiles and on-disk SQLite
+databases; no live paid providers, model downloads, owner-profile/settings/wallet writes,
+release or publish occurred. Autonomous execution of recovered work, scheduler/wake service,
+cross-agent delegation or reassignment, workload-journal migration, knowledge catalogue SQL,
+external DB drivers, MCP/ACP, media generation and executable plugins were not started.
+
+Delivered (commits on `main`, pushed to `origin/main`):
+- **2E.1 investigations** (`883916f7`): persisted paginated proposal recovery
+  (`proposal_recovery_runs`, schema v2: keyset pages, bounded startup/UI budgets, fail-closed
+  `AwaitingRevalidation`, resumable interruption); supersession scoped by `affected_settings`
+  instead of the invalid `grant_id` predicate; genuinely concurrent two-store approval/reject
+  race proof with disk-published settings.
+- **Durable task storage** (`011324b7`, `crates/rc-runtime/src/durable_tasks.rs`,
+  `task_continuation.rs`, `workplace_tasks.rs`; session schema v3): tasks, immutable revisions,
+  attempts (history preserved across retries), parent/child relationships, evidence metadata +
+  content-addressed files with SHA-256, results bound to attempt+revision, typed waiting
+  conditions with notification-key idempotency, bounded activity feed, single-pass startup
+  reconciliation (interrupted running work and lost transient observations; never replays or
+  starts attempts), compact continuation packages (≤4 KiB target, 704 B measured), secret
+  rejection at the persistence boundary (URL/bearer plus token-like assignments), profile
+  isolation, fault-injection coverage.
+- **Native read-only Workplace** (`89be38ee`, `25b9d06a`; `ui/workplace_view.rs`,
+  `model/workplace.rs`, `model/workplacepane.rs`, `PanelSurface::Workplace`): panel surface +
+  detached window, menu/cmd palette commands (`cm_WorkplacePane/Window/Files`), agent strip
+  (confirmed-running-only activity, deterministic avatar/name fallback), bounded/filterable
+  activity feed (confirmed vs descriptive badges, stable selection, older pages capped 240),
+  background-operation tabs with honest observation-unavailable notes, detail views for agents,
+  tasks (attempts, checkpoint, evidence refs, continuation copy), proposals (reusing the 2E.1
+  read model + Setup Guide navigation) and background operations; EN/CS/AR in both locale trees
+  with placeholder parity and Arabic RTL smoke rendering. Observations only — no kill, reassign,
+  restart, objective edit, instruction injection or direct approval controls.
+- **Lint fixes** (`0de6a2d5`): collapsed `if` chains, removed a needless borrow and a
+  useless `format!`, and documented the test fixture builder's explicit argument list.
+- **Tests**: `crates/rcommander/tests/durable_workplace.rs` 15 passed (acceptance A–Z mapped in
+  the doc, including process-level child-process restart and full 4-task restart/observation
+  scenario), `ui_smoke` Workplace tests 3 passed (full `ui_smoke` 143 passed / 1 ignored),
+  `i18n_keys` 5 passed; v2→v3 migration proof preserves real 2E.1 proposal payloads.
+
+Verification (Windows 11, MSYS bash, cargo 1.99, workspace MSRV documented separately):
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: **4705 passed, 0 failed, 45 ignored** (87 targets).
+- `cargo test --locked --workspace --all-targets --no-fail-fast`: **4682 passed, 0 failed, 45 ignored**
+  (73 targets).
+- `cargo build --locked --workspace --release`: exit 0 (7m47s full; after `0de6a2d5` clean
+  rebuild 4m03s); isolated-profile release CLI smoke (`RCOMMANDER_CONFIG_DIR` scratch profile):
+  `--version` reported `0de6a2d52cac (+dirty` only because this documentation was still
+  uncommitted at build time), `config list --level=simple --json` ok exit 0; owner profile not written.
+- WSL Debian was Stopped and was not used for a local Linux build; Linux coverage relies on
+  hosted CI. Disks healthy (`E:` 21% used, `C:` 19% free).
+
+Hosted CI / final remote state: recorded after the docs commit is pushed (see
+`DevelopmentHandoff.md` and the final handoff response).
+
 ## 2026-12-27 — Milestone 2E.1 — Durable proposal storage, restart recovery and shared task foundations
 
 Design, storage architecture, schema/migration policy, state ownership, proposal lifecycle,

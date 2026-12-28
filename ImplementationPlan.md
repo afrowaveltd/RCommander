@@ -16182,6 +16182,7 @@ verification record. The following roadmap also records the longer-term owner di
 | 2D.1 | Read-only contextual Setup Guide assistant: deterministic offline/manual assistance, stable `setup.guide.assistant` identity, scoped temporary read-only grant, bounded compact context/tool loop, temporary local/remote provider help with explicit consent and return, EN/CS/AR RTL UI. No repair proposals or active operations. |
 | 2D.2 | Contextual preparation of typed repair proposals by the authorized assistant: independent `provider.repair.propose` permission workflow, runtime-held originals, contextual progressive-disclosure cards shared with the Security review, alternatives, action-only recommendations, stale/revoked/expired recovery, verification and receipt-based revert, EN/CS/AR RTL, deterministic acceptance coverage. No autonomous apply or active provider operations. |
 | 2E.1 | Durable proposal storage, restart recovery and shared task foundations: bundled SQLite behind a SQL-free capability contract, versioned schema/migrations, sealed typed proposal records and events, restart revalidation and explicit recovery states, crash-consistent apply/revert with durable receipt/history references, read-only bounded Workplace query contract, Setup Guide/Security recovery notices, EN/CS/AR, acceptance coverage A–Z. No external DB drivers, full Workload/History migration, autonomous replay, full Workplace UI, MCP/ACP or cross-agent delegation. |
+| 2E.2 | Durable tasks and execution attempts, structured continuation packages, typed waiting conditions (zero-inference observation, idempotent notifications, honest timeouts), parent/child relationships with validation, startup reconciliation without replay, and the first operational read-only Workplace interface (agent strip, shared activity, background-operation tabs, task/agent/proposal/process detail, panel + window hosts, EN/CS/AR RTL). Includes completed 2E.1 investigations (paginated recovery runs, setting-scoped supersession, genuinely concurrent approvals). No autonomous execution of recovered work, scheduler/wake service, cross-agent delegation, reassignment, external DB drivers, MCP/ACP or workload-journal migration. |
 
 ## Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals (implemented and fixture-verified 2026-12-27)
 
@@ -16410,3 +16411,88 @@ scheduled the return. See [Hermes collaboration and recovery tests](Docs/HermesI
 - Test contention across providers on one card, a third model with both slots busy, warm
   reuse, early pressure, idle expiry, CPU-only operation, unknown capacity and a remote model
   behind a local endpoint. Verify no model file moves or deletes during ordinary operation.
+
+
+
+
+
+## Milestone 2E.2 — Durable tasks, attempts, structured continuation and the first operational Workplace (implemented and fixture-verified 2026-12-27)
+
+
+
+Architecture, schema/migration, state ownership, lifecycle, continuation format and measured
+
+sizes, waiting semantics, restart recovery, Workplace data flow/presentation contracts,
+
+performance observations, security/privacy boundaries, acceptance-test mapping A–Z and known
+
+limitations: [Docs/DurableTasks-2026-12-27.md](Docs/DurableTasks-2026-12-27.md).
+
+Engineering assessment for designing the future working environment (documentation only):
+
+[Docs/DurableTaskEngineeringAssessment-2E2-2026-12-27.md](Docs/DurableTaskEngineeringAssessment-2E2-2026-12-27.md).
+
+
+
+Completed bounded implementation over the 2E.1 session database and existing workload/waiter
+
+primitives; autonomous replay, scheduler/wake service, agent delegation or reassignment,
+
+workload-journal migration, knowledge catalogue SQL, MCP/ACP, external DB drivers, live paid
+
+providers and releases were not started:
+
+
+
+- Completed the three 2E.1 investigations first in a separate commit: persisted paginated
+
+  proposal recovery (`proposal_recovery_runs`, bounded startup + UI pages, fail-closed
+
+  `AwaitingRevalidation`), supersession scoped by affected configuration settings instead of
+
+  an invalid grant key, and a genuinely concurrent two-store approval/reject race proof.
+
+- Session database schema v3 adds durable tasks, immutable task revisions, execution attempts
+
+  (preserving full history across retries), parent/child relationships, evidence metadata with
+
+  content-addressed files and digests, result references bound to attempt+revision, typed
+
+  waiting conditions with notification-key idempotency, and a bounded activity feed. Migration
+
+  from v1/v2 preserves existing proposal records and recovery runs.
+
+- Typed deterministic lifecycle with explicit legal transitions, completion requiring verified
+
+  evidence rather than agent claims, revision changes invalidating obsolete attempt results,
+
+  and single-pass startup reconciliation that marks interrupted work and lost transient
+
+  observations without replaying or starting attempts.
+
+- Compact versioned continuation packages (704 bytes measured on the scale fixture; <4 KiB target) built from authoritative
+
+  records with stable file/evidence/task references; large evidence stays outside SQLite and
+
+  is retrieved through bounded byte-limited reads.
+
+- `rc_runtime::workplace_tasks` read-only projections plus the native Workplace UI (panel
+
+  surface, detached window, command palette/menu commands, EN/CS/AR both locale trees, RTL,
+
+  narrow layout): honest agent states (an agent is working only with a confirmed running
+
+  attempt), bounded/filterable activity, background-operation tabs with observation honesty,
+
+  detail views for agents, tasks, proposals (reusing the 2E.1 read model + Setup Guide
+
+  navigation) and background operations, and a copyable continuation package. No operational
+
+  controls or automatic execution were added.
+
+- Process-level child-process restart test for durable tasks, secret rejection at the storage
+
+  boundary (URL/bearer plus token-like assignments), profile-identity isolation, UI smoke
+
+  tests with deterministic fixtures and Arabic RTL rendering.
+

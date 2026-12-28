@@ -1,8 +1,21 @@
 # Workplace · interactive design reference
 
 **Owner-approved direction, 27 December 2026.** The examples use fictional data.
-The native Workplace view remains planned under POL.2 and POL.5, building on
-the P2 Task Board and RCHarness project offices.
+
+> **Milestone 2E.2 (27 December 2026): first native operational Workplace implemented.**
+> The native read-only Workspace surface now lives in
+> `crates/rcommander/src/ui/workplace_view.rs` (panel surface + detached window),
+> driven by `rc_runtime::workplace_tasks` over the durable task store. It provides the
+> agent strip, shared activity feed, background-operation tabs, task/agent/proposal/process
+> detail and a copyable continuation package, with honest empty/observation-unavailable
+> states and EN/CS/AR localization. Operational controls (kill, reassign, restart, objective
+> editing, instruction injection, approval from activity) remain for later milestones;
+> the HTML files below stay as design references only. See
+> [Docs/DurableTasks-2026-12-27.md](../DurableTasks-2026-12-27.md) for contracts, data flow,
+> performance observations and limitations.
+>
+> The wider Workplace direction (POL.2/POL.5) still builds on the P2 Task Board and
+> RCHarness project offices.
 
 | Standalone preview | What to try |
 | --- | --- |

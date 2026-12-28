@@ -1,3 +1,59 @@
+## 2026-12-27 — Milestone 2E.2: Durable tasks, attempts, structured continuation and the first operational Workplace
+
+**Original goal.** Deliver the owner-authorized 2E.2 milestone on `main`: first complete the
+three 2E.1 investigations (paginated recovery beyond one page, supersession scope, genuinely
+concurrent approval), then add durable task/attempt storage, structured continuation packages,
+persistent waiting-state representation, startup reconciliation without replay, EN/CS/AR
+localization and the first native read-only Workplace interface, with tests, docs and the
+engineering assessment. Automatic execution of interrupted work, full scheduling/wake service,
+cross-agent delegation/reassignment, workload-journal migration, knowledge catalogue SQL,
+external DB drivers, MCP/ACP and releases were explicitly out of scope.
+
+**Branch / remote.** `main`; direct verified commits pushed to `origin/main`:
+`883916f7a59f36c1a4c8a6e24093af61f46962b7` (2E.1 investigations),
+`011324b7` (durable task store, continuation, Workplace runtime projections),
+`89be38ee` (native Workplace surface + locales + integration/UI tests),
+`25b9d06a` (panel surface wiring fix), `0de6a2d5` (clippy lint fixes), followed by this docs/status/handoff commit.
+No side branch, tag, release or publish.
+
+**Changed files (summary).**
+- New: `crates/rc-runtime/src/durable_tasks.rs`, `durable_tasks/tests.rs`,
+  `task_continuation.rs`, `workplace_tasks.rs`, `workplace_tasks/tests.rs`;
+  `crates/rcommander/src/model/workplace.rs`, `model/workplacepane.rs`,
+  `ui/workplace_view.rs`, `tests/durable_workplace.rs`;
+  `Docs/DurableTasks-2026-12-27.md`, `Docs/DurableTaskEngineeringAssessment-2E2-2026-12-27.md`.
+- Changed: `crates/rc-runtime/src/{session_store,durable_proposals,lib}.rs`;
+  `crates/rcommander/src/{model/{mod,actions,commands,chatpane,workloadpane,panel_surfaces,durable_proposals},ui/{app,panel_view,mod},...}.rs`;
+  `crates/rcommander/tests/{durable_proposals,ui_smoke,i18n_keys}.rs`;
+  both locale trees EN/CS/AR; `Docs/Workplace/README.md`; `ImplementationPlan.md`;
+  `ImplementationStatus.md`; this handoff.
+
+**Decisions / architecture.** See [Docs/DurableTasks-2026-12-27.md](Docs/DurableTasks-2026-12-27.md):
+single authoritative owner per state (task store for tasks/attempts/waits/results/evidence
+metadata; 2E.1 proposal store for proposals; existing workload journal untouched and referenced
+only; continuation derived, never stored); session schema v3 migration preserving v1/v2 records;
+reconciliation classifies running work and transient automatic waits without replay; secrets
+refused at the persistence boundary; Workplace is read-only with bounded cached snapshots and a
+calm 3-second refresh only while visible.
+
+**Verification (isolated profiles; no live provider).**
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: 4705 passed, 0 failed, 45 ignored (87 targets).
+- `cargo test --locked --workspace --all-targets --no-fail-fast`: 4682 passed, 0 failed, 45 ignored (73 targets).
+- Focused: `durable_workplace` 15/15; `ui_smoke` 143 passed/1 ignored (incl. 3 Workplace tests
+  incl. Arabic RTL); `i18n_keys` 5/5; rc-runtime lib 713 passed/3 ignored; `durable_proposals`
+  integration suite green.
+- `cargo build --locked --workspace --release` exit 0 (7m47s; 4m03s clean rebuild after lint
+  commit `0de6a2d5`); isolated release CLI smoke ok (`config list --json` exit 0).
+- WSL Debian stopped — not locally verified; Linux covered by hosted CI.
+
+**Risks / unverified / next step.** Workplace evidence preview is reference-only in the UI;
+waiting has no autonomous scheduler/wake service yet; hosted CI result for the docs commit is
+recorded in the final handoff response; WSL native verification pending if desired. Next
+recommended bounded milestone: 2E.3 deterministic waiting + continuation events (local waiter,
+durable inbox, startup comparison), per the assessment.
+
 ## 2026-12-27 — Milestone 2E.1: Durable proposal storage, restart recovery and shared task foundations
 
 **Original goal.** Implement the first practical slice of RCommander's planned shared
