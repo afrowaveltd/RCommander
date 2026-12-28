@@ -2017,7 +2017,11 @@ fn concurrent_apply_and_reject_produce_one_legitimate_outcome() {
     release_barrier(profile.path(), &["a", "b"], &mut children);
     let approve = read_outcome(profile.path(), "a");
     let reject = read_outcome(profile.path(), "b");
-    let reopened = boot(profile.path(), settings.clone());
+    // Reopen from the persisted settings file, not the parent's baseline snapshot: when the
+    // approve child wins, the applied configuration is on disk while `settings` is still the
+    // pre-apply baseline. Reopening with the baseline made the Applied branch fail even though
+    // the durable record and settings file were consistent.
+    let reopened = boot(profile.path(), disk_settings(profile.path()));
     let record = reopened.durable_proposal_record(&id).unwrap();
     match record.state {
         DurableProposalState::Applied => {
