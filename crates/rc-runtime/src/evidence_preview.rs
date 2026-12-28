@@ -359,7 +359,7 @@ mod tests {
         assert!(!second.further_content_available);
         assert_eq!(second.next_offset, None);
         // The next window is not reported complete just because it is the last one.
-        assert!(!second.digest_present == false);
+        assert!(second.digest_present);
     }
 
     #[test]

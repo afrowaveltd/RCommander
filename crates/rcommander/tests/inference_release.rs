@@ -78,7 +78,6 @@ fn catalog(local: bool, pool_tokens: u64) -> ModelCatalog {
             model_ids: vec!["tiny".into()],
             ..RoutingPreference::default()
         }],
-        ..ModelCatalog::default()
     }
 }
 

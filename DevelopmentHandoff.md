@@ -9998,3 +9998,50 @@ beyond the generic chat hook; reviewed transport broader options/fallback approv
 documented future milestone; packaging must include `providers/`. Next recommended step: await
 owner assignment for Setup Guide capability chapters or authorized agent-facing inspection tools;
 review hosted CI for the exact pushed SHA and record results in a follow-up status commit.
+
+
+## 2026-12-28 — Milestone 2E.4 handoff (agent-facing waiting tools, interactive Workplace, owner-approved continuation)
+
+**Delivered:**
+- `crates/rc-runtime/src/task_continuation_flow.rs` (+ tests): ContinuationDecisionRecord v1,
+  review/blockers, begin_approval (prepared decision/reuse/duplicate), decline/defer,
+  mark_attempt_created/finish_decision, resumed-context reconstruction with budgets and explicit
+  omissions, bounded `retrieve_continuation_section`; schema v6 `task_continuation_decisions`
+  with sealed JSON/SHA-256 and partial unique indexes; `continuation_dispatch.rs` owner-approved
+  dispatch through existing Dispatcher/quota/ResourceCoordinator/local admission with strict
+  pre-dispatch revalidation, crash boundaries and uncertain-effect handling; `evidence_preview.rs`
+  bounded seeked previews/integrity/traversal refusal.
+- Agent tools: `task_wait_tools.rs` 9 tools, `native/wait_tools.rs` adapters, capability catalogue
+  entries, permission-filtered offering; 8 permissions in `rc-core/agent_tools.rs`; task scope and
+  revalidation tests.
+- Workplace/Model: `model/continuation.rs` owner actions (review, approve from review, decline,
+  defer, acknowledge, dismiss, stop observation, bounded preview/more), lifecycle + blockers in
+  `workplace_tasks.rs`, UI controls/review/evidence panels in `ui/workplace_view.rs`, EN/CS/AR
+  keys in both locale trees.
+- CLI: `continuation_cli.rs` (`tasks`, `waits`, `events`; versioned JSON, `--confirm` mutations,
+  profile isolation, no GUI/reconciliation/inference, honest `observer_after_exit: none`).
+- Wait worker from 2E.4 preliminary fix (`task_wait_worker.rs`) keeps slow ticks off the render
+  thread; `inference_release.rs` verifies real quota/local admission release through app services.
+
+**Verification (isolated temp profiles; no live provider):**
+- `cargo fmt --all --check` clean (Windows and WSL Debian).
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0.
+- Focused: rc-runtime lib 754 passed/0 failed/3 ignored; continuation_workflow 5 passed;
+  continuation_cli 2 passed; continuation_measurements 1 passed; durable_waiting 7 passed;
+  durable_workplace 15 passed; i18n_keys 5 passed; ui_smoke 143 passed/0 failed/1 ignored;
+  inference_release 2 passed; evidence_preview 4 passed.
+- `cargo test --locked --workspace --no-fail-fast` exit 0: **4,765 passed, 0 failed, 45
+  ignored** (92 targets incl. doctests). `cargo test --locked --workspace --all-targets
+  --no-fail-fast` exit 0: **4,743 passed, 0 failed, 45 ignored** (78 targets).
+- WSL Debian (1.101.0, OpenSSL 3.5.10): `cargo fmt --all --check` clean; focused
+  `cargo test --locked -p rc-runtime --lib task_continuation_flow::` **8 passed, 0 failed** in
+  a separate WSL target dir.
+- `cargo build --locked --workspace --release` exit 0 (6m09s). Owner settings untouched; no live
+  provider/paid request/model download; isolated profiles only.
+
+**Known limitations / next:** remote continuation verified with deterministic gates only; owner
+approval intentionally not exposed to CLI/agent (Workplace/Model owner action); no autonomous
+wake-up; uncertain effects never replay and require owner reconciliation; CLI waits have no
+observer after process exit; scope exclusions remain per 2E.4 document. Recommended next bounded
+milestone: minimal external-client/ACP seam (read-only capability discovery + typed task
+submission/session-bound permissions) or owner standing-permission design, not autonomous replay.

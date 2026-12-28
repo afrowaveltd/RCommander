@@ -927,7 +927,7 @@ pub fn approve_and_dispatch<B: Backend, G: ContinuationGate>(
                 &decision.id,
                 ContinuationDecisionState::Failed,
                 Some(code.code().into()),
-                Some(outcome_code(&other).into()),
+                Some(outcome_code(&other)),
                 now,
             )?;
             append_activity(

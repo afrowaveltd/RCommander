@@ -16582,3 +16582,46 @@ plugins were not started:
   event delivery/redelivery/acknowledgement, Workplace inspection and no replay/duplicate result;
   population measurements for 10/100/1000 waits (zero waiting inference requests, zero events
   and zero wait-record rewrites on unchanged cycles; overview ≤1.51 ms at 1,000 waits).
+
+
+## Milestone 2E.4 — Agent-facing waiting tools, interactive Workplace and owner-approved continuation (implemented and fixture-verified 2026-12-28)
+
+Architecture, contracts, CLI/JSON envelopes, Workplace owner controls, bounded evidence preview,
+continuation approval/dispatch lifecycle, crash/duplicate guarantees, performance measurements,
+privacy boundaries, acceptance mapping A–Z and known limitations:
+[Docs/Continuation-2E4-2026-12-28.md](Docs/Continuation-2E4-2026-12-28.md).
+Engineering assessment (documentation only):
+[Docs/AgentCooperationAssessment-2E4-2026-12-28.md](Docs/AgentCooperationAssessment-2E4-2026-12-28.md).
+
+Implemented bounded scope over the 2E.3 waiting service and durable task/event store:
+
+- Agent-facing deterministic waiting/continuation tools (`rc-runtime::task_wait_tools`, native
+  adapters, capability descriptors, permission-filtered offering): register_wait, inspect_wait,
+  list_waits, list_continuation_events, inspect_continuation_event,
+  acknowledge_continuation_event, stop_wait_observation, inspect_task_continuation,
+  retrieve_continuation_section. Registration returns honest observation/continuation policy
+  (`model_polling_required: false`, `automatic_model_resume: false`).
+- Eight independent wait/continuation permissions with task scope, logical-agent identity
+  independent of provider/model, execution-time authorization, revalidation before publication,
+  immediate revocation and localized refusal reasons.
+- Durable continuation decisions in additive schema v6 (`task_continuation_decisions`, sealed JSON
+  + SHA-256, CAS record revision, one prepared decision per event and unique attempt id indexes),
+  review projection, explicit approve/decline/defer owner actions, revalidation immediately before
+  dispatch, compact context reconstruction with small-budget progressive retrieval/refusal, new
+  attempt identity preserving previous attempt/event/evidence/history, existing Dispatcher/quota/
+  ResourceCoordinator admission, no replay of uncertain provider effects and no automatic resume.
+- Interactive Workplace owner controls and lifecycle states (Waiting, Observation active,
+  Observation unavailable, Result available, Awaiting acknowledgement, Awaiting owner decision,
+  Ready for continuation, Continuation blocked, Reconciliation required, Continued, Superseded),
+  clear stop-observation vs dismiss vs cancel-task vs terminate-external semantics, bounded
+  evidence previews with digest/integrity/further-content reporting, EN/CS/AR + RTL.
+- Headless CLI `tasks`/`waits`/`events` families with versioned JSON envelopes, bounded pagination,
+  explicit `--confirm` mutations, profile isolation, passive/state-changing distinction, and an
+  honest `observer_after_exit: none` for CLI-registered waits.
+- Performance measurements: 200-wait pass 7 bounded ticks ~414 ms, unchanged tick ~0.05 ms and zero
+  inference; event list(20) ~0.3 ms; review ~1.3 ms; package 3.9 KB/prompt ~1.6 KB; wait tool
+  schemas ~1,207 tokens; 1 MiB evidence preview bounded 2 KiB ~4 ms.
+- Not started: autonomous model wake-ups, unattended replay, full agent delegation/reassignment,
+  autonomous CI/network polling, arbitrary process termination, full interactive messaging,
+  Personal Chronicle, knowledge catalogue, metadata generator, MCP/ACP interoperability, external
+  database drivers, media generation, executable plugins.

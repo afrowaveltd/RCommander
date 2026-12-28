@@ -92,8 +92,10 @@ impl Fixture {
         }
     }
     fn boot(&self) -> (Model, Arc<FixtureBackend>) {
-        let mut settings = Settings::default();
-        settings.language = "en".into();
+        let mut settings = Settings {
+            language: "en".into(),
+            ..Settings::default()
+        };
         settings.agent.model_catalog = ModelCatalog {
             connections: vec![ProviderConnection {
                 id: "local".into(),
@@ -132,7 +134,6 @@ impl Fixture {
                 model_ids: vec!["tiny".into()],
                 ..RoutingPreference::default()
             }],
-            ..ModelCatalog::default()
         };
         settings.agent.sandbox_roots = vec![self.workspace.path().display().to_string()];
         let locale_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");

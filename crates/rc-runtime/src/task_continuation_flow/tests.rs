@@ -321,7 +321,7 @@ fn changed_revision_and_safety_critical_omissions_block_approval() {
     service.tick().unwrap();
     let event2 = service.latest_event_for_wait(&wait.id).unwrap().unwrap();
     let review2 = review_continuation(&store2, None, &event2.id, None, NOW + 15).unwrap();
-    assert!(review2.eligible == false);
+    assert!(!review2.eligible);
     assert!(
         review2
             .blockers

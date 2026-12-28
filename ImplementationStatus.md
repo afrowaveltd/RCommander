@@ -21812,3 +21812,42 @@ wired into `ProviderKind`/Settings UI/dispatch or benchmark database. Commit
   by these commands (SHA-256 check after UI/CLI runs: OK).
 - Hosted CI for the resulting commit is not yet verified at the time of writing; no release tag or
   publish was made.
+
+
+## Milestone 2E.4 status — agent-facing waiting tools, interactive Workplace, owner-approved continuation
+
+Implemented and fixture-verified in isolated profiles; no live/paid provider, model download or
+owner-profile modification was used. Authoritative architecture/acceptance mapping:
+`Docs/Continuation-2E4-2026-12-28.md`; assessment: `Docs/AgentCooperationAssessment-2E4-2026-12-28.md`.
+
+- Added: `rc-runtime::task_continuation_flow` (durable decisions, review, blockers, approval
+  preparation, decline/defer, context reconstruction, section retrieval), `continuation_dispatch`
+  (owner-approved dispatch through existing Dispatcher/QuotaLedger/ResourceCoordinator),
+  `evidence_preview` (bounded/seeked/digest-aware preview), schema v6 migration, WorkPlace
+  lifecycle/decision blockers, 8 wait/continuation permissions and agent tools (`task_wait_tools`,
+  native adapters, capability catalogue, offered-tool filtering), rcommander `model/continuation`
+  owner controls, Workplace UI owner controls/evidence previews, headless CLI `tasks`/`waits`/
+  `events`, EN/CS/AR locale keys in both locale trees.
+- Tests verified: `rc-runtime --lib` **754 passed, 0 failed, 3 ignored**; `rcommander
+  --test continuation_workflow` **5 passed**; `continuation_cli` **2 passed**;
+  `continuation_measurements` **1 passed**; `durable_waiting` **7 passed**; `durable_workplace`
+  **15 passed**; `i18n_keys` **5 passed**; `ui_smoke` **143 passed, 0 failed, 1 ignored**;
+  `inference_release` **2 passed**; `agent_tools` scoped test **9 passed**; `evidence_preview`
+  **4 passed**.
+- Representative measurements: 200 scheduled waits processed in 7 bounded ticks (~414 ms full
+  pass; ~72 ms first batch); unchanged tick ~0.05 ms and zero inference; event list(20) ~0.3–0.45
+  ms; review ~1.3–2.0 ms; continuation preparation refusal ~1.0–1.9 ms; context package 3,887 B /
+  prompt 1,631 B (~408 estimated tokens); wait tool schemas 4,828 B (~1,207 tokens); 1 MiB log
+  preview returned 2,048 B in ~4 ms with `not_verified_large` and further content available.
+- Limitations: remote continuation path exercised with deterministic gates/backends only (no live
+  remote/paid call); approval is an explicit owner action (Workplace/Model), CLI exposes inspect/
+  register/acknowledge/cancel/stop-observation; CLI-registered waits have no observer after exit;
+  uncertain post-dispatch effects require owner reconciliation and never replay; scope exclusions
+  listed in the 2E.4 document remain excluded.
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D
+  warnings` exit 0; `cargo test --locked --workspace --no-fail-fast` exit 0 (**4,765 passed, 0
+  failed, 45 ignored**, 92 targets incl. doctests); `cargo test --locked --workspace
+  --all-targets --no-fail-fast` exit 0 (**4,743 passed, 0 failed, 45 ignored**, 78 targets).
+  Release build: `cargo build --locked --workspace --release` exit 0 (6m09s). WSL Debian focused
+  verification: `cargo fmt --all --check` clean and `task_continuation_flow::` 8 passed/0 failed.
+  Hosted CI results: see `DevelopmentHandoff.md` / hosted CI for the pushed SHA.

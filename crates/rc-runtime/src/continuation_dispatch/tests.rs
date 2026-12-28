@@ -131,7 +131,6 @@ fn test_catalog(pool_tokens: u64) -> ModelCatalog {
             model_ids: vec!["local:fixture".into()],
             ..RoutingPreference::default()
         }],
-        ..ModelCatalog::default()
     }
 }
 
@@ -639,8 +638,7 @@ fn crash_boundaries_never_create_duplicate_attempts_or_replay_uncertain_effects(
         &request2,
         &ContinuationDispatchOptions::default(),
     )
-    .err()
-    .expect("interrupted prepared attempt must not replay");
+    .expect_err("interrupted prepared attempt must not replay");
     assert!(error.blocks().iter().any(|code| matches!(
         code,
         ContinuationBlockCode::ReconciliationRequired
@@ -687,8 +685,7 @@ fn crash_boundaries_never_create_duplicate_attempts_or_replay_uncertain_effects(
         &request(&event3),
         &ContinuationDispatchOptions::default(),
     )
-    .err()
-    .expect("uncertain effect must require reconciliation");
+    .expect_err("uncertain effect must require reconciliation");
     assert!(
         error
             .blocks()
@@ -748,11 +745,20 @@ fn remote_disclosure_refusal_blocks_before_any_provider_attempt() {
         &ContinuationDispatchOptions::default(),
     )
     .unwrap_err();
-    assert!(error.blocks().contains(&ContinuationBlockCode::DisclosureNotAuthorized));
+    assert!(
+        error
+            .blocks()
+            .contains(&ContinuationBlockCode::DisclosureNotAuthorized)
+    );
     assert_eq!(backend.calls(), 0);
     assert!(coordinator.lock().unwrap().active().count() == 0);
     assert!(ledger.lock().unwrap().outstanding().is_empty());
-    let decisions = store.continuation_decisions_for_event(&event.id, 10).unwrap();
+    let decisions = store
+        .continuation_decisions_for_event(&event.id, 10)
+        .unwrap();
     assert_eq!(decisions[0].state, ContinuationDecisionState::Blocked);
-    assert_eq!(decisions[0].block_code.as_deref(), Some("disclosure_not_authorized"));
+    assert_eq!(
+        decisions[0].block_code.as_deref(),
+        Some("disclosure_not_authorized")
+    );
 }

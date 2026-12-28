@@ -256,7 +256,7 @@ fn report_error(command: &str, error: &CliError, json: bool) -> i32 {
     error.exit
 }
 
-fn require_confirm<'a>(options: &'a Options, what: &str) -> Result<(), CliError> {
+fn require_confirm(options: &Options, what: &str) -> Result<(), CliError> {
     if options.confirm {
         Ok(())
     } else {

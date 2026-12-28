@@ -182,6 +182,7 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_omission(
     omissions: &mut Vec<ContinuationOmission>,
     category: &str,

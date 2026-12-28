@@ -43,10 +43,10 @@ pub struct ContinuationNotice {
 impl ContinuationNotice {
     pub fn message_key(&self) -> String {
         if self.outcome == "blocked" {
-            if let Some(code) = self.block_codes.first() {
-                if let Some(block) = ContinuationBlockCode::from_code(code) {
-                    return block.message_key();
-                }
+            if let Some(code) = self.block_codes.first()
+                && let Some(block) = ContinuationBlockCode::from_code(code)
+            {
+                return block.message_key();
             }
             "workplace.continuation.blocked".into()
         } else {

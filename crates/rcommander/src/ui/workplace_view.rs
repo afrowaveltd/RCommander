@@ -158,16 +158,16 @@ fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceA
                 }
             }
             WorkplaceAction::ApproveContinuation(event_id) => {
-                if let Err(error) = model.approve_continuation_from_review(&event_id, None) {
-                    if model.workplace.continuation_notice.is_none() {
-                        model.workplace.continuation_notice = Some(blocked_notice(
-                            error
-                                .blocks()
-                                .first()
-                                .map(|block| block.code().to_string())
-                                .unwrap_or_else(|| error.primary_code()),
-                        ));
-                    }
+                if let Err(error) = model.approve_continuation_from_review(&event_id, None)
+                    && model.workplace.continuation_notice.is_none()
+                {
+                    model.workplace.continuation_notice = Some(blocked_notice(
+                        error
+                            .blocks()
+                            .first()
+                            .map(|block| block.code().to_string())
+                            .unwrap_or_else(|| error.primary_code()),
+                    ));
                 }
             }
             WorkplaceAction::DeclineContinuation(event_id) => {

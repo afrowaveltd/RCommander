@@ -1,5 +1,15 @@
 # Workplace · interactive design reference
 
+> **Milestone 2E.4 (28 December 2026): owner controls, lifecycle and bounded continuation review.**
+> Background detail now exposes bounded owner actions — acknowledge/dismiss notification, stop
+> observation (never terminating external work), review continuation, approve/decline/defer an
+> eligible continuation, and inspect bounded evidence previews — with clear lifecycle states
+> (Waiting, Observation active, Awaiting acknowledgement, Ready for continuation, Continued, etc.),
+> EN/CS/AR + RTL and stable selection. Approval creates one new attempt through the existing
+> dispatcher/admission path; acknowledgement never authorizes execution. See
+> [Docs/Continuation-2E4-2026-12-28.md](../Continuation-2E4-2026-12-28.md).
+>
+
 **Owner-approved direction, 27 December 2026.** The examples use fictional data.
 
 > **Milestone 2E.3 (28 December 2026): deterministic waiting and continuation visibility.**

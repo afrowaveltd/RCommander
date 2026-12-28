@@ -300,7 +300,7 @@ pub fn call_tool_with_hook(
             return error_envelope(
                 tool,
                 "denied",
-                &problem.reason_code,
+                problem.reason_code,
                 problem.message_key,
                 &problem.message,
             );
@@ -340,8 +340,8 @@ pub fn call_tool_with_hook(
             );
             error_envelope(
                 tool,
-                &problem.status,
-                &problem.reason_code,
+                problem.status,
+                problem.reason_code,
                 problem.message_key,
                 &problem.message,
             )
@@ -1585,7 +1585,7 @@ fn authorize_wait_visibility(
                 Some(task_id),
                 context.now,
             )
-            .map_err(|denial| ComputedError::Denied(denial))
+            .map_err(ComputedError::Denied)
     }
 }
 

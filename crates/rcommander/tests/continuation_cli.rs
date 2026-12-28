@@ -115,7 +115,7 @@ fn cli_read_only_inspection_has_stable_versioned_envelopes_and_matches_native_to
     assert_eq!(code, 0);
     assert_eq!(inspect["command"], "tasks.inspect");
     assert_eq!(inspect["data"]["task"]["id"], task.id);
-    assert!(inspect["data"]["attempts"].as_array().unwrap().len() >= 1);
+    assert!(!inspect["data"]["attempts"].as_array().unwrap().is_empty());
     assert_eq!(inspect["data"]["waits"].as_array().unwrap().len(), 1);
     assert_eq!(
         inspect["data"]["continuation_events"]
