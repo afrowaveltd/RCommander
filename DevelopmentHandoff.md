@@ -45,8 +45,11 @@ docs). No side branch, tag, release or publish.
   isolated-profile `--version` and `config list --level=simple --json` exit 0.
 - WSL Debian: `cargo test --locked -p rc-runtime --lib` 740 passed / 0 failed / 3 ignored;
   `-p rc-runtime` all targets pass; `-p rc-llm` 93 passed / 1 ignored; selected regression rc-core
-  filters pass. Hosted CI for the final docs commit pending at commit time (recorded in
-  ImplementationStatus.md).
+  filters pass.
+- **Hosted CI (reviewed):** Quality gates run `52270589384` on `f842651b` **success** (Linux
+  workspace + Windows authentication guard), Linux UI regressions run `52268652617` on
+  `5e7494a7` **success**. Opt-in jobs skipped as expected. This status follow-up is
+  documentation-only; its hosted checks are pending at commit time.
 
 **Design decisions.**
 - Continuation events are typed task events in the shared SQLite store (atomic with wait/result

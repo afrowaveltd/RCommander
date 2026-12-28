@@ -94,9 +94,15 @@ Focused local verification (isolated temp profiles):
   (`5e7494a7`) after Linux zombie/Windows process-object observation both proved exit code 0
   readable; the earlier `2bed538d` CI failure at "Test the model and tool contracts" was the
   intermediate wrong Linux assertion (fixed in `5e7494a7`).
-- Hosted CI for the final documentation commit is pending at commit time (pushed after all local
-  verification above); prior commit `2bed538d` CI failure was traced to the now-corrected
-  rc-runtime test assertion, with formatting also fixed in `2bed538d`.
+- **Hosted CI (reviewed):** [Quality gates run 52270589384](https://github.com/afrowaveltd/RCommander/actions/runs/52270589384)
+  on `f842651b` **success**: Linux workspace (formatting, model/tool contracts, full workspace,
+  clippy, release build) and Windows authentication guard both completed success; Linux UI
+  [regressions run 52268652617](https://github.com/afrowaveltd/RCommander/actions/runs/52268652617)
+  on `5e7494a7` (same runtime code) **success**. Opt-in SFTP/snapshot/Windows-artifact jobs
+  skipped as expected. The prior `2bed538d` CI failure was traced to the intermediate Linux
+  rc-runtime test assertion (fixed in `5e7494a7`) and an uncommitted rustfmt pass (committed in
+  `2bed538d`); hosted checks for this documentation-only status follow-up are pending at commit
+  time.
 
 ## 2026-12-28 — Qwen review and Personal Chronicle planning
 
