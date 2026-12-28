@@ -1,7 +1,9 @@
 use super::*;
 use crate::durable_tasks::EvidenceStore;
 use crate::session_store::StorageFault;
-use crate::task_continuation::{CONTINUATION_SCHEMA_VERSION, CONTINUATION_TARGET_BYTES};
+use crate::task_continuation::{
+    CONTINUATION_HARD_LIMIT_BYTES, CONTINUATION_SCHEMA_VERSION, CONTINUATION_TARGET_BYTES,
+};
 use crate::task_events::{
     ContinuationDeliveryState, ContinuationEventCategory, ContinuationEventQuery,
 };
@@ -2025,3 +2027,228 @@ fn time_observation_ordering_is_deterministic_across_deadline_suspension_and_clo
     assert_eq!(task_after.state, TaskState::AwaitingOwner);
     assert!(task_after.latest_result.is_none());
 }
+
+#[test]
+fn continuation_omissions_report_categories_counts_and_retrieval_references() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteTaskStore::open_or_create(dir.path().join("session.sqlite3")).unwrap();
+    let now = 2_000;
+    let mut task = DurableTaskRecord::new(
+        "task:omissions",
+        "Continuation omission reporting",
+        "Verify that omissions are explicit and retrievable by bounded reference.",
+        "feature",
+        "engineering",
+        now,
+    )
+    .unwrap();
+    task.responsible_agent_id = Some("deepseek".into());
+    task.seal();
+    let mut revision = task
+        .new_revision(
+            "Continuation omission reporting",
+            &task.objective,
+            now,
+            None,
+        )
+        .unwrap();
+    revision.acceptance_criteria = (0..12).map(|i| format!("criterion {i}")).collect();
+    revision.exclusions = (0..10).map(|i| format!("exclusion {i}")).collect();
+    revision.required_permissions = (0..10).map(|i| format!("permission.{i}")).collect();
+    store.create_task(&task, &revision).unwrap();
+    let ready = store
+        .transition_task(&task.id, 1, TaskState::Ready, now + 1, None)
+        .unwrap();
+    store
+        .transition_task(
+            &task.id,
+            ready.record_revision,
+            TaskState::Waiting,
+            now + 2,
+            None,
+        )
+        .unwrap();
+    for index in 0..10 {
+        let mut wait = WaitingConditionRecord::new(
+            &format!("wait:omit-{index:02}"),
+            &task.id,
+            None,
+            WaitKind::Compilation,
+            &format!("compilation step {index}"),
+            now + 10 + index,
+        )
+        .unwrap();
+        wait.task_revision = 1;
+        wait.attempt_agent_id = Some("deepseek".into());
+        wait.seal();
+        store.create_wait(&wait).unwrap();
+    }
+    let evidence_store = EvidenceStore::new(dir.path().join("evidence"));
+    for index in 0..10 {
+        evidence_store
+            .record(
+                &store,
+                &task.id,
+                None,
+                "log",
+                &format!("build log {index}"),
+                Some("bounded evidence"),
+                format!("content-{index}").as_bytes(),
+                now + 100 + index,
+            )
+            .unwrap();
+    }
+    let package = store.continuation(&task.id).unwrap().unwrap();
+    assert!(
+        package.serialized_size_bytes() <= CONTINUATION_HARD_LIMIT_BYTES,
+        "package stays inside the hard bound: {}",
+        package.serialized_size_bytes()
+    );
+    assert!(package.requires_review_before_continue);
+    assert_eq!(
+        package.waiting_conditions.len(),
+        MAX_CONTINUATION_ITEMS_FOR_TEST
+    );
+    let omission = |category: &str| {
+        package
+            .omissions
+            .iter()
+            .find(|entry| entry.category == category)
+            .unwrap_or_else(|| {
+                panic!(
+                    "missing omission category {category}: {:?}",
+                    package.omissions
+                )
+            })
+    };
+    let waits = omission("waiting_conditions");
+    assert_eq!(waits.omitted, 2);
+    assert!(waits.safety_critical);
+    assert_eq!(waits.retrieval_ref, "task:omissions#waits");
+    assert_eq!(package.blockers.len(), 8);
+    assert!(
+        package
+            .omissions
+            .iter()
+            .all(|entry| entry.category != "blockers"),
+        "blocker entries derive from the waits already reported in waiting_conditions"
+    );
+    let remaining = omission("remaining_work");
+    assert_eq!(remaining.omitted, 4);
+    assert!(!remaining.safety_critical);
+    let exclusions = omission("exclusions");
+    assert_eq!(exclusions.omitted, 2);
+    assert!(exclusions.safety_critical);
+    let permissions = omission("required_permissions");
+    assert_eq!(permissions.omitted, 2);
+    assert!(permissions.safety_critical);
+    let evidence = omission("evidence");
+    assert_eq!(evidence.omitted, 2);
+    assert!(!evidence.safety_critical);
+    assert_eq!(evidence.retrieval_ref, "task:omissions#evidence");
+    let artifacts = omission("artifacts");
+    assert_eq!(artifacts.omitted, 2);
+    // Retrieval by bounded references recovers every omitted item deterministically.
+    let mut retrieved_wait_ids = Vec::new();
+    let mut offset = 0usize;
+    loop {
+        let page = store
+            .continuation_section(&task.id, "waits", offset, 4)
+            .unwrap();
+        assert_eq!(page.total_items, 10);
+        assert_eq!(page.retrieval_ref, "task:omissions#waits");
+        for item in &page.items {
+            retrieved_wait_ids.push(item["id"].as_str().unwrap().to_string());
+        }
+        if !page.has_more {
+            break;
+        }
+        offset = page.next_offset.expect("next offset when more items exist");
+    }
+    assert_eq!(retrieved_wait_ids.len(), 10);
+    let mut sorted = retrieved_wait_ids.clone();
+    sorted.sort();
+    sorted.dedup();
+    assert_eq!(
+        sorted.len(),
+        10,
+        "every wait retrievable once, bounded pages"
+    );
+    let evidence_page = store
+        .continuation_section(&task.id, "evidence", 0, 50)
+        .unwrap();
+    assert_eq!(evidence_page.total_items, 10);
+    assert_eq!(evidence_page.items.len(), 10);
+    assert!(!evidence_page.has_more);
+    let revision_page = store
+        .continuation_section(&task.id, "revisions", 0, 5)
+        .unwrap();
+    assert_eq!(revision_page.total_items, 1);
+    assert_eq!(
+        store
+            .continuation_section(&task.id, "unknown", 0, 5)
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+    assert_eq!(
+        store
+            .continuation_section(&task.id, "evidence", 300, 10)
+            .unwrap_err()
+            .code(),
+        "invalid_input"
+    );
+    // Owner-decision overflow is reported separately and remains safety-critical.
+    let owner_task = create(&store, "task:owner-omissions", 3_000);
+    let owner_ready = store
+        .transition_task(
+            &owner_task.id,
+            owner_task.record_revision,
+            TaskState::Ready,
+            3_001,
+            None,
+        )
+        .unwrap();
+    store
+        .transition_task(
+            &owner_task.id,
+            owner_ready.record_revision,
+            TaskState::AwaitingOwner,
+            3_002,
+            None,
+        )
+        .unwrap();
+    for index in 0..10 {
+        let mut wait = WaitingConditionRecord::new(
+            &format!("wait:owner-omit-{index:02}"),
+            &owner_task.id,
+            None,
+            WaitKind::OwnerApproval,
+            &format!("owner decision {index}"),
+            3_010 + index,
+        )
+        .unwrap();
+        wait.task_revision = 1;
+        wait.resumption_requires_owner = true;
+        wait.seal();
+        store.create_wait(&wait).unwrap();
+    }
+    let owner_package = store.continuation(&owner_task.id).unwrap().unwrap();
+    let owner_omission = owner_package
+        .omissions
+        .iter()
+        .find(|entry| entry.category == "pending_owner_decisions")
+        .expect("owner decision overflow reported");
+    // Eight owner-decision waits plus the synthetic AwaitingOwner next-action entry fill the
+    // eight-item list; the ninth owner decision is omitted and reported.
+    assert_eq!(owner_omission.omitted, 1);
+    assert!(owner_omission.safety_critical);
+    assert!(owner_package.requires_review_before_continue);
+    // A package with nothing omitted keeps the review flag false.
+    let small = create(&store, "task:small-cont", 4_000);
+    let small_package = store.continuation(&small.id).unwrap().unwrap();
+    assert!(small_package.omissions.is_empty());
+    assert!(!small_package.requires_review_before_continue);
+}
+
+const MAX_CONTINUATION_ITEMS_FOR_TEST: usize = 8;

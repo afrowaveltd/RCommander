@@ -750,17 +750,21 @@ impl<'a> WorkplaceOperationalService<'a> {
         }
         let continuation = match self.tasks.continuation(task_id) {
             Ok(Some(package)) => package,
-            _ => crate::task_continuation::build_continuation(
-                &task,
-                &revisions
-                    .last()
-                    .cloned()
-                    .unwrap_or_else(|| empty_revision(&task)),
-                &attempts,
-                &waits,
-                &evidence,
-                self.now,
-            ),
+            _ => {
+                let evidence_total = evidence.len();
+                crate::task_continuation::build_continuation(
+                    &task,
+                    &revisions
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| empty_revision(&task)),
+                    &attempts,
+                    &waits,
+                    &evidence,
+                    evidence_total,
+                    self.now,
+                )
+            }
         };
         Ok(Some(WorkplaceTaskDetail {
             task: card,

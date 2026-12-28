@@ -1555,13 +1555,17 @@ impl SqliteTaskStore {
             });
         let attempts = self.list_attempts(task_id)?;
         let waits = self.list_waits(task_id)?;
-        let evidence = self.list_evidence(task_id, 8)?;
+        // Fetch up to a page of evidence metadata so the continuation builder can report how many
+        // evidence items were omitted from the compact package (count known up to this bound).
+        let evidence = self.list_evidence(task_id, 64)?;
+        let evidence_total = evidence.len();
         let mut package = crate::task_continuation::build_continuation(
             &task,
             &revision,
             &attempts,
             &waits,
             &evidence,
+            evidence_total,
             task.updated_at,
         );
         // Delegated children that have not completed remain explicit work of the parent, and a
@@ -1589,6 +1593,95 @@ impl SqliteTaskStore {
             }
         }
         Ok(Some(package))
+    }
+}
+
+impl SqliteTaskStore {
+    /// Bounded retrieval for an omitted continuation category. `section` is one of `waits`,
+    /// `evidence` (newest first metadata references) or `revisions`; `retrieval_ref` values in a
+    /// package look like `task:<id>#waits|evidence|revisions` and map directly to this method.
+    pub fn continuation_section(
+        &self,
+        task_id: &str,
+        section: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<crate::task_continuation::ContinuationSectionPage, TaskError> {
+        if self.load_task(task_id)?.is_none() {
+            return Err(TaskError::NotFound(task_id.to_string()));
+        }
+        let limit = limit.clamp(1, crate::task_continuation::MAX_SECTION_PAGE);
+        let normalized = section.trim().trim_start_matches('#').to_ascii_lowercase();
+        let (total_items, values): (usize, Vec<serde_json::Value>) = match normalized.as_str() {
+            "waits" => {
+                let all = self.list_waits(task_id)?;
+                let total = all.len();
+                let values = all
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(serde_json::to_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| TaskError::InvalidInput("wait serialization failed".into()))?;
+                (total, values)
+            }
+            "evidence" => {
+                let total: usize = self.database.read(|connection| {
+                    connection
+                        .query_row(
+                            "SELECT count(*) FROM durable_task_evidence WHERE task_id = ?1",
+                            [task_id],
+                            |row| row.get::<_, i64>(0),
+                        )
+                        .map(|count| count.max(0) as usize)
+                        .map_err(map_sql_error)
+                })?;
+                let needed = offset.saturating_add(limit);
+                if needed > MAX_PAGE_LIMIT {
+                    return Err(TaskError::InvalidInput(
+                        "continuation section offset is out of range".into(),
+                    ));
+                }
+                let rows = self.list_evidence(task_id, needed.max(1))?;
+                let values = rows
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(serde_json::to_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| TaskError::InvalidInput("evidence serialization failed".into()))?;
+                (total, values)
+            }
+            "revisions" => {
+                let all = self.list_revisions(task_id)?;
+                let total = all.len();
+                let values = all
+                    .into_iter()
+                    .skip(offset)
+                    .take(limit)
+                    .map(serde_json::to_value)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| TaskError::InvalidInput("revision serialization failed".into()))?;
+                (total, values)
+            }
+            _ => {
+                return Err(TaskError::InvalidInput(
+                    "unknown continuation section; expected waits, evidence or revisions".into(),
+                ));
+            }
+        };
+        let taken = values.len();
+        let has_more = offset.saturating_add(taken) < total_items;
+        Ok(crate::task_continuation::ContinuationSectionPage {
+            task_id: task_id.to_string(),
+            section: normalized.clone(),
+            total_items,
+            offset,
+            items: values,
+            has_more,
+            next_offset: has_more.then_some(offset + taken),
+            retrieval_ref: format!("{task_id}#{normalized}"),
+        })
     }
 }
 
