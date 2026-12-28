@@ -21911,5 +21911,9 @@ model download or owner-profile modification was used. Authoritative documentati
   93 targets). A Windows-only same-second assertion in the new Workplace test was found on WSL,
   fixed to derive expiry from `approved_at`, and re-verified on both platforms.
 - Prior unresolved reference: Quality gates run `52298843075` (2E.4) Linux workspace failure
-  remains unreproducible; hosted logs require admin and local WSL/full reruns passed. Hosted CI
-  results for this milestone are recorded below after push.
+  remains unreproducible; hosted logs require admin and local WSL/full reruns passed.
+- Hosted CI for code commit `6a3dc283fec156f8a5aa2b6ed4431f07aa2b8124`: Linux UI regressions run
+  `52349419217` **success**; Quality gates run `52349419260` **success** (Linux workspace tests +
+  clippy + release build, Windows authentication guard all success; optional live SFTP/UI
+  snapshots skipped as designed). This documentation-only status commit follows that green code
+  commit.

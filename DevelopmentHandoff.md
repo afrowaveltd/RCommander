@@ -10083,6 +10083,11 @@ handshake response). WSL Debian full `cargo test --locked --workspace --no-fail-
 same-second assertion in the new Workplace test was fixed after WSL found it and re-verified on
 both platforms.
 
+**Hosted CI (code commit `6a3dc283`):** Linux UI regressions `52349419217` **success**; Quality
+gates `52349419260` **success** (Linux workspace, clippy, release build, Windows authentication
+guard; opt-in SFTP/UI snapshot jobs skipped). This final documentation-only status commit is the
+handoff commit after that green run; its own CI is checked after push before final reporting.
+
 **Known limits / next:** no live Hermes connection or Hermes config change; only deterministic
 typed tasks and explicit CLI execution; no autonomous wake-up/replay, arbitrary shell, public
 listener, delegation, GPU/RAM management or distributed scheduler. Recommended next bounded step:
