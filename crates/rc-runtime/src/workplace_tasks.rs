@@ -8,8 +8,8 @@
 use crate::durable_proposals::{ProposalQuery, ProposalStore, ProposalSummary};
 use crate::durable_tasks::{
     ActivityFilter, AttemptRecord, AttemptState, DurableTaskRecord, EvidenceReference,
-    ResultReference, TaskActivityEvent, TaskPage, TaskQuery, TaskState, TaskStatistics, TaskStore,
-    WaitKind, WaitingConditionRecord, WaitingConditionState,
+    ResultReference, TaskActivityEvent, TaskQuery, TaskState, TaskStatistics, TaskStore, WaitKind,
+    WaitingConditionRecord, WaitingConditionState,
 };
 use crate::session_store::StorageError;
 use crate::task_continuation::ContinuationPackage;

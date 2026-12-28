@@ -47,6 +47,7 @@ impl Model {
                 panel.providers = false;
                 panel.billing = false;
                 panel.library = false;
+                panel.workplace = false;
             }
         }
         if show {
@@ -356,6 +357,7 @@ impl Model {
                 panel.workload = false;
                 panel.billing = false;
                 panel.library = false;
+                panel.workplace = false;
             }
         }
         if show {
@@ -433,6 +435,7 @@ impl Model {
                 panel.workload = false;
                 panel.providers = false;
                 panel.library = false;
+                panel.workplace = false;
             }
         }
         if show {

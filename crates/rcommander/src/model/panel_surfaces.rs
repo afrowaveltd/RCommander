@@ -17,15 +17,17 @@ pub enum PanelSurface {
     Providers,
     Billing,
     Library,
+    Workplace,
 }
 
 impl PanelSurface {
-    pub const ALL: [PanelSurface; 5] = [
+    pub const ALL: [PanelSurface; 6] = [
         PanelSurface::Chat,
         PanelSurface::Workload,
         PanelSurface::Providers,
         PanelSurface::Billing,
         PanelSurface::Library,
+        PanelSurface::Workplace,
     ];
 
     /// Heading and window title of the surface.
@@ -36,6 +38,7 @@ impl PanelSurface {
             PanelSurface::Providers => "providers.title",
             PanelSurface::Billing => "billing.title",
             PanelSurface::Library => "library.title",
+            PanelSurface::Workplace => "workplace.title",
         }
     }
 
@@ -47,6 +50,7 @@ impl PanelSurface {
             PanelSurface::Providers => Some("providers.subtitle"),
             PanelSurface::Billing => Some("billing.subtitle"),
             PanelSurface::Library => Some("library.subtitle"),
+            PanelSurface::Workplace => Some("workplace.subtitle"),
         }
     }
 }
@@ -59,6 +63,7 @@ fn set_surface_flags(panel: &mut Panel, surface: Option<Surface>) {
     panel.providers = surface == Some(Surface::Providers);
     panel.billing = surface == Some(Surface::Billing);
     panel.library = surface == Some(Surface::Library);
+    panel.workplace = surface == Some(Surface::Workplace);
 }
 
 impl Model {
@@ -75,6 +80,8 @@ impl Model {
             Some(Surface::Billing)
         } else if panel.library {
             Some(Surface::Library)
+        } else if panel.workplace {
+            Some(Surface::Workplace)
         } else {
             None
         }
@@ -91,12 +98,14 @@ impl Model {
             Some(Surface::Providers) => self.set_panel_providers(side, true),
             Some(Surface::Billing) => self.set_panel_billing(side, true),
             Some(Surface::Library) => self.set_panel_library(side, true),
+            Some(Surface::Workplace) => self.set_panel_workplace(side, true),
             None => match self.panel_surface(side) {
                 Some(Surface::Chat) => self.set_panel_chat(side, false),
                 Some(Surface::Workload) => self.set_panel_workload(side, false),
                 Some(Surface::Providers) => self.set_panel_providers(side, false),
                 Some(Surface::Billing) => self.set_panel_billing(side, false),
                 Some(Surface::Library) => self.set_panel_library(side, false),
+                Some(Surface::Workplace) => self.set_panel_workplace(side, false),
                 None => CommandOutcome::None,
             },
         }
@@ -153,6 +162,10 @@ impl Model {
             Surface::Library => {
                 self.set_panel_library(side, false);
                 self.show_library_window = true;
+            }
+            Surface::Workplace => {
+                self.set_panel_workplace(side, false);
+                self.show_workplace_window = true;
             }
         }
         let title = self.t(surface.title_key());
@@ -217,6 +230,12 @@ impl Model {
                 self.show_library_window = false;
                 let side = self.restore_target();
                 let _ = self.set_panel_library(side, true);
+                CommandOutcome::Ok
+            }
+            Surface::Workplace => {
+                self.show_workplace_window = false;
+                let side = self.restore_target();
+                let _ = self.set_panel_workplace(side, true);
                 CommandOutcome::Ok
             }
         }
@@ -299,6 +318,7 @@ mod tests {
             PanelSurface::Providers,
             PanelSurface::Billing,
             PanelSurface::Library,
+            PanelSurface::Workplace,
         ] {
             assert_eq!(
                 model.set_panel_surface(Side::Left, Some(surface)),
@@ -330,6 +350,7 @@ mod tests {
             (PanelSurface::Providers, 1),
             (PanelSurface::Billing, 2),
             (PanelSurface::Library, 3),
+            (PanelSurface::Workplace, 4),
         ];
         for (surface, index) in cases {
             model.set_panel_surface(Side::Right, Some(surface));
@@ -343,7 +364,8 @@ mod tests {
                 0 => model.show_workload_window,
                 1 => model.show_providers_window,
                 2 => model.show_billing_window,
-                _ => model.show_library_window,
+                3 => model.show_library_window,
+                _ => model.show_workplace_window,
             };
             assert!(open, "{surface:?} window should open");
             assert_eq!(model.restore_panel_surface(surface), CommandOutcome::Ok);
@@ -351,7 +373,8 @@ mod tests {
                 0 => model.show_workload_window,
                 1 => model.show_providers_window,
                 2 => model.show_billing_window,
-                _ => model.show_library_window,
+                3 => model.show_library_window,
+                _ => model.show_workplace_window,
             };
             assert!(!open_after, "{surface:?} window should close on restore");
             assert_eq!(
