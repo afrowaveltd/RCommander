@@ -205,7 +205,7 @@ fn fresh_sqlite_initializes_schema_and_reopens_existing_database() {
             .unwrap()
             .schema_version()
             .unwrap(),
-        3
+        rc_runtime::session_store::SESSION_SCHEMA_VERSION
     );
     assert!(db_path.is_file());
     let (id, _) = propose_fix(&model);
@@ -218,7 +218,7 @@ fn fresh_sqlite_initializes_schema_and_reopens_existing_database() {
             .unwrap()
             .schema_version()
             .unwrap(),
-        3
+        rc_runtime::session_store::SESSION_SCHEMA_VERSION
     );
     assert_eq!(
         reopened.agent_repair_proposal(&id).unwrap().state,
@@ -259,7 +259,8 @@ fn unsupported_future_schema_is_refused_and_manual_guidance_remains_available() 
     assert_eq!(response["reason_code"], "storage_unavailable", "{response}");
     assert!(reopened.agent_repair_proposals().is_empty());
     // Restoring the supported version leaves the original record available again.
-    test_only_set_schema_version(&db_path, 1).unwrap();
+    test_only_set_schema_version(&db_path, rc_runtime::session_store::SESSION_SCHEMA_VERSION)
+        .unwrap();
     let restored = boot(profile.path(), base_settings());
     assert_eq!(
         restored.agent_repair_proposal(&id).unwrap().state,

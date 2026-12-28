@@ -918,33 +918,7 @@ impl SqliteTaskStore {
                         ));
                     }
                 }
-                let json = serde_json::to_string(wait)
-                    .map_err(|error| StorageError::InvalidRecord(error.to_string()))?;
-                transaction
-                .execute(
-                    "INSERT INTO durable_waiting_conditions(id, task_id, task_revision, attempt_id, \
-                        kind, state, started_at, updated_at, record_revision, record_digest, \
-                        record_json, due_at, automatic_observation, deadline_at, \
-                        resumption_requires_owner) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
-                    params![
-                        wait.id,
-                        wait.task_id,
-                        wait.task_revision as i64,
-                        wait.attempt_id,
-                        wait.kind.code(),
-                        wait.state.code(),
-                        wait.started_at,
-                        wait.record_revision as i64,
-                        wait.record_digest,
-                        json,
-                        wait.next_due_at.or(wait.next_check_at),
-                        i64::from(wait.automatic_observation),
-                        wait.deadline_at,
-                        i64::from(wait.resumption_requires_owner),
-                    ],
-                )
-                .map_err(map_sql_error)?;
+                insert_wait_row_tx(transaction, wait)?;
                 append_activity(
                     transaction,
                     &TaskActivityEvent {
@@ -1220,6 +1194,150 @@ impl SqliteTaskStore {
             .map_err(TaskError::Storage)
     }
 
+    /// Atomically register a durable wait: validate explicit task/revision/attempt binding, reject
+    /// circular task-completion wait dependencies, insert the wait with its operational due slot
+    /// and move the task into the waiting (or owner-approval) state. Registering the same active
+    /// wait identity again is idempotent and returns the existing record.
+    pub fn register_task_wait(
+        &self,
+        wait: &WaitingConditionRecord,
+        transition_to: Option<TaskState>,
+        waiting_reason_code: Option<&str>,
+        required_next_action: Option<&str>,
+        now: i64,
+    ) -> Result<(WaitingConditionRecord, bool), TaskError> {
+        if !wait.verify_digest() {
+            return Err(TaskError::InvalidInput(
+                "waiting record digest is invalid".into(),
+            ));
+        }
+        validate_wait(wait)?;
+        self.database
+            .write(|transaction| {
+                let existing = fetch_wait(transaction, &wait.id)?;
+                if let Some(existing) = existing {
+                    if existing.task_id == wait.task_id && existing.kind == wait.kind {
+                        if !existing.state.is_terminal() {
+                            return Ok((existing, false));
+                        }
+                        return Err(StorageError::Constraint(
+                            "waiting condition identity is already closed".into(),
+                        ));
+                    }
+                    return Err(StorageError::Constraint(
+                        "waiting condition identity belongs to another task".into(),
+                    ));
+                }
+                let Some(mut task) = fetch_task(transaction, &wait.task_id)? else {
+                    return Err(StorageError::NotFound(wait.task_id.clone()));
+                };
+                if task.state.is_terminal() {
+                    return Err(StorageError::Constraint(
+                        "terminal task cannot register a waiting condition".into(),
+                    ));
+                }
+                if wait.task_revision == 0 || wait.task_revision != task.current_revision {
+                    return Err(StorageError::Constraint("wait_revision_mismatch".into()));
+                }
+                if let Some(attempt_id) = &wait.attempt_id {
+                    let Some(attempt) = fetch_attempt(transaction, attempt_id)? else {
+                        return Err(StorageError::NotFound(attempt_id.clone()));
+                    };
+                    if attempt.task_id != wait.task_id
+                        || attempt.task_revision != wait.task_revision
+                        || task.current_attempt_id.as_deref() != Some(attempt_id.as_str())
+                    {
+                        return Err(StorageError::Constraint("wait_attempt_not_current".into()));
+                    }
+                }
+                if wait.kind == WaitKind::TaskCompletion {
+                    let WaitEventSource::Task {
+                        task_id: dependency,
+                    } = &wait.event_source
+                    else {
+                        return Err(StorageError::Constraint(
+                            "task_completion_wait_needs_task_source".into(),
+                        ));
+                    };
+                    if dependency == &wait.task_id {
+                        return Err(StorageError::Constraint("circular_wait_dependency".into()));
+                    }
+                    if task_completion_would_cycle(transaction, &wait.task_id, dependency)? {
+                        return Err(StorageError::Constraint("circular_wait_dependency".into()));
+                    }
+                }
+                insert_wait_row_tx(transaction, wait)?;
+                append_activity(
+                    transaction,
+                    &TaskActivityEvent {
+                        id: 0,
+                        at: wait.started_at,
+                        task_id: Some(wait.task_id.clone()),
+                        attempt_id: wait.attempt_id.clone(),
+                        agent_id: wait.attempt_agent_id.clone(),
+                        kind: "wait_created".into(),
+                        confirmed: true,
+                        summary_code: wait.kind.activity_key().into(),
+                        detail: bounded_text(&wait.awaited, 200),
+                    },
+                )?;
+                if let Some(target) = transition_to
+                    && task.state != target
+                {
+                    if !task.state.can_transition_to(target) {
+                        return Err(StorageError::Constraint(format!(
+                            "wait_task_state_transition_invalid:{}:{}",
+                            task.state.code(),
+                            target.code()
+                        )));
+                    }
+                    task.state = target;
+                    task.waiting_reason_code = waiting_reason_code.map(str::to_string);
+                    task.required_next_action = required_next_action.map(str::to_string);
+                    task.updated_at = now;
+                    task.record_revision = task.record_revision.saturating_add(1);
+                    task.seal();
+                    update_task_row(transaction, &task)?;
+                    append_activity(
+                        transaction,
+                        &TaskActivityEvent {
+                            id: 0,
+                            at: now,
+                            task_id: Some(task.id.clone()),
+                            attempt_id: task.current_attempt_id.clone(),
+                            agent_id: task.responsible_agent_id.clone(),
+                            kind: "task_state_changed".into(),
+                            confirmed: true,
+                            summary_code: format!("workplace.activity.{}", target.code()),
+                            detail: waiting_reason_code
+                                .unwrap_or("")
+                                .chars()
+                                .take(200)
+                                .collect(),
+                        },
+                    )?;
+                }
+                Ok((wait.clone(), true))
+            })
+            .map_err(|error: StorageError| match error {
+                StorageError::Constraint(message) if message == "circular_wait_dependency" => {
+                    TaskError::CircularRelationship
+                }
+                StorageError::Constraint(message) if message == "wait_revision_mismatch" => {
+                    TaskError::InvalidInput("wait is bound to a different task revision".into())
+                }
+                StorageError::Constraint(message) if message == "wait_attempt_not_current" => {
+                    TaskError::InvalidInput("wait attempt is not the current task attempt".into())
+                }
+                StorageError::Constraint(message)
+                    if message.starts_with("wait_task_state_transition_invalid:") =>
+                {
+                    TaskError::InvalidInput(message)
+                }
+                other => TaskError::Storage(other),
+            })
+    }
+
     /// Bounded due query for the waiter: only automatic, supported waits whose persisted due slot
     /// has arrived are returned, ordered fairly by due time then id using the state/due index.
     pub fn list_due_waits(
@@ -1352,6 +1470,59 @@ impl SqliteTaskStore {
             })
             .map_err(TaskError::Storage)?;
         Ok(task)
+    }
+
+    /// Load a stored task result reference by its stable id.
+    pub fn load_task_result(&self, id: &str) -> Result<Option<ResultReference>, TaskError> {
+        self.database
+            .read(|connection| load_result(connection, id))
+            .map_err(TaskError::Storage)
+    }
+
+    /// Record that an already-unavailable observation must stop because evidence is permanently
+    /// untrustworthy (identity replaced, revoked permission, exited without exit code). Preserves
+    /// the wait record, task and external operation; writes once only.
+    pub fn stop_unavailable_wait_observation(
+        &self,
+        wait_id: &str,
+        detail: &str,
+        now: i64,
+    ) -> Result<WaitingConditionRecord, TaskError> {
+        let detail = bounded_text(detail, 200);
+        self.database
+            .write(|transaction| {
+                let Some(mut wait) = fetch_wait(transaction, wait_id)? else {
+                    return Err(StorageError::NotFound(wait_id.to_string()));
+                };
+                if wait.state != WaitingConditionState::ObservationUnavailable
+                    || !wait.automatic_observation
+                {
+                    return Ok(wait);
+                }
+                wait.automatic_observation = false;
+                wait.last_observation = Some(detail.clone());
+                wait.last_observed_at = Some(now);
+                wait.updated_at = now;
+                wait.record_revision = wait.record_revision.saturating_add(1);
+                wait.seal();
+                save_wait(transaction, &wait)?;
+                append_activity(
+                    transaction,
+                    &TaskActivityEvent {
+                        id: 0,
+                        at: now,
+                        task_id: Some(wait.task_id.clone()),
+                        attempt_id: wait.attempt_id.clone(),
+                        agent_id: wait.attempt_agent_id.clone(),
+                        kind: "wait_observation_stopped".into(),
+                        confirmed: true,
+                        summary_code: wait.kind.activity_key().into(),
+                        detail: detail.clone(),
+                    },
+                )?;
+                Ok(wait)
+            })
+            .map_err(TaskError::Storage)
     }
 
     pub fn list_continuation_events(
@@ -1867,6 +2038,9 @@ impl TaskStore for SqliteTaskStore {
                     detail: note.unwrap_or("").chars().take(200).collect::<String>(),
                 },
             )?;
+            if next.is_terminal() {
+                wake_dependent_task_waits_tx(transaction, &task.id, now)?;
+            }
             Ok(())
         })?;
         Ok(task)
@@ -4877,6 +5051,102 @@ fn require_completion_evidence(task: &DurableTaskRecord) -> Result<(), TaskError
         return Err(TaskError::CompletionEvidenceRequired);
     }
     Ok(())
+}
+
+fn insert_wait_row_tx(
+    transaction: &Transaction<'_>,
+    wait: &WaitingConditionRecord,
+) -> Result<(), StorageError> {
+    let json = serde_json::to_string(wait)
+        .map_err(|error| StorageError::InvalidRecord(error.to_string()))?;
+    transaction
+        .execute(
+            "INSERT INTO durable_waiting_conditions(id, task_id, task_revision, attempt_id, \
+                kind, state, started_at, updated_at, record_revision, record_digest, \
+                record_json, due_at, automatic_observation, deadline_at, \
+                resumption_requires_owner) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            params![
+                wait.id,
+                wait.task_id,
+                wait.task_revision as i64,
+                wait.attempt_id,
+                wait.kind.code(),
+                wait.state.code(),
+                wait.started_at,
+                wait.record_revision as i64,
+                wait.record_digest,
+                json,
+                wait.next_due_at.or(wait.next_check_at),
+                i64::from(wait.automatic_observation),
+                wait.deadline_at,
+                i64::from(wait.resumption_requires_owner),
+            ],
+        )
+        .map_err(map_sql_error)?;
+    Ok(())
+}
+
+/// True when adding the dependency edge `task_id -> dependency_id` would close a cycle in the
+/// active task-completion wait graph (cycles need not follow parent/child relations).
+fn task_completion_would_cycle(
+    connection: &rusqlite::Connection,
+    task_id: &str,
+    dependency_id: &str,
+) -> Result<bool, StorageError> {
+    let mut stack = vec![dependency_id.to_string()];
+    let mut visited: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut hops = 0usize;
+    while let Some(current) = stack.pop() {
+        if current == task_id {
+            return Ok(true);
+        }
+        if !visited.insert(current.clone()) {
+            continue;
+        }
+        hops += 1;
+        if hops > 512 {
+            return Err(StorageError::Constraint(
+                "wait_dependency_depth_exceeded".into(),
+            ));
+        }
+        let mut statement = connection
+            .prepare(
+                "SELECT record_json FROM durable_waiting_conditions \
+                 WHERE task_id = ?1 AND kind = 'task_completion' \
+                   AND state IN ('active', 'observation_unavailable')",
+            )
+            .map_err(map_sql_error)?;
+        let rows = statement
+            .query_map([&current], |row| row.get::<_, String>(0))
+            .map_err(map_sql_error)?;
+        for row in rows {
+            let json = row.map_err(map_sql_error)?;
+            if let Ok(wait) = serde_json::from_str::<WaitingConditionRecord>(&json)
+                && let WaitEventSource::Task { task_id } = &wait.event_source
+            {
+                stack.push(task_id.clone());
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Bump due time of task-completion waits observing a task that just reached a terminal state.
+fn wake_dependent_task_waits_tx(
+    transaction: &Transaction<'_>,
+    completed_task_id: &str,
+    now: i64,
+) -> Result<usize, StorageError> {
+    transaction
+        .execute(
+            "UPDATE durable_waiting_conditions SET due_at = ?1 \
+             WHERE state IN ('active', 'observation_unavailable') \
+               AND kind = 'task_completion' \
+               AND json_extract(record_json, '$.event_source.task_id') = ?2",
+            params![now, completed_task_id],
+        )
+        .map_err(map_sql_error)
 }
 
 fn fetch_wait(

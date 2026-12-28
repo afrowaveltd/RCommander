@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 4;
+pub const SESSION_SCHEMA_VERSION: u32 = 5;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -437,6 +437,16 @@ CREATE INDEX IF NOT EXISTS idx_task_continuation_events_task
     ON task_continuation_events(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_task_continuation_events_waiting
     ON task_continuation_events(waiting_id, created_at DESC);
+"#,
+    },
+    Migration {
+        version: 5,
+        sql: r#"
+CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_sched
+    ON durable_waiting_conditions(state, automatic_observation, due_at, id);
+CREATE INDEX IF NOT EXISTS idx_task_continuation_events_pending
+    ON task_continuation_events(delivery_state, created_at ASC, id ASC)
+    WHERE fenced = 0;
 "#,
     },
 ];
