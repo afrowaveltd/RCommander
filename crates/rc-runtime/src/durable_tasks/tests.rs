@@ -1537,7 +1537,6 @@ fn wait_results_bind_to_task_revision_and_fence_obsolete_attempts() {
         21,
     );
     // Retry while the old observer bound to attempt 2 remains active.
-    let waiting = store.load_task(&task.id).unwrap().unwrap();
     let mut attempt3 =
         AttemptRecord::start("attempt:binding-3", &task.id, 2, "deepseek", 22).unwrap();
     attempt3.seal();
