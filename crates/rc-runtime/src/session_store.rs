@@ -442,6 +442,24 @@ CREATE INDEX IF NOT EXISTS idx_task_continuation_events_waiting
     Migration {
         version: 5,
         sql: r#"
+UPDATE durable_waiting_conditions
+SET automatic_observation = CASE
+        WHEN automatic_observation = 0
+        THEN COALESCE(json_extract(record_json, '$.automatic_observation'), 0)
+        ELSE automatic_observation
+    END,
+    task_revision = CASE
+        WHEN task_revision = 0
+        THEN COALESCE(json_extract(record_json, '$.task_revision'), 0)
+        ELSE task_revision
+    END,
+    deadline_at = COALESCE(deadline_at, json_extract(record_json, '$.deadline_at')),
+    resumption_requires_owner = CASE
+        WHEN resumption_requires_owner = 0
+        THEN COALESCE(json_extract(record_json, '$.resumption_requires_owner'), 0)
+        ELSE resumption_requires_owner
+    END
+WHERE record_json IS NOT NULL AND record_json != '';
 CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_sched
     ON durable_waiting_conditions(state, automatic_observation, due_at, id);
 CREATE INDEX IF NOT EXISTS idx_task_continuation_events_pending
@@ -777,7 +795,23 @@ pub fn test_only_strip_version_four(path: impl AsRef<Path>) -> Result<(), Storag
     connection
         .execute_batch(
             "DROP TABLE IF EXISTS task_continuation_events;\
-             CREATE TABLE durable_waiting_conditions_v3 AS \
+             CREATE TABLE durable_waiting_conditions_v3 (\
+                 id TEXT PRIMARY KEY NOT NULL,\
+                 task_id TEXT NOT NULL REFERENCES durable_tasks(id) ON DELETE RESTRICT,\
+                 attempt_id TEXT,\
+                 kind TEXT NOT NULL,\
+                 state TEXT NOT NULL,\
+                 started_at INTEGER NOT NULL,\
+                 updated_at INTEGER NOT NULL,\
+                 record_revision INTEGER NOT NULL,\
+                 record_digest TEXT NOT NULL,\
+                 record_json TEXT NOT NULL,\
+                 CHECK (length(id) > 0),\
+                 CHECK (record_revision > 0)\
+             );\
+             INSERT INTO durable_waiting_conditions_v3 \
+                 (id, task_id, attempt_id, kind, state, started_at, updated_at, \
+                  record_revision, record_digest, record_json) \
                  SELECT id, task_id, attempt_id, kind, state, started_at, updated_at, \
                         record_revision, record_digest, record_json \
                  FROM durable_waiting_conditions;\
