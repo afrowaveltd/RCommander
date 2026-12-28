@@ -21850,4 +21850,7 @@ owner-profile modification was used. Authoritative architecture/acceptance mappi
   --all-targets --no-fail-fast` exit 0 (**4,743 passed, 0 failed, 45 ignored**, 78 targets).
   Release build: `cargo build --locked --workspace --release` exit 0 (6m09s). WSL Debian focused
   verification: `cargo fmt --all --check` clean and `task_continuation_flow::` 8 passed/0 failed.
-  Hosted CI results: see `DevelopmentHandoff.md` / hosted CI for the pushed SHA.
+  Hosted CI for SHA `e04557a6`: Linux UI regressions `52298842976` success; Quality gates
+  `52298843075` Windows auth guard success, Linux workspace failed (exit 101, logs require admin);
+  local WSL full workspace test passed at the same commit. A follow-up status commit re-triggers
+  hosted CI; see `DevelopmentHandoff.md` and the GitHub run for that SHA for the second sample.

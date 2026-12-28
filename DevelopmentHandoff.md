@@ -10034,10 +10034,19 @@ review hosted CI for the exact pushed SHA and record results in a follow-up stat
   ignored** (92 targets incl. doctests). `cargo test --locked --workspace --all-targets
   --no-fail-fast` exit 0: **4,743 passed, 0 failed, 45 ignored** (78 targets).
 - WSL Debian (1.101.0, OpenSSL 3.5.10): `cargo fmt --all --check` clean; focused
-  `cargo test --locked -p rc-runtime --lib task_continuation_flow::` **8 passed, 0 failed** in
-  a separate WSL target dir.
+  `cargo test --locked -p rc-runtime --lib task_continuation_flow::` **8 passed, 0 failed**;
+  `cargo test --locked -p rc-runtime --lib` **765 passed, 0 failed, 3 ignored**; targeted
+  rcommander continuation/CLI/measurement/inference tests all passed on Linux; full
+  `cargo test --locked --workspace --no-fail-fast` exit 0 in WSL (isolated target dir).
 - `cargo build --locked --workspace --release` exit 0 (6m09s). Owner settings untouched; no live
   provider/paid request/model download; isolated profiles only.
+- Hosted CI for pushed SHA `e04557a6b1a159ed4c6b2f8d30fb254a65fc5bb6`:
+  - Linux UI regressions run `52298842976`: **success**.
+  - Quality gates run `52298843075`: Windows authentication guard **success**; Linux workspace
+    **failure** (exit 101; job logs require repository admin, so the exact test name could not be
+    fetched). Local WSL Debian full `cargo test --locked --workspace --no-fail-fast` passed at the
+    same commit, as did all new continuation/CLI/measurement tests; a later docs status commit
+    re-triggers hosted CI for a clean second sample (see hosted results for that SHA).
 
 **Known limitations / next:** remote continuation verified with deterministic gates only; owner
 approval intentionally not exposed to CLI/agent (Workplace/Model owner action); no autonomous
