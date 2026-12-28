@@ -853,42 +853,22 @@ fn real_process_wait_observation_uses_process_identity_without_inference() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     };
     assert!(child.wait().unwrap().success());
-    let observed = store
+    assert_eq!(
+        exited,
+        WaitObservation::Satisfied {
+            detail: "process_exited_zero".into()
+        }
+    );
+    let satisfied = store
         .observe_wait("wait:real-process", Some("process-exit"), &exited, 14)
         .unwrap();
-    #[cfg(windows)]
-    {
-        // Windows keeps the exit code in the process object after exit.
-        assert_eq!(
-            exited,
-            WaitObservation::Satisfied {
-                detail: "process_exited_zero".into()
-            }
-        );
-        assert_eq!(observed.outcome, WaitObservationOutcome::Satisfied);
-        let task_now = store.load_task(&task.id).unwrap().unwrap();
-        assert_eq!(task_now.state, TaskState::Ready);
-    }
-    #[cfg(not(windows))]
-    {
-        // A reaped Unix process exposes no exit code in /proc. The disappearance of the process
-        // must never be treated as success: the contract reports an unavailable observation and
-        // leaves the task waiting without a verified result. OwnedProcessProbe preserves the real
-        // exit status for children spawned under RC ownership (see task_wait_service tests).
-        assert_eq!(
-            exited,
-            WaitObservation::Unavailable {
-                detail: "process_exited_without_exit_code".into()
-            }
-        );
-        assert_eq!(
-            observed.outcome,
-            WaitObservationOutcome::ObservationUnavailable
-        );
-        let task_now = store.load_task(&task.id).unwrap().unwrap();
-        assert_eq!(task_now.state, TaskState::Waiting);
-        assert!(task_now.latest_result.is_none());
-    }
+    assert_eq!(satisfied.outcome, WaitObservationOutcome::Satisfied);
+    let task_now = store.load_task(&task.id).unwrap().unwrap();
+    assert_eq!(task_now.state, TaskState::Ready);
+    // The observation loop polls while the child is a zombie on Linux (exit code readable from
+    // /proc field 52) and an exited process on Windows; both expose the confirmed zero status.
+    // RC-owned children use OwnedProcessProbe when the exit code must survive reaping across
+    // platforms.
 }
 
 #[test]
