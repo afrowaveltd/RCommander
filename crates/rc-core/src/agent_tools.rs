@@ -55,11 +55,35 @@ pub enum AgentToolPermission {
     /// repair). No read grant implies it and no 2C tool checks it as satisfied.
     #[serde(rename = "provider.active.operation")]
     ProviderActiveOperation,
+    /// Inspect waiting conditions owned by the requesting logical agent.
+    #[serde(rename = "wait.own.inspect")]
+    WaitOwnInspect,
+    /// Inspect waits explicitly shared with the requesting logical agent (a grant naming the task).
+    #[serde(rename = "wait.shared.inspect")]
+    WaitSharedInspect,
+    /// Register authorized local observations (process, file, time, dependency task).
+    #[serde(rename = "wait.observe.register")]
+    WaitObserveRegister,
+    /// Stop observing a wait without cancelling its task or terminating external work.
+    #[serde(rename = "wait.observation.stop")]
+    WaitObservationStop,
+    /// Inspect durable continuation events addressed to the requesting agent or its tasks.
+    #[serde(rename = "continuation.event.inspect")]
+    ContinuationEventInspect,
+    /// Acknowledge receipt of a continuation event. Never approves execution.
+    #[serde(rename = "continuation.event.acknowledge")]
+    ContinuationEventAcknowledge,
+    /// Inspect the compact continuation package of a task.
+    #[serde(rename = "continuation.inspect")]
+    ContinuationInspect,
+    /// Retrieve omitted evidence/waits/revisions through bounded continuation sections.
+    #[serde(rename = "continuation.evidence.retrieve")]
+    ContinuationEvidenceRetrieve,
 }
 
 impl AgentToolPermission {
     /// Every defined permission, in the stable order used by the UI and tests.
-    pub const ALL: [AgentToolPermission; 7] = [
+    pub const ALL: [AgentToolPermission; 15] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -67,6 +91,14 @@ impl AgentToolPermission {
         AgentToolPermission::ResourceInspect,
         AgentToolPermission::ProviderRepairPropose,
         AgentToolPermission::ProviderActiveOperation,
+        AgentToolPermission::WaitOwnInspect,
+        AgentToolPermission::WaitSharedInspect,
+        AgentToolPermission::WaitObserveRegister,
+        AgentToolPermission::WaitObservationStop,
+        AgentToolPermission::ContinuationEventInspect,
+        AgentToolPermission::ContinuationEventAcknowledge,
+        AgentToolPermission::ContinuationInspect,
+        AgentToolPermission::ContinuationEvidenceRetrieve,
     ];
 
     /// The permissions a read-only inspection surface may expose for granting.
@@ -79,6 +111,25 @@ impl AgentToolPermission {
         AgentToolPermission::ProviderRepairPropose,
     ];
 
+    /// The permissions the owner UI may grant. Active provider operations remain reserved and are
+    /// never offered; waiting/continuation permissions are separate, least-privilege capabilities.
+    pub const GRANTABLE: [AgentToolPermission; 14] = [
+        AgentToolPermission::ProviderInventory,
+        AgentToolPermission::ProviderInspect,
+        AgentToolPermission::ProviderDiagnostics,
+        AgentToolPermission::SetupGuideInspect,
+        AgentToolPermission::ResourceInspect,
+        AgentToolPermission::ProviderRepairPropose,
+        AgentToolPermission::WaitOwnInspect,
+        AgentToolPermission::WaitSharedInspect,
+        AgentToolPermission::WaitObserveRegister,
+        AgentToolPermission::WaitObservationStop,
+        AgentToolPermission::ContinuationEventInspect,
+        AgentToolPermission::ContinuationEventAcknowledge,
+        AgentToolPermission::ContinuationInspect,
+        AgentToolPermission::ContinuationEvidenceRetrieve,
+    ];
+
     /// Stable machine-readable code (also used in audit notes and denial results).
     pub fn code(self) -> &'static str {
         match self {
@@ -89,6 +140,14 @@ impl AgentToolPermission {
             AgentToolPermission::ResourceInspect => "resource.inspect",
             AgentToolPermission::ProviderRepairPropose => "provider.repair.propose",
             AgentToolPermission::ProviderActiveOperation => "provider.active.operation",
+            AgentToolPermission::WaitOwnInspect => "wait.own.inspect",
+            AgentToolPermission::WaitSharedInspect => "wait.shared.inspect",
+            AgentToolPermission::WaitObserveRegister => "wait.observe.register",
+            AgentToolPermission::WaitObservationStop => "wait.observation.stop",
+            AgentToolPermission::ContinuationEventInspect => "continuation.event.inspect",
+            AgentToolPermission::ContinuationEventAcknowledge => "continuation.event.acknowledge",
+            AgentToolPermission::ContinuationInspect => "continuation.inspect",
+            AgentToolPermission::ContinuationEvidenceRetrieve => "continuation.evidence.retrieve",
         }
     }
 
@@ -102,6 +161,20 @@ impl AgentToolPermission {
             AgentToolPermission::ResourceInspect => "agent.tools.permission.resources",
             AgentToolPermission::ProviderRepairPropose => "agent.tools.permission.repair",
             AgentToolPermission::ProviderActiveOperation => "agent.tools.permission.active",
+            AgentToolPermission::WaitOwnInspect => "agent.tools.permission.wait_own_inspect",
+            AgentToolPermission::WaitSharedInspect => "agent.tools.permission.wait_shared_inspect",
+            AgentToolPermission::WaitObserveRegister => "agent.tools.permission.wait_register",
+            AgentToolPermission::WaitObservationStop => "agent.tools.permission.wait_stop",
+            AgentToolPermission::ContinuationEventInspect => {
+                "agent.tools.permission.continuation_event_inspect"
+            }
+            AgentToolPermission::ContinuationEventAcknowledge => {
+                "agent.tools.permission.continuation_event_acknowledge"
+            }
+            AgentToolPermission::ContinuationInspect => "agent.tools.permission.continuation_inspect",
+            AgentToolPermission::ContinuationEvidenceRetrieve => {
+                "agent.tools.permission.continuation_evidence_retrieve"
+            }
         }
     }
 
@@ -115,6 +188,24 @@ impl AgentToolPermission {
             AgentToolPermission::ResourceInspect => "agent.tools.permission.resources.help",
             AgentToolPermission::ProviderRepairPropose => "agent.tools.permission.repair.help",
             AgentToolPermission::ProviderActiveOperation => "agent.tools.permission.active.help",
+            AgentToolPermission::WaitOwnInspect => "agent.tools.permission.wait_own_inspect.help",
+            AgentToolPermission::WaitSharedInspect => {
+                "agent.tools.permission.wait_shared_inspect.help"
+            }
+            AgentToolPermission::WaitObserveRegister => "agent.tools.permission.wait_register.help",
+            AgentToolPermission::WaitObservationStop => "agent.tools.permission.wait_stop.help",
+            AgentToolPermission::ContinuationEventInspect => {
+                "agent.tools.permission.continuation_event_inspect.help"
+            }
+            AgentToolPermission::ContinuationEventAcknowledge => {
+                "agent.tools.permission.continuation_event_acknowledge.help"
+            }
+            AgentToolPermission::ContinuationInspect => {
+                "agent.tools.permission.continuation_inspect.help"
+            }
+            AgentToolPermission::ContinuationEvidenceRetrieve => {
+                "agent.tools.permission.continuation_evidence_retrieve.help"
+            }
         }
     }
 
@@ -127,7 +218,13 @@ impl AgentToolPermission {
 
     /// True for the passive read permissions this milestone implements.
     pub fn is_read_only(self) -> bool {
-        !matches!(self, AgentToolPermission::ProviderActiveOperation)
+        !matches!(
+            self,
+            AgentToolPermission::ProviderActiveOperation
+                | AgentToolPermission::WaitObserveRegister
+                | AgentToolPermission::WaitObservationStop
+                | AgentToolPermission::ContinuationEventAcknowledge
+        )
     }
 }
 
@@ -167,6 +264,14 @@ pub struct AgentToolGrant {
     /// scope explicitly.
     #[serde(default = "legacy_allow_any_agent")]
     pub allow_any_agent: bool,
+    /// Task ids this grant covers for wait/continuation tools. Empty with `allow_any_task`
+    /// covers every task; an explicit list also marks those tasks as explicitly shared for
+    /// `wait.shared.inspect`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    /// Cover every task in this profile. Legacy grants without the field keep their broad scope.
+    #[serde(default = "legacy_allow_any_task")]
+    pub allow_any_task: bool,
     /// Unix timestamp after which the grant is dead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires: Option<i64>,
@@ -176,6 +281,10 @@ pub struct AgentToolGrant {
 }
 
 fn legacy_allow_any_agent() -> bool {
+    true
+}
+
+fn legacy_allow_any_task() -> bool {
     true
 }
 
@@ -198,6 +307,8 @@ impl AgentToolGrant {
             allow_any_connection: false,
             agents: Vec::new(),
             allow_any_agent: true,
+            tasks: Vec::new(),
+            allow_any_task: true,
             expires: None,
             revoked: false,
         }
@@ -261,6 +372,59 @@ impl AgentToolGrant {
         !agent.is_empty() && self.agents.iter().any(|known| known == agent)
     }
 
+    /// Restrict the grant to one task id, replacing any broader task scope.
+    pub fn task(mut self, task: impl Into<String>) -> Self {
+        self.allow_any_task = false;
+        self.tasks.clear();
+        let task = task.into();
+        if !task.is_empty() {
+            self.tasks.push(task);
+        }
+        self
+    }
+
+    /// Restrict the grant to an explicit list of task ids.
+    pub fn tasks<I, S>(mut self, tasks: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.allow_any_task = false;
+        self.tasks.clear();
+        for task in tasks {
+            let task = task.into();
+            if !task.is_empty() && !self.tasks.contains(&task) {
+                self.tasks.push(task);
+            }
+        }
+        self
+    }
+
+    /// Cover every task in this profile (explicit broader scope).
+    pub fn any_task(mut self) -> Self {
+        self.allow_any_task = true;
+        self.tasks.clear();
+        self
+    }
+
+    /// True when the grant's task scope covers `task`. `None` is a collection-level check: a
+    /// grant scoped to explicit task ids still covers the collection so results can be filtered.
+    pub fn allows_task(&self, task: Option<&str>) -> bool {
+        if self.allow_any_task {
+            return true;
+        }
+        match task {
+            None => !self.tasks.is_empty(),
+            Some(task) => !task.is_empty() && self.tasks.iter().any(|known| known == task),
+        }
+    }
+
+    /// True when the grant explicitly names this task (never satisfied by a broad `any_task`
+    /// grant). Used for shared-wait inspection where an explicit share is required.
+    pub fn explicitly_shares_task(&self, task: &str) -> bool {
+        !task.is_empty() && self.tasks.iter().any(|known| known == task)
+    }
+
     /// True when this grant covers `permission`, `agent` and `connection` at `now`.
     pub fn covers_for(
         &self,
@@ -318,6 +482,8 @@ pub enum AgentToolDenialReason {
     PermissionRequired,
     /// A grant carries the permission, but not for this connection target.
     TargetOutOfScope,
+    /// A grant carries the permission, but not for this task target.
+    TaskOutOfScope,
     /// A grant carries the permission, but not for the requesting agent.
     AgentOutOfScope,
     /// The grant that covered this permission was revoked.
@@ -331,6 +497,7 @@ impl AgentToolDenialReason {
         match self {
             AgentToolDenialReason::PermissionRequired => "permission_required",
             AgentToolDenialReason::TargetOutOfScope => "target_out_of_scope",
+            AgentToolDenialReason::TaskOutOfScope => "task_out_of_scope",
             AgentToolDenialReason::AgentOutOfScope => "agent_out_of_scope",
             AgentToolDenialReason::GrantRevoked => "grant_revoked",
             AgentToolDenialReason::GrantExpired => "grant_expired",
@@ -342,6 +509,7 @@ impl AgentToolDenialReason {
         match self {
             AgentToolDenialReason::PermissionRequired => "agent.tool.deny.permission_required",
             AgentToolDenialReason::TargetOutOfScope => "agent.tool.deny.target_out_of_scope",
+            AgentToolDenialReason::TaskOutOfScope => "agent.tool.deny.task_out_of_scope",
             AgentToolDenialReason::AgentOutOfScope => "agent.tool.deny.agent_out_of_scope",
             AgentToolDenialReason::GrantRevoked => "agent.tool.deny.grant_revoked",
             AgentToolDenialReason::GrantExpired => "agent.tool.deny.grant_expired",
@@ -355,6 +523,8 @@ pub struct AgentToolDenial {
     pub reason: AgentToolDenialReason,
     pub permission: AgentToolPermission,
     pub connection: Option<String>,
+    /// Task target for wait/continuation tools, when the call named one.
+    pub task: Option<String>,
     /// Requesting agent identity, when the refusal is about the agent scope or for audit.
     pub agent: Option<String>,
 }
@@ -383,8 +553,10 @@ impl AgentToolDenial {
                  contacted or changed."
             ),
             (AgentToolDenialReason::TargetOutOfScope, None) => format!(
-                "The permission “{permission}” does not cover this target. Ask the owner for a \
-                 grant that includes it; nothing was inspected, contacted or changed."
+                "The permission “{permission}” does not cover this target. Ask the owner for a grant that includes it; nothing was inspected, contacted or changed."
+            ),
+            (AgentToolDenialReason::TaskOutOfScope, _) => format!(
+                "The permission “{permission}” does not cover this task. Ask the owner for a grant that includes the task (or explicitly shares it); nothing was inspected, contacted or changed."
             ),
             (AgentToolDenialReason::AgentOutOfScope, _) => format!(
                 "The permission “{permission}” is not granted to this agent. Ask the owner for a \
@@ -410,6 +582,8 @@ impl AgentToolDenial {
 pub struct AgentToolAuthorization {
     pub permission: AgentToolPermission,
     pub connection: Option<String>,
+    /// Task target for wait/continuation tools, when the call named one.
+    pub task: Option<String>,
     pub grant_id: String,
 }
 
@@ -539,6 +713,7 @@ impl AgentToolPermissions {
             return Ok(AgentToolAuthorization {
                 permission,
                 connection: connection.map(str::to_string),
+                task: None,
                 grant_id: active.id.clone(),
             });
         }
@@ -546,6 +721,7 @@ impl AgentToolPermissions {
             reason,
             permission,
             connection: connection.map(str::to_string),
+            task: None,
             agent: agent.map(str::to_string),
         };
         if matching.is_empty() {
@@ -579,6 +755,135 @@ impl AgentToolPermissions {
             return Err(denial(AgentToolDenialReason::GrantExpired));
         }
         Err(denial(AgentToolDenialReason::TargetOutOfScope))
+    }
+
+    /// Check one task-scoped operation at execution time for a known requesting agent.
+    ///
+    /// The task scope is an independent target dimension: a grant limited to specific tasks
+    /// never covers another task. `WaitSharedInspect` additionally requires the grant to name the
+    /// task explicitly (a broad `any_task` grant does not share another agent's waits).
+    pub fn authorize_task_for(
+        &self,
+        agent: &str,
+        permission: AgentToolPermission,
+        task: Option<&str>,
+        now: i64,
+    ) -> Result<AgentToolAuthorization, AgentToolDenial> {
+        let grants = self.lock();
+        let matching: Vec<&AgentToolGrant> = grants
+            .iter()
+            .filter(|grant| grant.permissions.contains(&permission))
+            .collect();
+        let denial = |reason| AgentToolDenial {
+            reason,
+            permission,
+            connection: None,
+            task: task.map(str::to_string),
+            agent: Some(agent.to_string()),
+        };
+        if matching.is_empty() {
+            return Err(denial(AgentToolDenialReason::PermissionRequired));
+        }
+        let agent_targeted: Vec<&AgentToolGrant> = matching
+            .iter()
+            .copied()
+            .filter(|grant| grant.allows_agent(agent))
+            .collect();
+        if agent_targeted.is_empty() {
+            return Err(denial(AgentToolDenialReason::AgentOutOfScope));
+        }
+        let task_ok = |grant: &AgentToolGrant| {
+            if permission == AgentToolPermission::WaitSharedInspect {
+                match task {
+                    Some(task) => grant.explicitly_shares_task(task),
+                    None => !grant.tasks.is_empty() || grant.allow_any_task,
+                }
+            } else {
+                grant.allows_task(task)
+            }
+        };
+        let targeted: Vec<&AgentToolGrant> = agent_targeted
+            .iter()
+            .copied()
+            .filter(|grant| task_ok(grant))
+            .collect();
+        if targeted.iter().any(|grant| grant.revoked) {
+            return Err(denial(AgentToolDenialReason::GrantRevoked));
+        }
+        if targeted
+            .iter()
+            .any(|grant| grant.expires.is_some_and(|expires| now >= expires))
+        {
+            return Err(denial(AgentToolDenialReason::GrantExpired));
+        }
+        let active = targeted.iter().find(|grant| {
+            grant.is_active(now) && grant.permissions.contains(&permission) && task_ok(grant)
+        });
+        if let Some(active) = active {
+            return Ok(AgentToolAuthorization {
+                permission,
+                connection: None,
+                task: task.map(str::to_string),
+                grant_id: active.id.clone(),
+            });
+        }
+        Err(denial(AgentToolDenialReason::TaskOutOfScope))
+    }
+
+    /// Re-check a task-scoped authorization immediately before publishing a result.
+    pub fn revalidate_task_for(
+        &self,
+        authorization: &AgentToolAuthorization,
+        permission: AgentToolPermission,
+        agent: &str,
+        task: Option<&str>,
+        now: i64,
+    ) -> Result<(), AgentToolDenial> {
+        let denial = |reason| AgentToolDenial {
+            reason,
+            permission,
+            connection: None,
+            task: task.map(str::to_string),
+            agent: Some(agent.to_string()),
+        };
+        if authorization.permission != permission || authorization.task.as_deref() != task {
+            return Err(denial(if authorization.permission != permission {
+                AgentToolDenialReason::PermissionRequired
+            } else {
+                AgentToolDenialReason::TaskOutOfScope
+            }));
+        }
+        let grants = self.lock();
+        let Some(grant) = grants
+            .iter()
+            .find(|grant| grant.id == authorization.grant_id)
+        else {
+            return Err(denial(AgentToolDenialReason::GrantRevoked));
+        };
+        if grant.revoked {
+            return Err(denial(AgentToolDenialReason::GrantRevoked));
+        }
+        if grant.expires.is_some_and(|expires| now >= expires) {
+            return Err(denial(AgentToolDenialReason::GrantExpired));
+        }
+        if !grant.allows_agent(agent) {
+            return Err(denial(AgentToolDenialReason::AgentOutOfScope));
+        }
+        if !grant.permissions.contains(&permission) {
+            return Err(denial(AgentToolDenialReason::PermissionRequired));
+        }
+        let task_ok = if permission == AgentToolPermission::WaitSharedInspect {
+            match task {
+                Some(task) => grant.explicitly_shares_task(task),
+                None => !grant.tasks.is_empty() || grant.allow_any_task,
+            }
+        } else {
+            grant.allows_task(task)
+        };
+        if !task_ok {
+            return Err(denial(AgentToolDenialReason::TaskOutOfScope));
+        }
+        Ok(())
     }
 
     /// Re-check an authorization obtained earlier, for the exact requesting agent, immediately
@@ -620,6 +925,7 @@ impl AgentToolPermissions {
             reason,
             permission,
             connection: connection.map(str::to_string),
+            task: None,
             agent: agent.map(str::to_string),
         };
         if authorization.permission != permission
@@ -1225,5 +1531,192 @@ mod tests {
             round_trip.agent.agent_tool_grants,
             settings.agent.agent_tool_grants
         );
+    }
+
+    #[test]
+    fn wait_permissions_are_independent_and_task_scope_is_enforced() {
+        let permissions = AgentToolPermissions::from_grants(vec![
+            AgentToolGrant::new(
+                "g-register",
+                "observe own task",
+                &[AgentToolPermission::WaitObserveRegister],
+            )
+            .agent("agent-a")
+            .task("task:one"),
+            AgentToolGrant::new(
+                "g-inspect",
+                "inspect own waits",
+                &[AgentToolPermission::WaitOwnInspect],
+            )
+            .agent("agent-a")
+            .any_task(),
+            AgentToolGrant::new(
+                "g-shared",
+                "shared wait",
+                &[AgentToolPermission::WaitSharedInspect],
+            )
+            .agent("agent-b")
+            .task("task:shared"),
+        ]);
+        let now = 100;
+        assert!(
+            permissions
+                .authorize_task_for(
+                    "agent-a",
+                    AgentToolPermission::WaitObserveRegister,
+                    Some("task:one"),
+                    now
+                )
+                .is_ok()
+        );
+        // Task scope is independent: a grant for task:one never covers task:two.
+        let denied = permissions
+            .authorize_task_for(
+                "agent-a",
+                AgentToolPermission::WaitObserveRegister,
+                Some("task:two"),
+                now,
+            )
+            .unwrap_err();
+        assert_eq!(denied.code(), "task_out_of_scope");
+        // Another agent never inherits the grant.
+        assert_eq!(
+            permissions
+                .authorize_task_for(
+                    "agent-b",
+                    AgentToolPermission::WaitObserveRegister,
+                    Some("task:one"),
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "agent_out_of_scope"
+        );
+        // Separate permissions: registering never implies inspecting other waits/events.
+        assert_eq!(
+            permissions
+                .authorize_task_for(
+                    "agent-a",
+                    AgentToolPermission::ContinuationEventInspect,
+                    Some("task:one"),
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "permission_required"
+        );
+        assert_eq!(
+            permissions
+                .authorize_task_for(
+                    "agent-a",
+                    AgentToolPermission::WaitSharedInspect,
+                    Some("task:one"),
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "agent_out_of_scope"
+        );
+        // Inspecting own waits covers the collection and the named task.
+        assert!(
+            permissions
+                .authorize_task_for(
+                    "agent-a",
+                    AgentToolPermission::WaitOwnInspect,
+                    Some("task:two"),
+                    now
+                )
+                .is_ok()
+        );
+        // Shared inspection requires an explicit task share; a broad any-task grant is not enough.
+        assert!(
+            permissions
+                .authorize_task_for(
+                    "agent-b",
+                    AgentToolPermission::WaitSharedInspect,
+                    Some("task:shared"),
+                    now
+                )
+                .is_ok()
+        );
+        let broad = AgentToolPermissions::from_grants(vec![
+            AgentToolGrant::new(
+                "g-broad",
+                "broad shared",
+                &[AgentToolPermission::WaitSharedInspect],
+            )
+            .agent("agent-c")
+            .any_task(),
+        ]);
+        assert_eq!(
+            broad
+                .authorize_task_for(
+                    "agent-c",
+                    AgentToolPermission::WaitSharedInspect,
+                    Some("task:shared"),
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "task_out_of_scope"
+        );
+        // Expiry and revocation are reported without exposing task data.
+        let expiring = AgentToolPermissions::from_grants(vec![
+            AgentToolGrant::new(
+                "g-exp",
+                "expiring",
+                &[AgentToolPermission::WaitOwnInspect],
+            )
+            .agent("agent-a")
+            .until(50),
+        ]);
+        assert_eq!(
+            expiring
+                .authorize_task_for(
+                    "agent-a",
+                    AgentToolPermission::WaitOwnInspect,
+                    Some("task:one"),
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "grant_expired"
+        );
+        let auth = permissions
+            .authorize_task_for(
+                "agent-a",
+                AgentToolPermission::WaitOwnInspect,
+                Some("task:one"),
+                now,
+            )
+            .unwrap();
+        assert!(permissions
+            .revalidate_task_for(
+                &auth,
+                AgentToolPermission::WaitOwnInspect,
+                "agent-a",
+                Some("task:one"),
+                now
+            )
+            .is_ok());
+        assert_eq!(
+            permissions
+                .revalidate_task_for(
+                    &auth,
+                    AgentToolPermission::WaitOwnInspect,
+                    "agent-a",
+                    Some("task:other"),
+                    now
+                )
+                .unwrap_err()
+                .code(),
+            "task_out_of_scope"
+        );
+        // New mutating permissions are grantable but not classified as read-only.
+        assert!(!AgentToolPermission::WaitObserveRegister.is_read_only());
+        assert!(!AgentToolPermission::ContinuationEventAcknowledge.is_read_only());
+        assert!(AgentToolPermission::WaitOwnInspect.is_read_only());
+        assert_eq!(AgentToolPermission::GRANTABLE.len(), 14);
+        assert_eq!(AgentToolPermission::ALL.len(), 15);
     }
 }

@@ -810,6 +810,7 @@ pub fn call_tool_with_publish_hook(
                     reason: rc_core::agent_tools::AgentToolDenialReason::GrantRevoked,
                     permission,
                     connection: target_connection.clone(),
+                    task: None,
                     agent: Some(context.agent_id.clone()),
                 };
                 audit_denial(context, tool, &denial, "stale");
@@ -3066,6 +3067,7 @@ pub fn review_proposal(
     let authorization = AgentToolAuthorization {
         permission: binding.permission,
         connection: Some(binding.connection_id.clone()),
+        task: None,
         grant_id: binding.grant_id.clone(),
     };
     match environment.permissions.revalidate_for(
@@ -3088,6 +3090,7 @@ pub fn review_proposal(
                     ProposalProblem::PermissionRevoked
                 }
                 rc_core::agent_tools::AgentToolDenialReason::TargetOutOfScope
+                | rc_core::agent_tools::AgentToolDenialReason::TaskOutOfScope
                 | rc_core::agent_tools::AgentToolDenialReason::AgentOutOfScope => {
                     ProposalProblem::PermissionOutOfScope
                 }
