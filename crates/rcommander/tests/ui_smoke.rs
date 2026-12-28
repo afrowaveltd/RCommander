@@ -6891,11 +6891,10 @@ fn workplace_pane_shows_real_state_and_supports_selection_and_detail() {
     harness.run();
     assert!(!harness.state().model.any_panel_shows_workplace());
     assert!(
-        harness
+        !harness
             .state()
             .model
             .panel_shows_workload(rcommander::model::Side::Left)
-            == false
     );
 }
 

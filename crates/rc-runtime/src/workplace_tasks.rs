@@ -689,13 +689,12 @@ impl<'a> WorkplaceOperationalService<'a> {
             agent_id: Some(agent_id.to_string()),
             limit: 16,
             ..Default::default()
-        }) {
-            if let Some(event) = history.events.iter().find(|event| event.confirmed) {
-                last_confirmed_activity_at = Some(event.at);
-                last_confirmed_activity_summary_key = Some(event.summary_code.clone());
-                last_confirmed_activity_detail =
-                    Some(clip(&event.detail, 160)).filter(|text| !text.is_empty());
-            }
+        }) && let Some(event) = history.events.iter().find(|event| event.confirmed)
+        {
+            last_confirmed_activity_at = Some(event.at);
+            last_confirmed_activity_summary_key = Some(event.summary_code.clone());
+            last_confirmed_activity_detail =
+                Some(clip(&event.detail, 160)).filter(|text| !text.is_empty());
         }
         WorkplaceAgentSummary {
             agent_id: agent_id.to_string(),

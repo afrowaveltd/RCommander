@@ -1767,6 +1767,8 @@ fn supersession_respects_independent_agents_models_settings_and_failed_newer_pro
     assert_eq!(old.recovery_state, RecoveryState::Superseded);
 }
 
+// Test fixture builder: every argument names one explicit supersession-scope dimension.
+#[allow(clippy::too_many_arguments)]
 fn scoped_manual_record(
     settings: &Settings,
     id: &str,

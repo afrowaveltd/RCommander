@@ -1204,19 +1204,18 @@ impl SqliteTaskStore {
                         )?;
                         // A timeout is not completion evidence: surface it to the owner.
                         let mut task_moved = None;
-                        if let Some(mut task) = fetch_task(transaction, &wait.task_id)? {
-                            if task.state == TaskState::Waiting
-                                && task.recovery_state != TaskRecoveryState::Uncertain
-                            {
-                                task.state = TaskState::AwaitingOwner;
-                                task.waiting_reason_code = Some("wait_timed_out".into());
-                                task.required_next_action = Some("owner_decide_after_timeout".into());
-                                task.updated_at = now;
-                                task.record_revision = task.record_revision.saturating_add(1);
-                                task.seal();
-                                update_task_row(transaction, &task)?;
-                                task_moved = Some(task);
-                            }
+                        if let Some(mut task) = fetch_task(transaction, &wait.task_id)?
+                            && task.state == TaskState::Waiting
+                            && task.recovery_state != TaskRecoveryState::Uncertain
+                        {
+                            task.state = TaskState::AwaitingOwner;
+                            task.waiting_reason_code = Some("wait_timed_out".into());
+                            task.required_next_action = Some("owner_decide_after_timeout".into());
+                            task.updated_at = now;
+                            task.record_revision = task.record_revision.saturating_add(1);
+                            task.seal();
+                            update_task_row(transaction, &task)?;
+                            task_moved = Some(task);
                         }
                         let condition = task_moved
                             .map(|_| wait.clone())
@@ -1414,7 +1413,7 @@ impl TaskStore for SqliteTaskStore {
                         agent_id: task.responsible_agent_id.clone(),
                         kind: "task_created".into(),
                         confirmed: true,
-                        summary_code: format!("workplace.activity.task_created"),
+                        summary_code: "workplace.activity.task_created".to_string(),
                         detail: bounded_text(&task.title, 200),
                     },
                 )?;
@@ -2555,22 +2554,19 @@ impl TaskStore for SqliteTaskStore {
                         continue;
                     };
                     if task.state == TaskState::Running {
-                        if let Some(attempt_id) = task.current_attempt_id.clone() {
-                            if let Some(mut attempt) = fetch_attempt(transaction, &attempt_id)? {
-                                if !attempt.state.is_terminal() {
-                                    attempt.state = AttemptState::Interrupted;
-                                    attempt.completed_at = Some(now);
-                                    attempt.last_activity_at = now;
-                                    attempt.termination_reason =
-                                        Some("application_restarted".into());
-                                    attempt.recovery_state = TaskRecoveryState::ReconcileRequired;
-                                    attempt.record_revision =
-                                        attempt.record_revision.saturating_add(1);
-                                    attempt.seal();
-                                    save_attempt(transaction, &attempt)?;
-                                    report.attempts_interrupted += 1;
-                                }
-                            }
+                        if let Some(attempt_id) = task.current_attempt_id.clone()
+                            && let Some(mut attempt) = fetch_attempt(transaction, &attempt_id)?
+                            && !attempt.state.is_terminal()
+                        {
+                            attempt.state = AttemptState::Interrupted;
+                            attempt.completed_at = Some(now);
+                            attempt.last_activity_at = now;
+                            attempt.termination_reason = Some("application_restarted".into());
+                            attempt.recovery_state = TaskRecoveryState::ReconcileRequired;
+                            attempt.record_revision = attempt.record_revision.saturating_add(1);
+                            attempt.seal();
+                            save_attempt(transaction, &attempt)?;
+                            report.attempts_interrupted += 1;
                         }
                         // Transient automatic observations (process, test, CI, network, VRAM)
                         // cannot be trusted across a restart: mark them observation-unavailable

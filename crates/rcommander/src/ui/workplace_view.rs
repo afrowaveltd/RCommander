@@ -353,16 +353,15 @@ fn draw_left_column(
     let now = now_seconds();
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(model.t("workplace.section.activity")).strong());
-        if let Some(filter) = &state.agent_filter {
-            if ui
+        if let Some(filter) = &state.agent_filter
+            && ui
                 .button(model.tf(
                     "workplace.activity.filter.all_by",
                     &[("agent", &crate::ui::workplace_view::short_agent(filter))],
                 ))
                 .clicked()
-            {
-                actions.push(WorkplaceAction::ClearFilter);
-            }
+        {
+            actions.push(WorkplaceAction::ClearFilter);
         }
     });
     ui.horizontal_wrapped(|ui| {
@@ -457,10 +456,8 @@ fn draw_left_column(
                     }
                 });
             }
-            if state.activity_has_more {
-                if ui.button(model.t("workplace.activity.older")).clicked() {
-                    actions.push(WorkplaceAction::LoadOlderActivity);
-                }
+            if state.activity_has_more && ui.button(model.t("workplace.activity.older")).clicked() {
+                actions.push(WorkplaceAction::LoadOlderActivity);
             }
         });
 }
@@ -560,10 +557,9 @@ fn draw_unselected(
             actions.push(WorkplaceAction::SelectTask(task.id.clone()));
         }
     }
-    if model.workplace.task_has_more {
-        if ui.button(model.t("workplace.detail.more_tasks")).clicked() {
-            actions.push(WorkplaceAction::LoadMoreTasks);
-        }
+    if model.workplace.task_has_more && ui.button(model.t("workplace.detail.more_tasks")).clicked()
+    {
+        actions.push(WorkplaceAction::LoadMoreTasks);
     }
 }
 
@@ -587,7 +583,7 @@ fn proposal_row(
             clicked = true;
         }
         ui.label(
-            RichText::new(model.t(&owner_action_key(item.required_owner_action)))
+            RichText::new(model.t(owner_action_key(item.required_owner_action)))
                 .small()
                 .color(palette.directory),
         );
@@ -727,10 +723,10 @@ fn draw_task_detail(
             .as_deref()
             .unwrap_or(&model.t("workplace.detail.requester_unknown")),
     );
-    if let Some(agent) = &task.responsible_agent_id {
-        if ui.link(RichText::new(short_agent(agent))).clicked() {
-            actions.push(WorkplaceAction::SelectAgent(agent.clone()));
-        }
+    if let Some(agent) = &task.responsible_agent_id
+        && ui.link(RichText::new(short_agent(agent))).clicked()
+    {
+        actions.push(WorkplaceAction::SelectAgent(agent.clone()));
     }
     field(
         ui,
@@ -943,13 +939,12 @@ fn draw_task_detail(
                 field(ui, model, "workplace.detail.next_action", next);
             }
         });
-    if let Ok(json) = package.to_json() {
-        if ui
+    if let Ok(json) = package.to_json()
+        && ui
             .button(model.t("workplace.detail.copy_continuation"))
             .clicked()
-        {
-            actions.push(WorkplaceAction::Copy(json));
-        }
+    {
+        actions.push(WorkplaceAction::Copy(json));
     }
 }
 
