@@ -55,8 +55,13 @@ Verification (Windows 11, MSYS bash, cargo 1.99, workspace MSRV documented separ
   rebuild 4m03s); isolated-profile release CLI smoke (`RCOMMANDER_CONFIG_DIR` scratch profile):
   `--version` reported `0de6a2d52cac (+dirty` only because this documentation was still
   uncommitted at build time), `config list --level=simple --json` ok exit 0; owner profile not written.
-- WSL Debian was Stopped and was not used for a local Linux build; Linux coverage relies on
-  hosted CI. Disks healthy (`E:` 21% used, `C:` 19% free).
+- Hosted CI on the intermediate commits exposed one Linux-only test assumption: after
+  `child.wait()` the Linux `/proc/<pid>` entry is gone, so the fixture child's exit code was
+  unavailable (`process_exited_without_exit_code`). Fixed in `7eed0d2a` by observing the
+  zombie's exit code first and reaping after.
+- WSL Debian (started for verification) confirmed the Linux fix: `rc-runtime --lib` **724 passed,
+  0 failed, 3 ignored**; `durable_workplace` 15/15; `i18n_keys` 5/5; `ui_smoke` **143 passed,
+  0 failed, 1 ignored** — all exit 0. Disks healthy (`E:` 21% used, `C:` 19% free).
 
 Hosted CI / final remote state: recorded after the docs commit is pushed (see
 `DevelopmentHandoff.md` and the final handoff response).

@@ -46,7 +46,10 @@ calm 3-second refresh only while visible.
   integration suite green.
 - `cargo build --locked --workspace --release` exit 0 (7m47s; 4m03s clean rebuild after lint
   commit `0de6a2d5`); isolated release CLI smoke ok (`config list --json` exit 0).
-- WSL Debian stopped — not locally verified; Linux covered by hosted CI.
+- WSL Debian started for verification: `rc-runtime --lib` 724 passed / 3 ignored,
+  `durable_workplace` 15/15, `i18n_keys` 5/5, `ui_smoke` 143 passed / 1 ignored (exit 0).
+  Hosted CI initially exposed a Linux-only reaping assumption in the process-wait fixture;
+  fixed in `7eed0d2a`.
 
 **Risks / unverified / next step.** Workplace evidence preview is reference-only in the UI;
 waiting has no autonomous scheduler/wake service yet; hosted CI result for the docs commit is
