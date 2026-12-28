@@ -1269,4 +1269,28 @@ fn owned_process_probe_preserves_exit_status_and_detects_reuse() {
         probe.observe(identity.pid, identity.started.as_deref()),
         ProcessStatus::Exited { exit_code: Some(0) }
     );
+    // Non-zero exit status is preserved as a confirmed failure code.
+    let mut failing = if cfg!(windows) {
+        let mut command = std::process::Command::new("cmd");
+        command.args(["/C", "exit 3"]);
+        command
+    } else {
+        let mut command = std::process::Command::new("sh");
+        command.args(["-c", "exit 3"]);
+        command
+    };
+    let failing_identity = probe.spawn(&mut failing).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let failing_status = loop {
+        let observed = probe.observe(failing_identity.pid, failing_identity.started.as_deref());
+        if !matches!(observed, ProcessStatus::Running) {
+            break observed;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "failing child did not exit in time"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert_eq!(failing_status, ProcessStatus::Exited { exit_code: Some(3) });
 }

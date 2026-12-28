@@ -35,7 +35,9 @@ use std::process::Command;
 const GRANT_ID: &str = "test-repair-grant";
 
 fn base_settings() -> Settings {
-    let now = chrono::Local::now().timestamp();
+    // A fixed expiry keeps the configuration revision stable across child and parent processes
+    // even when they start on different wall-clock seconds (the grant only needs to be valid).
+    let now = 4_102_444_800;
     let mut settings = Settings {
         language: "en".into(),
         ..Settings::default()

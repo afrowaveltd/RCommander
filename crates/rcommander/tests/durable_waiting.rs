@@ -27,6 +27,7 @@ use rc_runtime::task_wait_service::{
 use rc_runtime::workplace_tasks::WorkplaceOperationalService;
 use rcommander::i18n::TranslatorStrings;
 use rcommander::model::Model;
+use rcommander::model::workplace::WorkplaceSelection;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -533,6 +534,27 @@ fn two_agent_compilation_demonstration_with_restarts_zero_inference_and_workplac
             && !item.result_acknowledged
             && item.requires_reconciliation
     }));
+    // X: selection stays on the same stable background id across refreshes and detail updates.
+    model.select_workplace_background("wait:compile-demo");
+    assert_eq!(
+        model.workplace.selection,
+        WorkplaceSelection::Background("wait:compile-demo".into())
+    );
+    model.refresh_workplace();
+    assert_eq!(
+        model.workplace.selection,
+        WorkplaceSelection::Background("wait:compile-demo".into())
+    );
+    assert_eq!(
+        model
+            .workplace
+            .detail_background
+            .as_ref()
+            .unwrap()
+            .operation
+            .id,
+        "wait:compile-demo"
+    );
     // Delivery: claim, consumer crash before acknowledgement, redelivery of the same event id.
     let first_claim = store
         .claim_continuation_events(Some("agent-a"), 10, clock.clock()())
@@ -1154,4 +1176,45 @@ fn waiting_population_measurements_small_medium_large() {
              waiting_inference_requests=0"
         );
     }
+}
+
+#[test]
+fn model_register_and_tick_task_wait_is_read_only_and_zero_inference() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut model = boot(profile.path());
+    let now = now_unix();
+    let store = model.durable_task_store().unwrap().clone();
+    let (task, attempt) = running_task(&store, "model-wait", "agent-model", now - 10);
+    let wait = model
+        .register_task_wait(
+            WaitRegistration::scheduled_time(&task.id, "scheduled model wait", now - 1)
+                .with_id("wait:model")
+                .with_attempt(&attempt.id)
+                .with_deadline(now + 60),
+        )
+        .unwrap();
+    assert_eq!(wait.task_revision, 1);
+    assert_eq!(
+        store.load_task(&task.id).unwrap().unwrap().state,
+        TaskState::Waiting
+    );
+    // next due slot is already reached (past scheduled time); the model tick observes once.
+    assert!(model.next_task_wait_due_at().is_some());
+    let report = model.tick_task_waits_now().unwrap();
+    assert_eq!(report.satisfied, 1);
+    assert_eq!(model.next_task_wait_due_at(), None);
+    let closed = store.load_wait("wait:model").unwrap().unwrap();
+    assert_eq!(closed.state, WaitingConditionState::Satisfied);
+    let event = model
+        .task_wait_service()
+        .unwrap()
+        .latest_event_for_wait("wait:model")
+        .unwrap()
+        .unwrap();
+    assert_eq!(event.category, ContinuationEventCategory::WaitSatisfied);
+    assert_eq!(event.task_revision, 1);
+    // No pending automatic wait remains and a second tick is empty; no inference was started.
+    let second = model.tick_task_waits_now().unwrap();
+    assert_eq!(second.examined, 0);
+    assert!(!model.agent_worker_running());
 }
