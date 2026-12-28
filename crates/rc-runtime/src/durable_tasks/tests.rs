@@ -826,11 +826,28 @@ fn real_process_wait_observation_uses_process_identity_without_inference() {
         .observe_wait("wait:real-process", None, &running, 13)
         .unwrap();
     assert_eq!(pending.outcome, WaitObservationOutcome::Updated);
-    // Release the process and wait for it to exit normally.
+    // Release the process and wait for its exit to become observable. On Linux the exit code is
+    // read from the zombie's /proc entry, so reap the child only after the observation; on
+    // Windows the process object keeps the exit code after it ends.
     std::fs::write(&marker, b"go").unwrap();
-    let status = child.wait().unwrap();
-    assert!(status.success());
-    let exited = evaluate_process_observation(WaitKind::ExternalProcess, &identity.status());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let exited = loop {
+        let observation =
+            evaluate_process_observation(WaitKind::ExternalProcess, &identity.status());
+        if observation
+            != (WaitObservation::Pending {
+                detail: "process_running".into(),
+            })
+        {
+            break observation;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "fixture child did not exit within the bounded wait"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert!(child.wait().unwrap().success());
     assert_eq!(
         exited,
         WaitObservation::Satisfied {
