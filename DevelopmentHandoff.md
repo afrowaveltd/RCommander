@@ -10105,9 +10105,10 @@ task store, permission database or agent copy. Preliminary investigations: actua
 Hermes capabilities, 2E.5 context overhead, revocation during pending work, intermittent
 Windows loopback failures.
 
-**Branch / remote.** `main`; code commit `cfe9f90e` (plus the separate loopback fixture fix
-`d992235b` from the preliminary investigation). Documentation commit and push follow after
-verification; hosted CI is checked for the exact pushed revisions before claiming green.
+**Branch / remote.** `main`, pushed to `origin/main`: `d992235b` (Windows loopback fixture
+fix from the preliminary investigation), `cfe9f90e` (2E.6 implementation), `9397a519`
+(docs/status/assessment), `a9a7735e` (test-only fix for the durable-proposal race fixture
+defect found by hosted CI).
 
 **Changed files (summary).**
 - New: `crates/rc-runtime/src/agent_consultation.rs` (3,400+ lines service),
@@ -10146,10 +10147,19 @@ verification; hosted CI is checked for the exact pushed revisions before claimin
 - WSL Debian: fmt clean; full workspace **4,909 passed, 0 failed, 55 ignored**, 93 targets,
   exit 0.
 
+**Hosted CI.** Linux UI regressions run `52376199811` on `9397a519` **success**. Quality
+gates run `52376199710` on `9397a519` failed in Linux workspace on the existing two-process
+proposal race test (`concurrent_apply_and_reject_produce_one_legitimate_outcome`, line 2026):
+its Applied branch reopened with the parent's baseline settings instead of persisted
+`settings.toml`. The durable record and disk settings were consistent; the test was wrong when
+the approve child won. Fixed in `a9a7735e`; Quality gates run `52380651197` on `a9a7735e`
+**success** (Linux tests/clippy/release + Windows guard; opt-in jobs skipped). Earlier 2E.5
+docs run `52355177094` completed **success**. Final status-doc commit CI is recorded in
+`ImplementationStatus.md` after review.
+
 **Known risks / unresolved.** No live Hermes model-turn tool call or ACP session; Hermes probe
 is discovery only. Schema bumped to v8 (additive table); migration tested by full workspace.
-Measurements are fixture-only. Hosted CI for `cfe9f90e` and the documentation commit must be
-checked to completion before claiming green; the earlier 2E.5 docs CI run remains superseded.
+Measurements are fixture-only.
 Next recommended limited milestone: a bounded colleague consultation round (independent first
 pass, sealed responses, explicit convergence/disagreement outcome) and/or a minimal ACP bridge
 for direction B with explicit owner-approved data-disclosure gates.

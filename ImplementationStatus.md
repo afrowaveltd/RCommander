@@ -21979,8 +21979,20 @@ download, active Hermes configuration change, owner-profile change, release or p
   Windows loopback sockets back to blocking mode after accept (accepted sockets inherit
   non-blocking mode from the listener on Windows) and adds a split-request regression test in
   `rc-research`; both `rc-research` and `generic_provider_acceptance` loopback fixtures use it.
-- Code commit: `cfe9f90e` (2E.6 implementation). Documentation commit follows. Hosted CI status
-  for this code commit is recorded below after verification.
+- Commits on `main` (pushed to `origin/main`): `cfe9f90e` 2E.6 implementation; `9397a519`
+  contracts, test guide, status/handoff/assessment; `a9a7735e` test-only fix for the latent
+  durable-proposal race fixture defect found by hosted CI (see below).
+- **Hosted CI (reviewed exact revisions):** for `9397a519` (contains `cfe9f90e`), Linux UI
+  regressions run `52376199811` **success**; Quality gates run `52376199710` failed in the
+  Linux workspace step on `durable_proposals::concurrent_apply_and_reject_produce_one_legitimate_outcome`
+  (line 2026): the Applied branch reopened the fixture with the parent's pre-apply baseline
+  settings instead of the persisted `settings.toml`, so the assertion failed only when the
+  approve child won the race. The product record and settings file were consistent; this was a
+  latent test defect, not a production regression. Fixed in `a9a7735e` by reopening from
+  `disk_settings(profile)`. Quality gates run `52380651197` on `a9a7735e` **success** (Linux
+  workspace tests, clippy and release build + Windows authentication guard all success;
+  optional live SFTP/UI snapshots/artifact skipped as designed). Earlier 2E.5 docs-only CI run
+  `52355177094` on `99442ecd` completed **success**.
 - Limits: no live Hermes model-turn tool call, no RC ACP client, no additional conversation
   kinds, no attachments beyond bounded references, no automatic model resume/continuation, no
   public listener, no social room or translation, no release publication. The Hermes probe is
