@@ -2,6 +2,14 @@
 
 **Owner-approved direction, 27 December 2026.** The examples use fictional data.
 
+> **Milestone 2E.3 (28 December 2026): deterministic waiting and continuation visibility.**
+> Background tabs and detail now surface elapsed waiting time, next scheduled check, deadline,
+> automatic-observation state, result availability/acknowledgement, owner-intervention and
+> reconciliation indicators, backed by `rc_runtime::task_wait_service` and durable continuation
+> events. The waiter runs independently of Workplace visibility and performs zero inference for
+> unchanged waits; opening Workplace remains read-only. See
+> [Docs/WaitingService-2E3-2026-12-28.md](../WaitingService-2E3-2026-12-28.md).
+>
 > **Milestone 2E.2 (27 December 2026): first native operational Workplace implemented.**
 > The native read-only Workspace surface now lives in
 > `crates/rcommander/src/ui/workplace_view.rs` (panel surface + detached window),

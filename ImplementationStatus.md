@@ -1,3 +1,103 @@
+## 2026-12-28 — Milestone 2E.3 — Deterministic waiting, durable continuation events and zero-inference observation
+
+Architecture, state ownership, supported conditions, scheduling/observation strategy,
+continuation-event schema, delivery/acknowledgement/cancellation semantics, restart
+reconsideration, schema migrations, resource-release guarantees, measurements (10/100/1,000
+waits), privacy/security boundaries, acceptance-test mapping A–Z and known limitations:
+[Docs/WaitingService-2E3-2026-12-28.md](Docs/WaitingService-2E3-2026-12-28.md).
+Engineering assessment (documentation only):
+[Docs/AgentCooperationAssessment-2E3-2026-12-28.md](Docs/AgentCooperationAssessment-2E3-2026-12-28.md).
+Status: implemented and fixture-verified with isolated temporary profiles, on-disk SQLite
+databases and real child-process fixtures; no live paid provider, model download,
+owner-profile/settings/wallet change, release or publish occurred. Autonomous inference after
+delivery, task replay, delegation/reassignment, CI/network polling, arbitrary process termination,
+interactive Workplace control, metadata generator, Personal Chronicle, knowledge catalogue,
+MCP/ACP, external DB drivers, media generation and executable plugins were not started.
+
+Delivered (commits on `main`, pushed to `origin/main`):
+- **Preliminary investigations** (`cda02222`, `0bf5dc7b`, `93c2fa15`, `41c77d69`):
+  task-revision/attempt-bound wait results with immediate fencing of revised/superseded waits
+  and attempts (`wait_revision_mismatch`, `attempt_superseded`, `task_revision_changed`,
+  `Superseded` state, fenced informational events); late pending observations cannot modify
+  closed waits (deterministic barrier tests); deterministic scheduled-time/deadline ordering for
+  delayed observation, suspension and clock movement; continuation package schema v2 with
+  explicit `omissions` (category, exact count where known, `retrieval_ref`, `safety_critical`),
+  `requires_review_before_continue` and bounded `continuation_section` retrieval
+  (`waits`/`evidence`/`revisions`).
+- **Shared deterministic waiter** (`3309b0b1`, `crates/rc-runtime/src/task_wait_service.rs`):
+  durable registration with explicit task/revision/attempt binding; process (owned child exit
+  status preservation via `OwnedProcessProbe` + PID identity replacement protection),
+  authorized file (explicit roots or `Policy` read check; revocation stops observation),
+  scheduled time/deadline and task completion (graph cycle rejection, dependency wake-up)
+  conditions; owner approval/manual/unsupported kinds explicit and never auto-observed; bounded
+  indexed due batches, progressive fallback intervals, persisted scheduling, fair page
+  processing, unchanged observations write no wait record/activity/event, restart
+  reconsideration without replay.
+- **Durable continuation events** (`crates/rc-runtime/src/task_events.rs`, transaction in
+  `durable_tasks.rs`): sealed JSON + SHA-256 digest; stable event id/key, wait/task/revision/
+  attempt/agent/recipient, category/outcome, observed timestamp, evidence references, bounded
+  sanitized summary, required next action, reconciliation/fenced flags, pending → delivered →
+  acknowledged/cancelled; atomic result+event publication (fault-injection tested), idempotent
+  notification keys, redelivery of the same event id without acknowledgement, cancellation
+  preserving evidence, task-reconciliation events and shared-activity publication. Existing
+  `agent_inbox` remains the authoritative owner-question inbox.
+- **Schema v4/v5** (`3309b0b1`, `1913909f` session_store): additive wait columns/event tables/
+  indexes, scheduler index and v3 backfill of scheduler columns from sealed wait records
+  (defect found by v3 migration test); v1/v2 proposals and v3 tasks/waits preserved. Fixed the
+  cross-platform process-wait test contract for reaped Linux processes (`c7cdb9a0`): unknown
+  exit code is `ObservationUnavailable`, never success; owned children preserve exit status.
+- **Workplace and GUI integration** (`d5bc619b`, `4b8a4d4e`): background tabs/detail show
+  elapsed waiting time, next check, deadline, automatic observation state, result
+  availability/acknowledgement, owner-intervention/reconciliation indicators and event activity
+  in EN/CS/AR both locale trees (RTL preserved); read-only selection preserved; GUI ticks
+  waiter independently of Workplace visibility with persisted next-due wake scheduling; model
+  registration entry; no inference or pending command triggered by opening/refreshing Workplace.
+- **Acceptance and measurements** (`1913909f`, `crates/rcommander/tests/durable_waiting.rs`):
+  A–Z mapped; two-agent real-process demonstration with controlled single-slot inference
+  fixture, two full restarts, confirmed exit, durable delivery/redelivery/acknowledgement,
+  Workplace visibility and no replay/duplicate accepted result; two-instance barrier test;
+  policy revocation, secret refusal, profile isolation, locale/RTL checks; population
+  measurements 10/100/1,000 waits (unchanged cycles: 0 events, 0 wait-record rewrites, 0 waiting
+  inference requests; overview 0.69 / 1.08 / 1.51 ms; reconcile 2.8 / 8.5 / 96.8 ms).
+
+Focused local verification (isolated temp profiles):
+- `cargo test --locked -p rc-runtime --lib durable_tasks::tests` passed (including new revision
+  binding, late pending, time ordering, omission retrieval tests).
+- `cargo test --locked -p rc-runtime --lib task_wait_service::` 11/11 passed.
+- `cargo test --locked -p rc-runtime --lib workplace_tasks::` 5/5 passed.
+- `cargo test --locked -p rcommander --test durable_waiting -- --test-threads=1` 6/6 passed
+  (two-agent demonstration, migration v3→v5, multi-instance, policy/secret/profile/locale,
+  measurements).
+- `cargo test --locked -p rcommander --test durable_proposals` 34/34 passed.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0.
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  exit 0 (0 errors).
+- `cargo test --locked --workspace --no-fail-fast` exit 0: **4,728 passed, 0 failed, 45 ignored**
+  (88 targets) on `5e7494a7`; `cargo test --locked --workspace --all-targets --no-fail-fast`
+  exit 0: **4,705 passed, 0 failed, 45 ignored** (74 targets) on the same code (the all-targets
+  binary was rebuilt after the final test assertion fix; both runs include the 7 durable_waiting
+  acceptance tests and the extended service tests).
+- `cargo build --locked --workspace --release` exit 0 (5m 04s; `target/release/rcommander.exe`
+  55,776,256 bytes, built at `2bed538d`, production code unchanged at `5e7494a7`). Isolated-profile
+  smoke: `--version` reported `20261228-093102-0.1.0-alpha-local+dirty (commit 2bed538d41dc)`;
+  `config list --level=simple --json` exit 0; owner profile untouched.
+- WSL Debian (cargo/rustc 1.101.0): `cargo test --locked -p rc-runtime --lib` **740 passed, 0
+  failed, 3 ignored**; `cargo test --locked -p rc-runtime` (all rc-runtime targets) all pass;
+  `cargo test --locked -p rc-llm` 93 passed / 1 ignored; selected Linux UI-regression rc-core /
+  rc-remote / rc-help filters all pass locally.
+- Defect found and fixed during v3 migration test: schema v5 backfills scheduler columns
+  (`automatic_observation`, `task_revision`, `deadline_at`, `resumption_requires_owner`) from
+  sealed `record_json`, so a v3 wait with automatic observation stays observable; fixture helper
+  also rebuilt the v3 wait table with its primary key to preserve foreign keys. Fixed a flaky
+  pre-existing durable-proposal test fixture whose child/parent grant expiry differed across
+  wall-clock seconds (`369361f4`), and restored the cross-platform confirmed-exit test contract
+  (`5e7494a7`) after Linux zombie/Windows process-object observation both proved exit code 0
+  readable; the earlier `2bed538d` CI failure at "Test the model and tool contracts" was the
+  intermediate wrong Linux assertion (fixed in `5e7494a7`).
+- Hosted CI for the final documentation commit is pending at commit time (pushed after all local
+  verification above); prior commit `2bed538d` CI failure was traced to the now-corrected
+  rc-runtime test assertion, with formatting also fixed in `2bed538d`.
+
 ## 2026-12-28 — Qwen review and Personal Chronicle planning
 
 Documentation only. Added AM.6 and QW.1–QW.4 to the plan with

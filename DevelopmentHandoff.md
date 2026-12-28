@@ -1,3 +1,74 @@
+## 2026-12-28 — Milestone 2E.3: Deterministic waiting, durable continuation events and zero-inference observation
+
+**Original goal.** Deliver the owner-authorized 2E.3 milestone on `main`: complete the four
+preliminary investigations first (wait revision binding/fencing, late pending observations,
+scheduled-time/deadline ordering, continuation omissions/retrieval), then a shared headless
+deterministic waiting service over the existing durable task store (process, authorized file,
+scheduled time/deadline, task completion; explicit owner/manual/unsupported waits), durable typed
+continuation events with idempotent delivery/acknowledgement/cancellation, zero-inference
+resource release, restart reconsideration without replay, Workplace visibility, acceptance
+coverage A–Z, measurements and an engineering assessment. Scope exclusions were respected.
+
+**Branch / remote.** `main`; verified commits pushed to `origin/main`:
+`cda02222` (1.1–1.2 + schema v4/event table), `0bf5dc7b` (test cleanup), `93c2fa15` (1.3 time
+ordering), `41c77d69` (1.4 omissions/retrieval), `3309b0b1` (wait service + migration v5
+scheduler index), `d5bc619b` (Workplace wait/event visibility + locales), `4b8a4d4e` (GUI loop
+waiter scheduling + model entry), `c7cdb9a0` (Linux reaped-process honest unknown-exit test
+contract), `1913909f` (acceptance tests, v3 migration backfill fix, demonstration, measurements,
+docs). No side branch, tag, release or publish.
+
+**Changed files (summary).**
+- New: `crates/rc-runtime/src/task_events.rs`, `crates/rc-runtime/src/task_wait_service.rs`,
+  `crates/rc-runtime/src/task_wait_service/tests.rs`,
+  `crates/rcommander/tests/durable_waiting.rs`, `Docs/WaitingService-2E3-2026-12-28.md`,
+  `Docs/AgentCooperationAssessment-2E3-2026-12-28.md`.
+- Modified: `crates/rc-runtime/src/durable_tasks.rs` (+ `durable_tasks/tests.rs`),
+  `crates/rc-runtime/src/task_continuation.rs`, `crates/rc-runtime/src/workplace_tasks.rs`,
+  `crates/rc-runtime/src/session_store.rs`, `crates/rc-runtime/src/lib.rs`,
+  `crates/rcommander/src/model/mod.rs`, `model/durable_proposals.rs`, `model/workplace.rs`,
+  `ui/app.rs`, `ui/workplace_view.rs`, `tests/durable_proposals.rs`,
+  `crates/rc-i18n/locales/{en,cs,ar}.toml`, `locales/{en,cs,ar}.toml`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`,
+  `Docs/Workplace/README.md`.
+- Preserved unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and
+  `package-lock.json`.
+
+**Verification (isolated temp profiles, on-disk SQLite, real child fixtures, no live provider):**
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D warnings`
+  exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: 4,728 passed, 0 failed, 45 ignored (88
+  targets, `5e7494a7`). `cargo test --locked --workspace --all-targets --no-fail-fast`: 4,705
+  passed, 0 failed, 45 ignored (74 targets).
+- Focused: `rc-runtime` durable_tasks tests (17), `task_wait_service::` 11/11,
+  `workplace_tasks::` 5/5; `rcommander --test durable_waiting` 7/7; `durable_proposals` 34/34.
+- `cargo build --locked --workspace --release` exit 0 (5m 04s, 55,776,256 bytes at `2bed538d`);
+  isolated-profile `--version` and `config list --level=simple --json` exit 0.
+- WSL Debian: `cargo test --locked -p rc-runtime --lib` 740 passed / 0 failed / 3 ignored;
+  `-p rc-runtime` all targets pass; `-p rc-llm` 93 passed / 1 ignored; selected regression rc-core
+  filters pass. Hosted CI for the final docs commit pending at commit time (recorded in
+  ImplementationStatus.md).
+
+**Design decisions.**
+- Continuation events are typed task events in the shared SQLite store (atomic with wait/result
+  transition), not the owner-question inbox; `rc_runtime::agent_inbox` remains unchanged.
+- Wait `due_at` is an operational scheduling column updated alone; unchanged observations never
+  rewrite sealed wait records or activity. Event-first for scheduled time and task terminal
+  wake-up; bounded progressive fallback for process/file conditions; one service, no thread per
+  wait, no parallel registry.
+- Restart never resumes inference or replays work; interrupted tasks need explicit owner
+  reconciliation; unknown exit code/identity replacement/revocation are `ObservationUnavailable`,
+  never success.
+- Continuation schema v2 exposes omissions with counts/retrieval refs and safety-critical review
+  flag; retrieval via bounded `continuation_section` pages.
+- Migration v5 backfills scheduler columns from sealed v3 JSON (discovered defect) so old
+  automatic waits stay observable.
+
+**Known risks / unverified / next step.** No native CI/network/provider/GPU wait source; process
+and file observation are bounded fallback probes; GUI idle CPU not profiled; no interactive
+Workplace controls or autonomous resume. Next recommended bounded milestone: 2E.4
+owner-approved resumption and authorized agent-facing wait/event tools (see engineering
+assessment). Hosted CI results for the pushed head are recorded in ImplementationStatus.md.
+
 ## 2026-12-28 — Qwen design review · documentation only
 
 Baseline `5e901324`. Start with [seven indexed records](Docs/AgentPlanning-2026-12-28.toml)

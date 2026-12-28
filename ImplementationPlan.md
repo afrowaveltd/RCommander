@@ -16214,6 +16214,7 @@ verification record. The following roadmap also records the longer-term owner di
 | 2D.2 | Contextual preparation of typed repair proposals by the authorized assistant: independent `provider.repair.propose` permission workflow, runtime-held originals, contextual progressive-disclosure cards shared with the Security review, alternatives, action-only recommendations, stale/revoked/expired recovery, verification and receipt-based revert, EN/CS/AR RTL, deterministic acceptance coverage. No autonomous apply or active provider operations. |
 | 2E.1 | Durable proposal storage, restart recovery and shared task foundations: bundled SQLite behind a SQL-free capability contract, versioned schema/migrations, sealed typed proposal records and events, restart revalidation and explicit recovery states, crash-consistent apply/revert with durable receipt/history references, read-only bounded Workplace query contract, Setup Guide/Security recovery notices, EN/CS/AR, acceptance coverage A–Z. No external DB drivers, full Workload/History migration, autonomous replay, full Workplace UI, MCP/ACP or cross-agent delegation. |
 | 2E.2 | Durable tasks and execution attempts, structured continuation packages, typed waiting conditions (zero-inference observation, idempotent notifications, honest timeouts), parent/child relationships with validation, startup reconciliation without replay, and the first operational read-only Workplace interface (agent strip, shared activity, background-operation tabs, task/agent/proposal/process detail, panel + window hosts, EN/CS/AR RTL). Includes completed 2E.1 investigations (paginated recovery runs, setting-scoped supersession, genuinely concurrent approvals). No autonomous execution of recovered work, scheduler/wake service, cross-agent delegation, reassignment, external DB drivers, MCP/ACP or workload-journal migration. |
+| 2E.3 | Shared deterministic local waiting service over the durable task store (process completion with identity/exit preservation, authorized file availability with revocation, scheduled time/deadline ordering, task completion with cycle rejection; unsupported/owner/manual waits explicit), durable typed continuation events with transactional result publication, idempotent delivery/acknowledgement/cancellation, startup reconsideration without replay, GUI timer scheduling independent of Workplace visibility, extended Workplace waiting/background details, EN/CS/AR RTL, investigation fixes (revision-bound results and fencing, late pending observations, deterministic time ordering, explicit continuation omissions with retrieval) and measured zero-inference operation. No autonomous inference after delivery, replay, delegation/reassignment, CI/network polling, process termination, interactive Workplace controls, metadata generator, chronicle/catalogue, MCP/ACP, external DB drivers or releases. |
 
 ## Milestone 2C — Agent-facing provider inspection, diagnostics and typed repair proposals (implemented and fixture-verified 2026-12-27)
 
@@ -16527,3 +16528,57 @@ providers and releases were not started:
 
   tests with deterministic fixtures and Arabic RTL rendering.
 
+
+
+## Milestone 2E.3 — Deterministic waiting, durable continuation events and zero-inference observation (implemented and fixture-verified 2026-12-28)
+
+Architecture, state ownership, supported event sources, scheduling/observation strategy, event
+schema, delivery/acknowledgement/cancellation semantics, restart reconsideration, schema
+migrations, resource-release guarantees, performance measurements, privacy/security boundary,
+acceptance-test mapping A–Z and known limitations:
+[Docs/WaitingService-2E3-2026-12-28.md](Docs/WaitingService-2E3-2026-12-28.md).
+Engineering assessment (documentation only):
+[Docs/AgentCooperationAssessment-2E3-2026-12-28.md](Docs/AgentCooperationAssessment-2E3-2026-12-28.md).
+
+Completed bounded implementation over the 2E.2 durable task store and existing wait records;
+autonomous model inference after delivery, task replay, delegation/reassignment, CI/network
+polling, process termination, interactive Workplace controls, metadata generator, Personal
+Chronicle, knowledge catalogue, MCP/ACP, external DB drivers, media generation and executable
+plugins were not started:
+
+- Four preliminary investigations completed first in separate small verified commits:
+  task-revision/attempt-bound wait results with immediate fencing of obsolete waits and
+  superseded attempts; late pending observations cannot modify closed waits; deterministic
+  scheduled-time vs deadline ordering for suspension/delayed observation/clock changes; explicit
+  continuation-package omissions with categories, counts, safety-critical flags and bounded
+  retrieval sections (`continuation_section`).
+- `rc_runtime::task_wait_service` shared headless waiter over `SqliteTaskStore`: durable
+  registration with explicit revision/attempt binding, supported deterministic process (owned
+  child exit status preservation + PID identity replacement), authorized file (explicit roots or
+  `Policy` read check, revocation stops observation), scheduled time/deadline, and task
+  completion (graph cycle rejection, dependency wake-up) waits; explicit owner/manual/unsupported
+  waits never auto-observed. No parallel registry, scheduler, inbox or journal.
+- Durable typed continuation events (`task_events.rs`) committed atomically with result/wait
+  transition in one SQLite transaction: sealed JSON + digest, bounded sanitized summaries and
+  evidence references, pending → delivered → acknowledged/cancelled, redelivery of the same
+  event id when acknowledgement is missing, duplicate notification suppression, fenced obsolete
+  outcomes, task-level reconciliation events, shared-activity publication and Workplace
+  result/acknowledgement visibility. Existing `agent_inbox` owner questions remain authoritative
+  and unchanged.
+- Startup reconciliation extended to publish unavailable/reconciliation events; service safely
+  reconsiders transient unavailable waits on restart (matching process identity, re-authorized
+  root, existing dependency, elapsed schedule) without resuming inference or replaying commands;
+  permanently untrustworthy evidence stops observation with owner explanation.
+- Schema v4/v5 additive migrations: wait revision/scheduling/deadline columns, continuation-event
+  tables/indexes, scheduler index and v3 backfill of scheduler columns from sealed records; v1/v2
+  proposal data and v3 task/wait records preserved.
+- GUI polling independent of Workplace visibility with persisted-next-due wake scheduling,
+  model registration entry, and extended Workplace projections/UI: elapsed waiting time, next
+  check, deadline, automatic observation state, result availability/acknowledgement,
+  owner-intervention/reconciliation indicators, text + warning symbol, EN/CS/AR both locale
+  trees, RTL preserved. Opening Workplace remains read-only and triggers no inference.
+- Two-agent demonstration acceptance test with real child process fixture, controlled single
+  inference-capacity slot, two complete application restarts, confirmed exit outcome, durable
+  event delivery/redelivery/acknowledgement, Workplace inspection and no replay/duplicate result;
+  population measurements for 10/100/1000 waits (zero waiting inference requests, zero events
+  and zero wait-record rewrites on unchanged cycles; overview ≤1.51 ms at 1,000 waits).
