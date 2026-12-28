@@ -138,6 +138,10 @@ impl Drop for FixtureServer {
 }
 
 fn handle_connection(mut stream: TcpStream, state: Arc<FixtureState>) -> std::io::Result<()> {
+    // Accepted sockets inherit the non-blocking listener mode on Windows. Restore blocking
+    // reads before parsing the request; otherwise read_line can return WouldBlock and the
+    // handler drops the socket, which the client reports as an invalid/reset HTTP response.
+    stream.set_nonblocking(false)?;
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -1481,4 +1485,24 @@ fn malformed_responses_unsupported_capabilities_auth_redirects_and_dead_servers_
         .state
         .reject_stream_options
         .store(false, Ordering::Relaxed);
+}
+
+#[test]
+fn fixture_server_handles_split_http_request_without_connection_reset() {
+    let server = FixtureServer::start();
+    let mut stream = TcpStream::connect(("127.0.0.1", server.port)).expect("connect fixture");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(b"GET /v1/models HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .unwrap();
+    stream.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    stream.write_all(b"\r\n").unwrap();
+    stream.flush().unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.contains("200 OK"), "{response}");
+    assert!(response.contains("fixture-small"), "{response}");
 }

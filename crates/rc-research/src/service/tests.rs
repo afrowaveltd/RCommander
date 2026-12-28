@@ -11,7 +11,7 @@ use rc_network::dns::LookupPool;
 use rc_network::egress::{CallerScope, EgressGrant, OriginScope, Scheme, Zone};
 use rc_network::http::StreamControl;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
@@ -41,6 +41,10 @@ impl Page {
             while served < accept && std::time::Instant::now() < deadline {
                 match shared.accept() {
                     Ok((mut socket, _)) => {
+                        // Accepted sockets inherit a non-blocking listener's mode on Windows;
+                        // without restoring blocking mode, the read below can return WouldBlock
+                        // and the handler drops the connection (client sees 10053/10054).
+                        socket.set_nonblocking(false).unwrap();
                         counter.fetch_add(1, Ordering::AcqRel);
                         served += 1;
                         socket
@@ -861,4 +865,26 @@ fn an_unknown_port_is_not_reported_as_a_port() {
         std::net::TcpStream::connect(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port))
             .is_err()
     );
+}
+
+#[test]
+fn page_fixture_handles_split_request_without_connection_reset() {
+    // Regression for the Windows non-blocking accept inheritance: the fixture must wait for
+    // the complete request head instead of dropping the accepted socket on a WouldBlock read.
+    let page = Page::serve("split-ok", "text/plain", 1);
+    let mut stream = TcpStream::connect(("127.0.0.1", page.port)).expect("connect fixture");
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    stream
+        .write_all(b"GET /split HTTP/1.1\r\nHost: 127.0.0.1\r\n")
+        .unwrap();
+    stream.flush().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    stream.write_all(b"\r\n").unwrap();
+    stream.flush().unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.contains("200 OK"), "{response}");
+    assert!(response.contains("split-ok"), "{response}");
 }
