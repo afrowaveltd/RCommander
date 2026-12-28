@@ -846,7 +846,7 @@ impl<'a> WorkplaceOperationalService<'a> {
         let continuation = match self.tasks.continuation(task_id) {
             Ok(Some(package)) => package,
             _ => {
-                let evidence_total = evidence.len();
+                let evidence_total = self.tasks.count_evidence(task_id).ok();
                 crate::task_continuation::build_continuation(
                     &task,
                     &revisions

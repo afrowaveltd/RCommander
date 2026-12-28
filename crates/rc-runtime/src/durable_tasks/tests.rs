@@ -2256,3 +2256,88 @@ fn continuation_omissions_report_categories_counts_and_retrieval_references() {
 }
 
 const MAX_CONTINUATION_ITEMS_FOR_TEST: usize = 8;
+
+#[test]
+fn continuation_reports_exact_evidence_counts_beyond_fetch_bound_and_unknown_is_not_complete() {
+    use crate::task_continuation::{OmissionCompleteness, build_continuation};
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteTaskStore::open_or_create(dir.path().join("session.sqlite3")).unwrap();
+    let now = 5_000;
+    let task = create(&store, "task:evidence-bound", now);
+    for index in 0..70 {
+        store
+            .record_evidence(&EvidenceReference {
+                id: format!("evidence:bound:{index:02}"),
+                task_id: task.id.clone(),
+                attempt_id: None,
+                kind: "log".into(),
+                label: format!("build output {index:02}"),
+                location_ref: Some(format!("file-{index:02}.bin")),
+                digest: Some("d".repeat(64)),
+                size_bytes: Some(128),
+                summary: Some("bounded summary".into()),
+                created_at: now + index,
+            })
+            .unwrap();
+    }
+    assert_eq!(store.count_evidence(&task.id).unwrap(), 70);
+    let package = store.continuation(&task.id).unwrap().unwrap();
+    assert_eq!(package.schema_version, 3);
+    assert_eq!(package.evidence_refs.len(), 8);
+    assert_eq!(package.evidence_coverage.returned, 8);
+    assert_eq!(package.evidence_coverage.total_known, Some(70));
+    assert_eq!(package.evidence_coverage.completeness, OmissionCompleteness::Exact);
+    assert_eq!(package.evidence_coverage.omitted, 62);
+    assert!(!package.evidence_coverage.complete);
+    assert!(package.evidence_coverage.further_retrieval);
+    let evidence = package
+        .omissions
+        .iter()
+        .find(|entry| entry.category == "evidence")
+        .expect("evidence omission reported");
+    assert_eq!(evidence.omitted, 62);
+    assert_eq!(evidence.returned, 8);
+    assert_eq!(evidence.total_known, Some(70));
+    assert_eq!(evidence.completeness, OmissionCompleteness::Exact);
+    assert_eq!(evidence.known_minimum, 70);
+    assert!(evidence.further_retrieval);
+    assert!(!evidence.safety_critical);
+    // Retrieval pages remain exact and reach every omitted item.
+    let page = store.continuation_section(&task.id, "evidence", 64, 10).unwrap();
+    assert_eq!(page.total_items, 70);
+    assert_eq!(page.items.len(), 6);
+    assert!(!page.has_more);
+    // Unknown authoritative total must never be reported as complete.
+    let fetched = store.list_evidence(&task.id, 64).unwrap();
+    let unknown = build_continuation(
+        &store.load_task(&task.id).unwrap().unwrap(),
+        &store
+            .list_revisions(&task.id)
+            .unwrap()
+            .into_iter()
+            .next()
+            .unwrap(),
+        &store.list_attempts(&task.id).unwrap(),
+        &store.list_waits(&task.id).unwrap(),
+        &fetched,
+        None,
+        now,
+    );
+    let coverage = &unknown.evidence_coverage;
+    assert_eq!(coverage.completeness, OmissionCompleteness::Unknown);
+    assert_eq!(coverage.total_known, None);
+    assert_eq!(coverage.returned, 8);
+    assert_eq!(coverage.known_minimum, 64);
+    assert_eq!(coverage.omitted, 56);
+    assert!(coverage.further_retrieval);
+    assert!(!coverage.complete);
+    let omission = unknown
+        .omissions
+        .iter()
+        .find(|entry| entry.category == "evidence")
+        .unwrap();
+    assert_eq!(omission.completeness, OmissionCompleteness::Unknown);
+    assert!(omission.total_known.is_none());
+    assert_eq!(omission.known_minimum, 64);
+    assert!(omission.further_retrieval);
+}

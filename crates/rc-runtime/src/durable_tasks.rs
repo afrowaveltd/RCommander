@@ -773,6 +773,9 @@ pub trait TaskStore: Send + Sync {
         task_id: &str,
         limit: usize,
     ) -> Result<Vec<EvidenceReference>, StorageError>;
+    /// Exact number of recorded evidence metadata rows for the task (bounded SQL COUNT, used to
+    /// report exact omitted counts without loading every row).
+    fn count_evidence(&self, task_id: &str) -> Result<usize, StorageError>;
     fn append_activity(&self, event: &TaskActivityEvent) -> Result<i64, TaskError>;
     fn list_activity(&self, filter: &ActivityFilter) -> Result<ActivityPage, StorageError>;
     fn load_wait(&self, id: &str) -> Result<Option<WaitingConditionRecord>, StorageError>;
@@ -1727,6 +1730,22 @@ impl SqliteTaskStore {
             .map_err(TaskError::Storage)
     }
 
+    /// Exact evidence count for one task. `COUNT(*)` is index-bounded and does not load rows or
+    /// evidence content, so a continuation can report an exact omitted count without an unbounded
+    /// content query.
+    pub fn count_evidence(&self, task_id: &str) -> Result<usize, StorageError> {
+        self.database.read(|connection| {
+            connection
+                .query_row(
+                    "SELECT count(*) FROM durable_task_evidence WHERE task_id = ?1",
+                    [task_id],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|count| count.max(0) as usize)
+                .map_err(map_sql_error)
+        })
+    }
+
     /// Bounded continuation package for one task, built from authoritative records.
     pub fn continuation(
         &self,
@@ -1755,10 +1774,11 @@ impl SqliteTaskStore {
             });
         let attempts = self.list_attempts(task_id)?;
         let waits = self.list_waits(task_id)?;
-        // Fetch up to a page of evidence metadata so the continuation builder can report how many
-        // evidence items were omitted from the compact package (count known up to this bound).
+        // Fetch up to a page of evidence metadata for the compact package and obtain the exact
+        // authoritative total with a bounded COUNT query; if the count is unavailable the package
+        // reports an unknown total rather than claiming the fetch bound is complete.
         let evidence = self.list_evidence(task_id, 64)?;
-        let evidence_total = evidence.len();
+        let evidence_total = self.count_evidence(task_id).ok();
         let mut package = crate::task_continuation::build_continuation(
             &task,
             &revision,
@@ -2862,6 +2882,10 @@ impl TaskStore for SqliteTaskStore {
             }
             Ok(evidence)
         })
+    }
+
+    fn count_evidence(&self, task_id: &str) -> Result<usize, StorageError> {
+        SqliteTaskStore::count_evidence(self, task_id)
     }
 
     fn append_activity(&self, event: &TaskActivityEvent) -> Result<i64, TaskError> {

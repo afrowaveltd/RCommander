@@ -12,7 +12,7 @@ use crate::durable_tasks::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const CONTINUATION_SCHEMA_VERSION: u32 = 2;
+pub const CONTINUATION_SCHEMA_VERSION: u32 = 3;
 /// Engineering safety bound, not a universal limit: representative packages measure ~1–3 KiB
 /// (documented in Docs/DurableTasks-2026-12-28.md). The target range is 1–4 KiB.
 pub const CONTINUATION_TARGET_BYTES: usize = 4 * 1024;
@@ -30,18 +30,71 @@ pub struct ArtifactReference {
     pub summary: String,
 }
 
+/// How complete an omission count is. A partial list must never be mistaken for a complete one
+/// because a retrieval bound was reached.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OmissionCompleteness {
+    /// The total is known exactly (`total_known` is present and `omitted` is exact).
+    Exact,
+    /// Only a lower bound is known (`known_minimum`); more items may exist.
+    AtLeast,
+    /// The total cannot be established from the bounded query.
+    Unknown,
+}
+
+impl OmissionCompleteness {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::AtLeast => "at_least",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 /// Explicit record of information omitted from a compact continuation package. The receiver can
-/// see which category was clipped, how many items are missing (when known) and the bounded
-/// retrieval reference for the full data instead of silently assuming the package is complete.
+/// see which category was clipped, how many items are missing and whether that count is exact,
+/// a lower bound or unknown, plus the bounded retrieval reference for the full data instead of
+/// silently assuming the package is complete.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContinuationOmission {
     pub category: String,
+    /// Exact omitted count when `completeness == Exact`; otherwise a lower bound.
     pub omitted: u32,
+    pub completeness: OmissionCompleteness,
+    /// Exact total when known (present for `Exact`; may be absent for `Unknown`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_known: Option<u32>,
+    /// Lower bound on the total number of items in this category (returned + omitted).
+    pub known_minimum: u32,
+    /// Number of items actually present in the compact package for this category.
+    pub returned: u32,
+    /// Whether another bounded retrieval page can return the omitted items.
+    pub further_retrieval: bool,
     pub retrieval_ref: String,
     /// True when the omitted item can block safe continuation (waits, blockers, pending owner
     /// decisions, exclusions, required permissions, clipped objective).
     pub safety_critical: bool,
+}
+
+/// Explicit evidence coverage summary for the whole package. `complete` is true only when the
+/// exact authoritative count is known and every item is represented or retrievable as complete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContinuationEvidenceCoverage {
+    pub returned: u32,
+    pub completeness: OmissionCompleteness,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_known: Option<u32>,
+    pub known_minimum: u32,
+    pub omitted: u32,
+    pub further_retrieval: bool,
+    pub retrieval_ref: String,
+    /// True only when the exact total is known and no evidence item is omitted. A partial result
+    /// from a retrieval bound is always `false`.
+    pub complete: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +169,8 @@ pub struct ContinuationPackage {
     pub repository_revision: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub omissions: Vec<ContinuationOmission>,
+    /// Explicit coverage of evidence references: never claim a partial page is complete.
+    pub evidence_coverage: ContinuationEvidenceCoverage,
     /// True when a safety-critical category was omitted; retrieve omitted categories by
     /// `retrieval_ref` and review before continuing. Never silently set on a complete package.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -131,23 +186,52 @@ fn add_omission(
     omissions: &mut Vec<ContinuationOmission>,
     category: &str,
     omitted: usize,
+    returned: usize,
+    completeness: OmissionCompleteness,
+    total_known: Option<usize>,
     retrieval_ref: String,
     safety_critical: bool,
 ) {
-    if omitted == 0 {
+    if omitted == 0 && completeness == OmissionCompleteness::Exact {
         return;
     }
+    let omitted = omitted.min(u32::MAX as usize) as u32;
+    let returned = returned.min(u32::MAX as usize) as u32;
+    let total_known = total_known.map(|total| total.min(u32::MAX as usize) as u32);
+    let known_minimum = returned.saturating_add(omitted);
+    let further_retrieval =
+        omitted > 0 || completeness != OmissionCompleteness::Exact;
     if let Some(existing) = omissions
         .iter_mut()
         .find(|entry| entry.category == category && entry.retrieval_ref == retrieval_ref)
     {
-        existing.omitted = existing.omitted.saturating_add(omitted as u32);
+        existing.omitted = existing.omitted.saturating_add(omitted);
+        existing.returned = existing.returned.saturating_add(returned);
+        existing.known_minimum = existing.known_minimum.max(known_minimum);
+        existing.further_retrieval |= further_retrieval;
         existing.safety_critical |= safety_critical;
+        // A merged count is exact only when both partial counts were exact.
+        if existing.completeness != completeness {
+            existing.completeness = OmissionCompleteness::AtLeast;
+            existing.total_known = None;
+        } else if let (Some(a), Some(b)) = (existing.total_known, total_known) {
+            existing.total_known = Some(a.saturating_add(b));
+        } else {
+            existing.total_known = None;
+            if completeness == OmissionCompleteness::Exact {
+                existing.completeness = OmissionCompleteness::AtLeast;
+            }
+        }
         return;
     }
     omissions.push(ContinuationOmission {
         category: category.to_string(),
-        omitted: omitted.min(u32::MAX as usize) as u32,
+        omitted,
+        completeness,
+        total_known,
+        known_minimum,
+        returned,
+        further_retrieval,
         retrieval_ref,
         safety_critical,
     });
@@ -194,7 +278,7 @@ pub fn build_continuation(
     attempts: &[AttemptRecord],
     waits: &[WaitingConditionRecord],
     evidence: &[EvidenceReference],
-    evidence_total: usize,
+    evidence_total: Option<usize>,
     generated_at: i64,
 ) -> ContinuationPackage {
     let task_id = clip(&task.id, 120);
@@ -239,6 +323,9 @@ pub fn build_continuation(
             &mut omissions,
             "remaining_work",
             revision.acceptance_criteria.len().saturating_sub(taken),
+            taken,
+            OmissionCompleteness::Exact,
+            Some(revision.acceptance_criteria.len()),
             revisions_ref.clone(),
             false,
         );
@@ -260,6 +347,9 @@ pub fn build_continuation(
         &mut omissions,
         "waiting_conditions",
         total_active_waits.saturating_sub(taken_waits),
+        taken_waits,
+        OmissionCompleteness::Exact,
+        Some(total_active_waits),
         wait_ref.clone(),
         true,
     );
@@ -305,25 +395,34 @@ pub fn build_continuation(
                 .unwrap_or_else(|| "owner_decision".into()),
         );
     }
-    let blockers_overflow = blockers.len().saturating_sub(MAX_LIST_ITEMS);
+    let blockers_total = blockers.len();
+    let blockers_overflow = blockers_total.saturating_sub(MAX_LIST_ITEMS);
     blockers.truncate(MAX_LIST_ITEMS);
     add_omission(
         &mut omissions,
         "blockers",
         blockers_overflow,
+        blockers.len(),
+        OmissionCompleteness::Exact,
+        Some(blockers_total),
         wait_ref.clone(),
         true,
     );
-    let owner_overflow = owner_decisions.len().saturating_sub(MAX_LIST_ITEMS);
+    let owner_total = owner_decisions.len();
+    let owner_overflow = owner_total.saturating_sub(MAX_LIST_ITEMS);
     owner_decisions.truncate(MAX_LIST_ITEMS);
     add_omission(
         &mut omissions,
         "pending_owner_decisions",
         owner_overflow,
+        owner_decisions.len(),
+        OmissionCompleteness::Exact,
+        Some(owner_total),
         wait_ref.clone(),
         true,
     );
 
+    let total_exclusions = revision.exclusions.len();
     let exclusions: Vec<String> = revision
         .exclusions
         .iter()
@@ -333,10 +432,14 @@ pub fn build_continuation(
     add_omission(
         &mut omissions,
         "exclusions",
-        revision.exclusions.len().saturating_sub(exclusions.len()),
+        total_exclusions.saturating_sub(exclusions.len()),
+        exclusions.len(),
+        OmissionCompleteness::Exact,
+        Some(total_exclusions),
         revisions_ref.clone(),
         true,
     );
+    let total_permissions = revision.required_permissions.len();
     let required_permissions: Vec<String> = revision
         .required_permissions
         .iter()
@@ -346,10 +449,10 @@ pub fn build_continuation(
     add_omission(
         &mut omissions,
         "required_permissions",
-        revision
-            .required_permissions
-            .len()
-            .saturating_sub(required_permissions.len()),
+        total_permissions.saturating_sub(required_permissions.len()),
+        required_permissions.len(),
+        OmissionCompleteness::Exact,
+        Some(total_permissions),
         revisions_ref.clone(),
         true,
     );
@@ -381,11 +484,22 @@ pub fn build_continuation(
             },
         });
     }
-    let evidence_known_total = evidence_total.max(evidence.len());
+    let evidence_fetched = evidence.len();
+    let evidence_exact_total = evidence_total.map(|total| total.max(evidence_fetched));
+    let evidence_completeness = if evidence_exact_total.is_some() {
+        OmissionCompleteness::Exact
+    } else {
+        OmissionCompleteness::Unknown
+    };
     add_omission(
         &mut omissions,
         "artifacts",
-        evidence_known_total.saturating_sub(artifact_evidence_taken),
+        evidence_exact_total
+            .unwrap_or(evidence_fetched)
+            .saturating_sub(artifact_evidence_taken),
+        artifact_evidence_taken,
+        evidence_completeness,
+        evidence_exact_total,
         evidence_ref.clone(),
         false,
     );
@@ -395,13 +509,33 @@ pub fn build_continuation(
         .take(evidence_refs_taken)
         .map(|item| clip(&item.id, 120))
         .collect();
+    let evidence_omitted = evidence_exact_total
+        .unwrap_or(evidence_fetched)
+        .saturating_sub(evidence_refs_taken);
+    let evidence_complete = evidence_exact_total.is_some_and(|total| total <= evidence_refs_taken);
     add_omission(
         &mut omissions,
         "evidence",
-        evidence_known_total.saturating_sub(evidence_refs_taken),
-        evidence_ref,
+        evidence_omitted,
+        evidence_refs_taken,
+        evidence_completeness,
+        evidence_exact_total,
+        evidence_ref.clone(),
         false,
     );
+    let evidence_coverage = ContinuationEvidenceCoverage {
+        returned: evidence_refs_taken.min(u32::MAX as usize) as u32,
+        completeness: evidence_completeness,
+        total_known: evidence_exact_total.map(|total| total.min(u32::MAX as usize) as u32),
+        known_minimum: evidence_exact_total
+            .unwrap_or(evidence_fetched)
+            .max(evidence_refs_taken)
+            .min(u32::MAX as usize) as u32,
+        omitted: evidence_omitted.min(u32::MAX as usize) as u32,
+        further_retrieval: !evidence_complete,
+        retrieval_ref: evidence_ref,
+        complete: evidence_complete,
+    };
 
     let recommended_next_action =
         optional_clip(&task.required_next_action, 120).or_else(|| match task.state {
@@ -451,6 +585,7 @@ pub fn build_continuation(
         required_permissions,
         repository_revision: optional_clip(&revision.repository_revision, 80),
         omissions,
+        evidence_coverage,
         requires_review_before_continue,
         generated_at,
     };
@@ -464,6 +599,46 @@ pub fn build_continuation(
 /// Keep the package inside the hard safety bound without silently dropping safety-critical
 /// items: optional descriptive lists are reduced first and every removal is recorded as an
 /// omission; dropping or clipping any safety-critical field requires review before continuing.
+fn bump_omission(
+    omissions: &mut Vec<ContinuationOmission>,
+    category: &str,
+    omitted: usize,
+    returned: usize,
+    retrieval_ref: String,
+    safety_critical: bool,
+) {
+    let omitted = omitted.min(u32::MAX as usize) as u32;
+    let returned = returned.min(u32::MAX as usize) as u32;
+    if let Some(existing) = omissions
+        .iter_mut()
+        .find(|entry| entry.category == category && entry.retrieval_ref == retrieval_ref)
+    {
+        existing.omitted = existing.omitted.saturating_add(omitted);
+        existing.returned = existing.returned.min(returned);
+        existing.known_minimum = existing
+            .known_minimum
+            .max(existing.returned.saturating_add(existing.omitted));
+        existing.further_retrieval = true;
+        existing.safety_critical |= safety_critical;
+        if existing.completeness == OmissionCompleteness::Exact {
+            existing.total_known = None;
+            existing.completeness = OmissionCompleteness::AtLeast;
+        }
+        return;
+    }
+    omissions.push(ContinuationOmission {
+        category: category.to_string(),
+        omitted,
+        completeness: OmissionCompleteness::AtLeast,
+        total_known: None,
+        known_minimum: returned.saturating_add(omitted),
+        returned,
+        further_retrieval: true,
+        retrieval_ref,
+        safety_critical,
+    });
+}
+
 fn trim_package_to_limit(package: &mut ContinuationPackage) {
     let task_id = package.task_id.clone();
     let wait_ref = format!("{task_id}#waits");
@@ -473,70 +648,93 @@ fn trim_package_to_limit(package: &mut ContinuationPackage) {
     while package.serialized_size_bytes() > CONTINUATION_HARD_LIMIT_BYTES && guard < 1024 {
         guard += 1;
         if package.relevant_artifacts.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "artifacts",
                 1,
+                package.relevant_artifacts.len(),
                 evidence_ref.clone(),
                 false,
             );
         } else if package.evidence_refs.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "evidence",
                 1,
+                package.evidence_refs.len(),
                 evidence_ref.clone(),
                 false,
             );
+            package.evidence_coverage.returned = package.evidence_refs.len() as u32;
+            package.evidence_coverage.omitted = package
+                .evidence_coverage
+                .omitted
+                .saturating_add(1);
+            package.evidence_coverage.completeness = OmissionCompleteness::AtLeast;
+            package.evidence_coverage.total_known = None;
+            package.evidence_coverage.further_retrieval = true;
+            package.evidence_coverage.complete = false;
+            package.evidence_coverage.known_minimum = package.evidence_coverage.known_minimum.max(
+                package
+                    .evidence_coverage
+                    .returned
+                    .saturating_add(package.evidence_coverage.omitted),
+            );
         } else if package.remaining_work.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "remaining_work",
                 1,
+                package.remaining_work.len(),
                 revisions_ref.clone(),
                 false,
             );
         } else if package.waiting_conditions.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "waiting_conditions",
                 1,
+                package.waiting_conditions.len(),
                 wait_ref.clone(),
                 true,
             );
             package.requires_review_before_continue = true;
         } else if package.exclusions.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "exclusions",
                 1,
+                package.exclusions.len(),
                 revisions_ref.clone(),
                 true,
             );
             package.requires_review_before_continue = true;
         } else if package.required_permissions.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "required_permissions",
                 1,
+                package.required_permissions.len(),
                 revisions_ref.clone(),
                 true,
             );
             package.requires_review_before_continue = true;
         } else if package.pending_owner_decisions.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "pending_owner_decisions",
                 1,
+                package.pending_owner_decisions.len(),
                 wait_ref.clone(),
                 true,
             );
             package.requires_review_before_continue = true;
         } else if package.blockers.pop().is_some() {
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "blockers",
                 1,
+                package.blockers.len(),
                 wait_ref.clone(),
                 true,
             );
@@ -545,10 +743,11 @@ fn trim_package_to_limit(package: &mut ContinuationPackage) {
             let before = package.objective.chars().count();
             package.objective = clip(&package.objective, 160);
             let omitted = before.saturating_sub(package.objective.chars().count());
-            add_omission(
+            bump_omission(
                 &mut package.omissions,
                 "objective",
                 omitted,
+                0,
                 revisions_ref.clone(),
                 true,
             );
