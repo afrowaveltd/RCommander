@@ -1,3 +1,17 @@
+## 2026-12-28 — Qwen review and Personal Chronicle planning
+
+Documentation only. Added AM.6 and QW.1–QW.4 to the plan with
+[design and acceptance examples](Docs/PersonalChronicle-2026-12-28.md) and a
+[bounded TOML index example](Docs/AgentPlanning-2026-12-28.toml). Checked TOML parsing,
+unique IDs, references, section targets and preservation of prior journal
+entries. The sample covers seven records. No runtime, schema or permission
+change. Generation, queries and chronicle storage remain planned.
+
+Verified the preceding 2E.2 [Quality gates](https://github.com/afrowaveltd/RCommander/actions/runs/52200443525)
+on `5e901324` and [Linux UI regressions](https://github.com/afrowaveltd/RCommander/actions/runs/52200428480)
+on `7eed0d2a`. These results apply to the preceding revisions. Hosted checks
+for this documentation change are pending at commit time.
+
 ## 2026-12-27 — Milestone 2E.2 — Durable tasks, attempts, structured continuation and the first operational Workplace
 
 Architecture, database schema/migration, state ownership, lifecycle, continuation format and

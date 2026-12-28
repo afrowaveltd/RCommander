@@ -1,3 +1,14 @@
+## 2026-12-28 — Qwen design review · documentation only
+
+Baseline `5e901324`. Start with [seven indexed records](Docs/AgentPlanning-2026-12-28.toml)
+and the [Personal Chronicle design](Docs/PersonalChronicle-2026-12-28.md). Read the matching plan,
+status and source sections for the selected work. The snapshot is partial.
+AM.6 and QW.1–QW.4 are planning follow-ups. No personal archive is included.
+
+The 2E.2 handoff below remains the engineering baseline. Its [2E.3 recommendation](Docs/DurableTaskEngineeringAssessment-2E2-2026-12-27.md#recommended-next-bounded-milestone)
+still awaits a separate decision. Keep the existing task, inbox and wait owners.
+No scheduler, model wake-up or autonomous replay was added.
+
 ## 2026-12-27 — Milestone 2E.2: Durable tasks, attempts, structured continuation and the first operational Workplace
 
 **Original goal.** Deliver the owner-authorized 2E.2 milestone on `main`: first complete the

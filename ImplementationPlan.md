@@ -11,6 +11,11 @@ test.
 
 ---
 
+**Planning index · 28 December 2026.** [Compact TOML example](Docs/AgentPlanning-2026-12-28.toml)
+for the 2E.2 baseline, 2E.3 recommendation and [Qwen review](Docs/PersonalChronicle-2026-12-28.md).
+This partial snapshot helps locate evidence. The dependency-ordered roadmap
+and status record remain authoritative.
+
 **Latest provider assignment (implemented and fixture-verified).** [2B.1 — Background discovery and resource-aware verification](Docs/ProviderJobs-2026-12-27.md),
 with design and acceptance evidence in [Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md](Docs/BackgroundDiscoveryAndResourceVerification-2026-12-27.md).
 The separate P2 / PCX.4 follow-ups follow the 2B record at the end of this plan.
@@ -848,6 +853,32 @@ limitations. Experimental ranking coefficients in #92 are not fixed contracts.
   Offline operation must preserve local personal memory without creating
   conflicting writable authorities for shared project state. Evaluate future
   memory result lifetimes as ephemeral / step / task / pinned.
+
+- **AM.6 — Personal Chronicle and memory governance (planned, 2026-12-28).**
+  Extend AM.5 with optional, agent-curated interpretations linked to permitted
+  sources. Preserve attribution across corrections and model changes. Keep
+  private entries separate from instructions, shared knowledge and work
+  evidence. Support purpose-based recall, supersession, retirement, authorized
+  erasure and explicit, named sharing. [Design and acceptance examples](Docs/PersonalChronicle-2026-12-28.md#am6-personal-chronicle).
+
+### Qwen review follow-ups (planning only, 2026-12-28)
+
+Qwen (local reviewer via LocalMaxxer) contributed these proposals. Extend the
+existing services in their own sequence. These references add no execution
+authority or changes to accepted milestone scope.
+
+- [QW.1](Docs/PersonalChronicle-2026-12-28.md#qw1-project-ledger-and-source-map) — PA / Phase 31.
+  Keep evidence journals intact. Index dependency state and acceptance references,
+  then fetch versioned source ranges by crate and symbol.
+- [QW.2](Docs/PersonalChronicle-2026-12-28.md#qw2-reviewable-soul-changes) — SOUL / 2D.2.
+  Bind proposed profile edits to a revision and expose proposer, beneficiary,
+  diff and any self-proposal to the target owner before a decision.
+- [QW.3](Docs/PersonalChronicle-2026-12-28.md#qw3-workplace-identity-and-handoff) — POL.5 / P2.
+  Show stable names with inspectable roles. Make omitted continuation data
+  discoverable and correlate inbox delivery with the exact attempt and revision.
+- [QW.4](Docs/PersonalChronicle-2026-12-28.md#qw4-resource-aware-cooperation) — PCX.4.
+  Measure local compilation and inference together before recommending
+  scheduling changes. Respect external processes and owner settings.
 
 ### Follow-up · Afrowave Agent Language (AAL) — collaborative research
 

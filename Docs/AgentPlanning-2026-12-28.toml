@@ -1,0 +1,72 @@
+# Small documentation example. Repository-relative paths. No execution authority.
+schema_version = 1
+as_of = 2026-12-28
+baseline_commit = "5e901324f943b88db4623e12cce0dc3486477939"
+coverage = "2E.2 baseline, proposed 2E.3 and Qwen review only"
+missing_entry = "unknown"
+review = "Docs/PersonalChronicle-2026-12-28.md"
+roadmap = "ImplementationPlan.md"
+
+[[slice]]
+id = "2E.2"
+title = "Durable tasks, waits and read-only Workplace"
+state = "fixture_verified"
+dependency_state = "verified_for_this_slice"
+depends_on = ["2E.1"]
+acceptance = "Docs/DurableTasks-2026-12-27.md#10-acceptance-test-mapping"
+evidence = "https://github.com/afrowaveltd/RCommander/actions/runs/52200443525"
+gap = "No autonomous recovery, model wake-up or full event service."
+
+[[slice]]
+id = "2E.3"
+title = "Deterministic local waiting and continuation events"
+state = "recommended"
+dependency_state = "baseline_available"
+depends_on = ["2E.2"]
+proposal = "Docs/DurableTaskEngineeringAssessment-2E2-2026-12-27.md#recommended-next-bounded-milestone"
+gap = "Requires separate scope approval."
+
+[[slice]]
+id = "AM.6"
+title = "Personal Chronicle and memory governance"
+state = "planned"
+dependency_state = "pending"
+depends_on = ["AM.5"]
+design = "Docs/PersonalChronicle-2026-12-28.md#am6-personal-chronicle"
+gap = "Owner visibility, retention and sharing policy still need review."
+
+[[slice]]
+id = "QW.1"
+title = "Project ledger and source map"
+state = "planned"
+dependency_state = "unassessed"
+related = ["PA.1", "PA.4", "31"]
+design = "Docs/PersonalChronicle-2026-12-28.md#qw1-project-ledger-and-source-map"
+gap = "Manual example only. Generator, drift checks and query interface remain open."
+
+[[slice]]
+id = "QW.2"
+title = "Reviewable SOUL changes"
+state = "planned"
+dependency_state = "unassessed"
+related = ["2D.2", "2E.1"]
+design = "Docs/PersonalChronicle-2026-12-28.md#qw2-reviewable-soul-changes"
+gap = "Future typed profile proposals require their own target and authority checks."
+
+[[slice]]
+id = "QW.3"
+title = "Workplace identity and handoff"
+state = "planned"
+dependency_state = "unassessed"
+related = ["POL.5", "2E.2", "2E.3"]
+design = "Docs/PersonalChronicle-2026-12-28.md#qw3-workplace-identity-and-handoff"
+gap = "Stable names, explicit omissions and delivery acknowledgements need coverage."
+
+[[slice]]
+id = "QW.4"
+title = "Resource-aware cooperation"
+state = "planned"
+dependency_state = "unassessed"
+related = ["PCX.4", "2B.1"]
+design = "Docs/PersonalChronicle-2026-12-28.md#qw4-resource-aware-cooperation"
+gap = "Measure build and inference contention before recommending a policy."
