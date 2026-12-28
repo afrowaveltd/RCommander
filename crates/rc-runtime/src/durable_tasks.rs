@@ -586,6 +586,43 @@ impl TaskError {
     }
 }
 
+impl std::fmt::Display for TaskError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(error) => write!(f, "{error}"),
+            Self::InvalidInput(detail) => write!(f, "invalid input: {detail}"),
+            Self::NotFound(id) => write!(f, "not found: {id}"),
+            Self::InvalidTransition { from, to } => {
+                write!(
+                    f,
+                    "invalid transition from {} to {}",
+                    from.code(),
+                    to.code()
+                )
+            }
+            Self::CompletionEvidenceRequired => {
+                write!(f, "completion requires verified evidence")
+            }
+            Self::ObsoleteRevision {
+                attempt_revision,
+                task_revision,
+            } => write!(
+                f,
+                "obsolete revision: attempt revision {attempt_revision}, task revision {task_revision}"
+            ),
+            Self::ObsoleteAttempt(id) => write!(f, "obsolete attempt: {id}"),
+            Self::CircularRelationship => write!(f, "circular task relationship"),
+            Self::CrossProfileReference(detail) => write!(f, "cross-profile reference: {detail}"),
+            Self::DeleteBlocked(detail) => write!(f, "delete blocked: {detail}"),
+            Self::Duplicate(detail) => write!(f, "duplicate: {detail}"),
+            Self::EvidenceLimitExceeded { limit } => {
+                write!(f, "evidence limit exceeded: {limit} bytes")
+            }
+            Self::EvidenceIntegrity(detail) => write!(f, "evidence integrity failed: {detail}"),
+        }
+    }
+}
+
 impl From<StorageError> for TaskError {
     fn from(error: StorageError) -> Self {
         Self::Storage(error)
@@ -800,6 +837,13 @@ pub trait TaskStore: Send + Sync {
         acknowledged_by: &str,
         now: i64,
     ) -> Result<ContinuationEventRecord, TaskError>;
+    fn continuation_decisions_for_event(
+        &self,
+        _event_id: &str,
+        _limit: usize,
+    ) -> Result<Vec<crate::task_continuation_flow::ContinuationDecisionRecord>, StorageError> {
+        Ok(Vec::new())
+    }
     fn delete_task(&self, id: &str) -> Result<(), TaskError>;
     fn statistics(&self) -> Result<TaskStatistics, StorageError>;
     fn reconcile_startup(&self, now: i64) -> Result<ReconciliationReport, TaskError>;
@@ -3010,8 +3054,16 @@ impl TaskStore for SqliteTaskStore {
         id: &str,
         acknowledged_by: &str,
         now: i64,
-    ) -> Result<ContinuationEventRecord, TaskError> {
+    ) -> Result<crate::task_events::ContinuationEventRecord, TaskError> {
         SqliteTaskStore::acknowledge_continuation_event(self, id, acknowledged_by, now)
+    }
+
+    fn continuation_decisions_for_event(
+        &self,
+        event_id: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::task_continuation_flow::ContinuationDecisionRecord>, StorageError> {
+        SqliteTaskStore::continuation_decisions_for_event(self, event_id, limit)
     }
 
     fn delete_task(&self, id: &str) -> Result<(), TaskError> {

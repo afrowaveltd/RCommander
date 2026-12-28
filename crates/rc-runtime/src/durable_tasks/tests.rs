@@ -2286,7 +2286,10 @@ fn continuation_reports_exact_evidence_counts_beyond_fetch_bound_and_unknown_is_
     assert_eq!(package.evidence_refs.len(), 8);
     assert_eq!(package.evidence_coverage.returned, 8);
     assert_eq!(package.evidence_coverage.total_known, Some(70));
-    assert_eq!(package.evidence_coverage.completeness, OmissionCompleteness::Exact);
+    assert_eq!(
+        package.evidence_coverage.completeness,
+        OmissionCompleteness::Exact
+    );
     assert_eq!(package.evidence_coverage.omitted, 62);
     assert!(!package.evidence_coverage.complete);
     assert!(package.evidence_coverage.further_retrieval);
@@ -2303,7 +2306,9 @@ fn continuation_reports_exact_evidence_counts_beyond_fetch_bound_and_unknown_is_
     assert!(evidence.further_retrieval);
     assert!(!evidence.safety_critical);
     // Retrieval pages remain exact and reach every omitted item.
-    let page = store.continuation_section(&task.id, "evidence", 64, 10).unwrap();
+    let page = store
+        .continuation_section(&task.id, "evidence", 64, 10)
+        .unwrap();
     assert_eq!(page.total_items, 70);
     assert_eq!(page.items.len(), 6);
     assert!(!page.has_more);

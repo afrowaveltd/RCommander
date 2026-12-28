@@ -18,10 +18,10 @@ use crate::task_events::{
     ContinuationDeliveryState, ContinuationEventQuery, ContinuationEventRecord,
 };
 use crate::task_wait_service::{TaskWaitService, WaitRegistration};
-use rc_core::audit::Verdict;
 use rc_core::agent_tools::{
     AgentToolAuthorization, AgentToolDenial, AgentToolPermission, AgentToolPermissions,
 };
+use rc_core::audit::Verdict;
 use rc_core::mcptools::ToolDefinition;
 use rc_core::process_identity::ProcessIdentity;
 use serde_json::{Value, json};
@@ -93,14 +93,10 @@ impl WaitAgentTool {
             Self::ListContinuationEvents | Self::InspectContinuationEvent => {
                 AgentToolPermission::ContinuationEventInspect
             }
-            Self::AcknowledgeContinuationEvent => {
-                AgentToolPermission::ContinuationEventAcknowledge
-            }
+            Self::AcknowledgeContinuationEvent => AgentToolPermission::ContinuationEventAcknowledge,
             Self::StopWaitObservation => AgentToolPermission::WaitObservationStop,
             Self::InspectTaskContinuation => AgentToolPermission::ContinuationInspect,
-            Self::RetrieveContinuationSection => {
-                AgentToolPermission::ContinuationEvidenceRetrieve
-            }
+            Self::RetrieveContinuationSection => AgentToolPermission::ContinuationEvidenceRetrieve,
         }
     }
 
@@ -109,9 +105,7 @@ impl WaitAgentTool {
     pub fn mutates_state(self) -> bool {
         matches!(
             self,
-            Self::RegisterWait
-                | Self::AcknowledgeContinuationEvent
-                | Self::StopWaitObservation
+            Self::RegisterWait | Self::AcknowledgeContinuationEvent | Self::StopWaitObservation
         )
     }
 
@@ -303,7 +297,13 @@ pub fn call_tool_with_hook(
                     problem.reason_code
                 ),
             );
-            return error_envelope(tool, "denied", &problem.reason_code, problem.message_key, &problem.message);
+            return error_envelope(
+                tool,
+                "denied",
+                &problem.reason_code,
+                problem.message_key,
+                &problem.message,
+            );
         }
     };
     let Some(store) = context.store() else {
@@ -338,7 +338,13 @@ pub fn call_tool_with_hook(
                     problem.reason_code
                 ),
             );
-            error_envelope(tool, &problem.status, &problem.reason_code, problem.message_key, &problem.message)
+            error_envelope(
+                tool,
+                &problem.status,
+                &problem.reason_code,
+                problem.message_key,
+                &problem.message,
+            )
         }
     }
 }
@@ -372,7 +378,10 @@ impl Problem {
             status: "error",
             reason_code: "storage_error",
             message_key: "agent.tool.error.storage",
-            message: format!("The task store could not complete the call ({}).", error.code()),
+            message: format!(
+                "The task store could not complete the call ({}).",
+                error.code()
+            ),
         }
     }
 }
@@ -385,14 +394,40 @@ enum ComputedError {
 
 enum ParsedCall {
     Register(RegisterArgs),
-    InspectWait { wait_id: String },
-    ListWaits { task_id: Option<String>, state: String, limit: usize, offset: usize },
-    ListEvents { task_id: Option<String>, waiting_id: Option<String>, delivery: Option<String>, include_fenced: bool, limit: usize },
-    InspectEvent { event_id: String },
-    AcknowledgeEvent { event_id: String },
-    StopObservation { wait_id: String },
-    InspectTaskContinuation { task_id: String },
-    RetrieveSection { task_id: String, section: String, offset: usize, limit: usize },
+    InspectWait {
+        wait_id: String,
+    },
+    ListWaits {
+        task_id: Option<String>,
+        state: String,
+        limit: usize,
+        offset: usize,
+    },
+    ListEvents {
+        task_id: Option<String>,
+        waiting_id: Option<String>,
+        delivery: Option<String>,
+        include_fenced: bool,
+        limit: usize,
+    },
+    InspectEvent {
+        event_id: String,
+    },
+    AcknowledgeEvent {
+        event_id: String,
+    },
+    StopObservation {
+        wait_id: String,
+    },
+    InspectTaskContinuation {
+        task_id: String,
+    },
+    RetrieveSection {
+        task_id: String,
+        section: String,
+        offset: usize,
+        limit: usize,
+    },
 }
 
 struct RegisterArgs {
@@ -472,14 +507,20 @@ fn parse_call(tool: WaitAgentTool, arguments: &Value) -> Result<ParsedCall, Prob
     };
     let required = |key: &str| -> Result<String, Problem> {
         opt_string(key)?.ok_or_else(|| {
-            parse_problem("invalid_arguments", &format!("argument “{key}” is required"))
+            parse_problem(
+                "invalid_arguments",
+                &format!("argument “{key}” is required"),
+            )
         })
     };
     let opt_int = |key: &str| -> Result<Option<i64>, Problem> {
         match object.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::Number(number)) => number.as_i64().map(Some).ok_or_else(|| {
-                parse_problem("invalid_arguments", &format!("argument “{key}” must be an integer"))
+                parse_problem(
+                    "invalid_arguments",
+                    &format!("argument “{key}” must be an integer"),
+                )
             }),
             Some(_) => Err(parse_problem(
                 "invalid_arguments",
@@ -513,7 +554,10 @@ fn parse_call(tool: WaitAgentTool, arguments: &Value) -> Result<ParsedCall, Prob
             let kind_code = required("kind")?;
             let awaited = required("awaited")?;
             let kind = WaitKind::from_code(&kind_code).ok_or_else(|| {
-                parse_problem("unsupported_wait_kind", "kind is not a supported waiting condition")
+                parse_problem(
+                    "unsupported_wait_kind",
+                    "kind is not a supported waiting condition",
+                )
             })?;
             if !matches!(
                 kind,
@@ -666,7 +710,8 @@ fn dispatch(
                 let attempts = store.list_attempts(&task.id).map_err(|e| {
                     ComputedError::Problem(Problem::storage(&TaskError::Storage(e)))
                 })?;
-                let Some(attempt) = attempts.iter().find(|attempt| &attempt.id == attempt_id) else {
+                let Some(attempt) = attempts.iter().find(|attempt| &attempt.id == attempt_id)
+                else {
                     return Err(ComputedError::Problem(Problem::not_found("attempt")));
                 };
                 if task.current_attempt_id.as_deref() != Some(attempt_id.as_str())
@@ -676,8 +721,9 @@ fn dispatch(
                         status: "invalid_arguments",
                         reason_code: "wait_attempt_not_current",
                         message_key: "agent.tool.error.attempt_not_current",
-                        message: "The named attempt is not the current attempt of this task revision."
-                            .into(),
+                        message:
+                            "The named attempt is not the current attempt of this task revision."
+                                .into(),
                     }));
                 }
                 if attempt.responsible_agent_id != context.agent_id {
@@ -707,8 +753,9 @@ fn dispatch(
                             status: "invalid_arguments",
                             reason_code: "process_not_authorized",
                             message_key: "agent.tool.error.process_not_authorized",
-                            message: "The requesting process cannot observe itself as an external wait."
-                                .into(),
+                            message:
+                                "The requesting process cannot observe itself as an external wait."
+                                    .into(),
                         }));
                     }
                     let identity = ProcessIdentity::capture(pid);
@@ -764,9 +811,9 @@ fn dispatch(
                             message: "A task cannot wait for its own completion.".into(),
                         }));
                     }
-                    let dependency_task = store
-                        .load_task(&dependency)
-                        .map_err(|e| ComputedError::Problem(Problem::storage(&TaskError::Storage(e))))?;
+                    let dependency_task = store.load_task(&dependency).map_err(|e| {
+                        ComputedError::Problem(Problem::storage(&TaskError::Storage(e)))
+                    })?;
                     let Some(dependency_task) = dependency_task else {
                         return Err(ComputedError::Problem(Problem::not_found(
                             "dependency task",
@@ -953,18 +1000,25 @@ fn dispatch(
                 Some(task_id) => {
                     let task = store
                         .load_task(task_id)
-                        .map_err(|e| ComputedError::Problem(Problem::storage(&TaskError::Storage(e))))?
+                        .map_err(|e| {
+                            ComputedError::Problem(Problem::storage(&TaskError::Storage(e)))
+                        })?
                         .ok_or_else(|| ComputedError::Problem(Problem::not_found("task")))?;
                     let owned = agent_owns_task(store, &task, &context.agent_id);
                     let _ = authorize_wait_visibility(context, task_id, owned)?;
-                    (store.list_waits(task_id).map_err(|e| {
-                        ComputedError::Problem(Problem::storage(&TaskError::Storage(e)))
-                    })?, MAX_LIMIT)
+                    (
+                        store.list_waits(task_id).map_err(|e| {
+                            ComputedError::Problem(Problem::storage(&TaskError::Storage(e)))
+                        })?,
+                        MAX_LIMIT,
+                    )
                 }
                 None => (
-                    store.recent_waits(crate::session_store::MAX_PAGE_LIMIT).map_err(|e| {
-                        ComputedError::Problem(Problem::storage(&TaskError::Storage(e)))
-                    })?,
+                    store
+                        .recent_waits(crate::session_store::MAX_PAGE_LIMIT)
+                        .map_err(|e| {
+                            ComputedError::Problem(Problem::storage(&TaskError::Storage(e)))
+                        })?,
                     crate::session_store::MAX_PAGE_LIMIT,
                 ),
             };
@@ -1105,10 +1159,7 @@ fn dispatch(
             Ok(ok_envelope(tool, "ok", data))
         }
         ParsedCall::AcknowledgeEvent { event_id } => {
-            let _ = collection_authorization(
-                context,
-                WaitAgentTool::AcknowledgeContinuationEvent,
-            )?;
+            let _ = collection_authorization(context, WaitAgentTool::AcknowledgeContinuationEvent)?;
             let event = store
                 .load_continuation_event(&event_id)
                 .map_err(|e| ComputedError::Problem(Problem::storage(&TaskError::Storage(e))))?
@@ -1419,9 +1470,9 @@ fn process_exists(pid: u32) -> bool {
         let output = std::process::Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output();
-        output
-            .ok()
-            .is_some_and(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
+        output.ok().is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+        })
     }
     #[cfg(unix)]
     {
@@ -1434,9 +1485,10 @@ fn collection_authorization(
     tool: WaitAgentTool,
 ) -> Result<AgentToolAuthorization, ComputedError> {
     let permissions = match tool {
-        WaitAgentTool::InspectWait | WaitAgentTool::ListWaits => {
-            [AgentToolPermission::WaitOwnInspect, AgentToolPermission::WaitSharedInspect]
-        }
+        WaitAgentTool::InspectWait | WaitAgentTool::ListWaits => [
+            AgentToolPermission::WaitOwnInspect,
+            AgentToolPermission::WaitSharedInspect,
+        ],
         _ => [tool.permission(), tool.permission()],
     };
     let mut first_denial = None;
@@ -1449,30 +1501,40 @@ fn collection_authorization(
         ) {
             Ok(authorization) => return Ok(authorization),
             Err(denial) => {
-                if first_denial.is_none() || denial.reason == rc_core::agent_tools::AgentToolDenialReason::AgentOutOfScope {
+                if first_denial.is_none()
+                    || denial.reason == rc_core::agent_tools::AgentToolDenialReason::AgentOutOfScope
+                {
                     first_denial = Some(denial);
                 }
             }
         }
     }
-    Err(ComputedError::Denied(first_denial.unwrap_or(AgentToolDenial {
-        reason: rc_core::agent_tools::AgentToolDenialReason::PermissionRequired,
-        permission: tool.permission(),
-        connection: None,
-        task: None,
-        agent: Some(context.agent_id.clone()),
-    })))
+    Err(ComputedError::Denied(first_denial.unwrap_or(
+        AgentToolDenial {
+            reason: rc_core::agent_tools::AgentToolDenialReason::PermissionRequired,
+            permission: tool.permission(),
+            connection: None,
+            task: None,
+            agent: Some(context.agent_id.clone()),
+        },
+    )))
 }
 
-fn agent_owns_task(store: &SqliteTaskStore, task: &crate::durable_tasks::DurableTaskRecord, agent: &str) -> bool {
+fn agent_owns_task(
+    store: &SqliteTaskStore,
+    task: &crate::durable_tasks::DurableTaskRecord,
+    agent: &str,
+) -> bool {
     if task.responsible_agent_id.as_deref() == Some(agent) {
         return true;
     }
     if let Some(attempt_id) = &task.current_attempt_id
         && let Ok(attempts) = store.list_attempts(&task.id)
-        && attempts
-            .iter()
-            .any(|attempt| &attempt.id == attempt_id && attempt.responsible_agent_id == agent && !attempt.state.is_terminal())
+        && attempts.iter().any(|attempt| {
+            &attempt.id == attempt_id
+                && attempt.responsible_agent_id == agent
+                && !attempt.state.is_terminal()
+        })
     {
         return true;
     }
@@ -1657,7 +1719,13 @@ fn audit_event(
     if let Some(audit) = &context.audit {
         let compact: String = note
             .chars()
-            .map(|character| if character.is_control() { ' ' } else { character })
+            .map(|character| {
+                if character.is_control() {
+                    ' '
+                } else {
+                    character
+                }
+            })
             .take(320)
             .collect();
         audit.record(
@@ -1671,7 +1739,12 @@ fn audit_event(
     }
 }
 
-fn audit_denial(context: &WaitToolContext, tool: WaitAgentTool, denial: &AgentToolDenial, status: &str) {
+fn audit_denial(
+    context: &WaitToolContext,
+    tool: WaitAgentTool,
+    denial: &AgentToolDenial,
+    status: &str,
+) {
     let note = format!(
         "{}permission={}; grant=-; status={}; reason={}",
         audit_identity_prefix(context),
@@ -1731,13 +1804,11 @@ fn error_envelope(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::durable_tasks::{
-        AttemptRecord, DurableTaskRecord, TaskState,
-    };
+    use crate::AuditSink;
+    use crate::durable_tasks::{AttemptRecord, DurableTaskRecord, TaskState};
     use crate::task_wait_service::WaitClock;
     use crate::task_wait_tools;
     use rc_core::agent_tools::{AgentToolGrant, AgentToolPermission, AgentToolPermissions};
-    use crate::AuditSink;
     use rc_core::audit::Verdict;
     use serde_json::json;
     use std::sync::atomic::{AtomicI64, Ordering};
@@ -1763,7 +1834,16 @@ mod tests {
         }
     }
 
-    fn setup(profile: &std::path::Path, clock: Arc<AtomicI64>, task_agent: &str) -> (SqliteTaskStore, TaskWaitService, DurableTaskRecord, AttemptRecord) {
+    fn setup(
+        profile: &std::path::Path,
+        clock: Arc<AtomicI64>,
+        task_agent: &str,
+    ) -> (
+        SqliteTaskStore,
+        TaskWaitService,
+        DurableTaskRecord,
+        AttemptRecord,
+    ) {
         let store = SqliteTaskStore::open_or_create(profile.join("session.sqlite3")).unwrap();
         let mut task = DurableTaskRecord::new(
             "task:wait-tools",
@@ -1776,17 +1856,29 @@ mod tests {
         .unwrap();
         task.responsible_agent_id = Some(task_agent.into());
         task.seal();
-        let revision = task.new_revision("Wait tools fixture", &task.objective, NOW, None).unwrap();
+        let revision = task
+            .new_revision("Wait tools fixture", &task.objective, NOW, None)
+            .unwrap();
         store.create_task(&task, &revision).unwrap();
         store
-            .transition_task(&task.id, task.record_revision, TaskState::Ready, NOW + 1, None)
+            .transition_task(
+                &task.id,
+                task.record_revision,
+                TaskState::Ready,
+                NOW + 1,
+                None,
+            )
             .unwrap();
-        let mut attempt = AttemptRecord::start("attempt:wait-tools:1", &task.id, 1, task_agent, NOW + 2).unwrap();
+        let mut attempt =
+            AttemptRecord::start("attempt:wait-tools:1", &task.id, 1, task_agent, NOW + 2).unwrap();
         attempt.seal();
         store.start_attempt(&attempt).unwrap();
         let task = store.load_task(&task.id).unwrap().unwrap();
         let handle = clock.clone();
-        let service = TaskWaitService::new(store.clone(), Arc::new(move || handle.load(Ordering::SeqCst)) as WaitClock);
+        let service = TaskWaitService::new(
+            store.clone(),
+            Arc::new(move || handle.load(Ordering::SeqCst)) as WaitClock,
+        );
         (store, service, task, attempt)
     }
 
@@ -1861,13 +1953,20 @@ mod tests {
         ctx.audit = Some(SharedAuditSink::new(audit.clone()));
         for tool in WaitAgentTool::ALL {
             let arguments = match tool {
-                WaitAgentTool::RegisterWait => json!({"task_id": task.id, "kind": "scheduled_time", "awaited": "later", "at": NOW + 60}),
-                WaitAgentTool::InspectWait | WaitAgentTool::StopWaitObservation => json!({"wait_id": "wait:x"}),
+                WaitAgentTool::RegisterWait => {
+                    json!({"task_id": task.id, "kind": "scheduled_time", "awaited": "later", "at": NOW + 60})
+                }
+                WaitAgentTool::InspectWait | WaitAgentTool::StopWaitObservation => {
+                    json!({"wait_id": "wait:x"})
+                }
                 WaitAgentTool::ListWaits => json!({"task_id": task.id}),
                 WaitAgentTool::ListContinuationEvents => json!({"task_id": task.id}),
-                WaitAgentTool::InspectContinuationEvent | WaitAgentTool::AcknowledgeContinuationEvent => json!({"event_id": "event:x"}),
+                WaitAgentTool::InspectContinuationEvent
+                | WaitAgentTool::AcknowledgeContinuationEvent => json!({"event_id": "event:x"}),
                 WaitAgentTool::InspectTaskContinuation => json!({"task_id": task.id}),
-                WaitAgentTool::RetrieveContinuationSection => json!({"task_id": task.id, "section": "waits"}),
+                WaitAgentTool::RetrieveContinuationSection => {
+                    json!({"task_id": task.id, "section": "waits"})
+                }
             };
             let response = call_tool(&ctx, tool, &arguments);
             assert_eq!(response["status"], "denied", "{tool:?}: {response}");
@@ -1882,7 +1981,10 @@ mod tests {
         assert_eq!(recorded.len(), 9);
         for line in recorded.iter() {
             assert!(line.contains("status=denied"), "{line}");
-            assert!(line.contains("wait-tool:") || line.contains("continuation"), "{line}");
+            assert!(
+                line.contains("wait-tool:") || line.contains("continuation"),
+                "{line}"
+            );
         }
         // No wait was created by any denied call.
         assert!(store.list_waits(&task.id).unwrap().is_empty());
@@ -1929,7 +2031,10 @@ mod tests {
         assert_eq!(data["observation"]["automatic_observation_available"], true);
         assert_eq!(data["observation"]["observer_process_required"], false);
         assert_eq!(data["observation"]["deadline_at"], NOW + 120);
-        assert_eq!(data["observation"]["further_model_activity_required"], false);
+        assert_eq!(
+            data["observation"]["further_model_activity_required"],
+            false
+        );
         let wait_id = response["wait_id"].as_str().unwrap().to_string();
         let stored = store.load_wait(&wait_id).unwrap().unwrap();
         assert_eq!(stored.task_revision, 1);
@@ -1949,7 +2054,10 @@ mod tests {
         );
         assert_eq!(response["status"], "accepted");
         assert_eq!(response["observation_active"], false);
-        assert_eq!(response["data"]["observation"]["observer_process_required"], true);
+        assert_eq!(
+            response["data"]["observation"]["observer_process_required"],
+            true
+        );
         assert_eq!(response["model_polling_required"], false);
     }
 
@@ -1971,12 +2079,24 @@ mod tests {
         let wait_id = response["wait_id"].as_str().unwrap().to_string();
         // Agent B without any grant gets a permission refusal and no wait data.
         let ctx_b = context(&service, "agent-b", AgentToolPermissions::default());
-        let denied = call_tool(&ctx_b, WaitAgentTool::InspectWait, &json!({"wait_id": wait_id}));
+        let denied = call_tool(
+            &ctx_b,
+            WaitAgentTool::InspectWait,
+            &json!({"wait_id": wait_id}),
+        );
         assert_eq!(denied["status"], "denied");
         assert!(denied["data"].is_null());
         // Agent B with wait.own.inspect (but not the task) still cannot see agent A's wait.
-        let own_only = context(&service, "agent-b", grant("agent-b", AgentToolPermission::WaitOwnInspect));
-        let denied = call_tool(&own_only, WaitAgentTool::InspectWait, &json!({"wait_id": wait_id}));
+        let own_only = context(
+            &service,
+            "agent-b",
+            grant("agent-b", AgentToolPermission::WaitOwnInspect),
+        );
+        let denied = call_tool(
+            &own_only,
+            WaitAgentTool::InspectWait,
+            &json!({"wait_id": wait_id}),
+        );
         assert_eq!(denied["status"], "denied");
         assert!(denied["data"].is_null());
         assert_eq!(denied["required_permission"], "wait.shared.inspect");
@@ -1994,7 +2114,11 @@ mod tests {
             .task(&task.id),
         ]);
         let ctx_shared = context(&service, "agent-b", shared);
-        let inspected = call_tool(&ctx_shared, WaitAgentTool::InspectWait, &json!({"wait_id": wait_id}));
+        let inspected = call_tool(
+            &ctx_shared,
+            WaitAgentTool::InspectWait,
+            &json!({"wait_id": wait_id}),
+        );
         assert_eq!(inspected["status"], "ok", "{inspected}");
         assert_eq!(inspected["data"]["wait_id"], wait_id);
         assert_eq!(inspected["data"]["task_id"], task.id);
@@ -2006,10 +2130,21 @@ mod tests {
         assert_eq!(attempt_register["status"], "denied");
         // Another profile database never sees the wait.
         let other_dir = tempfile::tempdir().unwrap();
-        let other_store = SqliteTaskStore::open_or_create(other_dir.path().join("session.sqlite3")).unwrap();
-        let mut other_task = DurableTaskRecord::new("task:other", "Other", "Other", "feature", "engineering", NOW).unwrap();
+        let other_store =
+            SqliteTaskStore::open_or_create(other_dir.path().join("session.sqlite3")).unwrap();
+        let mut other_task = DurableTaskRecord::new(
+            "task:other",
+            "Other",
+            "Other",
+            "feature",
+            "engineering",
+            NOW,
+        )
+        .unwrap();
         other_task.seal();
-        let rev = other_task.new_revision("Other", "Other", NOW, None).unwrap();
+        let rev = other_task
+            .new_revision("Other", "Other", NOW, None)
+            .unwrap();
         other_store.create_task(&other_task, &rev).unwrap();
         let other_service = TaskWaitService::new(other_store.clone(), Arc::new(|| NOW));
         let other_ctx = context(
@@ -2017,7 +2152,11 @@ mod tests {
             "agent-a",
             grant("agent-a", AgentToolPermission::WaitOwnInspect),
         );
-        let missing = call_tool(&other_ctx, WaitAgentTool::InspectWait, &json!({"wait_id": wait_id}));
+        let missing = call_tool(
+            &other_ctx,
+            WaitAgentTool::InspectWait,
+            &json!({"wait_id": wait_id}),
+        );
         assert_eq!(missing["status"], "not_found");
         assert!(missing["data"].is_null());
         assert_eq!(store.load_wait(&wait_id).unwrap().unwrap().task_id, task.id);
@@ -2049,7 +2188,10 @@ mod tests {
         assert_eq!(response["status"], "denied", "{response}");
         assert_eq!(response["reason_code"], "grant_revoked");
         assert!(response["data"].is_null());
-        assert!(store.list_waits(&task.id).unwrap().is_empty(), "revocation prevented the mutation");
+        assert!(
+            store.list_waits(&task.id).unwrap().is_empty(),
+            "revocation prevented the mutation"
+        );
         // Create a wait under a fresh grant, then revoke during inspection: data must be withheld.
         permissions.grant(
             AgentToolGrant::new("g-reg2", "reg", &[AgentToolPermission::WaitObserveRegister])
@@ -2096,9 +2238,13 @@ mod tests {
             )
             .agent("agent-a")
             .any_task(),
-            AgentToolGrant::new("g-stop", "stop", &[AgentToolPermission::WaitObservationStop])
-                .agent("agent-a")
-                .any_task(),
+            AgentToolGrant::new(
+                "g-stop",
+                "stop",
+                &[AgentToolPermission::WaitObservationStop],
+            )
+            .agent("agent-a")
+            .any_task(),
         ]);
         let ctx = context(&service, "agent-a", permissions);
         let created = call_tool(
@@ -2128,7 +2274,11 @@ mod tests {
         let event_id = events[0].id.clone();
         assert_eq!(events[0].recipient, "agent-a");
         let attempts_before = store.list_attempts(&task.id).unwrap().len();
-        let listed = call_tool(&ctx, WaitAgentTool::ListContinuationEvents, &json!({"task_id": task.id}));
+        let listed = call_tool(
+            &ctx,
+            WaitAgentTool::ListContinuationEvents,
+            &json!({"task_id": task.id}),
+        );
         assert_eq!(listed["status"], "ok", "{listed}");
         assert_eq!(listed["data"]["events"].as_array().unwrap().len(), 1);
         let inspected = call_tool(
@@ -2150,8 +2300,14 @@ mod tests {
         assert_eq!(acknowledged["data"]["acknowledgement_only"], true);
         assert_eq!(acknowledged["data"]["execution_approved"], false);
         // Acknowledgement created no new attempt and no decision: execution still needs the owner.
-        assert_eq!(store.list_attempts(&task.id).unwrap().len(), attempts_before);
-        assert_eq!(store.load_task(&task.id).unwrap().unwrap().state, TaskState::Ready);
+        assert_eq!(
+            store.list_attempts(&task.id).unwrap().len(),
+            attempts_before
+        );
+        assert_eq!(
+            store.load_task(&task.id).unwrap().unwrap().state,
+            TaskState::Ready
+        );
         // Stopping observation never cancels the task or changes its state.
         let second = call_tool(
             &ctx,
@@ -2173,7 +2329,10 @@ mod tests {
         assert_eq!(stopped["data"]["external_operation_terminated"], false);
         let wait = store.load_wait(&second_id).unwrap().unwrap();
         assert!(!wait.automatic_observation);
-        assert_eq!(wait.state, crate::durable_tasks::WaitingConditionState::Active);
+        assert_eq!(
+            wait.state,
+            crate::durable_tasks::WaitingConditionState::Active
+        );
         assert_eq!(
             store.load_task(&task.id).unwrap().unwrap().state,
             state_before_stop,

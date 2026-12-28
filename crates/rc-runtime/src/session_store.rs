@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 5;
+pub const SESSION_SCHEMA_VERSION: u32 = 6;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -465,6 +465,48 @@ CREATE INDEX IF NOT EXISTS idx_durable_waiting_conditions_sched
 CREATE INDEX IF NOT EXISTS idx_task_continuation_events_pending
     ON task_continuation_events(delivery_state, created_at ASC, id ASC)
     WHERE fenced = 0;
+"#,
+    },
+    Migration {
+        version: 6,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS task_continuation_decisions (
+    id TEXT PRIMARY KEY NOT NULL,
+    event_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    task_revision INTEGER NOT NULL,
+    decision TEXT NOT NULL,
+    state TEXT NOT NULL,
+    new_attempt_id TEXT,
+    owner TEXT NOT NULL,
+    provider_id TEXT,
+    model_id TEXT,
+    local INTEGER,
+    cost_ceiling_tokens TEXT,
+    note TEXT,
+    block_code TEXT,
+    dispatch_outcome TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(event_id) > 0),
+    CHECK (task_revision > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_task_continuation_decisions_event
+    ON task_continuation_decisions(event_id, created_at ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_task_continuation_decisions_task
+    ON task_continuation_decisions(task_id, created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_continuation_decisions_prepared
+    ON task_continuation_decisions(event_id)
+    WHERE state = 'prepared';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_task_continuation_decisions_attempt
+    ON task_continuation_decisions(new_attempt_id)
+    WHERE new_attempt_id IS NOT NULL;
 "#,
     },
 ];

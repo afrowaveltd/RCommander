@@ -171,7 +171,9 @@ impl AgentToolPermission {
             AgentToolPermission::ContinuationEventAcknowledge => {
                 "agent.tools.permission.continuation_event_acknowledge"
             }
-            AgentToolPermission::ContinuationInspect => "agent.tools.permission.continuation_inspect",
+            AgentToolPermission::ContinuationInspect => {
+                "agent.tools.permission.continuation_inspect"
+            }
             AgentToolPermission::ContinuationEvidenceRetrieve => {
                 "agent.tools.permission.continuation_evidence_retrieve"
             }
@@ -1660,13 +1662,9 @@ mod tests {
         );
         // Expiry and revocation are reported without exposing task data.
         let expiring = AgentToolPermissions::from_grants(vec![
-            AgentToolGrant::new(
-                "g-exp",
-                "expiring",
-                &[AgentToolPermission::WaitOwnInspect],
-            )
-            .agent("agent-a")
-            .until(50),
+            AgentToolGrant::new("g-exp", "expiring", &[AgentToolPermission::WaitOwnInspect])
+                .agent("agent-a")
+                .until(50),
         ]);
         assert_eq!(
             expiring
@@ -1688,15 +1686,17 @@ mod tests {
                 now,
             )
             .unwrap();
-        assert!(permissions
-            .revalidate_task_for(
-                &auth,
-                AgentToolPermission::WaitOwnInspect,
-                "agent-a",
-                Some("task:one"),
-                now
-            )
-            .is_ok());
+        assert!(
+            permissions
+                .revalidate_task_for(
+                    &auth,
+                    AgentToolPermission::WaitOwnInspect,
+                    "agent-a",
+                    Some("task:one"),
+                    now
+                )
+                .is_ok()
+        );
         assert_eq!(
             permissions
                 .revalidate_task_for(

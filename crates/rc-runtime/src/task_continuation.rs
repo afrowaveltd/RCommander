@@ -199,8 +199,7 @@ fn add_omission(
     let returned = returned.min(u32::MAX as usize) as u32;
     let total_known = total_known.map(|total| total.min(u32::MAX as usize) as u32);
     let known_minimum = returned.saturating_add(omitted);
-    let further_retrieval =
-        omitted > 0 || completeness != OmissionCompleteness::Exact;
+    let further_retrieval = omitted > 0 || completeness != OmissionCompleteness::Exact;
     if let Some(existing) = omissions
         .iter_mut()
         .find(|entry| entry.category == category && entry.retrieval_ref == retrieval_ref)
@@ -666,10 +665,7 @@ fn trim_package_to_limit(package: &mut ContinuationPackage) {
                 false,
             );
             package.evidence_coverage.returned = package.evidence_refs.len() as u32;
-            package.evidence_coverage.omitted = package
-                .evidence_coverage
-                .omitted
-                .saturating_add(1);
+            package.evidence_coverage.omitted = package.evidence_coverage.omitted.saturating_add(1);
             package.evidence_coverage.completeness = OmissionCompleteness::AtLeast;
             package.evidence_coverage.total_known = None;
             package.evidence_coverage.further_retrieval = true;

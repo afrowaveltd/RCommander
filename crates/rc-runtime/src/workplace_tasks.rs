@@ -168,6 +168,47 @@ pub struct WorkplaceActivityPage {
     pub has_more: bool,
 }
 
+/// Owner-facing lifecycle of one observed background operation in the Workplace (Milestone 2E.4).
+/// These states are presentation projections only; durable truth stays in the waiting condition,
+/// continuation events and continuation decisions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkplaceLifecycleState {
+    #[default]
+    Waiting,
+    ObservationActive,
+    ObservationUnavailable,
+    ResultAvailable,
+    AwaitingAcknowledgement,
+    AwaitingOwnerDecision,
+    ReadyForContinuation,
+    ContinuationBlocked,
+    ReconciliationRequired,
+    Continued,
+    Superseded,
+}
+
+impl WorkplaceLifecycleState {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::ObservationActive => "observation_active",
+            Self::ObservationUnavailable => "observation_unavailable",
+            Self::ResultAvailable => "result_available",
+            Self::AwaitingAcknowledgement => "awaiting_acknowledgement",
+            Self::AwaitingOwnerDecision => "awaiting_owner_decision",
+            Self::ReadyForContinuation => "ready_for_continuation",
+            Self::ContinuationBlocked => "continuation_blocked",
+            Self::ReconciliationRequired => "reconciliation_required",
+            Self::Continued => "continued",
+            Self::Superseded => "superseded",
+        }
+    }
+    pub fn label_key(self) -> String {
+        format!("workplace.lifecycle.{}", self.code())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkplaceBackgroundOperation {
@@ -176,6 +217,9 @@ pub struct WorkplaceBackgroundOperation {
     pub title: String,
     pub kind: WaitKind,
     pub kind_key: String,
+    #[serde(default)]
+    pub lifecycle: WorkplaceLifecycleState,
+    pub lifecycle_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initiator_agent_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -277,11 +321,19 @@ fn detail_wait(
     } else {
         Some("workplace.background.observation_unavailable".to_string())
     };
+    let lifecycle = base_lifecycle(
+        wait,
+        events.first(),
+        observation_available,
+        result_available,
+    );
     WorkplaceBackgroundOperation {
         id: wait.id.clone(),
         title: wait.awaited.clone(),
         kind: wait.kind,
         kind_key: wait.kind.label_key().to_string(),
+        lifecycle,
+        lifecycle_key: lifecycle.label_key(),
         initiator_agent_id: initiator,
         task_id: Some(wait.task_id.clone()),
         task_title: task.map(|task| task.title.clone()),
@@ -482,6 +534,23 @@ pub struct WorkplaceAgentDetail {
 #[serde(deny_unknown_fields)]
 pub struct WorkplaceBackgroundDetail {
     pub operation: WorkplaceBackgroundOperation,
+    pub lifecycle: WorkplaceLifecycleState,
+    pub lifecycle_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_event_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_event_delivery: Option<String>,
+    #[serde(default)]
+    pub latest_event_fenced: bool,
+    pub can_acknowledge_event: bool,
+    pub can_dismiss_event: bool,
+    pub continuation_blockers: Vec<crate::task_continuation_flow::ContinuationBlockCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_decision_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_decision_state: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -999,10 +1068,62 @@ impl<'a> WorkplaceOperationalService<'a> {
             _ => None,
         };
         let events = self.wait_events(&wait.id)?;
-        let operation =
+        let mut operation =
             WorkplaceBackgroundOperation::from_wait(&wait, task.as_ref(), &events, self.now);
+        let latest_event = events.first();
+        let decisions = latest_event
+            .and_then(|event| {
+                self.tasks
+                    .continuation_decisions_for_event(&event.id, 5)
+                    .ok()
+            })
+            .unwrap_or_default();
+        let package = self.tasks.continuation(&wait.task_id).ok().flatten();
+        let blockers = latest_event
+            .map(|event| {
+                crate::task_continuation_flow::continuation_blockers(
+                    self.tasks,
+                    event,
+                    task.as_ref(),
+                    package.as_ref(),
+                    &decisions,
+                    self.now,
+                )
+            })
+            .unwrap_or_default();
+        let lifecycle = detail_lifecycle(
+            &wait,
+            latest_event,
+            operation.result_available,
+            operation.observation_available,
+            &decisions,
+            &blockers,
+        );
+        operation.lifecycle = lifecycle;
+        operation.lifecycle_key = lifecycle.label_key();
         let detail = WorkplaceBackgroundDetail {
             operation,
+            lifecycle,
+            lifecycle_key: lifecycle.label_key(),
+            latest_event_id: latest_event.map(|event| event.id.clone()),
+            latest_event_category: latest_event.map(|event| event.category.code().to_string()),
+            latest_event_delivery: latest_event
+                .map(|event| event.delivery_state.code().to_string()),
+            latest_event_fenced: latest_event.is_some_and(|event| event.fenced),
+            can_acknowledge_event: latest_event.is_some_and(|event| {
+                !event.fenced
+                    && matches!(
+                        event.delivery_state,
+                        ContinuationDeliveryState::Pending | ContinuationDeliveryState::Delivered
+                    )
+            }),
+            can_dismiss_event: latest_event
+                .is_some_and(|event| event.delivery_state != ContinuationDeliveryState::Cancelled),
+            continuation_blockers: blockers,
+            latest_decision_id: decisions.first().map(|decision| decision.id.clone()),
+            latest_decision_state: decisions
+                .first()
+                .map(|decision| decision.state.code().to_string()),
             environment: attempt.as_ref().and_then(|a| a.environment.clone()),
             model_id: attempt.as_ref().and_then(|a| a.model_id.clone()),
             provider_id: attempt.as_ref().and_then(|a| a.provider_id.clone()),
@@ -1016,6 +1137,105 @@ impl<'a> WorkplaceOperationalService<'a> {
         };
         Ok(Some(detail))
     }
+}
+
+fn base_lifecycle(
+    wait: &WaitingConditionRecord,
+    latest: Option<&ContinuationEventRecord>,
+    observation_available: bool,
+    result_available: bool,
+) -> WorkplaceLifecycleState {
+    let requires_reconciliation = latest.is_some_and(|event| event.requires_reconciliation)
+        || wait.state == WaitingConditionState::ObservationUnavailable;
+    if requires_reconciliation {
+        return WorkplaceLifecycleState::ReconciliationRequired;
+    }
+    if latest.is_some_and(|event| event.delivery_state == ContinuationDeliveryState::Cancelled)
+        || matches!(
+            wait.state,
+            WaitingConditionState::Cancelled | WaitingConditionState::Superseded
+        )
+    {
+        return WorkplaceLifecycleState::Superseded;
+    }
+    if result_available {
+        return match latest.map(|event| event.delivery_state) {
+            Some(ContinuationDeliveryState::Acknowledged) => {
+                WorkplaceLifecycleState::AwaitingOwnerDecision
+            }
+            Some(ContinuationDeliveryState::Pending)
+            | Some(ContinuationDeliveryState::Delivered) => {
+                WorkplaceLifecycleState::AwaitingAcknowledgement
+            }
+            _ => WorkplaceLifecycleState::ResultAvailable,
+        };
+    }
+    match wait.state {
+        WaitingConditionState::Active if observation_available => {
+            WorkplaceLifecycleState::ObservationActive
+        }
+        WaitingConditionState::Active => WorkplaceLifecycleState::Waiting,
+        WaitingConditionState::ObservationUnavailable => {
+            WorkplaceLifecycleState::ObservationUnavailable
+        }
+        WaitingConditionState::Satisfied => WorkplaceLifecycleState::ResultAvailable,
+        _ => WorkplaceLifecycleState::Superseded,
+    }
+}
+
+fn detail_lifecycle(
+    wait: &WaitingConditionRecord,
+    latest_event: Option<&ContinuationEventRecord>,
+    result_available: bool,
+    observation_available: bool,
+    decisions: &[crate::task_continuation_flow::ContinuationDecisionRecord],
+    blockers: &[crate::task_continuation_flow::ContinuationBlockCode],
+) -> WorkplaceLifecycleState {
+    use crate::task_continuation_flow::ContinuationDecisionState;
+    if decisions
+        .iter()
+        .any(|decision| decision.state == ContinuationDecisionState::Completed)
+    {
+        return WorkplaceLifecycleState::Continued;
+    }
+    if decisions
+        .iter()
+        .any(|decision| decision.state == ContinuationDecisionState::Uncertain)
+        || blockers.contains(&crate::task_continuation_flow::ContinuationBlockCode::ReconciliationRequired)
+        || blockers.contains(
+            &crate::task_continuation_flow::ContinuationBlockCode::UncertainEffectRequiresReconciliation,
+        )
+    {
+        return WorkplaceLifecycleState::ReconciliationRequired;
+    }
+    if latest_event
+        .is_some_and(|event| event.delivery_state == ContinuationDeliveryState::Cancelled)
+    {
+        return WorkplaceLifecycleState::Superseded;
+    }
+    if result_available {
+        if decisions
+            .iter()
+            .any(|decision| decision.state == ContinuationDecisionState::Prepared)
+            && blockers.is_empty()
+        {
+            return WorkplaceLifecycleState::ReadyForContinuation;
+        }
+        if !blockers.is_empty() {
+            return WorkplaceLifecycleState::ContinuationBlocked;
+        }
+        return match latest_event.map(|event| event.delivery_state) {
+            Some(ContinuationDeliveryState::Pending)
+            | Some(ContinuationDeliveryState::Delivered) => {
+                WorkplaceLifecycleState::AwaitingAcknowledgement
+            }
+            Some(ContinuationDeliveryState::Acknowledged) => {
+                WorkplaceLifecycleState::ReadyForContinuation
+            }
+            _ => WorkplaceLifecycleState::ReadyForContinuation,
+        };
+    }
+    base_lifecycle(wait, latest_event, observation_available, result_available)
 }
 
 fn empty_revision(task: &DurableTaskRecord) -> crate::durable_tasks::TaskRevisionRecord {
