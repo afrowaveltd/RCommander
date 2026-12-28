@@ -10163,3 +10163,11 @@ Measurements are fixture-only.
 Next recommended limited milestone: a bounded colleague consultation round (independent first
 pass, sealed responses, explicit convergence/disagreement outcome) and/or a minimal ACP bridge
 for direction B with explicit owner-approved data-disclosure gates.
+
+## 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Chat recovery follow-up (docs only)
+
+Start with an isolated draft, restore, edit, persist and reopen across CS and EN.
+Compare saved lines with the visible transcript before changing persistence. Extend the
+existing recovery and transcript tests first. Keep distinct interruptions and tool results
+intact. Check the no-text length stop separately from partial answers. See the linked
+acceptance cases for context provenance, privacy and RTL. No change to the 2E.6 handoff.

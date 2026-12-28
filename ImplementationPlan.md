@@ -16715,3 +16715,11 @@ Contracts and decisions:
 Authoritative docs: `Docs/ExternalConsultation-2E6-2026-12-28.md`,
 `Docs/HermesInteroperabilityTestGuide-2E6-2026-12-28.md`,
 `Docs/ExternalConsultationEngineeringAssessment-2E6-2026-12-28.md`.
+
+### 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Interrupted chat and transcript clarity (planned)
+
+Extend [chat continuity](Docs/ChatContinuity-2026-12-18.md) and the [CHAT.3b indicator](Docs/Chat3bContextIndicator-2026-12-22.md).
+Show one localized recovery notice per interruption, fold consecutive tool reports without
+losing evidence, explain unknown capacity and offer a safe next step after an output limit.
+The linked four acceptance cases define completion. This backlog item leaves the delivery
+order, completed milestones and existing generation limits unchanged.

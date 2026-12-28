@@ -21997,3 +21997,10 @@ download, active Hermes configuration change, owner-profile change, release or p
   kinds, no attachments beyond bounded references, no automatic model resume/continuation, no
   public listener, no social room or translation, no release publication. The Hermes probe is
   connection + discovery evidence, not tool-execution evidence.
+
+## 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Owner report recorded, implementation pending
+
+The private chat screenshot shows four recovery notices across two languages, six tool reports,
+an unknown context limit and an incomplete answer. Source inspection at `524b5982` found a
+localized system line appended on restore and existing length continuation guards. No runtime
+reproduction or fix claimed. All four acceptance cases remain open.
