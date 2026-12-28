@@ -778,6 +778,7 @@ pub trait TaskStore: Send + Sync {
     fn load_wait(&self, id: &str) -> Result<Option<WaitingConditionRecord>, StorageError>;
     fn list_waits(&self, task_id: &str) -> Result<Vec<WaitingConditionRecord>, StorageError>;
     fn active_waits(&self, limit: usize) -> Result<Vec<WaitingConditionRecord>, StorageError>;
+    fn recent_waits(&self, limit: usize) -> Result<Vec<WaitingConditionRecord>, StorageError>;
     fn continuation(
         &self,
         task_id: &str,
@@ -970,6 +971,37 @@ impl SqliteTaskStore {
                     "SELECT record_json, due_at FROM durable_waiting_conditions \
                      WHERE state IN ('active', 'observation_unavailable') \
                      ORDER BY started_at ASC, id ASC LIMIT ?1",
+                )
+                .map_err(map_sql_error)?;
+            let rows = statement
+                .query_map([limit as i64], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+                })
+                .map_err(map_sql_error)?;
+            let mut waits = Vec::new();
+            for row in rows {
+                let (json, due_at) = row.map_err(map_sql_error)?;
+                if let Ok(wait) = parse_wait(&json, due_at) {
+                    waits.push(wait);
+                }
+            }
+            Ok(waits)
+        })
+    }
+
+    /// Bounded recent waits for Workplace background tabs: active and observation-unavailable
+    /// waits first, then recently closed waits so results and acknowledgements stay visible.
+    pub fn recent_waits(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<WaitingConditionRecord>, StorageError> {
+        let limit = limit.clamp(1, MAX_PAGE_LIMIT);
+        self.database.read(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT record_json, due_at FROM durable_waiting_conditions \
+                     ORDER BY CASE WHEN state IN ('active', 'observation_unavailable') THEN 0 ELSE 1 END, \
+                              updated_at DESC, started_at DESC, id ASC LIMIT ?1",
                 )
                 .map_err(map_sql_error)?;
             let rows = statement
@@ -2927,6 +2959,10 @@ impl TaskStore for SqliteTaskStore {
         SqliteTaskStore::active_waits(self, limit)
     }
 
+    fn recent_waits(&self, limit: usize) -> Result<Vec<WaitingConditionRecord>, StorageError> {
+        SqliteTaskStore::recent_waits(self, limit)
+    }
+
     fn continuation(
         &self,
         task_id: &str,
@@ -4363,6 +4399,27 @@ fn insert_continuation_event_tx(
     };
     event.seal();
     save_continuation_event(transaction, &event)?;
+    let summary_key = if event.requires_reconciliation {
+        "workplace.activity.reconciliation_required"
+    } else if event.category == ContinuationEventCategory::WaitSatisfied {
+        "workplace.activity.continuation_result_available"
+    } else {
+        "workplace.activity.continuation_event"
+    };
+    append_activity(
+        transaction,
+        &TaskActivityEvent {
+            id: 0,
+            at: now,
+            task_id: Some(event.task_id.clone()),
+            attempt_id: event.attempt_id.clone(),
+            agent_id: event.agent_id.clone(),
+            kind: "continuation_event_published".into(),
+            confirmed: true,
+            summary_code: summary_key.into(),
+            detail: bounded_text(&event.summary, 200),
+        },
+    )?;
     Ok(event)
 }
 

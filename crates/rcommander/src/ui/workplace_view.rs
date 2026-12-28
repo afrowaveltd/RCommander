@@ -230,9 +230,11 @@ fn draw_overview(
                 WorkplaceSelection::Background(id) if id == &operation.id
             );
             let label = format!(
-                "{} · {}",
+                "{}{} · {} · {}",
+                if operation.attention_required { "⚠ " } else { "" },
                 clip(&operation.title, 42),
-                model.t(&operation.state_key)
+                model.t(&operation.state_key),
+                format_duration(operation.elapsed_seconds)
             );
             let mut button = egui::Button::new(label);
             if selected {
@@ -1078,6 +1080,58 @@ fn draw_background_detail(
                 .strong(),
         );
     }
+    if operation.owner_intervention_required {
+        ui.label(
+            RichText::new(format!(
+                "⚠ {}",
+                model.t("workplace.background.owner_intervention")
+            ))
+            .color(palette.warning),
+        );
+    }
+    if operation.requires_reconciliation {
+        ui.label(
+            RichText::new(format!(
+                "⚠ {}",
+                model.t("workplace.background.reconciliation_required")
+            ))
+            .color(palette.warning),
+        );
+    }
+    field(
+        ui,
+        model,
+        "workplace.background.elapsed",
+        &format_duration(operation.elapsed_seconds),
+    );
+    field(
+        ui,
+        model,
+        "workplace.background.automatic_observation",
+        &if operation.automatic_observation {
+            model.t("workplace.background.automatic_on")
+        } else {
+            model.t("workplace.background.automatic_off")
+        },
+    );
+    field(
+        ui,
+        model,
+        "workplace.background.next_check",
+        &operation
+            .next_check_at
+            .map(|at| format_timestamp(at, now_seconds()))
+            .unwrap_or_else(|| model.t("workplace.background.none")),
+    );
+    field(
+        ui,
+        model,
+        "workplace.background.deadline",
+        &operation
+            .deadline_at
+            .map(|at| format_timestamp(at, now_seconds()))
+            .unwrap_or_else(|| model.t("workplace.background.none")),
+    );
     if let Some(note_key) = &operation.observation_note_key {
         wrapped(ui, RichText::new(model.t(note_key)).color(palette.warning));
     }
@@ -1107,16 +1161,20 @@ fn draw_background_detail(
             &format_timestamp(last, now_seconds()),
         );
     }
-    field(
-        ui,
-        model,
-        "workplace.background.result",
-        &if operation.result_available {
-            model.t("workplace.background.result_available")
-        } else {
-            model.t("workplace.background.result_none")
-        },
-    );
+    let result_text = if operation.result_available {
+        format!(
+            "{} · {}",
+            model.t("workplace.background.result_available"),
+            if operation.result_acknowledged {
+                model.t("workplace.background.result_acknowledged")
+            } else {
+                model.t("workplace.background.result_unacknowledged")
+            }
+        )
+    } else {
+        model.t("workplace.background.result_none")
+    };
+    field(ui, model, "workplace.background.result", &result_text);
     ui.separator();
     wrapped(
         ui,
@@ -1271,6 +1329,18 @@ fn format_timestamp(at: i64, now: i64) -> String {
         local.format("%m-%d %H:%M").to_string()
     } else {
         local.format("%H:%M:%S").to_string()
+    }
+}
+
+fn format_duration(seconds: i64) -> String {
+    let total = seconds.max(0);
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let secs = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes}:{secs:02}")
     }
 }
 

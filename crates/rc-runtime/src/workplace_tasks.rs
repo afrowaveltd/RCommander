@@ -13,6 +13,10 @@ use crate::durable_tasks::{
 };
 use crate::session_store::StorageError;
 use crate::task_continuation::ContinuationPackage;
+use crate::task_events::{
+    ContinuationDeliveryState, ContinuationEventCategory, ContinuationEventQuery,
+    ContinuationEventRecord,
+};
 use crate::workplace_view::WorkplaceProposalItem;
 use serde::{Deserialize, Serialize};
 
@@ -192,13 +196,32 @@ pub struct WorkplaceBackgroundOperation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_note_key: Option<String>,
     pub started_at: i64,
+    #[serde(default)]
+    pub elapsed_seconds: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_check_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_at: Option<i64>,
+    #[serde(default)]
+    pub automatic_observation: bool,
+    #[serde(default)]
+    pub result_acknowledged: bool,
+    #[serde(default)]
+    pub requires_reconciliation: bool,
+    #[serde(default)]
+    pub owner_intervention_required: bool,
     pub can_stop_observation: bool,
     pub can_cancel_task: bool,
     pub can_terminate_external_operation: bool,
 }
 
 impl WorkplaceBackgroundOperation {
-    pub fn from_wait(wait: &WaitingConditionRecord, task: Option<&DurableTaskRecord>) -> Self {
+    pub fn from_wait(
+        wait: &WaitingConditionRecord,
+        task: Option<&DurableTaskRecord>,
+        events: &[ContinuationEventRecord],
+        now: i64,
+    ) -> Self {
         let initiator = wait
             .attempt_agent_id
             .clone()
@@ -209,7 +232,7 @@ impl WorkplaceBackgroundOperation {
                 wait.event_source,
                 crate::durable_tasks::WaitEventSource::Manual { .. }
             );
-        detail_wait(wait, task, initiator, observation_available)
+        detail_wait(wait, task, initiator, observation_available, events, now)
     }
 }
 
@@ -218,7 +241,33 @@ fn detail_wait(
     task: Option<&DurableTaskRecord>,
     initiator: Option<String>,
     observation_available: bool,
+    events: &[ContinuationEventRecord],
+    now: i64,
 ) -> WorkplaceBackgroundOperation {
+    let latest_event = events.first();
+    let satisfied_event = events
+        .iter()
+        .find(|event| event.category == ContinuationEventCategory::WaitSatisfied);
+    let result_available =
+        wait.state == WaitingConditionState::Satisfied && satisfied_event.is_some();
+    let result_id = satisfied_event.and_then(|event| event.evidence_refs.first().cloned());
+    let result_acknowledged = satisfied_event
+        .is_some_and(|event| event.delivery_state == ContinuationDeliveryState::Acknowledged);
+    let requires_reconciliation = latest_event.is_some_and(|event| event.requires_reconciliation)
+        || (wait.state == WaitingConditionState::ObservationUnavailable
+            && events.iter().any(|event| event.requires_reconciliation));
+    let attention_required = wait.resumption_requires_owner
+        || matches!(
+            wait.kind,
+            WaitKind::OwnerApproval | WaitKind::ManualIntervention
+        )
+        || matches!(
+            wait.state,
+            WaitingConditionState::ObservationUnavailable
+                | WaitingConditionState::TimedOut
+                | WaitingConditionState::Failed
+        )
+        || requires_reconciliation;
     let observation_note_key = if observation_available {
         None
     } else if wait.state == WaitingConditionState::ObservationUnavailable {
@@ -238,17 +287,21 @@ fn detail_wait(
         task_title: task.map(|task| task.title.clone()),
         state: wait.state,
         state_key: wait.state.label_key().to_string(),
-        result_available: false,
-        result_id: None,
-        attention_required: wait.resumption_requires_owner
-            || wait.kind == WaitKind::OwnerApproval
-            || wait.state == WaitingConditionState::ObservationUnavailable
-            || wait.state == WaitingConditionState::TimedOut,
+        result_available,
+        result_id,
+        attention_required,
         observation_available,
         last_observed_at: wait.last_observed_at,
         bounded_output: wait.last_observation.clone().map(|text| clip(&text, 200)),
         observation_note_key,
         started_at: wait.started_at,
+        elapsed_seconds: now.saturating_sub(wait.started_at).max(0),
+        next_check_at: wait.next_due_at.or(wait.next_check_at),
+        deadline_at: wait.deadline_at,
+        automatic_observation: wait.automatic_observation,
+        result_acknowledged,
+        requires_reconciliation,
+        owner_intervention_required: attention_required,
         can_stop_observation: wait.cancellation.can_stop_observation,
         can_cancel_task: wait.cancellation.can_cancel_task,
         can_terminate_external_operation: wait.cancellation.can_terminate_external_operation,
@@ -345,10 +398,26 @@ pub struct WorkplaceWaitItem {
     pub next_check_at: Option<i64>,
     pub deadline_at: Option<i64>,
     pub started_at: i64,
+    #[serde(default)]
+    pub elapsed_seconds: i64,
+    #[serde(default)]
+    pub result_available: bool,
+    #[serde(default)]
+    pub result_acknowledged: bool,
+    #[serde(default)]
+    pub requires_reconciliation: bool,
 }
 
 impl WorkplaceWaitItem {
-    pub fn from_wait(wait: &WaitingConditionRecord) -> Self {
+    pub fn from_wait(
+        wait: &WaitingConditionRecord,
+        events: &[ContinuationEventRecord],
+        now: i64,
+    ) -> Self {
+        let satisfied_event = events
+            .iter()
+            .find(|event| event.category == ContinuationEventCategory::WaitSatisfied);
+        let latest_event = events.first();
         Self {
             id: wait.id.clone(),
             kind: wait.kind,
@@ -360,9 +429,18 @@ impl WorkplaceWaitItem {
             resumption_requires_owner: wait.resumption_requires_owner,
             last_observed_at: wait.last_observed_at,
             last_observation: wait.last_observation.clone(),
-            next_check_at: wait.next_check_at,
+            next_check_at: wait.next_due_at.or(wait.next_check_at),
             deadline_at: wait.deadline_at,
             started_at: wait.started_at,
+            elapsed_seconds: now.saturating_sub(wait.started_at).max(0),
+            result_available: wait.state == WaitingConditionState::Satisfied
+                && satisfied_event.is_some(),
+            result_acknowledged: satisfied_event
+                .is_some_and(|event| event.delivery_state == ContinuationDeliveryState::Acknowledged),
+            requires_reconciliation: latest_event
+                .is_some_and(|event| event.requires_reconciliation)
+                || (wait.state == WaitingConditionState::ObservationUnavailable
+                    && events.iter().any(|event| event.requires_reconciliation)),
         }
     }
 }
@@ -719,13 +797,28 @@ impl<'a> WorkplaceOperationalService<'a> {
         limit: usize,
     ) -> Result<Vec<WorkplaceBackgroundOperation>, StorageError> {
         let limit = limit.clamp(1, MAX_BACKGROUND_TABS);
-        let waits = self.tasks.active_waits(limit)?;
+        let waits = self.tasks.recent_waits(limit)?;
         let mut operations = Vec::with_capacity(waits.len());
         for wait in &waits {
             let task = self.tasks.load_task(&wait.task_id)?;
-            operations.push(WorkplaceBackgroundOperation::from_wait(wait, task.as_ref()));
+            let events = self.wait_events(&wait.id)?;
+            operations.push(WorkplaceBackgroundOperation::from_wait(
+                wait,
+                task.as_ref(),
+                &events,
+                self.now,
+            ));
         }
         Ok(operations)
+    }
+
+    fn wait_events(&self, wait_id: &str) -> Result<Vec<ContinuationEventRecord>, StorageError> {
+        self.tasks.list_continuation_events(&ContinuationEventQuery {
+            waiting_id: Some(wait_id.to_string()),
+            include_fenced: true,
+            limit: 4,
+            ..Default::default()
+        })
     }
 
     pub fn task_detail(&self, task_id: &str) -> Result<Option<WorkplaceTaskDetail>, StorageError> {
@@ -805,7 +898,10 @@ impl<'a> WorkplaceOperationalService<'a> {
                 .iter()
                 .rev()
                 .take(MAX_DETAIL_WAITS)
-                .map(WorkplaceWaitItem::from_wait)
+                .map(|wait| {
+                    let events = self.wait_events(&wait.id).unwrap_or_default();
+                    WorkplaceWaitItem::from_wait(wait, &events, self.now)
+                })
                 .collect(),
             evidence,
             proposals,
@@ -855,7 +951,8 @@ impl<'a> WorkplaceOperationalService<'a> {
         for task in &page.tasks {
             for wait in self.tasks.list_waits(&task.id).unwrap_or_default() {
                 if !wait.state.is_terminal() && waiting_conditions.len() < 8 {
-                    waiting_conditions.push(WorkplaceWaitItem::from_wait(&wait));
+                    let events = self.wait_events(&wait.id).unwrap_or_default();
+                    waiting_conditions.push(WorkplaceWaitItem::from_wait(&wait, &events, self.now));
                 }
             }
         }
@@ -899,7 +996,9 @@ impl<'a> WorkplaceOperationalService<'a> {
                 .and_then(|attempts| attempts.into_iter().find(|a| &a.id == attempt_id)),
             _ => None,
         };
-        let operation = WorkplaceBackgroundOperation::from_wait(&wait, task.as_ref());
+        let events = self.wait_events(&wait.id)?;
+        let operation =
+            WorkplaceBackgroundOperation::from_wait(&wait, task.as_ref(), &events, self.now);
         let detail = WorkplaceBackgroundDetail {
             operation,
             environment: attempt.as_ref().and_then(|a| a.environment.clone()),
