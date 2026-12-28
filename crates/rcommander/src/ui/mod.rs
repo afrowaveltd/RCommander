@@ -32,6 +32,7 @@ pub mod thumbs;
 pub mod transfer_window;
 pub mod viewer_window;
 pub mod workload_view;
+pub mod workplace_view;
 pub mod workspace_window;
 
 /// Long application menus get a bounded height and a vertical scrollbar so the lowest

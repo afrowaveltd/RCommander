@@ -874,6 +874,11 @@ impl RCommanderApp {
                             {
                                 continue;
                             }
+                            if action == "cm_WorkplaceFiles"
+                                && !self.model.any_panel_shows_workplace()
+                            {
+                                continue;
+                            }
                             if action == "cm_RecoverWorkspace"
                                 && !self.model.workspace_recovery_supported()
                             {
@@ -1212,6 +1217,11 @@ impl RCommanderApp {
                         // The panel keeps its listing, selection and history while the status
                         // view is shown, so returning to the files lands where the user was.
                         crate::ui::workload_view::embedded(ui, &mut self.model, &palette, *side);
+                        self.panel_rects[*side as usize] = Some(ui.min_rect());
+                        return;
+                    }
+                    if self.model.panel_shows_workplace(*side) {
+                        crate::ui::workplace_view::embedded(ui, &mut self.model, &palette, *side);
                         self.panel_rects[*side as usize] = Some(ui.min_rect());
                         return;
                     }
@@ -1796,6 +1806,13 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_durable_proposal_recovery() {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
+        // Workplace refreshes its bounded snapshot at a calm interval only while visible.
+        if self.model.poll_workplace(3)
+            || self.model.any_panel_shows_workplace()
+            || self.model.show_workplace_window
+        {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         // The agent scheduler runs provider steps on its own thread; polling never blocks
         // the render thread and keeps progress/telemetry visible.
         if self.model.poll_agent_jobs() || self.model.agent_worker_running() {
@@ -1968,6 +1985,12 @@ impl eframe::App for RCommanderApp {
             let palette = self.palette.clone();
             if crate::ui::workload_view::show(ctx, &mut self.model, &palette) {
                 self.model.show_workload_window = false;
+            }
+        }
+        if self.model.show_workplace_window {
+            let palette = self.palette.clone();
+            if crate::ui::workplace_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_workplace_window = false;
             }
         }
         if self.model.show_billing_window {

@@ -966,6 +966,7 @@ fn folder_menu_items(model: &Model, side: Side) -> Vec<MenuItem> {
         (model.any_panel_shows_library(), "cm_LibraryFiles"),
         (model.any_panel_shows_providers(), "cm_ProvidersFiles"),
         (model.any_panel_shows_billing(), "cm_BillingFiles"),
+        (model.any_panel_shows_workplace(), "cm_WorkplaceFiles"),
     ] {
         if shown {
             push(

@@ -1,0 +1,1297 @@
+//! Native read-only Workplace view (Milestone 2E.2 section 9).
+//!
+//! Three hosts share the same drawing code: left panel, right panel and the detached window.
+//! Every displayed fact comes from [`rc_runtime::workplace_tasks`] or the existing 2E.1 proposal
+//! read model; this module adds presentation only. It never starts an operation, grants a
+//! permission, approves a proposal or injects instructions into an agent.
+
+use crate::model::workplace::WorkplaceSelection;
+use crate::model::{Model, PanelSurface, Side};
+use crate::theme::Palette;
+use crate::ui::panel_bar;
+use egui::RichText;
+use rc_runtime::workplace_tasks::{WorkplaceAgentSummary, WorkplaceTaskCard};
+use rc_runtime::workplace_view::WorkplaceProposalItem;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum WorkplaceAction {
+    Refresh,
+    SelectAgent(String),
+    SelectTask(String),
+    SelectProposal(String),
+    SelectBackground(String),
+    ClearBackgroundSelection,
+    ToggleFilter(String),
+    ClearFilter,
+    LoadMoreTasks,
+    LoadOlderActivity,
+    OpenSetupGuide,
+    Copy(String),
+}
+
+pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
+    let mut open = true;
+    let mut restored = false;
+    egui::Window::new(model.t("workplace.title"))
+        .open(&mut open)
+        .resizable(true)
+        .default_size([1040.0, 660.0])
+        .show(ctx, |ui| {
+            restored = body(ui, model, palette, None);
+        });
+    !open || restored
+}
+
+pub fn embedded(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, side: Side) {
+    egui::Frame::new()
+        .fill(palette.background)
+        .stroke(egui::Stroke::new(1.0, palette.panel_border))
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            let _ = body(ui, model, palette, Some(side));
+        });
+}
+
+/// Returns true when a detached window asked to be restored into a panel.
+fn body(ui: &mut egui::Ui, model: &mut Model, palette: &Palette, place: Option<Side>) -> bool {
+    let bar = panel_bar::surface_header(ui, model, palette, place, PanelSurface::Workplace);
+    if panel_bar::apply(model, place, PanelSurface::Workplace, bar) {
+        return place.is_none();
+    }
+    ui.separator();
+    if let Some(failure) = model.workplace.storage_failure.clone() {
+        wrapped(
+            ui,
+            RichText::new(model.tf("workplace.storage.unavailable", &[("code", &failure.code)]))
+                .color(palette.warning),
+        );
+        return false;
+    }
+    if model.workplace.overview.is_none() {
+        model.refresh_workplace();
+    }
+    let mut actions: Vec<WorkplaceAction> = Vec::new();
+    draw_overview(ui, model, palette, &mut actions);
+    ui.separator();
+    let available = ui.available_size();
+    if available.x >= 720.0 {
+        let left_width = (available.x * 0.56).clamp(320.0, 720.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(left_width, available.y.max(120.0)),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| draw_left_column(ui, model, palette, &mut actions),
+            );
+            ui.separator();
+            ui.allocate_ui_with_layout(
+                egui::vec2(
+                    (available.x - left_width - 16.0).max(220.0),
+                    available.y.max(120.0),
+                ),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| draw_detail(ui, model, palette, &mut actions),
+            );
+        });
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("workplace_narrow")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                draw_left_column(ui, model, palette, &mut actions);
+                ui.separator();
+                draw_detail(ui, model, palette, &mut actions);
+            });
+    }
+    apply_actions(ui.ctx(), model, actions);
+    false
+}
+
+fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceAction>) {
+    for action in actions {
+        match action {
+            WorkplaceAction::Refresh => model.refresh_workplace(),
+            WorkplaceAction::SelectAgent(id) => model.select_workplace_agent(&id),
+            WorkplaceAction::SelectTask(id) => model.select_workplace_task(&id),
+            WorkplaceAction::SelectProposal(id) => model.select_workplace_proposal(&id),
+            WorkplaceAction::SelectBackground(id) => model.select_workplace_background(&id),
+            WorkplaceAction::ClearBackgroundSelection => {
+                if matches!(model.workplace.selection, WorkplaceSelection::Background(_)) {
+                    model.clear_workplace_selection();
+                }
+            }
+            WorkplaceAction::ToggleFilter(id) => model.toggle_workplace_agent_filter(&id),
+            WorkplaceAction::ClearFilter => model.clear_workplace_agent_filter(),
+            WorkplaceAction::LoadMoreTasks => model.load_more_workplace_tasks(),
+            WorkplaceAction::LoadOlderActivity => model.load_older_workplace_activity(),
+            WorkplaceAction::OpenSetupGuide => {
+                let _ = model.execute("cm_setupguide");
+            }
+            WorkplaceAction::Copy(text) => ctx.copy_text(text),
+        }
+    }
+}
+
+fn draw_overview(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let state = &model.workplace;
+    let Some(overview) = &state.overview else {
+        ui.label(RichText::new(model.t("workplace.empty.agents")).color(palette.hidden));
+        return;
+    };
+    let now = chrono::Local::now().timestamp();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("workplace.section.agents")).strong());
+        ui.label(
+            RichText::new(model.tf(
+                "workplace.header.summary",
+                &[
+                    ("agents", &overview.agents.len().to_string()),
+                    ("tasks", &overview.statistics.total.to_string()),
+                    ("background", &overview.background.len().to_string()),
+                ],
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+        if ui.button(model.t("workplace.refresh")).clicked() {
+            actions.push(WorkplaceAction::Refresh);
+        }
+        if let Some(status) = model.durable_proposal_recovery_status()
+            && !status.is_complete()
+        {
+            ui.label(
+                RichText::new(model.tf(
+                    "workplace.recovery.in_progress",
+                    &[
+                        ("processed", &status.processed.to_string()),
+                        ("total", &status.total_eligible.to_string()),
+                    ],
+                ))
+                .small()
+                .color(palette.directory),
+            );
+        }
+        if let Some(report) = model.durable_task_reconciliation_report()
+            && (report.tasks_interrupted > 0 || report.waits_observation_unavailable > 0)
+        {
+            ui.label(
+                RichText::new(model.tf(
+                    "workplace.recovery.reconciled",
+                    &[
+                        ("tasks", &report.tasks_interrupted.to_string()),
+                        ("waits", &report.waits_observation_unavailable.to_string()),
+                    ],
+                ))
+                .small()
+                .color(palette.warning),
+            );
+        }
+    });
+    // Agent strip: horizontal scrolling wrapper for larger agent groups.
+    egui::ScrollArea::horizontal()
+        .id_salt("workplace_agents")
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if overview.agents.is_empty() {
+                    ui.label(
+                        RichText::new(model.t("workplace.empty.agents")).color(palette.hidden),
+                    );
+                }
+                for agent in &overview.agents {
+                    draw_agent_card(ui, model, palette, agent, state, actions);
+                }
+            });
+        });
+    ui.add_space(4.0);
+    // Background-operation tabs.
+    ui.horizontal_wrapped(|ui| {
+        let mut tab = egui::Button::new(model.t("workplace.activity.all"));
+        if !matches!(state.selection, WorkplaceSelection::Background(_)) {
+            tab = tab.fill(palette.selected_background);
+        }
+        if ui.add(tab).clicked() {
+            actions.push(WorkplaceAction::ClearBackgroundSelection);
+        }
+        if overview.background.is_empty() {
+            ui.label(
+                RichText::new(model.t("workplace.empty.background"))
+                    .color(palette.hidden)
+                    .small(),
+            );
+        }
+        for operation in &overview.background {
+            let selected = matches!(
+                &state.selection,
+                WorkplaceSelection::Background(id) if id == &operation.id
+            );
+            let label = format!(
+                "{} · {}",
+                clip(&operation.title, 42),
+                model.t(&operation.state_key)
+            );
+            let mut button = egui::Button::new(label);
+            if selected {
+                button = button.fill(palette.selected_background);
+            }
+            if ui
+                .add(button)
+                .on_hover_text(model.t("workplace.detail.background"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::SelectBackground(operation.id.clone()));
+            }
+        }
+    });
+    let _ = now;
+}
+
+fn draw_agent_card(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    agent: &WorkplaceAgentSummary,
+    state: &crate::model::workplace::WorkplaceState,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let selected = matches!(
+        &state.selection,
+        WorkplaceSelection::Agent(id) if id == &agent.agent_id
+    );
+    let accent = agent_color(palette, agent.avatar_seed);
+    let frame = egui::Frame::new()
+        .fill(if selected {
+            palette.selected_background
+        } else {
+            palette.header_background
+        })
+        .stroke(egui::Stroke::new(
+            if selected { 2.0 } else { 1.0 },
+            if selected {
+                accent
+            } else {
+                palette.panel_border
+            },
+        ))
+        .inner_margin(egui::Margin::same(8))
+        .corner_radius(egui::CornerRadius::same(8));
+    frame.show(ui, |ui| {
+        ui.set_width(188.0);
+        let response = ui
+            .vertical(|ui| {
+                ui.horizontal(|ui| {
+                    let initial = agent
+                        .display_name
+                        .chars()
+                        .next()
+                        .map(|c| c.to_uppercase().collect::<String>())
+                        .unwrap_or_else(|| "?".into());
+                    let avatar = egui::Button::new(RichText::new(initial).strong().color(accent))
+                        .min_size(egui::vec2(30.0, 30.0))
+                        .fill(palette.background);
+                    let avatar_response = ui.add(avatar);
+                    if avatar_response.clicked() {
+                        actions.push(WorkplaceAction::SelectAgent(agent.agent_id.clone()));
+                    }
+                    if ui
+                        .vertical(|ui| {
+                            ui.label(RichText::new(&agent.display_name).strong());
+                            ui.label(
+                                RichText::new(format!("● {}", model.t(&agent.state_key)))
+                                    .small()
+                                    .color(agent_state_color(palette, &agent.state_code)),
+                            );
+                        })
+                        .response
+                        .interact(egui::Sense::click())
+                        .clicked()
+                    {
+                        actions.push(WorkplaceAction::SelectAgent(agent.agent_id.clone()));
+                    }
+                });
+                ui.label(
+                    RichText::new(model.tf(
+                        "workplace.agent.tasks.counts",
+                        &[
+                            ("active", &agent.active_task_count.to_string()),
+                            ("waiting", &agent.waiting_task_count.to_string()),
+                        ],
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+                let activity_text = match agent.last_confirmed_activity_at {
+                    Some(at) => format!(
+                        "{} · {}",
+                        model.t("workplace.agent.last_activity"),
+                        format_timestamp(at, now_seconds())
+                    ),
+                    None => model.t("workplace.agent.activity.none"),
+                };
+                ui.label(RichText::new(activity_text).small().color(palette.hidden))
+                    .on_hover_text(model.t("workplace.detail.last_activity"));
+            })
+            .response;
+        if response.interact(egui::Sense::click()).clicked() {
+            actions.push(WorkplaceAction::SelectAgent(agent.agent_id.clone()));
+        }
+    });
+    let _ = selected;
+}
+
+fn draw_left_column(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let state = &model.workplace;
+    let now = now_seconds();
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new(model.t("workplace.section.activity")).strong());
+        if let Some(filter) = &state.agent_filter {
+            if ui
+                .button(model.tf(
+                    "workplace.activity.filter.all_by",
+                    &[("agent", &crate::ui::workplace_view::short_agent(filter))],
+                ))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::ClearFilter);
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if let Some(agent) = selected_agent_identity(state) {
+            let label = if state.agent_filter.as_deref() == Some(agent.as_str()) {
+                model.tf(
+                    "workplace.activity.filter.all_by",
+                    &[("agent", &short_agent(&agent))],
+                )
+            } else {
+                model.tf(
+                    "workplace.activity.filter.only",
+                    &[("agent", &short_agent(&agent))],
+                )
+            };
+            if ui.button(label).clicked() {
+                actions.push(WorkplaceAction::ToggleFilter(agent));
+            }
+        }
+    });
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .id_salt("workplace_activity_feed")
+        .auto_shrink([false, false])
+        .max_height(ui.available_height().max(160.0))
+        .show(ui, |ui| {
+            if state.activity.is_empty() {
+                ui.label(RichText::new(model.t("workplace.empty.activity")).color(palette.hidden));
+            }
+            for item in &state.activity {
+                let selected = matches!(
+                    (&state.selection, &item.task_id, &item.agent_id),
+                    (WorkplaceSelection::Task(id), Some(task), _) if id == task
+                );
+                let frame = egui::Frame::new()
+                    .fill(if selected {
+                        palette.selected_background
+                    } else {
+                        palette.background
+                    })
+                    .inner_margin(egui::Margin::symmetric(4, 3));
+                frame.show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format_timestamp(item.at, now))
+                                .monospace()
+                                .small()
+                                .color(palette.hidden),
+                        );
+                        if let Some(agent) = &item.agent_id {
+                            let seed = rc_runtime::workplace_tasks::avatar_seed(agent);
+                            if ui
+                                .button(
+                                    RichText::new(short_agent(agent))
+                                        .small()
+                                        .color(agent_color(palette, seed)),
+                                )
+                                .clicked()
+                            {
+                                actions.push(WorkplaceAction::SelectAgent(agent.clone()));
+                            }
+                        }
+                        let badge_key = if item.confirmed {
+                            "workplace.activity.confirmed"
+                        } else {
+                            "workplace.activity.descriptive"
+                        };
+                        ui.label(RichText::new(model.t(badge_key)).small().color(
+                            if item.confirmed {
+                                palette.accent
+                            } else {
+                                palette.hidden
+                            },
+                        ));
+                        let summary = model.t(&item.summary_key);
+                        let text = if summary == item.summary_key {
+                            item.kind.clone()
+                        } else {
+                            summary
+                        };
+                        if ui
+                            .button(RichText::new(text).strong())
+                            .on_hover_text(item.detail.clone())
+                            .clicked()
+                            && let Some(task) = &item.task_id
+                        {
+                            actions.push(WorkplaceAction::SelectTask(task.clone()));
+                        }
+                    });
+                    if !item.detail.is_empty() {
+                        ui.label(RichText::new(&item.detail).small().color(palette.hidden));
+                    }
+                });
+            }
+            if state.activity_has_more {
+                if ui.button(model.t("workplace.activity.older")).clicked() {
+                    actions.push(WorkplaceAction::LoadOlderActivity);
+                }
+            }
+        });
+}
+
+fn draw_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let state = &model.workplace;
+    egui::ScrollArea::vertical()
+        .id_salt("workplace_detail_pane")
+        .auto_shrink([false, false])
+        .show(ui, |ui| match &state.selection {
+            WorkplaceSelection::None => draw_unselected(ui, model, palette, actions),
+            WorkplaceSelection::Agent(_) => {
+                if let Some(detail) = &state.detail_agent {
+                    draw_agent_detail(ui, model, palette, detail, actions)
+                } else {
+                    draw_missing(ui, model, palette);
+                }
+            }
+            WorkplaceSelection::Task(_) => {
+                if let Some(detail) = &state.detail_task {
+                    draw_task_detail(ui, model, palette, detail, actions)
+                } else {
+                    draw_missing(ui, model, palette);
+                }
+            }
+            WorkplaceSelection::Proposal(_) => {
+                if let Some(detail) = &state.detail_proposal {
+                    draw_proposal_detail(ui, model, palette, &detail.item, detail, actions)
+                } else {
+                    draw_missing(ui, model, palette);
+                }
+            }
+            WorkplaceSelection::Background(_) => {
+                if let Some(detail) = &state.detail_background {
+                    draw_background_detail(ui, model, palette, detail, actions)
+                } else {
+                    draw_missing(ui, model, palette);
+                }
+            }
+        });
+}
+
+fn draw_missing(ui: &mut egui::Ui, model: &Model, palette: &Palette) {
+    ui.label(RichText::new(model.t("workplace.detail.none")).color(palette.hidden));
+}
+
+fn draw_unselected(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.detail.select_hint")).color(palette.hidden),
+    );
+    ui.add_space(8.0);
+    ui.label(RichText::new(model.t("workplace.section.proposals")).strong());
+    match model.workplace_proposals(&rc_runtime::workplace_view::WorkplaceProposalFilter {
+        limit: 5,
+        awaiting_my_decision: true,
+        ..Default::default()
+    }) {
+        Ok(page) if !page.items.is_empty() => {
+            for item in &page.items {
+                if proposal_row(ui, model, palette, item) {
+                    actions.push(WorkplaceAction::SelectProposal(item.id.clone()));
+                }
+            }
+        }
+        Ok(_) => {
+            ui.label(
+                RichText::new(model.t("workplace.detail.none_recorded")).color(palette.hidden),
+            );
+        }
+        Err(failure) => {
+            ui.label(
+                RichText::new(
+                    model.tf("workplace.storage.unavailable", &[("code", &failure.code)]),
+                )
+                .color(palette.warning),
+            );
+        }
+    }
+    ui.add_space(8.0);
+    ui.label(RichText::new(model.t("workplace.section.tasks")).strong());
+    if model.workplace.task_items.is_empty() {
+        ui.label(RichText::new(model.t("workplace.empty.tasks")).color(palette.hidden));
+    }
+    for task in model.workplace.task_items.iter().take(12) {
+        if task_row(ui, model, palette, task) {
+            actions.push(WorkplaceAction::SelectTask(task.id.clone()));
+        }
+    }
+    if model.workplace.task_has_more {
+        if ui.button(model.t("workplace.detail.more_tasks")).clicked() {
+            actions.push(WorkplaceAction::LoadMoreTasks);
+        }
+    }
+}
+
+fn proposal_row(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    item: &WorkplaceProposalItem,
+) -> bool {
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui| {
+        let title = model.t(&item.title_key);
+        let response = ui.button(RichText::new(title).strong().color(
+            if item.requires_reconciliation {
+                palette.warning
+            } else {
+                palette.foreground
+            },
+        ));
+        if response.clicked() {
+            clicked = true;
+        }
+        ui.label(
+            RichText::new(model.t(&owner_action_key(item.required_owner_action)))
+                .small()
+                .color(palette.directory),
+        );
+    });
+    clicked
+}
+
+fn draw_agent_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    detail: &rc_runtime::workplace_tasks::WorkplaceAgentDetail,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let summary = &detail.summary;
+    ui.label(
+        RichText::new(model.t("workplace.detail.agent"))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.heading(RichText::new(&summary.display_name));
+    field(
+        ui,
+        model,
+        "workplace.detail.state",
+        &model.t(&summary.state_key),
+    );
+    field(ui, model, "workplace.detail.identity", &summary.agent_id);
+    field(
+        ui,
+        model,
+        "workplace.detail.task_counts",
+        &model.tf(
+            "workplace.agent.tasks.counts",
+            &[
+                ("active", &summary.active_task_count.to_string()),
+                ("waiting", &summary.waiting_task_count.to_string()),
+            ],
+        ),
+    );
+    if let Some(model_id) = &summary.serving_model_id {
+        field(ui, model, "workplace.detail.serving_model", model_id);
+    }
+    if let Some(provider) = &summary.provider_id {
+        field(ui, model, "workplace.detail.provider", provider);
+    }
+    match summary.last_confirmed_activity_at {
+        Some(at) => field(
+            ui,
+            model,
+            "workplace.detail.last_activity",
+            &format_timestamp(at, now_seconds()),
+        ),
+        None => field(
+            ui,
+            model,
+            "workplace.detail.last_activity",
+            &model.t("workplace.agent.activity.none"),
+        ),
+    }
+    if let Some(detail_text) = &summary.last_confirmed_activity_detail {
+        wrapped(ui, RichText::new(detail_text).small().color(palette.hidden));
+    }
+    ui.separator();
+    ui.label(RichText::new(model.t("workplace.detail.current_assignments")).strong());
+    if detail.tasks.is_empty() {
+        ui.label(RichText::new(model.t("workplace.detail.none_recorded")).color(palette.hidden));
+    }
+    for task in &detail.tasks {
+        if task_row(ui, model, palette, task) {
+            actions.push(WorkplaceAction::SelectTask(task.id.clone()));
+        }
+    }
+    if !detail.waiting_conditions.is_empty() {
+        ui.separator();
+        ui.label(RichText::new(model.t("workplace.detail.waiting_conditions")).strong());
+        for wait in &detail.waiting_conditions {
+            wait_row(ui, model, palette, wait);
+        }
+    }
+    if let Some(result) = &detail.latest_result_summary {
+        ui.separator();
+        ui.label(RichText::new(model.t("workplace.detail.related_results")).strong());
+        wrapped(ui, RichText::new(result));
+    }
+    ui.separator();
+    if let Some(agent_id) = selected_agent_identity(&model.workplace) {
+        let filtered = model.workplace.agent_filter.as_deref() == Some(agent_id.as_str());
+        let label = if filtered {
+            model.tf(
+                "workplace.activity.filter.all_by",
+                &[("agent", &short_agent(&agent_id))],
+            )
+        } else {
+            model.tf(
+                "workplace.activity.filter.only",
+                &[("agent", &short_agent(&agent_id))],
+            )
+        };
+        if ui.button(label).clicked() {
+            actions.push(WorkplaceAction::ToggleFilter(agent_id));
+        }
+    }
+}
+
+fn draw_task_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    detail: &rc_runtime::workplace_tasks::WorkplaceTaskDetail,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let task = &detail.task;
+    ui.label(
+        RichText::new(model.t("workplace.detail.task"))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.heading(RichText::new(&task.title).strong());
+    ui.label(
+        RichText::new(format!("● {}", model.t(&task.state_key)))
+            .color(task_state_color(palette, task.state))
+            .strong(),
+    );
+    wrapped(ui, RichText::new(&task.objective));
+    field(
+        ui,
+        model,
+        "workplace.detail.state",
+        &model.t(&task.state_key),
+    );
+    field(
+        ui,
+        model,
+        "workplace.detail.requester",
+        task.requester_id
+            .as_deref()
+            .unwrap_or(&model.t("workplace.detail.requester_unknown")),
+    );
+    if let Some(agent) = &task.responsible_agent_id {
+        if ui.link(RichText::new(short_agent(agent))).clicked() {
+            actions.push(WorkplaceAction::SelectAgent(agent.clone()));
+        }
+    }
+    field(
+        ui,
+        model,
+        "workplace.detail.revision",
+        &task.current_revision.to_string(),
+    );
+    if let Some(parent) = &task.parent_task_id {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(model.t("workplace.detail.parent"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            if ui.link(RichText::new(clip(parent, 60))).clicked() {
+                actions.push(WorkplaceAction::SelectTask(parent.clone()));
+            }
+        });
+    }
+    if !detail.children.is_empty() {
+        ui.label(RichText::new(model.t("workplace.detail.children")).strong());
+        for child in &detail.children {
+            ui.horizontal_wrapped(|ui| {
+                if ui.link(RichText::new(clip(&child.title, 48))).clicked() {
+                    actions.push(WorkplaceAction::SelectTask(child.id.clone()));
+                }
+                ui.label(
+                    RichText::new(format!("· {}", model.t(&child.state_key)))
+                        .small()
+                        .color(palette.hidden),
+                );
+            });
+        }
+    }
+    if let Some(attempt_id) = &task.current_attempt_id {
+        field(
+            ui,
+            model,
+            "workplace.detail.current_attempt",
+            &clip(attempt_id, 80),
+        );
+    }
+    if let Some(checkpoint) = &detail.latest_checkpoint_summary {
+        field(ui, model, "workplace.detail.last_checkpoint", checkpoint);
+    }
+    match &detail.latest_result_summary {
+        Some(result) => {
+            let verified = detail.latest_result_verified.unwrap_or(false);
+            field(
+                ui,
+                model,
+                "workplace.detail.latest_result",
+                &format!(
+                    "{} ({})",
+                    clip(result, 200),
+                    if verified {
+                        model.t("workplace.detail.verified")
+                    } else {
+                        model.t("workplace.detail.unverified")
+                    }
+                ),
+            );
+        }
+        None => field(
+            ui,
+            model,
+            "workplace.detail.latest_result",
+            &model.t("workplace.detail.no_verified_result"),
+        ),
+    }
+    if let Some(reason) = &task.waiting_reason_code {
+        field(ui, model, "workplace.detail.waiting_reason", reason);
+    }
+    if let Some(next) = &task.required_next_action {
+        field(ui, model, "workplace.detail.next_action", next);
+    }
+    if !detail.evidence.is_empty() {
+        ui.separator();
+        ui.label(RichText::new(model.t("workplace.detail.evidence")).strong());
+        for item in &detail.evidence {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(clip(&item.label, 60)).strong());
+                if let Some(size) = item.size_bytes {
+                    ui.label(
+                        RichText::new(model.tf(
+                            "workplace.detail.evidence_size",
+                            &[("bytes", &size.to_string())],
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+                ui.label(
+                    RichText::new(clip(&item.id, 48))
+                        .monospace()
+                        .small()
+                        .color(palette.hidden),
+                );
+            });
+            if let Some(summary) = &item.summary {
+                wrapped(ui, RichText::new(summary).small().color(palette.hidden));
+            }
+        }
+    }
+    if !detail.waits.is_empty() {
+        ui.separator();
+        ui.label(RichText::new(model.t("workplace.detail.waiting_conditions")).strong());
+        for wait in &detail.waits {
+            wait_row(ui, model, palette, wait);
+        }
+    }
+    if !detail.proposals.is_empty() {
+        ui.separator();
+        ui.label(RichText::new(model.t("workplace.detail.related_proposals")).strong());
+        for item in &detail.proposals {
+            if proposal_row(ui, model, palette, item) {
+                actions.push(WorkplaceAction::SelectProposal(item.id.clone()));
+            }
+        }
+    }
+    ui.separator();
+    ui.label(RichText::new(model.t("workplace.detail.attempts")).strong());
+    if detail.attempts.is_empty() {
+        ui.label(RichText::new(model.t("workplace.detail.none_recorded")).color(palette.hidden));
+    }
+    for attempt in &detail.attempts {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(clip(&attempt.id, 48)).monospace().strong());
+            ui.label(
+                RichText::new(format!(
+                    "{} · {} rev {}",
+                    model.t(&attempt.state_key),
+                    short_agent(&attempt.responsible_agent_id),
+                    attempt.task_revision
+                ))
+                .small()
+                .color(palette.hidden),
+            );
+            if let Some(model_id) = &attempt.model_id {
+                ui.label(RichText::new(model_id).small().color(palette.directory));
+            }
+        });
+        if let Some(reason) = &attempt.termination_reason {
+            ui.label(
+                RichText::new(model.tf("workplace.detail.termination", &[("reason", reason)]))
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+    }
+    // Compact continuation package.
+    ui.separator();
+    ui.label(RichText::new(model.t("workplace.detail.continuation")).strong());
+    let package = &detail.continuation;
+    ui.label(
+        RichText::new(model.tf(
+            "workplace.detail.continuation.size",
+            &[("bytes", &package.serialized_size_bytes().to_string())],
+        ))
+        .small()
+        .color(palette.hidden),
+    );
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.detail.continuation_hint"))
+            .small()
+            .color(palette.hidden),
+    );
+    egui::Frame::new()
+        .fill(palette.header_background)
+        .stroke(egui::Stroke::new(1.0, palette.panel_border))
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            if !package.current_scope.is_empty() {
+                field(ui, model, "workplace.detail.scope", &package.current_scope);
+            }
+            if !package.exclusions.is_empty() {
+                field(
+                    ui,
+                    model,
+                    "workplace.detail.exclusions",
+                    &package.exclusions.join("; "),
+                );
+            }
+            if !package.remaining_work.is_empty() {
+                field(
+                    ui,
+                    model,
+                    "workplace.detail.remaining",
+                    &package.remaining_work.join("; "),
+                );
+            }
+            if !package.blockers.is_empty() {
+                field(
+                    ui,
+                    model,
+                    "workplace.detail.blockers",
+                    &package.blockers.join("; "),
+                );
+            }
+            if !package.pending_owner_decisions.is_empty() {
+                field(
+                    ui,
+                    model,
+                    "workplace.detail.owner_decisions",
+                    &package.pending_owner_decisions.join("; "),
+                );
+            }
+            if let Some(next) = &package.recommended_next_action {
+                field(ui, model, "workplace.detail.next_action", next);
+            }
+        });
+    if let Ok(json) = package.to_json() {
+        if ui
+            .button(model.t("workplace.detail.copy_continuation"))
+            .clicked()
+        {
+            actions.push(WorkplaceAction::Copy(json));
+        }
+    }
+}
+
+fn draw_proposal_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    item: &WorkplaceProposalItem,
+    detail: &rc_runtime::workplace_view::WorkplaceProposalDetail,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    ui.label(
+        RichText::new(model.t("workplace.detail.proposal"))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.heading(RichText::new(model.t(&item.title_key)).strong());
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.detail.proposal_note"))
+            .small()
+            .color(palette.hidden),
+    );
+    field(
+        ui,
+        model,
+        "workplace.detail.proposal_state",
+        item.status.code(),
+    );
+    field(
+        ui,
+        model,
+        "workplace.detail.recovery_state",
+        item.recovery_state.code(),
+    );
+    field(
+        ui,
+        model,
+        "workplace.detail.owner_action",
+        &model.t(owner_action_key(item.required_owner_action)),
+    );
+    if let Some(technical) = &detail.technical {
+        if let Some(summary) = &technical.proposed_summary {
+            field(ui, model, "workplace.detail.objective", summary);
+        }
+        if !technical.affected_settings.is_empty() {
+            field(
+                ui,
+                model,
+                "workplace.detail.scope",
+                &technical.affected_settings.join(", "),
+            );
+        }
+        if let Some(connection) = &item.connection_id {
+            field(ui, model, "workplace.detail.identity", connection);
+        }
+        if let Some(reason) = &technical.recovery_reason {
+            field(ui, model, "workplace.detail.waiting_reason", reason);
+        }
+    }
+    ui.add_space(6.0);
+    if ui
+        .button(model.t("workplace.detail.open_setup_guide"))
+        .clicked()
+    {
+        actions.push(WorkplaceAction::OpenSetupGuide);
+    }
+}
+
+fn draw_background_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    detail: &rc_runtime::workplace_tasks::WorkplaceBackgroundDetail,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let operation = &detail.operation;
+    ui.label(
+        RichText::new(model.t("workplace.detail.background"))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.heading(RichText::new(clip(&operation.title, 120)).strong());
+    field(
+        ui,
+        model,
+        "workplace.detail.state",
+        &format!(
+            "{} · {}",
+            model.t(&operation.kind_key),
+            model.t(&operation.state_key)
+        ),
+    );
+    if let Some(agent) = &operation.initiator_agent_id {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(model.t("workplace.background.initiated_by"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            if ui.link(RichText::new(short_agent(agent))).clicked() {
+                actions.push(WorkplaceAction::SelectAgent(agent.clone()));
+            }
+        });
+    }
+    if let (Some(task_id), Some(task_title)) = (&operation.task_id, &operation.task_title) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(model.t("workplace.background.task"))
+                    .small()
+                    .color(palette.hidden),
+            );
+            if ui.link(RichText::new(clip(task_title, 60))).clicked() {
+                actions.push(WorkplaceAction::SelectTask(task_id.clone()));
+            }
+        });
+    }
+    if let Some(environment) = &detail.environment {
+        field(ui, model, "workplace.background.environment", environment);
+    }
+    if let Some(model_id) = &detail.model_id {
+        field(ui, model, "workplace.background.model", model_id);
+    }
+    if let Some(provider) = &detail.provider_id {
+        field(ui, model, "workplace.background.provider", provider);
+    }
+    if operation.attention_required {
+        ui.label(
+            RichText::new(format!("⚠ {}", model.t("workplace.background.attention")))
+                .color(palette.warning)
+                .strong(),
+        );
+    }
+    if let Some(note_key) = &operation.observation_note_key {
+        wrapped(ui, RichText::new(model.t(note_key)).color(palette.warning));
+    }
+    ui.separator();
+    ui.label(RichText::new(model.t("workplace.background.output")).strong());
+    match &operation.bounded_output {
+        Some(output) => {
+            egui::Frame::new()
+                .fill(palette.header_background)
+                .stroke(egui::Stroke::new(1.0, palette.panel_border))
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    wrapped(ui, RichText::new(output).monospace());
+                });
+        }
+        None => {
+            ui.label(
+                RichText::new(model.t("workplace.background.no_output")).color(palette.hidden),
+            );
+        }
+    }
+    if let Some(last) = operation.last_observed_at {
+        field(
+            ui,
+            model,
+            "workplace.detail.last_activity",
+            &format_timestamp(last, now_seconds()),
+        );
+    }
+    field(
+        ui,
+        model,
+        "workplace.background.result",
+        &if operation.result_available {
+            model.t("workplace.background.result_available")
+        } else {
+            model.t("workplace.background.result_none")
+        },
+    );
+    ui.separator();
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.background.can_stop_observation"))
+            .small()
+            .color(palette.hidden),
+    );
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.background.cannot_terminate"))
+            .small()
+            .color(palette.hidden),
+    );
+}
+
+fn task_row(ui: &mut egui::Ui, model: &Model, palette: &Palette, task: &WorkplaceTaskCard) -> bool {
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui| {
+        let button = ui.button(RichText::new(clip(&task.title, 56)).strong().color(
+            if task.requires_attention {
+                palette.warning
+            } else {
+                palette.foreground
+            },
+        ));
+        if button.clicked() {
+            clicked = true;
+        }
+        ui.label(
+            RichText::new(format!("· {}", model.t(&task.state_key)))
+                .small()
+                .color(palette.hidden),
+        );
+        if let Some(agent) = &task.responsible_agent_id {
+            ui.label(
+                RichText::new(short_agent(agent))
+                    .small()
+                    .color(palette.directory),
+            );
+        }
+    });
+    clicked
+}
+
+fn wait_row(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    wait: &rc_runtime::workplace_tasks::WorkplaceWaitItem,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(format!(
+                "{} · {}",
+                model.t(&wait.kind_key),
+                model.t(&wait.state_key)
+            ))
+            .small()
+            .color(
+                if wait.state == rc_runtime::durable_tasks::WaitingConditionState::Active {
+                    palette.directory
+                } else {
+                    palette.hidden
+                },
+            ),
+        );
+        ui.label(RichText::new(clip(&wait.awaited, 80)).small());
+    });
+}
+
+fn field(ui: &mut egui::Ui, model: &Model, label_key: &str, value: &str) {
+    wrapped(
+        ui,
+        RichText::new(format!("{}: {}", model.t(label_key), value)).small(),
+    );
+}
+
+fn owner_action_key(action: rc_runtime::workplace_view::WorkplaceOwnerAction) -> &'static str {
+    match action {
+        rc_runtime::workplace_view::WorkplaceOwnerAction::None => "workplace.owner_action.none",
+        rc_runtime::workplace_view::WorkplaceOwnerAction::ReviewDecision => {
+            "workplace.owner_action.review_decision"
+        }
+        rc_runtime::workplace_view::WorkplaceOwnerAction::Reconcile => {
+            "workplace.owner_action.reconcile"
+        }
+        rc_runtime::workplace_view::WorkplaceOwnerAction::FreshDiagnosis => {
+            "workplace.owner_action.fresh_diagnosis"
+        }
+        rc_runtime::workplace_view::WorkplaceOwnerAction::VerifyResult => {
+            "workplace.owner_action.verify_result"
+        }
+    }
+}
+
+fn selected_agent_identity(state: &crate::model::workplace::WorkplaceState) -> Option<String> {
+    match &state.selection {
+        WorkplaceSelection::Agent(id) => Some(id.clone()),
+        _ => state.agent_filter.clone(),
+    }
+}
+
+fn agent_color(palette: &Palette, seed: u8) -> egui::Color32 {
+    match seed % 6 {
+        0 => palette.directory,
+        1 => palette.symlink,
+        2 => palette.archive,
+        3 => palette.accent,
+        4 => palette.code_keyword,
+        _ => palette.code_function,
+    }
+}
+
+fn agent_state_color(palette: &Palette, state_code: &str) -> egui::Color32 {
+    match state_code {
+        "working" => palette.accent,
+        "waiting" => palette.directory,
+        "needs_owner" => palette.warning,
+        _ => palette.hidden,
+    }
+}
+
+fn task_state_color(
+    palette: &Palette,
+    state: rc_runtime::durable_tasks::TaskState,
+) -> egui::Color32 {
+    use rc_runtime::durable_tasks::TaskState;
+    match state {
+        TaskState::Running => palette.accent,
+        TaskState::Waiting | TaskState::Ready => palette.directory,
+        TaskState::AwaitingOwner
+        | TaskState::Blocked
+        | TaskState::Interrupted
+        | TaskState::Reconciling
+        | TaskState::Unknown
+        | TaskState::Failed => palette.warning,
+        TaskState::Completed => palette.accent,
+        _ => palette.hidden,
+    }
+}
+
+fn now_seconds() -> i64 {
+    chrono::Local::now().timestamp()
+}
+
+fn format_timestamp(at: i64, now: i64) -> String {
+    let Some(time) = chrono::DateTime::from_timestamp(at, 0) else {
+        return "—".into();
+    };
+    let local = time.with_timezone(&chrono::Local);
+    if now.saturating_sub(at) > 24 * 60 * 60 {
+        local.format("%m-%d %H:%M").to_string()
+    } else {
+        local.format("%H:%M:%S").to_string()
+    }
+}
+
+pub(crate) fn short_agent(agent_id: &str) -> String {
+    let name = rc_runtime::workplace_tasks::display_name(agent_id);
+    if name.is_empty() {
+        clip(agent_id, 20)
+    } else {
+        name
+    }
+}
+
+fn clip(value: &str, limit: usize) -> String {
+    value.chars().take(limit).collect()
+}
+
+fn wrapped(ui: &mut egui::Ui, text: RichText) {
+    ui.add(egui::Label::new(text).wrap());
+}

@@ -6758,3 +6758,213 @@ fn dynamic_provider_chapter_renders_diagnostics_and_repairs_offline() {
             .any(|chapter| chapter.id == "provider:fixture-ollama")
     );
 }
+
+// ---------------------------------------------------------------------------
+// Milestone 2E.2: native read-only Workplace surface
+// ---------------------------------------------------------------------------
+
+fn seed_workplace_fixture(model: &rcommander::model::Model) {
+    use rc_runtime::durable_tasks::{
+        AttemptRecord, DurableTaskRecord, TaskState, TaskStore, WaitKind, WaitingConditionRecord,
+    };
+    let store = model
+        .durable_task_store
+        .as_ref()
+        .expect("isolated profile opened the task store");
+    let now = chrono::Local::now().timestamp();
+    let mut task = DurableTaskRecord::new(
+        "task-ui",
+        "Fixture feature task",
+        "Implement the Workplace surface from deterministic fixture data.",
+        "feature",
+        "engineering",
+        now,
+    )
+    .unwrap();
+    task.responsible_agent_id = Some("deepseek".into());
+    task.seal();
+    let revision = task
+        .new_revision("Fixture feature task", &task.objective, now, None)
+        .unwrap();
+    store.create_task(&task, &revision).unwrap();
+    let created = store.load_task("task-ui").unwrap().unwrap();
+    let ready = store
+        .transition_task(
+            &created.id,
+            created.record_revision,
+            TaskState::Ready,
+            now + 1,
+            None,
+        )
+        .unwrap();
+    let mut attempt = AttemptRecord::start(
+        "attempt-ui-1",
+        &ready.id,
+        ready.current_revision,
+        "deepseek",
+        now + 2,
+    )
+    .unwrap();
+    attempt.model_id = Some("deepseek-v4".into());
+    attempt.provider_id = Some("ollama-cloud".into());
+    attempt.seal();
+    let (_, attempt) = store.start_attempt(&attempt).unwrap();
+    let mut wait = WaitingConditionRecord::new(
+        "wait-ui",
+        &ready.id,
+        Some(&attempt.id),
+        WaitKind::Compilation,
+        "cargo build release",
+        now + 3,
+    )
+    .unwrap();
+    wait.attempt_agent_id = Some("deepseek".into());
+    wait.automatic_observation = true;
+    wait.seal();
+    store.create_wait(&wait).unwrap();
+}
+
+#[test]
+fn workplace_pane_shows_real_state_and_supports_selection_and_detail() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    assert!(
+        app.model.durable_task_store.is_some(),
+        "isolated profile opens the real task store"
+    );
+    seed_workplace_fixture(&app.model);
+    assert_eq!(
+        app.model.execute("cm_WorkplacePane"),
+        rcommander::model::CommandOutcome::Ok
+    );
+    assert!(app.model.any_panel_shows_workplace());
+    let mut harness = harness(app);
+    harness.set_size(egui::vec2(1240.0, 820.0));
+    harness.run();
+    harness.get_by_label("workplace.title");
+    harness.get_by_label("workplace.section.activity");
+    harness.get_by_label("workplace.detail.select_hint");
+    // Real task, agent and background operation are shown; no fabricated demo data exists.
+    assert!(
+        harness
+            .query_all_by_label_contains("Fixture feature task")
+            .count()
+            >= 1
+    );
+    assert!(harness.query_all_by_label_contains("deepseek").count() >= 1);
+    assert!(
+        harness
+            .query_all_by_label_contains("cargo build release")
+            .count()
+            >= 1,
+        "background operation tab shows the awaited operation"
+    );
+    // Task selection shows the detail pane and continuation package.
+    harness.state_mut().model.select_workplace_task("task-ui");
+    harness.run();
+    harness.get_by_label("workplace.detail.task");
+    harness.get_by_label("workplace.detail.continuation");
+    harness
+        .get_by_label("workplace.detail.copy_continuation")
+        .click_accesskit();
+    harness.run();
+    harness.get_by_label("workplace.detail.attempts");
+    // Agent selection shows the agent detail.
+    harness.state_mut().model.select_workplace_agent("deepseek");
+    harness.run();
+    harness.get_by_label("workplace.detail.agent");
+    // Background tab inspection shows bounded output and honest limits.
+    harness
+        .state_mut()
+        .model
+        .select_workplace_background("wait-ui");
+    harness.run();
+    harness.get_by_label("workplace.detail.background");
+    harness.get_by_label("workplace.background.can_stop_observation");
+    // Detached window and back-to-files behaviour.
+    harness.state_mut().model.execute("cm_WorkplaceWindow");
+    harness.run();
+    assert!(harness.state().model.show_workplace_window);
+    harness.state_mut().model.show_workplace_window = false;
+    harness.run();
+    harness.state_mut().model.execute("cm_WorkplaceFiles");
+    harness.run();
+    assert!(!harness.state().model.any_panel_shows_workplace());
+    assert!(
+        harness
+            .state()
+            .model
+            .panel_shows_workload(rcommander::model::Side::Left)
+            == false
+    );
+}
+
+#[test]
+fn workplace_empty_state_is_honest_and_narrow_layout_renders() {
+    let (left, right) = fixture();
+    let mut app = app(left.path(), right.path());
+    app.model.execute("cm_WorkplacePane");
+    let mut harness = harness(app);
+    harness.set_size(egui::vec2(560.0, 720.0));
+    harness.run();
+    harness.get_by_label("workplace.title");
+    harness.get_by_label("workplace.empty.agents");
+    harness.get_by_label("workplace.empty.activity");
+    harness.get_by_label("workplace.detail.select_hint");
+    // No fictional demonstration agents are present in the production interface.
+    assert_eq!(harness.query_all_by_label_contains("Gemma").count(), 0);
+    assert_eq!(harness.query_all_by_label_contains("Astra").count(), 0);
+    // A storage failure is reported honestly while the rest of the application stays usable.
+    harness.state_mut().model.durable_task_store = None;
+    harness.state_mut().model.durable_storage_failure =
+        Some(rc_runtime::session_store::StorageFailure {
+            code: "storage_unavailable".into(),
+        });
+    harness.state_mut().model.refresh_workplace();
+    harness.run();
+    assert!(
+        harness
+            .query_all_by_label_contains("workplace.storage.unavailable")
+            .count()
+            >= 1
+    );
+}
+
+#[test]
+fn workplace_renders_with_arabic_rtl_strings_and_window_resize() {
+    let (left, right) = fixture();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    let strings = rcommander::i18n::TranslatorStrings::discover(&locale_dir, "ar");
+    let settings = Settings {
+        language: "ar".into(),
+        ..Settings::default()
+    };
+    let mut app = RCommanderApp::with_strings(
+        settings,
+        Box::new(strings),
+        Location::local(left.path()),
+        Location::local(right.path()),
+    );
+    seed_workplace_fixture(&app.model);
+    app.model.execute("cm_WorkplacePane");
+    let mut harness = harness_allowing_tofu(app);
+    harness.set_size(egui::vec2(920.0, 760.0));
+    harness.run();
+    // Localized Arabic strings (not echoed keys) render for the Workplace surface.
+    let title = harness.state().model.t("workplace.title");
+    assert_ne!(title, "workplace.title");
+    assert!(
+        harness.query_all_by_label_contains(&title).count() >= 1,
+        "Arabic Workplace title is rendered"
+    );
+    // Resizing the window keeps the surface responsive and stable.
+    harness.set_size(egui::vec2(640.0, 560.0));
+    harness.run();
+    harness.set_size(egui::vec2(900.0, 700.0));
+    harness.run();
+    assert!(harness.state().model.any_panel_shows_workplace());
+    harness.state_mut().model.select_workplace_task("task-ui");
+    harness.run();
+    let task_title = harness.state().model.t("workplace.detail.task");
+    assert!(harness.query_all_by_label_contains(&task_title).count() >= 1);
+}

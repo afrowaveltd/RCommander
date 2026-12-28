@@ -704,6 +704,44 @@ pub fn test_only_replace_proposal_json(
 }
 
 #[doc(hidden)]
+pub fn test_only_read_schema_version(path: impl AsRef<Path>) -> Result<u32, StorageError> {
+    let connection = Connection::open(path).map_err(map_sql_error)?;
+    read_schema_version(&connection)
+}
+
+#[doc(hidden)]
+/// Test-only: turn a current-schema session database into a faithful schema version 2 (2E.1)
+/// database by removing only the 2E.2 durable task tables and resetting the recorded version.
+/// Existing proposal rows, events and recovery runs are left untouched so a subsequent open
+/// proves the real migration adds the new schema without losing records.
+pub fn test_only_strip_version_three(path: impl AsRef<Path>) -> Result<(), StorageError> {
+    let connection = Connection::open(path).map_err(map_sql_error)?;
+    let tables = [
+        "durable_task_activity",
+        "durable_wait_notifications",
+        "durable_task_waiting_conditions",
+        "durable_task_results",
+        "durable_task_evidence",
+        "durable_task_relationships",
+        "durable_task_attempts",
+        "durable_task_revisions",
+        "durable_tasks",
+    ];
+    for table in tables {
+        connection
+            .execute_batch(&format!("DROP TABLE IF EXISTS {table};"))
+            .map_err(map_sql_error)?;
+    }
+    connection
+        .execute(
+            "UPDATE session_meta SET value = ?1 WHERE key = 'schema_version'",
+            ["2".to_string()],
+        )
+        .map_err(map_sql_error)?;
+    Ok(())
+}
+
+#[doc(hidden)]
 pub fn test_only_set_schema_version(
     path: impl AsRef<Path>,
     version: u32,

@@ -20,6 +20,7 @@ use rc_runtime::durable_proposals::{
     ProposalStore, RecoveryCursor, RecoveryPhase, RecoveryRunState, RecoveryState,
     SqliteProposalStore, VerificationStatus,
 };
+use rc_runtime::durable_tasks::TaskStore;
 use rc_runtime::proposal_recovery::{
     RecoveryContext, RecoveryDecision, classify_recovery, classify_unreadable_record,
 };
@@ -136,6 +137,44 @@ impl Model {
         match SqliteProposalStore::open_for_profile(&path, &profile_id) {
             Ok(store) => {
                 let store = std::sync::Arc::new(store);
+                // The task store shares this open session database. Startup reconciliation only
+                // classifies interrupted work; it never replays or executes anything.
+                let task_store = store.task_store();
+                match task_store.reconcile_startup(now_unix()) {
+                    Ok(report) => {
+                        if report.tasks_interrupted > 0
+                            || report.tasks_marked_interrupted_for_waits > 0
+                            || report.waits_observation_unavailable > 0
+                        {
+                            self.audit().record(
+                                "workplace",
+                                "tasks:reconcile",
+                                "session-database",
+                                "profile",
+                                rc_core::audit::Verdict::Approved,
+                                &format!(
+                                    "tasks_interrupted={}; attempts_interrupted={}; \
+                                     waits_unavailable={}; waits_interrupted_task={}",
+                                    report.tasks_interrupted,
+                                    report.attempts_interrupted,
+                                    report.waits_observation_unavailable,
+                                    report.tasks_marked_interrupted_for_waits
+                                ),
+                            );
+                        }
+                        self.durable_task_reconcile_report = Some(report);
+                    }
+                    Err(error) => {
+                        self.durable_recovery_errors.insert(
+                            "task-reconcile".into(),
+                            StorageFailure {
+                                code: error.code().to_string(),
+                            },
+                        );
+                    }
+                }
+                self.durable_task_store = Some(task_store);
+                self.task_evidence_root = Some(self.config_file("task-evidence"));
                 self.durable_proposal_store = Some(store.clone());
                 self.agent_proposal_registry
                     .set_durability(Some(std::sync::Arc::new(ModelProposalDurability {
@@ -157,6 +196,7 @@ impl Model {
                     rc_core::audit::Verdict::Denied,
                     &format!("status=failed; reason={}", failure.code),
                 );
+                self.workplace.storage_failure = Some(failure.clone());
                 self.durable_storage_failure = Some(failure);
             }
         }

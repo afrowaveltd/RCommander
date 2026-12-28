@@ -73,6 +73,8 @@ pub mod sources;
 pub mod surfaces;
 pub mod workloadpane;
 pub mod workloadrun;
+pub mod workplace;
+pub mod workplacepane;
 pub mod workspacereview;
 pub use panel_surfaces::PanelSurface;
 use sources::{SourceAction, SourceMenuAction};
@@ -218,6 +220,8 @@ pub struct Panel {
     /// The listing stays loaded behind it, exactly as for the other management views, and the five
     /// surfaces are mutually exclusive because one pane cannot be five things.
     pub library: bool,
+    /// Show the read-only Workplace (agents, tasks and background operations) in this panel.
+    pub workplace: bool,
 }
 
 impl Panel {
@@ -257,6 +261,7 @@ impl Panel {
             providers: false,
             billing: false,
             library: false,
+            workplace: false,
         }
     }
 
@@ -611,6 +616,7 @@ pub struct Model {
     pub show_billing_window: bool,
     /// The Model Library window is open (Phase 39.3–39.5).
     pub show_library_window: bool,
+    pub show_workplace_window: bool,
     /// Hugging Face model storage / onboarding window.
     pub show_hf_storage: bool,
     /// Hugging Face Hub search/detail window.
@@ -836,6 +842,14 @@ pub struct Model {
     pub durable_storage_failure: Option<rc_runtime::session_store::StorageFailure>,
     /// Proposal ids loaded from disk during this startup (prepared in an earlier session).
     pub durable_recovered_ids: std::collections::BTreeSet<String>,
+    /// Durable task store sharing the profile session database (Milestone 2E.2).
+    pub durable_task_store: Option<rc_runtime::durable_tasks::SqliteTaskStore>,
+    /// Result of the one startup task/attempt reconciliation pass.
+    pub durable_task_reconcile_report: Option<rc_runtime::durable_tasks::ReconciliationReport>,
+    /// Profile directory holding large evidence files referenced by task evidence records.
+    pub task_evidence_root: Option<std::path::PathBuf>,
+    /// Read-only selection and filter state of the native Workplace view.
+    pub workplace: workplace::WorkplaceState,
     /// Read-only progress of the complete paginated startup proposal recovery run.
     pub durable_recovery_status: Option<durable_proposals::ProposalRecoveryStatus>,
     /// Keyset cursor inside the current recovery phase (session state; the durable copy lives in
@@ -1166,6 +1180,7 @@ impl Model {
             show_providers_window: false,
             show_billing_window: false,
             show_library_window: false,
+            show_workplace_window: false,
             show_hf_storage: false,
             show_hf_browser: false,
             hf_browser: hf_browser::HfBrowserUi::default(),
@@ -1273,6 +1288,10 @@ impl Model {
             durable_proposal_store: None,
             durable_storage_failure: None,
             durable_recovered_ids: std::collections::BTreeSet::new(),
+            durable_task_store: None,
+            durable_task_reconcile_report: None,
+            task_evidence_root: None,
+            workplace: workplace::WorkplaceState::default(),
             durable_recovery_status: None,
             durable_recovery_cursor: None,
             durable_recovery_errors: std::collections::BTreeMap::new(),

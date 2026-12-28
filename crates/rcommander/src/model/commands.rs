@@ -669,6 +669,20 @@ impl Model {
                 outcome
             }
             "cm_workloadwindow" => self.open_workload_window(),
+            // The read-only Workplace (Milestone 2E.2): same three hosts as every other surface.
+            "cm_workplacepane" | "cm_workplacebesidefiles" => self.open_workplace_beside_files(),
+            "cm_workplacewindow" => self.open_workplace_window(),
+            "cm_workplacefiles" | "cm_closeworkplacepane" => {
+                let mut outcome = CommandOutcome::None;
+                for side in [self.focus, self.focus.other()] {
+                    if self.panel_shows_workplace(side)
+                        && matches!(self.set_panel_workplace(side, false), CommandOutcome::Ok)
+                    {
+                        outcome = CommandOutcome::Ok;
+                    }
+                }
+                outcome
+            }
             // The Model Library (Phase 39.3-39.5): the same three hosts as every other management view.
             "cm_librarypane" | "cm_librarybesidefiles" => self.open_library_beside_files(),
             "cm_librarywindow" => self.open_library_window(),

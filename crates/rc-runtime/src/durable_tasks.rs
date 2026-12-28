@@ -1346,14 +1346,39 @@ impl SqliteTaskStore {
         let attempts = self.list_attempts(task_id)?;
         let waits = self.list_waits(task_id)?;
         let evidence = self.list_evidence(task_id, 8)?;
-        Ok(Some(crate::task_continuation::build_continuation(
+        let mut package = crate::task_continuation::build_continuation(
             &task,
             &revision,
             &attempts,
             &waits,
             &evidence,
             task.updated_at,
-        )))
+        );
+        // Delegated children that have not completed remain explicit work of the parent, and a
+        // child completing its own assignment never marks the parent complete.
+        if task.state != TaskState::Completed {
+            for child in self
+                .list_children(task_id)?
+                .into_iter()
+                .filter(|child| child.state != TaskState::Completed)
+                .take(6)
+            {
+                let title: String = child.title.chars().take(80).collect();
+                package.remaining_work.push(format!(
+                    "child {}: {} — {}",
+                    child.id,
+                    child.state.code(),
+                    title
+                ));
+            }
+            package.remaining_work.truncate(12);
+            if package.remaining_work.is_empty() {
+                package
+                    .remaining_work
+                    .push("complete the objective and record verified evidence".into());
+            }
+        }
+        Ok(Some(package))
     }
 }
 
@@ -2547,6 +2572,38 @@ impl TaskStore for SqliteTaskStore {
                                 }
                             }
                         }
+                        // Transient automatic observations (process, test, CI, network, VRAM)
+                        // cannot be trusted across a restart: mark them observation-unavailable
+                        // instead of claiming the external operation is still running. Owner
+                        // approvals and other deterministic waits stay active as they are.
+                        let waits = load_active_waits_for_task(transaction, &id)?;
+                        for mut wait in waits {
+                            if wait.kind.is_transient_observation() && wait.automatic_observation {
+                                wait.state = WaitingConditionState::ObservationUnavailable;
+                                wait.last_observation =
+                                    Some("observation_unavailable_after_restart".into());
+                                wait.last_observed_at = Some(now);
+                                wait.updated_at = now;
+                                wait.record_revision = wait.record_revision.saturating_add(1);
+                                wait.seal();
+                                save_wait(transaction, &wait)?;
+                                append_activity(
+                                    transaction,
+                                    &TaskActivityEvent {
+                                        id: 0,
+                                        at: now,
+                                        task_id: Some(wait.task_id.clone()),
+                                        attempt_id: wait.attempt_id.clone(),
+                                        agent_id: wait.attempt_agent_id.clone(),
+                                        kind: "wait_observation_unavailable".into(),
+                                        confirmed: true,
+                                        summary_code: wait.kind.activity_key().into(),
+                                        detail: "observation_unavailable_after_restart".into(),
+                                    },
+                                )?;
+                                report.waits_observation_unavailable += 1;
+                            }
+                        }
                         task.current_attempt_id = None;
                         task.state = TaskState::Interrupted;
                         task.recovery_state = TaskRecoveryState::ReconcileRequired;
@@ -3143,12 +3200,31 @@ fn validate_text(field: &str, value: &str, limit: usize) -> Result<(), TaskError
             "{field} exceeds {limit} characters"
         )));
     }
-    if text_contains_secret_material(value) {
+    if text_contains_secret_material(value) || contains_credential_assignment(value) {
         return Err(TaskError::InvalidInput(format!(
             "{field} contains sensitive credential material and was not persisted"
         )));
     }
     Ok(())
+}
+
+/// Refuse token-like assignments (`api_key=...`, `password: ...`, ...) that do not appear inside
+/// a URL query string and therefore slip past the shared URL-focused detector.
+fn contains_credential_assignment(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    const MARKERS: [&str; 10] = [
+        "api_key=",
+        "api-key=",
+        "apikey=",
+        "access_token=",
+        "token=",
+        "secret=",
+        "password=",
+        "passwd=",
+        "authorization:",
+        "bearer ",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
 }
 
 fn bounded_text(value: &str, limit: usize) -> String {
