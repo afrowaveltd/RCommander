@@ -39,9 +39,9 @@ impl Model {
         permission: AgentToolPermission,
         now: i64,
     ) -> bool {
-        grants.iter().any(|grant| {
-            grant.covers_for(permission, agent, None, now) && grant.allows_task(None)
-        })
+        grants
+            .iter()
+            .any(|grant| grant.covers_for(permission, agent, None, now) && grant.allows_task(None))
     }
 
     /// Waiting/continuation tools currently offered to chat: only those whose independent scoped
@@ -67,12 +67,7 @@ impl Model {
                         now,
                     )
                 }
-                _ => Self::wait_tool_permission_allowed(
-                    &grants,
-                    &agent,
-                    tool.permission(),
-                    now,
-                ),
+                _ => Self::wait_tool_permission_allowed(&grants, &agent, tool.permission(), now),
             })
             .collect();
         if allowed.is_empty() {

@@ -12,9 +12,9 @@
 
 use rc_runtime::durable_tasks::TaskError;
 use rc_runtime::task_wait_service::{TaskWaitService, WaitTickReport};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -36,8 +36,7 @@ impl TaskWaitWorker {
     /// Spawn the single worker bound to the profile's waiting service.
     pub fn spawn(service: TaskWaitService) -> Self {
         let (command_sender, command_receiver) = mpsc::channel::<WorkerCommand>();
-        let (report_sender, report_receiver) =
-            mpsc::channel::<Result<WaitTickReport, TaskError>>();
+        let (report_sender, report_receiver) = mpsc::channel::<Result<WaitTickReport, TaskError>>();
         let in_flight = Arc::new(AtomicBool::new(false));
         let shutdown = Arc::new(AtomicBool::new(false));
         let worker_shutdown = Arc::clone(&shutdown);
@@ -53,14 +52,15 @@ impl TaskWaitWorker {
                             break;
                         }
                         WorkerCommand::Tick(service) => {
-                            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                service.tick()
-                            }))
-                            .unwrap_or_else(|_| {
-                                Err(TaskError::InvalidInput(
-                                    "waiting worker panicked during a bounded tick".into(),
-                                ))
-                            });
+                            let result =
+                                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                    service.tick()
+                                }))
+                                .unwrap_or_else(|_| {
+                                    Err(TaskError::InvalidInput(
+                                        "waiting worker panicked during a bounded tick".into(),
+                                    ))
+                                });
                             worker_in_flight.store(false, Ordering::SeqCst);
                             if report_sender.send(result).is_err() {
                                 break;
@@ -149,10 +149,10 @@ mod tests {
     use crate::model::Model;
     use rc_core::config::Settings;
     use rc_core::location::Location;
+    use rc_core::process_identity::ProcessStatus;
     use rc_runtime::durable_tasks::{
         AttemptRecord, DurableTaskRecord, TaskState, TaskStore, WaitKind,
     };
-    use rc_core::process_identity::ProcessStatus;
     use rc_runtime::session_store::SESSION_DATABASE_FILE;
     use rc_runtime::task_wait_service::{ProcessProbe, WaitServiceConfig};
     use std::sync::Mutex;
@@ -161,9 +161,9 @@ mod tests {
     fn profile_model(profile: &std::path::Path) -> Model {
         let workspace = profile.join("workspace");
         std::fs::create_dir_all(&workspace).unwrap();
-        let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
-        let strings =
-            crate::i18n::TranslatorStrings::discover(&locale_dir, "bg");
+        let locale_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+        let strings = crate::i18n::TranslatorStrings::discover(&locale_dir, "bg");
         Model::boot_in_profile(
             profile,
             Settings {
@@ -208,9 +208,16 @@ mod tests {
             .unwrap();
         store.create_task(&task, &revision).unwrap();
         let task = store
-            .transition_task(&task.id, task.record_revision, TaskState::Ready, now + 1, None)
+            .transition_task(
+                &task.id,
+                task.record_revision,
+                TaskState::Ready,
+                now + 1,
+                None,
+            )
             .unwrap();
-        let mut attempt = AttemptRecord::start("attempt:slow:1", &task.id, 1, "agent-a", now + 2).unwrap();
+        let mut attempt =
+            AttemptRecord::start("attempt:slow:1", &task.id, 1, "agent-a", now + 2).unwrap();
         attempt.seal();
         store.start_attempt(&attempt).unwrap();
         for index in 0..count {
@@ -234,7 +241,9 @@ mod tests {
             wait.next_check_at = Some(now + 10);
             wait.next_due_at = Some(now + 10);
             wait.seal();
-            store.register_task_wait(&wait, None, None, None, now + 10).unwrap();
+            store
+                .register_task_wait(&wait, None, None, None, now + 10)
+                .unwrap();
         }
     }
 
@@ -328,7 +337,10 @@ mod tests {
         let (service, probe) = test_service(&store, Duration::from_millis(60));
         let worker = TaskWaitWorker::spawn(service.clone());
         assert!(worker.request_tick(&service));
-        assert!(!worker.request_tick(&service), "bounded: one tick at a time");
+        assert!(
+            !worker.request_tick(&service),
+            "bounded: one tick at a time"
+        );
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut report = None;
         while Instant::now() < deadline && report.is_none() {

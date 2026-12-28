@@ -178,9 +178,9 @@ impl Model {
                         task_store.clone(),
                     );
                 self.task_wait_next_due_at = wait_service.store().next_wait_due_at().ok().flatten();
-                self.task_wait_worker = Some(crate::model::task_wait_worker::TaskWaitWorker::spawn(
-                    wait_service.clone(),
-                ));
+                self.task_wait_worker = Some(
+                    crate::model::task_wait_worker::TaskWaitWorker::spawn(wait_service.clone()),
+                );
                 self.task_wait_service = Some(wait_service);
                 self.durable_task_store = Some(task_store);
                 self.task_evidence_root = Some(self.config_file("task-evidence"));

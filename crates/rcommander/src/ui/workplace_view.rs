@@ -27,6 +27,16 @@ enum WorkplaceAction {
     LoadOlderActivity,
     OpenSetupGuide,
     Copy(String),
+    AcknowledgeEvent(String),
+    DismissEvent(String),
+    StopObservation(String),
+    ReviewContinuation(String),
+    ApproveContinuation(String),
+    DeclineContinuation(String),
+    DeferContinuation(String),
+    PreviewEvidence(String),
+    PreviewMoreEvidence,
+    ClearNotice,
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
@@ -127,7 +137,105 @@ fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceA
                 let _ = model.execute("cm_setupguide");
             }
             WorkplaceAction::Copy(text) => ctx.copy_text(text),
+            WorkplaceAction::AcknowledgeEvent(event_id) => {
+                let _ = model.owner_acknowledge_continuation_event(&event_id);
+            }
+            WorkplaceAction::DismissEvent(event_id) => {
+                let _ = model.owner_dismiss_continuation_event(&event_id);
+            }
+            WorkplaceAction::StopObservation(wait_id) => {
+                let _ = model.owner_stop_wait_observation(&wait_id);
+            }
+            WorkplaceAction::ReviewContinuation(event_id) => {
+                if let Err(error) = model.refresh_continuation_review(&event_id) {
+                    model.workplace.continuation_notice = Some(blocked_notice(
+                        error
+                            .blocks()
+                            .first()
+                            .map(|block| block.code().to_string())
+                            .unwrap_or_else(|| error.primary_code()),
+                    ));
+                }
+            }
+            WorkplaceAction::ApproveContinuation(event_id) => {
+                if let Err(error) = model.approve_continuation_from_review(&event_id, None) {
+                    if model.workplace.continuation_notice.is_none() {
+                        model.workplace.continuation_notice = Some(blocked_notice(
+                            error
+                                .blocks()
+                                .first()
+                                .map(|block| block.code().to_string())
+                                .unwrap_or_else(|| error.primary_code()),
+                        ));
+                    }
+                }
+            }
+            WorkplaceAction::DeclineContinuation(event_id) => {
+                if let Err(error) = model.owner_decline_continuation(&event_id, None) {
+                    model.workplace.continuation_notice = Some(blocked_notice(
+                        error
+                            .blocks()
+                            .first()
+                            .map(|block| block.code().to_string())
+                            .unwrap_or_else(|| error.primary_code()),
+                    ));
+                }
+            }
+            WorkplaceAction::DeferContinuation(event_id) => {
+                if let Err(error) = model.owner_defer_continuation(&event_id, None) {
+                    model.workplace.continuation_notice = Some(blocked_notice(
+                        error
+                            .blocks()
+                            .first()
+                            .map(|block| block.code().to_string())
+                            .unwrap_or_else(|| error.primary_code()),
+                    ));
+                }
+            }
+            WorkplaceAction::PreviewEvidence(evidence_id) => {
+                if let Err(code) = model.owner_preview_evidence(
+                    &evidence_id,
+                    0,
+                    rc_runtime::evidence_preview::DEFAULT_PREVIEW_BYTES,
+                ) {
+                    model.workplace.evidence_preview_error = Some(code);
+                    model.workplace.evidence_preview = None;
+                }
+            }
+            WorkplaceAction::PreviewMoreEvidence => {
+                if let Err(code) = model.owner_preview_more_evidence() {
+                    model.workplace.evidence_preview_error = Some(code);
+                }
+            }
+            WorkplaceAction::ClearNotice => {
+                model.workplace.continuation_notice = None;
+            }
         }
+    }
+}
+
+fn blocked_notice(code: String) -> crate::model::continuation::ContinuationNotice {
+    crate::model::continuation::ContinuationNotice {
+        outcome: "blocked".into(),
+        block_codes: vec![code],
+        ..Default::default()
+    }
+}
+
+fn lifecycle_icon(state: rc_runtime::workplace_tasks::WorkplaceLifecycleState) -> &'static str {
+    use rc_runtime::workplace_tasks::WorkplaceLifecycleState as S;
+    match state {
+        S::Waiting => "◌",
+        S::ObservationActive => "◉",
+        S::ObservationUnavailable => "⚠",
+        S::ResultAvailable => "◆",
+        S::AwaitingAcknowledgement => "!",
+        S::AwaitingOwnerDecision => "?",
+        S::ReadyForContinuation => "▸",
+        S::ContinuationBlocked => "⛔",
+        S::ReconciliationRequired => "⚠",
+        S::Continued => "✔",
+        S::Superseded => "✕",
     }
 }
 
@@ -1034,6 +1142,34 @@ fn draw_background_detail(
             .color(palette.hidden),
     );
     ui.heading(RichText::new(clip(&operation.title, 120)).strong());
+    if let Some(notice) = &model.workplace.continuation_notice {
+        ui.horizontal_wrapped(|ui| {
+            let color = if notice.outcome == "blocked" {
+                palette.warning
+            } else {
+                palette.directory
+            };
+            ui.label(RichText::new(model.t(&notice.message_key())).color(color));
+            if ui
+                .small_button(model.t("workplace.continuation.action.clear"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::ClearNotice);
+            }
+        });
+        if let Some(reply) = &notice.reply_summary {
+            wrapped(
+                ui,
+                RichText::new(format!(
+                    "{}: {}",
+                    model.t("workplace.continuation.reply_summary"),
+                    clip(reply, 240)
+                ))
+                .small()
+                .color(palette.hidden),
+            );
+        }
+    }
     field(
         ui,
         model,
@@ -1044,6 +1180,29 @@ fn draw_background_detail(
             model.t(&operation.state_key)
         ),
     );
+    field(
+        ui,
+        model,
+        "workplace.background.lifecycle",
+        &format!(
+            "{} {}",
+            lifecycle_icon(detail.lifecycle),
+            model.t(&detail.lifecycle_key)
+        ),
+    );
+    if let Some(decision_state) = &detail.latest_decision_state {
+        let key = rc_runtime::task_continuation_flow::ContinuationDecisionState::from_code(
+            decision_state,
+        )
+        .map(|state| state.label_key().to_string())
+        .unwrap_or_else(|| format!("workplace.continuation.state.{decision_state}"));
+        field(
+            ui,
+            model,
+            "workplace.background.decision_state",
+            &model.t(&key),
+        );
+    }
     if let Some(agent) = &operation.initiator_agent_id {
         ui.horizontal_wrapped(|ui| {
             ui.label(
@@ -1179,7 +1338,68 @@ fn draw_background_detail(
         model.t("workplace.background.result_none")
     };
     field(ui, model, "workplace.background.result", &result_text);
+    if !detail.continuation_blockers.is_empty() {
+        for block in &detail.continuation_blockers {
+            wrapped(
+                ui,
+                RichText::new(format!("⚠ {}", model.t(&block.message_key())))
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+    }
     ui.separator();
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.background.action_semantics"))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if let Some(event_id) = &detail.latest_event_id {
+            if detail.can_acknowledge_event
+                && ui
+                    .button(model.t("workplace.continuation.action.acknowledge"))
+                    .clicked()
+            {
+                actions.push(WorkplaceAction::AcknowledgeEvent(event_id.clone()));
+            }
+            if detail.can_dismiss_event
+                && ui
+                    .button(model.t("workplace.continuation.action.dismiss"))
+                    .clicked()
+            {
+                actions.push(WorkplaceAction::DismissEvent(event_id.clone()));
+            }
+            if ui
+                .button(model.t("workplace.continuation.action.review"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::ReviewContinuation(event_id.clone()));
+            }
+        }
+        if operation.can_stop_observation
+            && ui
+                .button(model.t("workplace.continuation.action.stop_observation"))
+                .clicked()
+        {
+            actions.push(WorkplaceAction::StopObservation(operation.id.clone()));
+        }
+    });
+    if operation.can_stop_observation {
+        wrapped(
+            ui,
+            RichText::new(model.t("workplace.background.stop_observation_hint"))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    if let Some(event_id) = &detail.latest_event_id
+        && let Some(review) = &model.workplace.continuation_review
+        && &review.event_id == event_id
+    {
+        draw_continuation_review(ui, model, palette, review, actions);
+    }
     wrapped(
         ui,
         RichText::new(model.t("workplace.background.can_stop_observation"))
@@ -1189,6 +1409,289 @@ fn draw_background_detail(
     wrapped(
         ui,
         RichText::new(model.t("workplace.background.cannot_terminate"))
+            .small()
+            .color(palette.hidden),
+    );
+}
+
+fn draw_continuation_review(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    review: &rc_runtime::task_continuation_flow::ContinuationReview,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    ui.separator();
+    ui.label(
+        RichText::new(model.t("workplace.continuation.review_title"))
+            .strong()
+            .color(palette.foreground),
+    );
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.continuation.ack_notice"))
+            .small()
+            .color(palette.hidden),
+    );
+    if let Some(agent) = &review.responsible_agent_id {
+        field(ui, model, "workplace.continuation.agent", agent);
+    }
+    field(
+        ui,
+        model,
+        "workplace.continuation.objective",
+        &clip(&review.objective, 240),
+    );
+    field(
+        ui,
+        model,
+        "workplace.continuation.revision",
+        &format!(
+            "{} (current: {})",
+            review.task_revision,
+            review
+                .current_task_revision
+                .map(|r| r.to_string())
+                .unwrap_or_else(|| "-".into())
+        ),
+    );
+    if let Some(attempt) = &review.previous_attempt_id {
+        field(
+            ui,
+            model,
+            "workplace.continuation.previous_attempt",
+            attempt,
+        );
+    }
+    field(
+        ui,
+        model,
+        "workplace.continuation.confirmed_outcome",
+        &format!("{} · {}", review.category, clip(&review.outcome, 100)),
+    );
+    if let Some(outcome) = &review.confirmed_wait_outcome {
+        field(
+            ui,
+            model,
+            "workplace.continuation.wait_observation",
+            &clip(outcome, 160),
+        );
+    }
+    if let Some(checkpoint) = &review.last_accepted_checkpoint {
+        field(
+            ui,
+            model,
+            "workplace.continuation.checkpoint",
+            &clip(checkpoint, 180),
+        );
+    }
+    if let Some(next) = &review.proposed_next_action {
+        field(
+            ui,
+            model,
+            "workplace.continuation.proposed_next_action",
+            &clip(next, 160),
+        );
+    }
+    if let Some(plan) = &review.provider_plan {
+        field(
+            ui,
+            model,
+            "workplace.continuation.provider_model",
+            &format!(
+                "{} / {} ({})",
+                plan.provider_id,
+                plan.model_id,
+                if plan.local {
+                    model.t("workplace.continuation.local")
+                } else {
+                    model.t("workplace.continuation.remote")
+                }
+            ),
+        );
+        field(
+            ui,
+            model,
+            "workplace.continuation.resources",
+            &format!("~{} tokens", plan.estimated_reservation_tokens),
+        );
+        field(
+            ui,
+            model,
+            "workplace.continuation.privacy",
+            &plan.privacy_summary,
+        );
+        field(ui, model, "workplace.continuation.cost", &plan.cost_summary);
+        field(
+            ui,
+            model,
+            "workplace.continuation.credentials",
+            &plan.credential_status,
+        );
+    } else {
+        wrapped(
+            ui,
+            RichText::new(model.t("workplace.continuation.no_provider_plan"))
+                .small()
+                .color(palette.warning),
+        );
+    }
+    if review.eligible {
+        ui.label(
+            RichText::new(model.t("workplace.continuation.eligible")).color(palette.directory),
+        );
+    } else {
+        for block in &review.blockers {
+            wrapped(
+                ui,
+                RichText::new(format!("⚠ {}", model.t(&block.message_key())))
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+    }
+    for omission in &review.omissions {
+        wrapped(
+            ui,
+            RichText::new(format!(
+                "{}: {} / {} · {} · {}",
+                omission.category,
+                model.t("workplace.continuation.returned"),
+                omission.returned,
+                omission.retrieval_ref,
+                if omission.safety_critical {
+                    model.t("workplace.continuation.safety_critical")
+                } else {
+                    model.t("workplace.continuation.supplementary")
+                }
+            ))
+            .small()
+            .color(if omission.safety_critical {
+                palette.warning
+            } else {
+                palette.hidden
+            }),
+        );
+    }
+    if !review.evidence_previews.is_empty() {
+        ui.label(RichText::new(model.t("workplace.continuation.evidence")).strong());
+        for preview in &review.evidence_previews {
+            wrapped(
+                ui,
+                RichText::new(format!(
+                    "{} · {} · {} · {}",
+                    preview.evidence_id,
+                    preview.kind,
+                    preview.verification_status,
+                    preview.integrity_status
+                ))
+                .small()
+                .color(if preview.is_verified() {
+                    palette.directory
+                } else {
+                    palette.warning
+                }),
+            );
+            egui::Frame::new()
+                .fill(palette.header_background)
+                .stroke(egui::Stroke::new(1.0, palette.panel_border))
+                .inner_margin(egui::Margin::same(6))
+                .show(ui, |ui| {
+                    wrapped(ui, RichText::new(clip(&preview.excerpt, 480)).monospace());
+                });
+            if ui
+                .small_button(model.t("workplace.continuation.action.inspect_evidence"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::PreviewEvidence(
+                    preview.evidence_id.clone(),
+                ));
+            }
+        }
+    }
+    if let Some(preview) = &model.workplace.evidence_preview {
+        ui.label(RichText::new(model.t("workplace.continuation.bounded_preview")).strong());
+        field(
+            ui,
+            model,
+            "workplace.continuation.preview_meta",
+            &format!(
+                "{} · {}/{} bytes · {} · {}",
+                preview.evidence_id,
+                preview.returned_bytes,
+                preview
+                    .size_bytes
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "?".into()),
+                preview.verification_status,
+                preview.integrity_status
+            ),
+        );
+        if let Some(exit) = preview.reported_exit_status {
+            field(
+                ui,
+                model,
+                "workplace.continuation.exit_status",
+                &exit.to_string(),
+            );
+        }
+        egui::Frame::new()
+            .fill(palette.header_background)
+            .stroke(egui::Stroke::new(1.0, palette.panel_border))
+            .inner_margin(egui::Margin::same(6))
+            .show(ui, |ui| {
+                wrapped(ui, RichText::new(clip(&preview.excerpt, 800)).monospace());
+            });
+        wrapped(
+            ui,
+            RichText::new(model.t("workplace.continuation.untrusted_excerpt"))
+                .small()
+                .color(palette.hidden),
+        );
+        if preview.further_content_available
+            && ui
+                .button(model.t("workplace.continuation.action.more_evidence"))
+                .clicked()
+        {
+            actions.push(WorkplaceAction::PreviewMoreEvidence);
+        }
+    }
+    if let Some(error) = &model.workplace.evidence_preview_error {
+        wrapped(
+            ui,
+            RichText::new(model.tf("workplace.continuation.preview_error", &[("code", error)]))
+                .small()
+                .color(palette.warning),
+        );
+    }
+    ui.horizontal_wrapped(|ui| {
+        let approve = ui.add_enabled(
+            review.eligible && review.provider_plan.is_some(),
+            egui::Button::new(model.t("workplace.continuation.action.approve")),
+        );
+        if approve.clicked() {
+            actions.push(WorkplaceAction::ApproveContinuation(
+                review.event_id.clone(),
+            ));
+        }
+        if ui
+            .button(model.t("workplace.continuation.action.decline"))
+            .clicked()
+        {
+            actions.push(WorkplaceAction::DeclineContinuation(
+                review.event_id.clone(),
+            ));
+        }
+        if ui
+            .button(model.t("workplace.continuation.action.defer"))
+            .clicked()
+        {
+            actions.push(WorkplaceAction::DeferContinuation(review.event_id.clone()));
+        }
+    });
+    wrapped(
+        ui,
+        RichText::new(model.t("workplace.continuation.approve_semantics"))
             .small()
             .color(palette.hidden),
     );

@@ -9,7 +9,6 @@ pub mod actions;
 pub mod agent_provider_tools;
 pub mod agent_wait_tools;
 pub mod agentworkspace;
-pub mod task_wait_worker;
 pub mod ai;
 pub mod ai_diagnostics;
 pub mod ai_wizard;
@@ -17,6 +16,7 @@ pub mod ai_wizard;
 /// module at every call site.
 pub mod developer;
 pub mod room;
+pub mod task_wait_worker;
 pub mod desktop_sound {
     pub use rc_core::desktop::Sound;
 }
@@ -32,6 +32,7 @@ pub mod chatpane;
 pub mod checkpoint;
 pub mod columns;
 pub mod commands;
+pub mod continuation;
 pub mod dialogs;
 pub mod dir_picker;
 pub mod durable_proposals;

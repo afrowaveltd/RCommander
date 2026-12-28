@@ -11,21 +11,19 @@ use rc_core::process_identity::ProcessStatus;
 use rc_core::providers::{ProviderConnection, ProviderKind, ResolvedModel};
 use rc_core::quota::QuotaLedger;
 use rc_llm::{ChatReply, ChatRequest, LlmError};
-use std::sync::atomic::AtomicI64;
 use rc_runtime::durable_tasks::{
     AttemptRecord, DurableTaskRecord, SqliteTaskStore, TaskState, TaskStore, WaitKind,
 };
-use rc_runtime::resource_coordination::{
-    ResourceCoordinator, ResourcePolicy, ResourceSnapshot,
-};
+use rc_runtime::resource_coordination::{ResourceCoordinator, ResourcePolicy, ResourceSnapshot};
 use rc_runtime::task_wait_service::{ProcessProbe, TaskWaitService, WaitRegistration};
 use rc_runtime::verification_admission::{
     LocalAdmission, ResourceDemand, admit_local, base_reservation_request, estimate_local_demand,
 };
-use rc_runtime::{Backend, Dispatcher, DispatchOutcome, DispatchRequest};
+use rc_runtime::{Backend, DispatchOutcome, DispatchRequest, Dispatcher};
 use rcommander::i18n::TranslatorStrings;
 use rcommander::model::Model;
 use std::path::Path;
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -104,7 +102,11 @@ impl CountingBackend {
 }
 
 impl Backend for CountingBackend {
-    fn chat(&self, _resolved: &ResolvedModel, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+    fn chat(
+        &self,
+        _resolved: &ResolvedModel,
+        request: &ChatRequest,
+    ) -> Result<ChatReply, LlmError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.prompts
             .lock()
@@ -112,7 +114,9 @@ impl Backend for CountingBackend {
             .push(request.messages.iter().map(|m| m.content.clone()).collect());
         let mut replies = self.replies.lock().unwrap();
         if replies.is_empty() {
-            return Err(LlmError::new("fake backend was asked more times than expected"));
+            return Err(LlmError::new(
+                "fake backend was asked more times than expected",
+            ));
         }
         Ok(ChatReply {
             content: replies.remove(0),
@@ -182,7 +186,11 @@ fn boot(profile: &Path) -> Model {
     )
 }
 
-fn running_task(store: &SqliteTaskStore, id: &str, agent: &str) -> (DurableTaskRecord, AttemptRecord) {
+fn running_task(
+    store: &SqliteTaskStore,
+    id: &str,
+    agent: &str,
+) -> (DurableTaskRecord, AttemptRecord) {
     let mut task = DurableTaskRecord::new(
         id,
         "Inference release fixture",
@@ -249,7 +257,11 @@ fn entering_an_external_wait_releases_real_dispatcher_quota_and_local_admission_
     let admitted_a = dispatcher
         .admit(&catalogue, &mut ledger, &request("agent-a-round"), NOW)
         .expect("agent A admission");
-    assert_eq!(ledger.outstanding().len(), 1, "A's quota reservation is live");
+    assert_eq!(
+        ledger.outstanding().len(),
+        1,
+        "A's quota reservation is live"
+    );
     let executed_a = dispatcher.execute(&admitted_a, &mut |resolved, chat| {
         backend.chat(resolved, chat)
     });
@@ -264,8 +276,11 @@ fn entering_an_external_wait_releases_real_dispatcher_quota_and_local_admission_
     // is retained: no local reservation, no quota-ledger lock/reservation, no DB transaction.
     let clock = Arc::new(AtomicI64::new(NOW));
     let clock_handle = clock.clone();
-    let service = TaskWaitService::new(store.clone(), Arc::new(move || clock_handle.load(Ordering::SeqCst)))
-        .with_process_probe(Arc::new(PendingProbe));
+    let service = TaskWaitService::new(
+        store.clone(),
+        Arc::new(move || clock_handle.load(Ordering::SeqCst)),
+    )
+    .with_process_probe(Arc::new(PendingProbe));
     let wait = service
         .register(
             WaitRegistration::process(
@@ -318,7 +333,9 @@ fn entering_an_external_wait_releases_real_dispatcher_quota_and_local_admission_
         NOW as u64 + 1,
     ) {
         LocalAdmission::Admitted(lease) => lease,
-        LocalAdmission::Blocked { block, .. } => panic!("B should obtain released capacity: {block:?}"),
+        LocalAdmission::Blocked { block, .. } => {
+            panic!("B should obtain released capacity: {block:?}")
+        }
     };
     let mut ledger = ledger.lock().unwrap();
     let admitted_b = dispatcher
@@ -332,7 +349,11 @@ fn entering_an_external_wait_releases_real_dispatcher_quota_and_local_admission_
     drop(ledger);
     lease_b.release(NOW as u64 + 2);
     assert_eq!(coordinator.lock().unwrap().active().count(), 0);
-    assert_eq!(backend.calls(), 2, "only the two authorized agent rounds called the model");
+    assert_eq!(
+        backend.calls(),
+        2,
+        "only the two authorized agent rounds called the model"
+    );
 
     // --- Tick the waiter while the process is still running: zero additional inference requests,
     // no quota reservation and no local reservation appear.
@@ -345,7 +366,13 @@ fn entering_an_external_wait_releases_real_dispatcher_quota_and_local_admission_
     assert_eq!(report.unchanged, 1);
     assert_eq!(backend.calls(), 2, "unchanged waiting uses zero inference");
     assert_eq!(coordinator.lock().unwrap().active().count(), 0);
-    assert!(service.store().load_wait("wait:inference-release").unwrap().is_some());
+    assert!(
+        service
+            .store()
+            .load_wait("wait:inference-release")
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[test]

@@ -50,6 +50,13 @@ pub struct WorkplaceState {
     pub detail_proposal: Option<WorkplaceProposalDetail>,
     pub detail_background: Option<WorkplaceBackgroundDetail>,
     pub detail_missing: bool,
+    /// Owner review for the currently inspected continuation event (session state; 2E.4).
+    pub continuation_review: Option<rc_runtime::task_continuation_flow::ContinuationReview>,
+    /// Last owner action outcome notice for the Workplace (session state).
+    pub continuation_notice: Option<crate::model::continuation::ContinuationNotice>,
+    /// Bounded evidence preview for the currently inspected result (session state).
+    pub evidence_preview: Option<rc_runtime::evidence_preview::EvidencePreview>,
+    pub evidence_preview_error: Option<String>,
     pub last_refresh_at: Option<i64>,
     pub storage_failure: Option<StorageFailure>,
     /// Latest startup reconciliation summary for the unobtrusive status line.
@@ -564,7 +571,10 @@ impl Model {
                 completed = Some(report);
             }
             if let Some(report) = completed {
-                changed = self.apply_task_wait_report(report).map(|r| r.changed()).unwrap_or(false);
+                changed = self
+                    .apply_task_wait_report(report)
+                    .map(|r| r.changed())
+                    .unwrap_or(false);
             }
         }
         let now = now_unix();
