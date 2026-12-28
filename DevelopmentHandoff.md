@@ -10094,3 +10094,62 @@ listener, delegation, GPU/RAM management or distributed scheduler. Recommended n
 an isolated live Hermes MCP trial against `rcommander external-mcp` (separate profile, no owner
 config edits) and/or symmetric RC→Hermes consultation request primitive; do not start before
 owner assignment.
+
+## 2026-12-28 — Milestone 2E.6: Hermes interoperability and bidirectional agent consultation
+
+**Original goal.** Verify the first real Hermes ↔ RCommander interoperability and build a
+minimal durable foundation for bidirectional agent consultation: (A) Hermes as client of
+`rcommander external-mcp`; (B) RCommander as initiator of a durable consultation or work
+request toward an external agent. Reuse existing 2E.5 infrastructure; no second scheduler,
+task store, permission database or agent copy. Preliminary investigations: actual installed
+Hermes capabilities, 2E.5 context overhead, revocation during pending work, intermittent
+Windows loopback failures.
+
+**Branch / remote.** `main`; code commit `cfe9f90e` (plus the separate loopback fixture fix
+`d992235b` from the preliminary investigation). Documentation commit and push follow after
+verification; hosted CI is checked for the exact pushed revisions before claiming green.
+
+**Changed files (summary).**
+- New: `crates/rc-runtime/src/agent_consultation.rs` (3,400+ lines service),
+  `crates/rc-runtime/src/agent_consultation/tests.rs` (16 tests),
+  `crates/rcommander/src/consultation_cli.rs`,
+  `Docs/ExternalConsultation-2E6-2026-12-28.md`,
+  `Docs/HermesInteroperabilityTestGuide-2E6-2026-12-28.md`,
+  `Docs/ExternalConsultationEngineeringAssessment-2E6-2026-12-28.md`.
+- Modified: `crates/rc-core/src/agent_tools.rs` (+2 permissions, counts 22/21, read-only
+  classification), `crates/rc-runtime/src/{external_sessions.rs, external_sessions/tests.rs,
+  session_store.rs, task_events.rs, durable_tasks.rs, lib.rs}`,
+  `crates/rcommander/src/{external_mcp.rs, lib.rs, main.rs, model/workplace.rs,
+  ui/workplace_view.rs}`, `crates/rcommander/tests/external_sessions_mcp.rs`, EN/CS/AR locale
+  trees, `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`,
+  `Docs/Workplace/README.md`.
+- Preserved unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and
+  `package-lock.json`.
+
+**Verification (Windows unless noted; isolated temp profiles, real SQLite, no network/provider):**
+- `cargo fmt --all --check` clean; `cargo clippy --locked --workspace --all-targets -- -D
+  warnings` exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: 93 targets, **4,803 passed, 0 failed, 45
+  ignored**, exit 0.
+- `cargo test --locked --workspace --all-targets --no-fail-fast`: 79 targets, **4,780 passed,
+  0 failed, 45 ignored**, exit 0.
+- Focused: `agent_consultation::tests` 16/16; deterministic concurrent revocation test 1/1;
+  `rcommander --test external_sessions_mcp` 4/4; `rc-core` permission test fixed after count
+  assertion failure (ALL 22, GRANTABLE 21).
+- Release build `cargo build --locked --workspace --release` exit 0 (7m45s); isolated-profile
+  release CLI smoke (`--version`, `consultations list --json`, `external-sessions list
+  --json`, `external-mcp --http` exit 2, stdio initialize JSON) all pass.
+- Installed Hermes (read-only, isolated `HERMES_HOME`): release `hermes mcp test rcommander`
+  exit 0, Connected ~3.5 s, 23 tools discovered, 31 lines / 2,497 B; `hermes acp --version`
+  1.1.2, `acp --check` OK exit 0. Hermes model-driven tool calls not run (no model-free tool
+  invocation; paid turn would need explicit owner approval).
+- WSL Debian: fmt clean; full workspace **4,909 passed, 0 failed, 55 ignored**, 93 targets,
+  exit 0.
+
+**Known risks / unresolved.** No live Hermes model-turn tool call or ACP session; Hermes probe
+is discovery only. Schema bumped to v8 (additive table); migration tested by full workspace.
+Measurements are fixture-only. Hosted CI for `cfe9f90e` and the documentation commit must be
+checked to completion before claiming green; the earlier 2E.5 docs CI run remains superseded.
+Next recommended limited milestone: a bounded colleague consultation round (independent first
+pass, sealed responses, explicit convergence/disagreement outcome) and/or a minimal ACP bridge
+for direction B with explicit owner-approved data-disclosure gates.

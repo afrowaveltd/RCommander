@@ -21917,3 +21917,71 @@ model download or owner-profile modification was used. Authoritative documentati
   clippy + release build, Windows authentication guard all success; optional live SFTP/UI
   snapshots skipped as designed). This documentation-only status commit follows that green code
   commit.
+
+## Milestone 2E.6 status — Hermes interoperability and bidirectional agent consultation
+
+Implemented and fixture-verified in isolated profiles; the installed Hermes MCP client was
+used read-only for the live connection/discovery probe. No paid provider inference, model
+download, active Hermes configuration change, owner-profile change, release or publication.
+
+- Core: `rc-runtime::agent_consultation` (durable consultation/work-request service; sealed
+  messages in schema v8 `agent_conversations`; request + reply durable tasks; existing waiting
+  service and continuation-event ledger; responder actions reply/accept/decline/defer/clarify/
+  result/fail; explicit owner acceptance for work results; origin task never auto-completed;
+  idempotency replay/conflict; duplicate/stale/correlation/cross-thread/expiry/revocation
+  checks; bounded payload/refs/turns/depth; secret refusal; independent opinions preserved).
+- Permissions: +`external.consultation.receive`, +`external.work_request.receive`
+  (ALL 22, GRANTABLE 21, external grantable 14). `ExternalSessionService` session identity,
+  observer availability and identity lookup; `ExternalOperation` 20 → 23 tools.
+- MCP/CLI: `rc_agent_inbox`, `rc_agent_message_ack`, `rc_agent_respond` over stdio;
+  `rcommander consultations list|inspect|create|answer-clarification|accept-result|cancel|expire`
+  owner CLI (versioned JSON, `--confirm` for state changes). Compact handshake default with
+  on-demand operation detail; policies/limits retained.
+- Workplace: conversations strip/detail, owner-attention marker, result verification/evidence,
+  bounded message list with data-only labels, accept-result and stop-waiting actions (not
+  external process termination), technical collapsible; EN/CS/AR both locale trees.
+- i18n: `workplace.conversation.*` and `workplace.event.category.agent_message_received` /
+  `agent_request_updated` labels in EN/CS/AR; locale trees identical.
+- Focused verification (Windows, temp profiles, on-disk SQLite):
+  `rc-runtime --lib agent_consultation::tests` **16 passed, 0 failed**;
+  `rc-runtime --lib external_sessions::tests` includes deterministic concurrent revocation
+  test (two independent SQLite connections/services + two barriers, no sleeps);
+  `rcommander --test external_sessions_mcp` **4 passed, 0 failed** (separate-process MCP
+  client/server + owner CLI approval/revocation, 23 tools, conversation/work-request flow).
+- Installed Hermes probe (actual Hermes MCP client, isolated `HERMES_HOME`, scratch
+  `RCOMMANDER_CONFIG_DIR`): release build `hermes mcp test rcommander` exit 0, `✓ Connected`
+  (3.5 s), `✓ Tools discovered: 23`, output 31 lines / 2,497 B. Debug build probe also exit 0,
+  23 tools. `hermes acp --version` = 1.1.2, `hermes acp --check` = "Hermes ACP check OK",
+  exit 0 (availability only; no ACP session negotiated). Model-free Hermes tool invocation is
+  not exposed by the installed CLI; live model-driven tool calls require an explicitly approved
+  paid turn and were not run. Full 14-step tool flow remains verified with the independent
+  compatible MCP client, not claimed as Hermes-model-driven.
+- Measurements (Windows debug test build, isolated warm profile, no network/inference):
+  compact handshake 5,701 B (expanded unauthenticated 8,398 B; 2E.5 compact was ~9.2 KB);
+  `tools/list` with 23 tools 13,230 B (standard MCP compatibility kept; transport bytes are
+  not all model context); capability summary 6,434 B; session request 1,072 B / ~4.1 ms;
+  20 submits ~434 ms (~21.7 ms each cold fixture run); execute 20 ~248 ms; result ~0.3 ms;
+  poll 20 events ~2.2 ms; idle handshake ~0.15 ms; consultation detail 1,794 B; work receipt
+  666 B; inbox with two messages 1,465 B. Fixture-only, not production guarantees.
+- Full Windows verification: `cargo fmt --all --check` clean;
+  `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0;
+  `cargo test --locked --workspace --no-fail-fast` exit 0 (**4,803 passed, 0 failed, 45
+  ignored**, 93 targets); `cargo test --locked --workspace --all-targets --no-fail-fast` exit 0
+  (**4,780 passed, 0 failed, 45 ignored**, 79 targets); `cargo build --locked --workspace
+  --release` exit 0 (7m45s).
+- WSL Debian (rustc/cargo 1.101.0, cached target): `cargo fmt --all --check` clean;
+  `cargo test --locked --workspace --no-fail-fast` exit 0 (**4,909 passed, 0 failed, 55
+  ignored**, 93 targets).
+- Release isolated-profile CLI smoke: `--version` OK; `consultations list --json` passive empty
+  list exit 0; `external-sessions list --json` passive empty list exit 0; `external-mcp --http`
+  refused exit 2 (stdio only); release `external-mcp` stdio initialize returned JSON.
+- Loopback fixture follow-up from 2E.5 investigation: separate commit `d992235b` sets accepted
+  Windows loopback sockets back to blocking mode after accept (accepted sockets inherit
+  non-blocking mode from the listener on Windows) and adds a split-request regression test in
+  `rc-research`; both `rc-research` and `generic_provider_acceptance` loopback fixtures use it.
+- Code commit: `cfe9f90e` (2E.6 implementation). Documentation commit follows. Hosted CI status
+  for this code commit is recorded below after verification.
+- Limits: no live Hermes model-turn tool call, no RC ACP client, no additional conversation
+  kinds, no attachments beyond bounded references, no automatic model resume/continuation, no
+  public listener, no social room or translation, no release publication. The Hermes probe is
+  connection + discovery evidence, not tool-execution evidence.

@@ -16669,3 +16669,49 @@ Implemented bounded scope:
   network listener, GPU/RAM management, distributed scheduler, Personal Chronicle, social/visitor
   rooms, SQL knowledge catalogue, executable plugins, media generation, Hermes/LocalMaxxer
   configuration changes, paid inference, model downloads or release publication.
+
+## Milestone 2E.6 — Hermes interoperability and bidirectional agent consultation (implemented and fixture-verified 2026-12-28)
+
+Owner-authorized extension of 2E.5. Scope: verify real Hermes interoperability and establish a
+minimal durable foundation for bidirectional agent consultation. Directions: (A) Hermes as a
+client of RCommander's stdio external MCP server; (B) RCommander as initiator of a durable
+consultation or work request toward an external agent. Reuses the existing durable task store,
+waiting service, continuation-event ledger, external sessions, permission registry and
+Workplace; no second scheduler, task store, permission database or agent infrastructure.
+
+Contracts and decisions:
+- New sealed conversation/message records in the existing profile session database (schema v8
+  `agent_conversations`); two kinds: `consultation` (non-binding opinion) and `work_request`
+  (obligation only after explicit responder `accept`; result needs explicit owner acceptance
+  before any task completion; originating task never auto-completed).
+- Responder actions: reply, accept, decline, defer, clarify, result, fail. Delivery,
+  acknowledgement, agreement and completion remain distinct states. Decline/defer are legitimate
+  outcomes.
+- Two new explicit permissions: `external.consultation.receive`, `external.work_request.receive`
+  (22 total, 21 grantable; 14 external grantable). Owner-only approval/acceptance/cancellation;
+  external client can never self-approve. Revocation blocks all conversation access immediately
+  while preserving durable task/message/evidence records.
+- Messages are untrusted `data_only` content; no transfer of credentials, private notes, hidden
+  configuration or model reasoning. Bounded payload (4,096 B), refs (16), turns (8), delegation
+  depth (3), correlation consistency, idempotency replay/conflict, expiry and stale-reference
+  checks.
+- Three new stdio MCP tools: `rc_agent_inbox`, `rc_agent_message_ack`, `rc_agent_respond`
+  (23 tools total). Owner CLI: `rcommander consultations list|inspect|create|answer-clarification|
+  accept-result|cancel|expire`. Compact handshake default (descriptions/schemas on demand)
+  reduces capability discovery from ~9.2 KB to 5,701 B.
+- Workplace conversations section/detail with owner accept-result and stop-waiting actions;
+  EN/CS/AR + RTL.
+- Transport boundary: installed Hermes MCP client is verified live for initialize + discovery
+  (`hermes mcp test rcommander`, 23 tools); model-driven Hermes tool calls were not run because
+  the installed CLI has no model-free tool-call path and a live turn would require a paid
+  provider. The full 14-step tool flow is verified with an independent compatible MCP client in
+  a real child process. Hermes ACP (`1.1.2`, `--check OK`) is available but not implemented or
+  negotiated in this milestone.
+- Out of scope and not started: autonomous agent fleet, automatic replay, remote shell, public
+  listener, Hermes configuration change, owner-profile change, new paid inference, model
+  download, additional conversation kinds (review_request/notice/error_report/social_message),
+  social room, automatic translation, media generation, release tag/publication.
+
+Authoritative docs: `Docs/ExternalConsultation-2E6-2026-12-28.md`,
+`Docs/HermesInteroperabilityTestGuide-2E6-2026-12-28.md`,
+`Docs/ExternalConsultationEngineeringAssessment-2E6-2026-12-28.md`.

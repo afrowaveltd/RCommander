@@ -101,3 +101,24 @@ The native view should use RC components and themes. The HTML is a design refere
 The mock-ups demonstrate navigation and sample state changes. They do not run
 commands, connect to agents, attach to terminals or implement the native window
 modes. Use the [implementation plan](../../ImplementationPlan.md) for scheduling.
+
+
+## External colleagues: consultations and work requests (Milestone 2E.6)
+
+The Workplace sidebar includes a **Consultations and work requests** strip beside external
+agent sessions. A row shows the conversation title, kind (consultation or work request), state
+and an owner-attention marker (`⚠` when owner review or action is needed). Selecting a row
+opens a detail pane that answers at a glance: who asked whom, whether delivery waits for an
+unavailable/revoked colleague, durable request/reply task states, turn usage, whether a result
+exists and is evidence-backed, whether the owner must review it, and the bounded message
+history (every external message is labelled **data only**).
+
+Owner actions are limited and explicit: **Accept result** appears only when a work result is
+waiting for owner review (it completes the reply task, never the originating task), and
+**Stop waiting** cancels the conversation's durable tasks without claiming to terminate the
+external agent process. A collapsible technical section shows conversation id, expiry,
+originating task and owner notes. Long message bodies wrap; the message pane scrolls within a
+fixed height so narrow and detached layouts remain usable; all labels exist in EN/CS/AR with
+RTL. The view is read-only until an explicit action, never starts inference, and reuses the
+same durable store, waiting service, continuation-event ledger and permission registry as the
+rest of RCommander.
