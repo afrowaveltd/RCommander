@@ -35,6 +35,9 @@ pub fn run(args: &[String]) -> Option<i32> {
     if first == "config" {
         return Some(run_config(&args[1..]));
     }
+    if matches!(first, "tasks" | "waits" | "events") {
+        return crate::continuation_cli::run(args);
+    }
     if !matches!(first, "providers" | "models" | "resources") {
         return None;
     }

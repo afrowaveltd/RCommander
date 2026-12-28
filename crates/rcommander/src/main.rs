@@ -20,6 +20,9 @@ USAGE:
     rcommander providers list|inspect <id>|test <id>|diagnose <id> [--json] [--allow-remote]
     rcommander models list [--json]
     rcommander resources status [--json]
+    rcommander tasks list|inspect <id>|continuation <id>|continuation-section <id> <section> [--json]
+    rcommander waits list|inspect <id>|register ...|stop-observation <id> [--json] [--confirm]
+    rcommander events list|inspect <id>|acknowledge <id>|cancel <id> [--json] [--confirm]
     rcommander config list|search <intent>|inspect <step>|diagnose <step>|preview <step> <json>|apply <step> <json> [--json]
     rcommander --help | --version
 
