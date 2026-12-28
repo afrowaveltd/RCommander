@@ -3355,15 +3355,48 @@ pub fn evaluate_process_observation(
     }
 }
 
-/// Evaluate a scheduled/deadline wait deterministically. A deadline never proves completion.
+/// Evaluate a scheduled/deadline wait deterministically (2E.3 investigation 1.3).
+///
+/// Rules, independent of when the observation happens (delayed observation, suspension or
+/// restart see the same timestamps):
+///
+/// * scheduled time **before** the deadline (`scheduled_at < deadline_at`) or without a
+///   deadline: once `now >= scheduled_at` the scheduled event is reached → `Satisfied`, even if
+///   the observation is late and the deadline has also passed in the meantime (the event
+///   happened before the waiting limit expired);
+/// * scheduled time **after** the deadline (`scheduled_at > deadline_at`): at `now >= deadline_at`
+///   the waiting period expired before the scheduled point → `TimedOut`, even if `now` is also
+///   past the scheduled time;
+/// * identical scheduled time and deadline: the scheduled instant wins at the exact boundary
+///   (`now >= scheduled_at` → `Satisfied`), before that it is pending;
+/// * no scheduled time: `now >= deadline_at` → `TimedOut`;
+/// * before either timestamp: pending. A clock moving backwards simply yields pending again for
+///   an active wait; terminal outcomes already recorded are never rewritten;
+/// * `TimedOut` is never completion evidence for an external operation and never creates a
+///   verified result.
 pub fn evaluate_time_observation(
     now: i64,
     deadline_at: Option<i64>,
     scheduled_at: Option<i64>,
 ) -> WaitObservation {
-    if scheduled_at.is_some_and(|at| now >= at) {
-        return WaitObservation::Satisfied {
-            detail: "scheduled_time_reached".into(),
+    if let Some(at) = scheduled_at {
+        let deadline_first = deadline_at.is_some_and(|deadline| deadline < at);
+        if deadline_first {
+            let deadline = deadline_at.expect("checked above");
+            if now >= deadline {
+                return WaitObservation::TimedOut;
+            }
+            return WaitObservation::Pending {
+                detail: "scheduled_time_not_reached".into(),
+            };
+        }
+        if now >= at {
+            return WaitObservation::Satisfied {
+                detail: "scheduled_time_reached".into(),
+            };
+        }
+        return WaitObservation::Pending {
+            detail: "scheduled_time_not_reached".into(),
         };
     }
     if deadline_at.is_some_and(|deadline| now >= deadline) {

@@ -1917,3 +1917,111 @@ fn continuation_events_are_atomic_idempotent_and_deliver_until_acknowledged() {
     let task2_after = reopened.load_task("task:events-2").unwrap().unwrap();
     assert_ne!(task2_after.state, TaskState::Completed);
 }
+
+#[test]
+fn time_observation_ordering_is_deterministic_across_deadline_suspension_and_clock_movement() {
+    // Scheduled before deadline: reached scheduled time wins even when observed late past both.
+    assert_eq!(
+        evaluate_time_observation(50, Some(100), Some(60)),
+        WaitObservation::Pending {
+            detail: "scheduled_time_not_reached".into()
+        }
+    );
+    assert_eq!(
+        evaluate_time_observation(60, Some(100), Some(60)),
+        WaitObservation::Satisfied {
+            detail: "scheduled_time_reached".into()
+        }
+    );
+    assert_eq!(
+        evaluate_time_observation(10_000, Some(100), Some(60)),
+        WaitObservation::Satisfied {
+            detail: "scheduled_time_reached".into()
+        },
+        "delayed observation after suspension still sees the scheduled event before the deadline"
+    );
+    // Scheduled after deadline: the deadline expires first and a late observation never turns it
+    // into success.
+    assert_eq!(
+        evaluate_time_observation(99, Some(100), Some(200)),
+        WaitObservation::Pending {
+            detail: "scheduled_time_not_reached".into()
+        }
+    );
+    assert_eq!(
+        evaluate_time_observation(100, Some(100), Some(200)),
+        WaitObservation::TimedOut
+    );
+    assert_eq!(
+        evaluate_time_observation(10_000, Some(100), Some(200)),
+        WaitObservation::TimedOut
+    );
+    // Identical timestamps: the scheduled instant wins exactly at the boundary.
+    assert_eq!(
+        evaluate_time_observation(99, Some(100), Some(100)),
+        WaitObservation::Pending {
+            detail: "scheduled_time_not_reached".into()
+        }
+    );
+    assert_eq!(
+        evaluate_time_observation(100, Some(100), Some(100)),
+        WaitObservation::Satisfied {
+            detail: "scheduled_time_reached".into()
+        }
+    );
+    // Deadline only, and clock movement backwards keeps an active wait pending.
+    assert_eq!(
+        evaluate_time_observation(150, Some(100), None),
+        WaitObservation::TimedOut
+    );
+    assert_eq!(
+        evaluate_time_observation(90, Some(100), None),
+        WaitObservation::Pending {
+            detail: "scheduled_time_not_reached".into()
+        }
+    );
+    assert_eq!(
+        evaluate_time_observation(40, Some(100), Some(60)),
+        WaitObservation::Pending {
+            detail: "scheduled_time_not_reached".into()
+        },
+        "a clock moving backwards keeps an active wait pending, never falsely satisfied"
+    );
+    // Timeout never produces a result reference through the store's timeout path.
+    let (_dir, store) = store();
+    let task = create(&store, "task:time-order", 10);
+    let ready = store
+        .transition_task(&task.id, task.record_revision, TaskState::Ready, 11, None)
+        .unwrap();
+    store
+        .transition_task(
+            &task.id,
+            ready.record_revision,
+            TaskState::Waiting,
+            12,
+            None,
+        )
+        .unwrap();
+    let mut wait = WaitingConditionRecord::new(
+        "wait:time-order",
+        &task.id,
+        None,
+        WaitKind::ScheduledTime,
+        "scheduled check with deadline",
+        12,
+    )
+    .unwrap();
+    wait.task_revision = 1;
+    wait.deadline_at = Some(100);
+    wait.event_source = WaitEventSource::Time { at: 200 };
+    wait.seal();
+    store.create_wait(&wait).unwrap();
+    let timed_out = store
+        .observe_wait("wait:time-order", None, &WaitObservation::TimedOut, 10_000)
+        .unwrap();
+    assert_eq!(timed_out.outcome, WaitObservationOutcome::TimedOut);
+    assert!(timed_out.result.is_none());
+    let task_after = store.load_task(&task.id).unwrap().unwrap();
+    assert_eq!(task_after.state, TaskState::AwaitingOwner);
+    assert!(task_after.latest_result.is_none());
+}
