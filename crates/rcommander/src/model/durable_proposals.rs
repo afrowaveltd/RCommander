@@ -173,6 +173,12 @@ impl Model {
                         );
                     }
                 }
+                let wait_service =
+                    rc_runtime::task_wait_service::TaskWaitService::with_system_clock(
+                        task_store.clone(),
+                    );
+                self.task_wait_next_due_at = wait_service.store().next_wait_due_at().ok().flatten();
+                self.task_wait_service = Some(wait_service);
                 self.durable_task_store = Some(task_store);
                 self.task_evidence_root = Some(self.config_file("task-evidence"));
                 self.durable_proposal_store = Some(store.clone());

@@ -1806,6 +1806,17 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_durable_proposal_recovery() {
             ctx.request_repaint_after(std::time::Duration::from_millis(30));
         }
+        // The deterministic waiting service is ticked by the GUI loop independently of
+        // Workplace visibility. Between persisted due slots it requests no wake-up; an unchanged
+        // wait causes no database record write and no model inference.
+        if self.model.poll_task_waits(1) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
+        if let Some(due) = self.model.next_task_wait_due_at() {
+            let now = chrono::Local::now().timestamp();
+            let delay = (due - now).clamp(1, 3600) as u64;
+            ctx.request_repaint_after(std::time::Duration::from_secs(delay));
+        }
         // Workplace refreshes its bounded snapshot at a calm interval only while visible.
         if self.model.poll_workplace(3)
             || self.model.any_panel_shows_workplace()

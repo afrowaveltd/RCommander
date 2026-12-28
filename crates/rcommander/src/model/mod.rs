@@ -846,6 +846,13 @@ pub struct Model {
     pub durable_task_store: Option<rc_runtime::durable_tasks::SqliteTaskStore>,
     /// Result of the one startup task/attempt reconciliation pass.
     pub durable_task_reconcile_report: Option<rc_runtime::durable_tasks::ReconciliationReport>,
+    /// Shared deterministic waiting service over the profile task store (Milestone 2E.3). It
+    /// observes supported conditions without model inference; the GUI only schedules ticks.
+    pub task_wait_service: Option<rc_runtime::task_wait_service::TaskWaitService>,
+    /// Last wall-clock second when the GUI polled the waiting service.
+    pub task_wait_last_poll_at: Option<i64>,
+    /// Next persisted scheduler due slot, used only to schedule the GUI wake-up timer.
+    pub task_wait_next_due_at: Option<i64>,
     /// Profile directory holding large evidence files referenced by task evidence records.
     pub task_evidence_root: Option<std::path::PathBuf>,
     /// Read-only selection and filter state of the native Workplace view.
@@ -1290,6 +1297,9 @@ impl Model {
             durable_recovered_ids: std::collections::BTreeSet::new(),
             durable_task_store: None,
             durable_task_reconcile_report: None,
+            task_wait_service: None,
+            task_wait_last_poll_at: None,
+            task_wait_next_due_at: None,
             task_evidence_root: None,
             workplace: workplace::WorkplaceState::default(),
             durable_recovery_status: None,

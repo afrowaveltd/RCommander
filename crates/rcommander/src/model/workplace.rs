@@ -307,7 +307,9 @@ impl Model {
                 self.workplace.last_refresh_at = Some(now);
             }
             Err(error) => {
-                self.workplace.storage_failure = Some(error.failure());
+                self.workplace.storage_failure = Some(StorageFailure {
+                    code: error.code().to_string(),
+                });
                 return;
             }
         }
@@ -461,6 +463,81 @@ impl Model {
     pub fn clear_workplace_agent_filter(&mut self) {
         if self.workplace.agent_filter.take().is_some() {
             self.refresh_workplace();
+        }
+    }
+
+    /// The shared deterministic waiting service when the profile database is available.
+    pub fn task_wait_service(&self) -> Option<&rc_runtime::task_wait_service::TaskWaitService> {
+        self.task_wait_service.as_ref()
+    }
+
+    /// Register a durable wait through the shared waiting service and refresh Workplace.
+    pub fn register_task_wait(
+        &mut self,
+        registration: rc_runtime::task_wait_service::WaitRegistration,
+    ) -> Result<rc_runtime::durable_tasks::WaitingConditionRecord, TaskError> {
+        let Some(service) = self.task_wait_service.clone() else {
+            return Err(TaskError::Storage(
+                rc_runtime::session_store::StorageError::Unavailable(
+                    "task storage unavailable".into(),
+                ),
+            ));
+        };
+        let wait = service.register(registration)?;
+        self.task_wait_next_due_at = service.store().next_wait_due_at().ok().flatten();
+        if self.any_panel_shows_workplace() || self.show_workplace_window {
+            self.refresh_workplace();
+        }
+        Ok(wait)
+    }
+
+    /// Next GUI wake-up time for the waiting service, if any automatic wait is pending.
+    pub fn next_task_wait_due_at(&self) -> Option<i64> {
+        self.task_wait_next_due_at
+    }
+
+    /// Perform one bounded waiting-service tick immediately. No inference is involved; the
+    /// waiter only observes persisted conditions and publishes durable continuation events.
+    pub fn tick_task_waits_now(
+        &mut self,
+    ) -> Result<rc_runtime::task_wait_service::WaitTickReport, TaskError> {
+        let Some(service) = self.task_wait_service.clone() else {
+            return Err(TaskError::Storage(
+                rc_runtime::session_store::StorageError::Unavailable(
+                    "task storage unavailable".into(),
+                ),
+            ));
+        };
+        let report = service.tick()?;
+        self.task_wait_next_due_at = report.next_due_at;
+        self.task_wait_last_poll_at = Some(now_unix());
+        if report.changed() && (self.any_panel_shows_workplace() || self.show_workplace_window) {
+            self.refresh_workplace();
+        }
+        Ok(report)
+    }
+
+    /// Calm periodic waiter poll used by the GUI loop. It runs regardless of whether Workplace
+    /// is visible, is bounded to one poll per `min_interval_seconds`, never starts inference and
+    /// never executes pending commands. Returns true when a meaningful change was observed.
+    pub fn poll_task_waits(&mut self, min_interval_seconds: i64) -> bool {
+        if self.task_wait_service.is_none() {
+            return false;
+        }
+        let now = now_unix();
+        if let Some(last) = self.task_wait_last_poll_at
+            && now.saturating_sub(last) < min_interval_seconds.max(1)
+        {
+            return false;
+        }
+        match self.tick_task_waits_now() {
+            Ok(report) => report.changed(),
+            Err(error) => {
+                self.workplace.storage_failure = Some(StorageFailure {
+                    code: error.code().to_string(),
+                });
+                false
+            }
         }
     }
 
