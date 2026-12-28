@@ -1628,6 +1628,67 @@ impl SqliteTaskStore {
             .map_err(TaskError::Storage)
     }
 
+    /// Publish a durable event for an outbound/inbound agent conversation (Milestone 2E.6).
+    /// Reuses the same sealed continuation-event ledger; `event_key` is stable per conversation
+    /// message/state so redelivery is idempotent and never a second event log.
+    pub fn publish_agent_conversation_event(
+        &self,
+        task_id: &str,
+        category: ContinuationEventCategory,
+        event_key: &str,
+        outcome: &str,
+        detail: &str,
+        recipient: &str,
+        evidence_refs: &[String],
+        now: i64,
+    ) -> Result<ContinuationEventRecord, TaskError> {
+        if !matches!(
+            category,
+            ContinuationEventCategory::AgentMessageReceived
+                | ContinuationEventCategory::AgentRequestUpdated
+        ) {
+            return Err(TaskError::InvalidInput(
+                "agent conversation event category is not supported".into(),
+            ));
+        }
+        let outcome = bounded_text(outcome, MAX_EVENT_OUTCOME_CHARS);
+        let detail = bounded_text(detail, 120);
+        self.database
+            .write(|transaction| {
+                let Some(task) = fetch_task(transaction, task_id)? else {
+                    return Err(StorageError::NotFound(task_id.to_string()));
+                };
+                let requires_reconciliation = task_requires_reconciliation(&task);
+                let summary = bounded_text(
+                    &format!("{} — {}", task.title, detail),
+                    MAX_EVENT_SUMMARY_CHARS,
+                );
+                let event_key = bounded_text(event_key, 240);
+                insert_continuation_event_tx(
+                    transaction,
+                    ContinuationEventDraft {
+                        waiting_id: None,
+                        task_id: task.id.clone(),
+                        task_revision: task.current_revision,
+                        attempt_id: task.current_attempt_id.clone(),
+                        agent_id: task.responsible_agent_id.clone(),
+                        recipient: bounded_text(recipient, 120),
+                        category,
+                        outcome,
+                        observed_at: now,
+                        evidence_refs: evidence_refs.iter().take(8).cloned().collect(),
+                        summary,
+                        required_next_action: Some("owner_review_agent_communication".into()),
+                        requires_reconciliation,
+                        fenced: false,
+                        event_key,
+                    },
+                    now,
+                )
+            })
+            .map_err(TaskError::Storage)
+    }
+
     /// Record that an already-unavailable observation must stop because evidence is permanently
     /// untrustworthy (identity replaced, revoked permission, exited without exit code). Preserves
     /// the wait record, task and external operation; writes once only.
@@ -4366,6 +4427,12 @@ fn wait_required_next_action(
         ContinuationEventCategory::TaskReconciliationRequired => Some("reconcile_interrupted_task"),
         ContinuationEventCategory::TaskCompleted => None,
         ContinuationEventCategory::TaskFailed => Some("owner_review_failed_task"),
+        ContinuationEventCategory::AgentMessageReceived => {
+            Some("review_agent_message_as_data_only")
+        }
+        ContinuationEventCategory::AgentRequestUpdated => {
+            Some("owner_review_agent_conversation_update")
+        }
     }
 }
 

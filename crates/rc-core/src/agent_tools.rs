@@ -94,11 +94,17 @@ pub enum AgentToolPermission {
     /// Retrieve bounded evidence content for an authorized external session task.
     #[serde(rename = "external.evidence.retrieve")]
     ExternalEvidenceRetrieve,
+    /// Receive and answer owner-approved consultations addressed to this external agent.
+    #[serde(rename = "external.consultation.receive")]
+    ExternalConsultationReceive,
+    /// Receive bounded work requests and accept, decline, defer or report on them.
+    #[serde(rename = "external.work_request.receive")]
+    ExternalWorkRequestReceive,
 }
 
 impl AgentToolPermission {
     /// Every defined permission, in the stable order used by the UI and tests.
-    pub const ALL: [AgentToolPermission; 20] = [
+    pub const ALL: [AgentToolPermission; 22] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -119,6 +125,8 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalTaskDetach,
         AgentToolPermission::ExternalTaskInspect,
         AgentToolPermission::ExternalEvidenceRetrieve,
+        AgentToolPermission::ExternalConsultationReceive,
+        AgentToolPermission::ExternalWorkRequestReceive,
     ];
 
     /// The permissions a read-only inspection surface may expose for granting.
@@ -133,7 +141,7 @@ impl AgentToolPermission {
 
     /// The permissions the owner UI may grant. Active provider operations remain reserved and are
     /// never offered; waiting/continuation permissions are separate, least-privilege capabilities.
-    pub const GRANTABLE: [AgentToolPermission; 19] = [
+    pub const GRANTABLE: [AgentToolPermission; 21] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -153,6 +161,8 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalTaskDetach,
         AgentToolPermission::ExternalTaskInspect,
         AgentToolPermission::ExternalEvidenceRetrieve,
+        AgentToolPermission::ExternalConsultationReceive,
+        AgentToolPermission::ExternalWorkRequestReceive,
     ];
 
     /// Stable machine-readable code (also used in audit notes and denial results).
@@ -178,6 +188,8 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalTaskDetach => "external.task.detach",
             AgentToolPermission::ExternalTaskInspect => "external.task.inspect",
             AgentToolPermission::ExternalEvidenceRetrieve => "external.evidence.retrieve",
+            AgentToolPermission::ExternalConsultationReceive => "external.consultation.receive",
+            AgentToolPermission::ExternalWorkRequestReceive => "external.work_request.receive",
         }
     }
 
@@ -221,6 +233,12 @@ impl AgentToolPermission {
             }
             AgentToolPermission::ExternalEvidenceRetrieve => {
                 "agent.tools.permission.external_evidence_retrieve"
+            }
+            AgentToolPermission::ExternalConsultationReceive => {
+                "agent.tools.permission.external_consultation_receive"
+            }
+            AgentToolPermission::ExternalWorkRequestReceive => {
+                "agent.tools.permission.external_work_request_receive"
             }
         }
     }
@@ -268,6 +286,12 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalEvidenceRetrieve => {
                 "agent.tools.permission.external_evidence_retrieve.help"
             }
+            AgentToolPermission::ExternalConsultationReceive => {
+                "agent.tools.permission.external_consultation_receive.help"
+            }
+            AgentToolPermission::ExternalWorkRequestReceive => {
+                "agent.tools.permission.external_work_request_receive.help"
+            }
         }
     }
 
@@ -289,6 +313,8 @@ impl AgentToolPermission {
                 | AgentToolPermission::ExternalTaskSubmit
                 | AgentToolPermission::ExternalTaskAttach
                 | AgentToolPermission::ExternalTaskDetach
+                | AgentToolPermission::ExternalConsultationReceive
+                | AgentToolPermission::ExternalWorkRequestReceive
         )
     }
 }
@@ -1777,12 +1803,14 @@ mod tests {
         assert!(!AgentToolPermission::WaitObserveRegister.is_read_only());
         assert!(!AgentToolPermission::ContinuationEventAcknowledge.is_read_only());
         assert!(AgentToolPermission::WaitOwnInspect.is_read_only());
-        assert_eq!(AgentToolPermission::GRANTABLE.len(), 19);
-        assert_eq!(AgentToolPermission::ALL.len(), 20);
+        assert_eq!(AgentToolPermission::GRANTABLE.len(), 21);
+        assert_eq!(AgentToolPermission::ALL.len(), 22);
         assert!(!AgentToolPermission::ExternalTaskSubmit.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskAttach.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskDetach.is_read_only());
         assert!(AgentToolPermission::ExternalTaskInspect.is_read_only());
         assert!(AgentToolPermission::ExternalEvidenceRetrieve.is_read_only());
+        assert!(!AgentToolPermission::ExternalConsultationReceive.is_read_only());
+        assert!(!AgentToolPermission::ExternalWorkRequestReceive.is_read_only());
     }
 }

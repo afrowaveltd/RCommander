@@ -42,6 +42,9 @@ enum WorkplaceAction {
     RejectExternal(String),
     RevokeExternal(String),
     CloseExternal(String),
+    SelectConversation(String),
+    AcceptWorkResult(String),
+    CancelConversation(String),
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
@@ -230,6 +233,15 @@ fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceA
             WorkplaceAction::CloseExternal(id) => {
                 model.close_workplace_external_session(&id);
             }
+            WorkplaceAction::SelectConversation(id) => {
+                model.select_workplace_conversation(&id);
+            }
+            WorkplaceAction::AcceptWorkResult(id) => {
+                model.accept_workplace_work_result(&id);
+            }
+            WorkplaceAction::CancelConversation(id) => {
+                model.cancel_workplace_conversation(&id);
+            }
         }
     }
 }
@@ -411,6 +423,40 @@ fn draw_overview(
                     .clicked()
                 {
                     actions.push(WorkplaceAction::SelectExternal(session.id.clone()));
+                }
+            }
+        });
+    }
+    if !state.conversations.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(model.t("workplace.conversation.section")).strong());
+            for conversation in &state.conversations {
+                let selected = matches!(
+                    &state.selection,
+                    WorkplaceSelection::Conversation(id) if id == &conversation.id
+                );
+                let label = format!(
+                    "{} {} · {} · {}",
+                    if conversation.needs_owner {
+                        "⚠"
+                    } else {
+                        "•"
+                    },
+                    clip(&conversation.title, 32),
+                    model.t(&conversation.kind_key),
+                    model.t(&conversation.state_key),
+                );
+                let mut button = egui::Button::new(label);
+                if selected {
+                    button = button.fill(palette.selected_background);
+                }
+                if ui
+                    .add(button)
+                    .on_hover_text(model.t("workplace.conversation.detail"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::SelectConversation(conversation.id.clone()));
                 }
             }
         });
@@ -677,6 +723,13 @@ fn draw_detail(
                     draw_missing(ui, model, palette);
                 }
             }
+            WorkplaceSelection::Conversation(_) => {
+                if let Some(detail) = &state.detail_conversation {
+                    draw_conversation_detail(ui, model, palette, detail, actions)
+                } else {
+                    draw_missing(ui, model, palette);
+                }
+            }
         });
 }
 
@@ -887,6 +940,199 @@ fn draw_external_detail(
                 .color(palette.warning),
         );
     }
+}
+
+fn draw_conversation_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    detail: &rc_runtime::agent_consultation::ConversationDetail,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let conversation = &detail.conversation;
+    ui.label(RichText::new(&conversation.title).strong().size(18.0));
+    ui.label(
+        RichText::new(format!(
+            "{} · {}",
+            model.t(&conversation.kind_key),
+            model.t(&conversation.state_key)
+        ))
+        .small()
+        .color(palette.hidden),
+    );
+    field(
+        ui,
+        model,
+        "workplace.conversation.requester",
+        &conversation.requester_agent_id,
+    );
+    field(
+        ui,
+        model,
+        "workplace.conversation.responder",
+        &format!(
+            "{} ({})",
+            conversation.responder_agent_id,
+            conversation
+                .responder_session_state
+                .as_deref()
+                .unwrap_or("unknown")
+        ),
+    );
+    field(
+        ui,
+        model,
+        "workplace.conversation.tasks",
+        &format!(
+            "{} · {}",
+            conversation.request_task_state, conversation.reply_task_state
+        ),
+    );
+    field(
+        ui,
+        model,
+        "workplace.conversation.turns",
+        &format!("{}/{}", conversation.turns_used, conversation.max_turns),
+    );
+    if conversation.response_expected {
+        ui.label(
+            RichText::new(model.t("workplace.conversation.waiting_response"))
+                .small()
+                .color(palette.warning),
+        );
+    }
+    if conversation.delivery_waits_for_recipient {
+        ui.label(
+            RichText::new(model.t("workplace.conversation.delivery_waiting"))
+                .small()
+                .color(palette.warning),
+        );
+    }
+    if conversation.needs_owner {
+        ui.label(
+            RichText::new(model.t("workplace.conversation.needs_owner"))
+                .strong()
+                .color(palette.warning),
+        );
+        for reason in &detail.needs_owner_reasons {
+            ui.label(format!("  • {reason}"));
+        }
+    }
+    if let Some(result) = &detail.result_summary {
+        ui.add_space(4.0);
+        ui.label(RichText::new(model.t("workplace.conversation.result")).strong());
+        ui.label(RichText::new(result));
+        if detail.result_verified {
+            ui.label(
+                RichText::new(model.t("workplace.conversation.result_verified"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+    }
+    if !detail.evidence_refs.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(model.t("workplace.conversation.evidence")).strong());
+        for reference in &detail.evidence_refs {
+            ui.label(RichText::new(reference).small());
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(model.t("workplace.conversation.messages")).strong());
+    egui::ScrollArea::vertical()
+        .id_salt("workplace_conversation_messages")
+        .max_height(220.0)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for message in &detail.messages {
+                ui.group(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "{} → {}",
+                                message.sender_agent_id, message.recipient_agent_id
+                            ))
+                            .strong()
+                            .small(),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}",
+                                model.t(&message.kind_key),
+                                model.t(&message.delivery_key)
+                            ))
+                            .small()
+                            .color(palette.hidden),
+                        );
+                        if message.content_trust == "data_only" {
+                            ui.label(
+                                RichText::new(model.t("workplace.conversation.data_only"))
+                                    .small()
+                                    .color(palette.warning),
+                            );
+                        }
+                    });
+                    if !message.body.is_empty() {
+                        ui.label(RichText::new(&message.body));
+                    }
+                    if !message.evidence_refs.is_empty() {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}: {}",
+                                model.t("workplace.conversation.evidence"),
+                                message.evidence_refs.join(", ")
+                            ))
+                            .small(),
+                        );
+                    }
+                });
+            }
+        });
+    ui.horizontal_wrapped(|ui| {
+        if conversation.state_code == "result_received"
+            && ui
+                .button(model.t("workplace.conversation.action.accept_result"))
+                .clicked()
+        {
+            actions.push(WorkplaceAction::AcceptWorkResult(conversation.id.clone()));
+        }
+        if !matches!(
+            conversation.state_code.as_str(),
+            "completed" | "declined" | "failed" | "expired" | "cancelled"
+        ) && ui
+            .button(model.t("workplace.conversation.action.cancel"))
+            .clicked()
+        {
+            actions.push(WorkplaceAction::CancelConversation(conversation.id.clone()));
+        }
+    });
+    if let Some(notice) = &model.workplace.conversation_notice {
+        let key = match notice.as_str() {
+            "accepted" => "workplace.conversation.notice.accepted",
+            "cancelled" => "workplace.conversation.notice.cancelled",
+            _ => "workplace.conversation.notice.blocked",
+        };
+        ui.label(
+            RichText::new(model.tf(key, &[("code", notice)]))
+                .small()
+                .color(palette.warning),
+        );
+    }
+    ui.collapsing(model.t("workplace.conversation.technical"), |ui| {
+        field(ui, model, "workplace.conversation.id", &conversation.id);
+        field(
+            ui,
+            model,
+            "workplace.conversation.expiry",
+            &conversation.expires_at.to_string(),
+        );
+        if let Some(task) = &conversation.originating_task_id {
+            field(ui, model, "workplace.conversation.origin_task", task);
+        }
+        for note in &detail.owner_notes {
+            ui.label(RichText::new(note).small());
+        }
+    });
 }
 
 fn draw_missing(ui: &mut egui::Ui, model: &Model, palette: &Palette) {

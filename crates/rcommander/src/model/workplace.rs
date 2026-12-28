@@ -6,6 +6,9 @@
 
 use super::Model;
 use rc_core::audit::AuditLog;
+use rc_runtime::agent_consultation::{
+    AgentConsultationService, ConversationDetail, ConversationSummary,
+};
 use rc_runtime::agent_provider_tools::SharedAuditSink;
 use rc_runtime::durable_tasks::{TaskError, TaskState, TaskStore};
 use rc_runtime::external_sessions::{
@@ -36,6 +39,7 @@ pub enum WorkplaceSelection {
     Proposal(String),
     Background(String),
     ExternalSession(String),
+    Conversation(String),
 }
 
 /// Cached presentation state of the Workplace view. Purely session state.
@@ -61,6 +65,10 @@ pub struct WorkplaceState {
     pub detail_external: Option<ExternalSessionDetail>,
     /// Last external-session owner action outcome code (session state; never contains secrets).
     pub external_notice: Option<String>,
+    /// Durable consultations and work requests with external colleagues (Milestone 2E.6).
+    pub conversations: Vec<rc_runtime::agent_consultation::ConversationSummary>,
+    pub detail_conversation: Option<rc_runtime::agent_consultation::ConversationDetail>,
+    pub conversation_notice: Option<String>,
     /// Owner review for the currently inspected continuation event (session state; 2E.4).
     pub continuation_review: Option<rc_runtime::task_continuation_flow::ContinuationReview>,
     /// Last owner action outcome notice for the Workplace (session state).
@@ -187,6 +195,87 @@ impl Model {
             .map_err(|error| StorageFailure {
                 code: error.code().to_string(),
             })
+    }
+
+    /// Open the profile-bound durable consultation service (Milestone 2E.6).
+    pub fn consultation_service(&self) -> Result<AgentConsultationService, StorageFailure> {
+        let external = self.external_session_service()?;
+        let store = external.store().clone();
+        let audit = SharedAuditSink::new(AuditLog::new(self.config_file("audit.log"), true));
+        Ok(AgentConsultationService::new(store, external).with_audit(Some(audit)))
+    }
+
+    /// Bounded list of durable consultations and work requests for the Workplace.
+    pub fn workplace_conversations(&self) -> Result<Vec<ConversationSummary>, StorageFailure> {
+        let service = self.consultation_service()?;
+        service
+            .list_owner_views(now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn workplace_conversation_detail(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<ConversationDetail>, StorageFailure> {
+        let service = self.consultation_service()?;
+        service
+            .owner_detail(conversation_id, now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn select_workplace_conversation(&mut self, conversation_id: &str) {
+        self.workplace.selection = WorkplaceSelection::Conversation(conversation_id.to_string());
+        self.workplace.conversation_notice = None;
+        self.refresh_workplace_selection();
+    }
+
+    /// Accept an external work result after owner review. Never accepts a consultation answer.
+    pub fn accept_workplace_work_result(&mut self, conversation_id: &str) {
+        let outcome = self
+            .consultation_service()
+            .and_then(|service| {
+                service
+                    .accept_work_result(
+                        conversation_id,
+                        "owner",
+                        Some("accepted in Workplace"),
+                        now_unix(),
+                    )
+                    .map_err(|error| StorageFailure {
+                        code: error.code().to_string(),
+                    })
+            })
+            .map(|_| "accepted".to_string())
+            .unwrap_or_else(|failure| failure.code);
+        self.workplace.conversation_notice = Some(outcome);
+        self.refresh_workplace();
+    }
+
+    /// Stop waiting on a conversation and cancel its durable tasks. This does not terminate an
+    /// external agent process.
+    pub fn cancel_workplace_conversation(&mut self, conversation_id: &str) {
+        let outcome = self
+            .consultation_service()
+            .and_then(|service| {
+                service
+                    .cancel_conversation(
+                        conversation_id,
+                        "owner",
+                        Some("cancelled in Workplace"),
+                        now_unix(),
+                    )
+                    .map_err(|error| StorageFailure {
+                        code: error.code().to_string(),
+                    })
+            })
+            .map(|_| "cancelled".to_string())
+            .unwrap_or_else(|failure| failure.code);
+        self.workplace.conversation_notice = Some(outcome);
+        self.refresh_workplace();
     }
 
     pub fn workplace_external_detail(
@@ -450,6 +539,7 @@ impl Model {
                 self.workplace.storage_failure = None;
                 self.workplace.external_sessions =
                     self.workplace_external_sessions().unwrap_or_default();
+                self.workplace.conversations = self.workplace_conversations().unwrap_or_default();
                 self.workplace.last_refresh_at = Some(now);
             }
             Err(error) => {
@@ -469,6 +559,7 @@ impl Model {
             self.workplace.detail_proposal = None;
             self.workplace.detail_background = None;
             self.workplace.detail_external = None;
+            self.workplace.detail_conversation = None;
         }
     }
 
@@ -748,6 +839,7 @@ impl Model {
         self.workplace.detail_proposal = None;
         self.workplace.detail_background = None;
         self.workplace.detail_external = None;
+        self.workplace.detail_conversation = None;
         self.workplace.detail_missing = false;
         match self.workplace.selection.clone() {
             WorkplaceSelection::None => {}
@@ -778,6 +870,13 @@ impl Model {
             WorkplaceSelection::ExternalSession(session_id) => {
                 match self.workplace_external_detail(&session_id) {
                     Ok(Some(detail)) => self.workplace.detail_external = Some(detail),
+                    Ok(None) => self.workplace.detail_missing = true,
+                    Err(failure) => self.workplace.storage_failure = Some(failure),
+                }
+            }
+            WorkplaceSelection::Conversation(conversation_id) => {
+                match self.workplace_conversation_detail(&conversation_id) {
+                    Ok(Some(detail)) => self.workplace.detail_conversation = Some(detail),
                     Ok(None) => self.workplace.detail_missing = true,
                     Err(failure) => self.workplace.storage_failure = Some(failure),
                 }

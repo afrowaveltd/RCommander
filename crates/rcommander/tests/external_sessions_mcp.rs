@@ -529,3 +529,324 @@ fn interoperability_measurements_are_recorded_on_a_fixture_profile() {
         views.len()
     );
 }
+
+fn owner_consultations(profile: &std::path::Path, args: &[&str]) -> (Value, i32) {
+    let output = Command::new(bin())
+        .arg("consultations")
+        .args(args)
+        .arg("--json")
+        .env("RCOMMANDER_CONFIG_DIR", profile)
+        .output()
+        .expect("run consultations CLI");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "non-JSON CLI output: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (value, output.status.code().unwrap_or(-1))
+}
+
+#[test]
+fn separate_process_external_agent_handles_durable_consultations_and_work_requests() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    let init = client.initialize();
+    assert_eq!(init["serverInfo"]["name"], "rcommander-external");
+
+    let tools = client.request("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<String> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+    for expected in ["rc_agent_inbox", "rc_agent_message_ack", "rc_agent_respond"] {
+        assert!(names.contains(&expected.to_string()), "missing {expected}");
+    }
+    assert_eq!(names.len(), 23);
+
+    let (unauth, is_error) = client.tool("rc_handshake", json!({}));
+    assert!(!is_error);
+    let inbox_cap = unauth["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "rc_agent_inbox")
+        .unwrap();
+    assert_eq!(inbox_cap["state"], "supported_but_unauthorized");
+    assert!(inbox_cap.get("required_permissions").is_none());
+    assert_eq!(unauth["capability_detail"]["format"], "compact");
+    let (inbox_detail, is_error) =
+        client.tool("rc_handshake", json!({"operation": "rc_agent_inbox"}));
+    assert!(!is_error);
+    assert_eq!(
+        inbox_detail["requested_operation"]["required_permissions"][0],
+        "external.consultation.receive"
+    );
+
+    let (request, is_error) = client.tool(
+        "rc_session_request",
+        json!({
+            "client_id": "hermes-2e6-fixture",
+            "client_instance_id": "hermes-2e6-fixture-1",
+            "display_name": "Hermes 2E.6 fixture client",
+            "transport": "stdio_mcp",
+            "logical_agent_id": "hermes.fixture",
+            "requested_permissions": [
+                "external.consultation.receive",
+                "external.work_request.receive"
+            ],
+            "requested_task_types": ["capability_summary"],
+            "requested_duration_seconds": 3600,
+            "note": "Milestone 2E.6 separate-process fixture"
+        }),
+    );
+    assert!(!is_error, "{request}");
+    let session_id = request["session_id"].as_str().unwrap().to_string();
+    let creds = credentials(&request, "hermes-2e6-fixture", "hermes-2e6-fixture-1");
+
+    // The external client cannot approve itself; a separate owner CLI process approves the scope.
+    let (approved, code) = owner_cli(
+        profile.path(),
+        &[
+            "approve",
+            &session_id,
+            "--permissions",
+            "external.consultation.receive,external.work_request.receive",
+            "--task-types",
+            "capability_summary",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{approved}");
+
+    let (handshake, is_error) = client.tool("rc_handshake", merge_credentials(json!({}), &creds));
+    assert!(!is_error);
+    let inbox_cap = handshake["capabilities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "rc_agent_inbox")
+        .unwrap();
+    assert_eq!(inbox_cap["state"], "implemented");
+
+    // Owner creates a durable consultation while the client is connected but idle.
+    let (created, code) = owner_consultations(
+        profile.path(),
+        &[
+            "create",
+            "--kind",
+            "consultation",
+            "--session-id",
+            &session_id,
+            "--title",
+            "Independent fixture assessment",
+            "--body",
+            "Please independently assess whether this proposed fixture allocation is reasonable.",
+            "--idempotency-key",
+            "cli-consult-1",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{created}");
+    let conversation_id = created["data"]["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let request_message_id = created["data"]["request_message_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let (inbox, is_error) = client.tool(
+        "rc_agent_inbox",
+        merge_credentials(json!({"limit": 10}), &creds),
+    );
+    assert!(!is_error, "{inbox}");
+    assert_eq!(inbox["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox["messages"][0]["id"], request_message_id);
+    assert_eq!(inbox["messages"][0]["content_trust"], "data_only");
+    assert!(
+        inbox["messages"][0]["body"]
+            .as_str()
+            .unwrap()
+            .contains("fixture allocation")
+    );
+
+    let (ack, is_error) = client.tool(
+        "rc_agent_message_ack",
+        merge_credentials(json!({"message_id": request_message_id}), &creds),
+    );
+    assert!(!is_error, "{ack}");
+    assert_eq!(ack["acknowledgement_is_not_acceptance"], true);
+    assert_eq!(ack["conversation"]["state"], "acknowledged");
+
+    let (answer, is_error) = client.tool(
+        "rc_agent_respond",
+        merge_credentials(
+            json!({
+                "conversation_id": conversation_id,
+                "in_reply_to": request_message_id,
+                "idempotency_key": "mcp-reply-1",
+                "action": "reply",
+                "text": "Assessment: the fixture allocation is reasonable."
+            }),
+            &creds,
+        ),
+    );
+    assert!(!is_error, "{answer}");
+    assert_eq!(answer["state"], "answered");
+    assert_eq!(answer["content_trust"], "data_only");
+
+    let (inspected, code) = owner_consultations(profile.path(), &["inspect", &conversation_id]);
+    assert_eq!(code, 0, "{inspected}");
+    assert_eq!(inspected["data"]["conversation"]["state"], "answered");
+    assert_eq!(
+        inspected["data"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|message| message["direction"] == "inbound")
+            .count(),
+        1
+    );
+
+    // Work request: acceptance is explicit, result awaits owner acceptance, then completes.
+    let (work, code) = owner_consultations(
+        profile.path(),
+        &[
+            "create",
+            "--kind",
+            "work_request",
+            "--session-id",
+            &session_id,
+            "--title",
+            "Prepare deterministic fixture report",
+            "--body",
+            "Bounded fixture work.",
+            "--deliverable",
+            "A deterministic fixture report",
+            "--scope",
+            "fixture workspace",
+            "--idempotency-key",
+            "cli-work-1",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{work}");
+    let work_id = work["data"]["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let work_message_id = work["data"]["request_message_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (inbox, is_error) = client.tool(
+        "rc_agent_inbox",
+        merge_credentials(json!({"limit": 10}), &creds),
+    );
+    assert!(!is_error, "{inbox}");
+    assert_eq!(inbox["messages"].as_array().unwrap().len(), 1);
+    let (early, is_error) = client.tool(
+        "rc_agent_respond",
+        merge_credentials(
+            json!({
+                "conversation_id": work_id,
+                "in_reply_to": work_message_id,
+                "idempotency_key": "mcp-early",
+                "action": "result",
+                "text": "Result without accepting."
+            }),
+            &creds,
+        ),
+    );
+    assert!(is_error);
+    assert_eq!(early["error"]["code"], "work_not_accepted");
+    let (accepted, is_error) = client.tool(
+        "rc_agent_respond",
+        merge_credentials(
+            json!({
+                "conversation_id": work_id,
+                "in_reply_to": work_message_id,
+                "idempotency_key": "mcp-accept",
+                "action": "accept"
+            }),
+            &creds,
+        ),
+    );
+    assert!(!is_error, "{accepted}");
+    assert_eq!(accepted["state"], "accepted");
+    let (result, is_error) = client.tool(
+        "rc_agent_respond",
+        merge_credentials(
+            json!({
+                "conversation_id": work_id,
+                "in_reply_to": work_message_id,
+                "idempotency_key": "mcp-result",
+                "action": "result",
+                "text": "Fixture report delivered with deterministic evidence.",
+                "evidence_refs": ["evidence:fixture:report"],
+                "artifact_refs": ["artifact:fixture:report"]
+            }),
+            &creds,
+        ),
+    );
+    assert!(!is_error, "{result}");
+    assert_eq!(result["state"], "result_received");
+    let (inspected, code) = owner_consultations(profile.path(), &["inspect", &work_id]);
+    assert_eq!(code, 0, "{inspected}");
+    assert_eq!(
+        inspected["data"]["conversation"]["state"],
+        "result_received"
+    );
+    assert_eq!(inspected["data"]["conversation"]["needs_owner"], true);
+    assert_eq!(inspected["data"]["result_verified"], true);
+    assert!(
+        !inspected["data"]["evidence_refs"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let (accepted_result, code) = owner_consultations(
+        profile.path(),
+        &[
+            "accept-result",
+            &work_id,
+            "--reason",
+            "verified fixture deliverable",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{accepted_result}");
+    assert_eq!(accepted_result["data"]["state"], "completed");
+    let (inspected, _) = owner_consultations(profile.path(), &["inspect", &work_id]);
+    assert_eq!(inspected["data"]["conversation"]["state"], "completed");
+    assert_eq!(inspected["data"]["reply_task_state"], "completed");
+
+    // Revocation blocks further external access while durable records remain available.
+    let (revoked, code) = owner_cli(
+        profile.path(),
+        &[
+            "revoke",
+            &session_id,
+            "--reason",
+            "fixture revoke",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{revoked}");
+    let (denied, is_error) = client.tool(
+        "rc_agent_inbox",
+        merge_credentials(json!({"limit": 10}), &creds),
+    );
+    assert!(is_error);
+    assert_eq!(denied["error"]["code"], "session_revoked");
+    let (inspected, _) = owner_consultations(profile.path(), &["inspect", &work_id]);
+    assert_eq!(inspected["data"]["conversation"]["state"], "completed");
+
+    client.shutdown();
+}

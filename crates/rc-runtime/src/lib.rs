@@ -23,6 +23,7 @@
 //! 6. if the intent cannot be persisted, the request is not sent at all.
 
 pub mod agent_browser;
+pub mod agent_consultation;
 pub mod agent_inbox;
 pub mod agent_provider;
 pub mod agent_provider_tools;

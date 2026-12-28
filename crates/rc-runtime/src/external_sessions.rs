@@ -60,7 +60,7 @@ pub const DEFAULT_EVIDENCE_WINDOW: usize = 2_048;
 /// The permissions an external session may request. Provider repair/active operations and the
 /// owner-only surfaces are intentionally absent: an external agent gets only external task,
 /// evidence, waiting and continuation capabilities.
-pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 12] = [
+pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 14] = [
     AgentToolPermission::ExternalTaskSubmit,
     AgentToolPermission::ExternalTaskAttach,
     AgentToolPermission::ExternalTaskDetach,
@@ -73,7 +73,23 @@ pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 12] = [
     AgentToolPermission::ContinuationEventAcknowledge,
     AgentToolPermission::ContinuationInspect,
     AgentToolPermission::ContinuationEvidenceRetrieve,
+    AgentToolPermission::ExternalConsultationReceive,
+    AgentToolPermission::ExternalWorkRequestReceive,
 ];
+
+/// Safe, non-secret external session identity for other RC services (such as the outbound
+/// consultation service). It never contains the secret hash or client secret.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExternalSessionIdentity {
+    pub session_id: String,
+    pub client_id: String,
+    pub client_instance_id: String,
+    pub logical_agent_id: String,
+    pub state: ExternalSessionState,
+    pub expires_at: Option<i64>,
+    pub permissions: Vec<AgentToolPermission>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -752,10 +768,13 @@ pub enum ExternalOperation {
     EventAck,
     ContinuationInspect,
     ContinuationSection,
+    AgentInbox,
+    AgentMessageAck,
+    AgentRespond,
 }
 
 impl ExternalOperation {
-    pub const ALL: [ExternalOperation; 20] = [
+    pub const ALL: [ExternalOperation; 23] = [
         Self::Handshake,
         Self::SessionRequest,
         Self::SessionStatus,
@@ -776,6 +795,9 @@ impl ExternalOperation {
         Self::EventAck,
         Self::ContinuationInspect,
         Self::ContinuationSection,
+        Self::AgentInbox,
+        Self::AgentMessageAck,
+        Self::AgentRespond,
     ];
 
     pub fn tool_name(self) -> &'static str {
@@ -800,6 +822,9 @@ impl ExternalOperation {
             Self::EventAck => "rc_event_ack",
             Self::ContinuationInspect => "rc_continuation_inspect",
             Self::ContinuationSection => "rc_continuation_section",
+            Self::AgentInbox => "rc_agent_inbox",
+            Self::AgentMessageAck => "rc_agent_message_ack",
+            Self::AgentRespond => "rc_agent_respond",
         }
     }
 
@@ -826,6 +851,19 @@ impl ExternalOperation {
             Self::EventAck => Some(AgentToolPermission::ContinuationEventAcknowledge),
             Self::ContinuationInspect => Some(AgentToolPermission::ContinuationInspect),
             Self::ContinuationSection => Some(AgentToolPermission::ContinuationEvidenceRetrieve),
+            // Consultation and work-request tools choose their permission per conversation kind;
+            // the conversation service enforces it after authenticating the session.
+            Self::AgentInbox | Self::AgentMessageAck | Self::AgentRespond => None,
+        }
+    }
+
+    pub fn any_permissions(self) -> Vec<AgentToolPermission> {
+        match self {
+            Self::AgentInbox | Self::AgentMessageAck | Self::AgentRespond => vec![
+                AgentToolPermission::ExternalConsultationReceive,
+                AgentToolPermission::ExternalWorkRequestReceive,
+            ],
+            other => other.permission().into_iter().collect(),
         }
     }
 
@@ -840,6 +878,8 @@ impl ExternalOperation {
                 | Self::WaitRegister
                 | Self::WaitStopObservation
                 | Self::EventAck
+                | Self::AgentMessageAck
+                | Self::AgentRespond
         )
     }
 
@@ -904,6 +944,15 @@ impl ExternalOperation {
             }
             Self::ContinuationSection => {
                 "Retrieve one bounded section of omitted continuation information for an authorized task."
+            }
+            Self::AgentInbox => {
+                "Drain bounded durable messages addressed to this session (consultations, work requests, clarifications). Receiving is data only, not agreement or permission."
+            }
+            Self::AgentMessageAck => {
+                "Acknowledge receipt of one durable agent message addressed to this session. Acknowledgement is not acceptance, approval or completion."
+            }
+            Self::AgentRespond => {
+                "Respond to a durable consultation or work request: reply, accept, decline, defer, clarify, return a result or report failure. Requires the receive permission for the conversation kind."
             }
         }
     }
@@ -1128,6 +1177,50 @@ impl ExternalOperation {
                 "required": ["session_id", "client_id", "client_instance_id", "client_secret", "task_id", "section"],
                 "additionalProperties": false
             }),
+            Self::AgentInbox => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret"],
+                "additionalProperties": false
+            }),
+            Self::AgentMessageAck => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "message_id": {"type": "string"}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret", "message_id"],
+                "additionalProperties": false
+            }),
+            Self::AgentRespond => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "conversation_id": {"type": "string"},
+                    "in_reply_to": {"type": "string"},
+                    "idempotency_key": {"type": "string"},
+                    "action": {"type": "string", "enum": ["reply", "accept", "decline", "defer", "clarify", "result", "fail"]},
+                    "text": {"type": "string", "maxLength": 4096},
+                    "correlation_id": {"type": "string"},
+                    "artifact_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+                    "evidence_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+                    "language": {"type": "string"}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret", "conversation_id", "in_reply_to", "idempotency_key", "action"],
+                "additionalProperties": false
+            }),
         }
     }
 }
@@ -1195,6 +1288,70 @@ impl ExternalSessionService {
 
     pub fn observer_available(&self) -> bool {
         self.observer_available
+    }
+
+    fn identity_of(&self, record: &ExternalSessionRecord) -> ExternalSessionIdentity {
+        ExternalSessionIdentity {
+            session_id: record.id.clone(),
+            client_id: record.client.client_id.clone(),
+            client_instance_id: record.client.client_instance_id.clone(),
+            logical_agent_id: record.client.logical_agent_id.clone(),
+            state: record.state,
+            expires_at: record.expires_at,
+            permissions: record.granted_permissions(),
+        }
+    }
+
+    /// Authenticate an active external session for a local service operation.
+    pub fn authenticate_active_identity(
+        &self,
+        credentials: &ExternalSessionCredentials,
+        now: i64,
+    ) -> Result<ExternalSessionIdentity, ExternalSessionError> {
+        let record = self.authenticate_active(credentials, now)?;
+        Ok(self.identity_of(&record))
+    }
+
+    /// Owner-side session lookup by id for addressing outbound work and consulting status.
+    /// Expired sessions are persisted as expired; revoked/closed sessions remain terminal.
+    pub fn session_identity(
+        &self,
+        session_id: &str,
+        now: i64,
+    ) -> Result<Option<ExternalSessionIdentity>, ExternalSessionError> {
+        let Some(record) = self.load_session(session_id)? else {
+            return Ok(None);
+        };
+        if record.profile_id != self.profile_id {
+            return Err(ExternalSessionError::new(
+                "cross_profile_denied",
+                "The session belongs to another profile.",
+            ));
+        }
+        if record.state != ExternalSessionState::Expired
+            && !record.state.is_terminal()
+            && record.expires_at.is_some_and(|expires| now >= expires)
+        {
+            let (updated, ()) = self.mutate_session(session_id, now, |record| {
+                record.state = ExternalSessionState::Expired;
+                record.state_reason = Some("session_expired".into());
+                if let Some(scope) = &mut record.granted {
+                    scope.grant.revoked = true;
+                }
+                Ok(())
+            })?;
+            return Ok(Some(self.identity_of(&updated)));
+        }
+        if record.state == ExternalSessionState::Revoked {
+            return Ok(Some(self.identity_of(&record)));
+        }
+        if record.state == ExternalSessionState::Closed {
+            return Ok(Some(self.identity_of(&record)));
+        }
+        if record.state == ExternalSessionState::Rejected {
+            return Ok(Some(self.identity_of(&record)));
+        }
+        Ok(Some(self.identity_of(&record)))
     }
 
     fn audit(&self, operation: &str, target: &str, verdict: Verdict, note: &str) {
@@ -2643,29 +2800,44 @@ impl ExternalSessionService {
         let mut capabilities = Vec::new();
         for operation in ExternalOperation::ALL {
             let state = if operation.implemented() {
-                match operation.permission() {
-                    None => "implemented",
-                    Some(permission) => match &authenticated {
-                        Some(record) if self.session_can(record, permission, now) => "implemented",
+                let required = operation.any_permissions();
+                if required.is_empty() {
+                    "implemented"
+                } else {
+                    match &authenticated {
+                        Some(record)
+                            if required
+                                .iter()
+                                .any(|permission| self.session_can(record, *permission, now)) =>
+                        {
+                            "implemented"
+                        }
                         _ => "supported_but_unauthorized",
-                    },
+                    }
                 }
             } else {
                 "unavailable"
             };
-            let mut entry = json!({
-                "id": operation.tool_name(),
-                "kind": "operation",
-                "state": state,
-                "required_permissions": operation.permission().map(|p| vec![p.code()]).unwrap_or_default(),
-                "mutates_state": operation.mutates_state(),
-                "description": operation.description(),
-            });
-            if include_schemas && state == "implemented" {
-                entry["input_schema"] = operation.input_schema();
+            let entry = if include_schemas && state == "implemented" {
+                json!({
+                    "id": operation.tool_name(),
+                    "kind": "operation",
+                    "state": state,
+                    "required_permissions": operation.any_permissions().iter().map(|p| p.code()).collect::<Vec<_>>(),
+                    "mutates_state": operation.mutates_state(),
+                    "description": operation.description(),
+                    "input_schema": operation.input_schema(),
+                })
             } else {
-                entry["schema_omitted"] = json!(true);
-            }
+                // Compact discovery by default: one stable identifier and its state per
+                // operation. Descriptions, required permissions and schemas are fetched on
+                // demand with `rc_handshake { operation: "<id>" }`.
+                json!({
+                    "id": operation.tool_name(),
+                    "state": state,
+                    "mutates_state": operation.mutates_state(),
+                })
+            };
             capabilities.push(entry);
         }
         for extra in [
@@ -2700,17 +2872,25 @@ impl ExternalSessionService {
         let requested_operation = operation.map(|id| {
             match ExternalOperation::parse_tool_name(id) {
                 Some(found) => {
-                    let state = match found.permission() {
-                        None => "implemented",
-                        Some(permission) => match &authenticated {
-                            Some(record) if self.session_can(record, permission, now) => "implemented",
+                    let required = found.any_permissions();
+                    let state = if required.is_empty() {
+                        "implemented"
+                    } else {
+                        match &authenticated {
+                            Some(record)
+                                if required
+                                    .iter()
+                                    .any(|permission| self.session_can(record, *permission, now)) =>
+                            {
+                                "implemented"
+                            }
                             _ => "supported_but_unauthorized",
-                        },
+                        }
                     };
                     json!({
                         "id": found.tool_name(),
                         "state": state,
-                        "required_permissions": found.permission().map(|p| vec![p.code()]).unwrap_or_default(),
+                        "required_permissions": required.iter().map(|p| p.code()).collect::<Vec<_>>(),
                         "mutates_state": found.mutates_state(),
                         "description": found.description(),
                         "input_schema": found.input_schema(),
@@ -2739,6 +2919,14 @@ impl ExternalSessionService {
                 "profile_bound": true,
             },
             "capabilities": capabilities,
+            "capability_detail": {
+                "format": "compact",
+                "schemas_omitted": !include_schemas,
+                "detail_via": "rc_handshake",
+                "parameter": "operation",
+                "include_schemas_parameter": "include_schemas",
+                "note": "Call rc_handshake with operation=<id> for one description, required permissions and schema; include_schemas=true returns all schemas.",
+            },
             "operations": ExternalOperation::ALL.iter().map(|op| op.tool_name()).collect::<Vec<_>>(),
             "supported_task_types": ExternalTaskType::ALL.iter().map(|kind| json!({
                 "id": kind.code(),

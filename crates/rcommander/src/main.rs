@@ -87,6 +87,9 @@ fn main() {
     if let Some(code) = rcommander::external_cli::run(&args) {
         std::process::exit(code);
     }
+    if let Some(code) = rcommander::consultation_cli::run(&args) {
+        std::process::exit(code);
+    }
     if let Some(code) = rcommander::diagnostics_cli::run(&args) {
         std::process::exit(code);
     }

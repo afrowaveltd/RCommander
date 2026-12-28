@@ -148,13 +148,35 @@ fn handshake_is_compact_versioned_and_reflects_authorization_state() {
     );
     let operations = discovery["operations"].as_array().unwrap();
     assert_eq!(operations.len(), ExternalOperation::ALL.len());
+    // Default discovery is compact: descriptions and schemas are retrieved on demand.
+    let compact_bytes = serde_json::to_vec(&discovery).unwrap().len();
+    let expanded = service.handshake(None, None, true, at).unwrap();
+    let expanded_bytes = serde_json::to_vec(&expanded).unwrap().len();
+    assert!(
+        compact_bytes < expanded_bytes && compact_bytes < 6500,
+        "compact discovery {compact_bytes}B should be smaller than expanded {expanded_bytes}B"
+    );
+    eprintln!("handshake-measurement: compact={compact_bytes}B expanded={expanded_bytes}B");
     let capabilities = discovery["capabilities"].as_array().unwrap();
     let submit = capabilities
         .iter()
         .find(|entry| entry["id"] == "rc_task_submit")
         .unwrap();
     assert_eq!(submit["state"], "supported_but_unauthorized");
-    assert_eq!(submit["schema_omitted"], true);
+    assert_eq!(submit["mutates_state"], true);
+    assert!(submit.get("input_schema").is_none());
+    assert!(submit.get("description").is_none());
+    assert_eq!(discovery["capability_detail"]["format"], "compact");
+    assert_eq!(discovery["capability_detail"]["schemas_omitted"], true);
+    assert_eq!(discovery["capability_detail"]["parameter"], "operation");
+    let submit_detail = service
+        .handshake(None, Some("rc_task_submit"), false, at)
+        .unwrap();
+    assert!(submit_detail["requested_operation"]["description"].is_string());
+    assert_eq!(
+        submit_detail["requested_operation"]["required_permissions"][0],
+        "external.task.submit"
+    );
     assert!(
         capabilities
             .iter()
@@ -1358,4 +1380,184 @@ fn owner_views_detail_and_two_clients_are_bounded_and_isolated() {
         .inspect_task(&credentials_two, &two_ids[0], at + 13)
         .unwrap();
     assert_eq!(still_ok["task"]["state"], "completed");
+}
+
+#[test]
+fn concurrent_revocation_during_pending_wait_refuses_publication_and_preserves_task_evidence() {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    let fixture = Fixture::new();
+    let at = now();
+    let service = fixture.service();
+    let permissions = vec![
+        AgentToolPermission::ExternalTaskSubmit,
+        AgentToolPermission::ExternalTaskInspect,
+        AgentToolPermission::ExternalEvidenceRetrieve,
+        AgentToolPermission::WaitObserveRegister,
+        AgentToolPermission::WaitOwnInspect,
+        AgentToolPermission::ContinuationEventInspect,
+    ];
+    let credentials = approved_session(
+        &service,
+        "concurrent-revoke-client",
+        "hermes.concurrent",
+        &permissions,
+        at,
+    );
+    let waiting = submit(
+        &service,
+        &credentials,
+        "concurrent-revoke-wait-host",
+        ExternalTaskType::CapabilitySummary,
+        "Waiting task",
+        None,
+        at,
+    )
+    .unwrap();
+    let waiting_task_id = task_id_from(&waiting);
+    let submitted = submit(
+        &service,
+        &credentials,
+        "concurrent-revoke-task",
+        ExternalTaskType::CapabilitySummary,
+        "Pending deterministic task",
+        None,
+        at,
+    )
+    .unwrap();
+    let task_id = task_id_from(&submitted);
+    let registered = service
+        .wait_register(
+            &credentials,
+            json!({
+                "task_id": waiting_task_id,
+                "dependency_task_id": task_id,
+                "kind": "task_completion",
+                "awaited": "queued deterministic task result"
+            }),
+            at,
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            registered["result"]["status"].as_str(),
+            Some("accepted") | Some("ok")
+        ),
+        "{registered}"
+    );
+    let wait_id = registered["result"]["data"]["wait_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let db_path = fixture.dir.path().join("session.sqlite3");
+    let evidence_root = fixture.dir.path().join("task-evidence");
+    let profile_id = fixture.profile_id.clone();
+    let ready = Arc::new(Barrier::new(2));
+    let revoked = Arc::new(Barrier::new(2));
+    let client_ready = Arc::clone(&ready);
+    let client_revoked = Arc::clone(&revoked);
+    let client_credentials = credentials.clone();
+    let client_task_id = task_id.clone();
+    let client_wait_id = wait_id.clone();
+    let client = thread::spawn(move || {
+        // A separate SQLite connection and service instance model the external client host.
+        let store = SqliteTaskStore::open_or_create(db_path).unwrap();
+        let client_service =
+            ExternalSessionService::new(store, evidence_root, profile_id).with_observer(true);
+        client_ready.wait();
+        client_revoked.wait();
+        let events = client_service
+            .poll_events(&client_credentials, None, 10, at + 5)
+            .unwrap_err();
+        let result = client_service
+            .inspect_result(&client_credentials, &client_task_id, at + 6)
+            .unwrap_err();
+        let wait = client_service
+            .wait_inspect(
+                &client_credentials,
+                json!({"wait_id": client_wait_id}),
+                at + 7,
+            )
+            .unwrap_err();
+        let evidence = client_service
+            .retrieve_evidence(&client_credentials, "evidence:any", 0, None, at + 8)
+            .unwrap_err();
+        (
+            events.code().to_string(),
+            result.code().to_string(),
+            wait.code().to_string(),
+            evidence.code().to_string(),
+        )
+    });
+
+    // Barrier 1: the external session is authenticated and its durable wait is registered.
+    ready.wait();
+    service
+        .revoke_session(
+            &credentials.session_id,
+            "owner",
+            Some("deterministic concurrent revocation"),
+            at + 2,
+        )
+        .unwrap();
+    // Barrier 2: revocation is committed on the owner connection before work proceeds.
+    revoked.wait();
+
+    // The owner's durable task execution still completes and records evidence after revocation.
+    let report = service.execute_queued_tasks(10, at + 3).unwrap();
+    assert_eq!(
+        report.completed, 1,
+        "owner execution must not depend on session access"
+    );
+    let task = fixture.store.load_task(&task_id).unwrap().unwrap();
+    assert_eq!(task.state, TaskState::Completed);
+    let latest_result = task.latest_result.clone().expect("durable result");
+    assert!(latest_result.verified);
+    assert!(
+        !latest_result.evidence_refs.is_empty(),
+        "original evidence must be preserved"
+    );
+    for reference in &latest_result.evidence_refs {
+        let relative = reference
+            .strip_prefix("evidence:")
+            .unwrap_or(reference)
+            .replace(':', "_");
+        let evidence_root = fixture.dir.path().join("task-evidence");
+        let direct = evidence_root.join(&relative);
+        if direct.exists() {
+            assert!(std::fs::metadata(&direct).unwrap().len() > 0);
+        }
+    }
+    let evidence_count = fixture
+        .store
+        .list_evidence(&task_id, 100)
+        .map(|items| items.len())
+        .unwrap_or(0);
+    assert!(evidence_count > 0, "task evidence records remain in SQLite");
+
+    let (events, result, wait, evidence) = client.join().unwrap();
+    assert_eq!(events, "session_revoked");
+    assert_eq!(result, "session_revoked");
+    assert_eq!(wait, "session_revoked");
+    assert_eq!(evidence, "session_revoked");
+
+    // Owner still sees the completed task and its preserved evidence after revocation.
+    let owner_task = fixture.store.load_task(&task_id).unwrap().unwrap();
+    assert_eq!(owner_task.state, TaskState::Completed);
+    assert_eq!(
+        owner_task.latest_result.unwrap().evidence_refs,
+        latest_result.evidence_refs
+    );
+    let owner_view = service
+        .owner_detail(&credentials.session_id, at + 9)
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner_view.session.state.code(), "revoked");
+    // Durable task records remain even though a revoked session no longer sees them.
+    assert_eq!(
+        service.store().load_task(&task_id).unwrap().unwrap().state,
+        TaskState::Completed
+    );
 }

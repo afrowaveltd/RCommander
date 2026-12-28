@@ -30,10 +30,12 @@ pub enum ContinuationEventCategory {
     TaskReconciliationRequired,
     TaskCompleted,
     TaskFailed,
+    AgentMessageReceived,
+    AgentRequestUpdated,
 }
 
 impl ContinuationEventCategory {
-    pub const ALL: [ContinuationEventCategory; 9] = [
+    pub const ALL: [ContinuationEventCategory; 11] = [
         ContinuationEventCategory::WaitSatisfied,
         ContinuationEventCategory::WaitFailed,
         ContinuationEventCategory::WaitTimedOut,
@@ -43,6 +45,8 @@ impl ContinuationEventCategory {
         ContinuationEventCategory::TaskReconciliationRequired,
         ContinuationEventCategory::TaskCompleted,
         ContinuationEventCategory::TaskFailed,
+        ContinuationEventCategory::AgentMessageReceived,
+        ContinuationEventCategory::AgentRequestUpdated,
     ];
 
     pub fn code(self) -> &'static str {
@@ -56,6 +60,8 @@ impl ContinuationEventCategory {
             Self::TaskReconciliationRequired => "task_reconciliation_required",
             Self::TaskCompleted => "task_completed",
             Self::TaskFailed => "task_failed",
+            Self::AgentMessageReceived => "agent_message_received",
+            Self::AgentRequestUpdated => "agent_request_updated",
         }
     }
 
@@ -80,6 +86,8 @@ impl ContinuationEventCategory {
             }
             Self::TaskCompleted => "workplace.event.category.task_completed",
             Self::TaskFailed => "workplace.event.category.task_failed",
+            Self::AgentMessageReceived => "workplace.event.category.agent_message_received",
+            Self::AgentRequestUpdated => "workplace.event.category.agent_request_updated",
         }
     }
 

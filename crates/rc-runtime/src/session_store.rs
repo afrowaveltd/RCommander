@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 7;
+pub const SESSION_SCHEMA_VERSION: u32 = 8;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -570,6 +570,81 @@ CREATE INDEX IF NOT EXISTS idx_external_task_submissions_task
     ON external_task_submissions(task_id);
 CREATE INDEX IF NOT EXISTS idx_external_task_submissions_state
     ON external_task_submissions(state, created_at ASC, id ASC);
+"#,
+    },
+    Migration {
+        version: 8,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS agent_conversations (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    requester_agent_id TEXT NOT NULL,
+    responder_agent_id TEXT NOT NULL,
+    responder_session_id TEXT NOT NULL,
+    request_task_id TEXT NOT NULL,
+    reply_task_id TEXT NOT NULL,
+    originating_task_id TEXT,
+    parent_request_id TEXT,
+    correlation_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(requester_agent_id) > 0),
+    CHECK (length(responder_agent_id) > 0),
+    CHECK (length(correlation_id) > 0),
+    CHECK (length(idempotency_key) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (profile_id, requester_agent_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_conversations_owner
+    ON agent_conversations(state, updated_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_agent_conversations_responder
+    ON agent_conversations(responder_session_id, state, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_conversations_requester
+    ON agent_conversations(requester_agent_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_agent_conversations_correlation
+    ON agent_conversations(correlation_id);
+CREATE TABLE IF NOT EXISTS agent_messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    conversation_id TEXT NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    direction TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    sender_agent_id TEXT NOT NULL,
+    recipient_agent_id TEXT NOT NULL,
+    correlation_id TEXT NOT NULL,
+    in_reply_to TEXT,
+    idempotency_key TEXT,
+    delivery_state TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(conversation_id) > 0),
+    CHECK (length(sender_agent_id) > 0),
+    CHECK (length(recipient_agent_id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (conversation_id, sender_agent_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_conversation
+    ON agent_messages(conversation_id, created_at ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_agent_messages_recipient
+    ON agent_messages(recipient_agent_id, delivery_state, created_at ASC);
 "#,
     },
 ];
