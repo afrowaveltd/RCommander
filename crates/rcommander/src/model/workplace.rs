@@ -496,8 +496,16 @@ impl Model {
         self.task_wait_next_due_at
     }
 
+    /// True while the bounded background waiting worker is observing a tick.
+    pub fn task_wait_tick_in_flight(&self) -> bool {
+        self.task_wait_worker
+            .as_ref()
+            .is_some_and(|worker| worker.is_in_flight())
+    }
+
     /// Perform one bounded waiting-service tick immediately. No inference is involved; the
     /// waiter only observes persisted conditions and publishes durable continuation events.
+    /// This is used by headless callers/tests; the GUI loop uses the bounded worker instead.
     pub fn tick_task_waits_now(
         &mut self,
     ) -> Result<rc_runtime::task_wait_service::WaitTickReport, TaskError> {
@@ -509,35 +517,77 @@ impl Model {
             ));
         };
         let report = service.tick()?;
-        self.task_wait_next_due_at = report.next_due_at;
-        self.task_wait_last_poll_at = Some(now_unix());
-        if report.changed() && (self.any_panel_shows_workplace() || self.show_workplace_window) {
-            self.refresh_workplace();
+        self.apply_task_wait_report(Ok(report))
+    }
+
+    /// Apply one waiting-service result to the model state and refresh Workplace when visible.
+    fn apply_task_wait_report(
+        &mut self,
+        report: Result<rc_runtime::task_wait_service::WaitTickReport, TaskError>,
+    ) -> Result<rc_runtime::task_wait_service::WaitTickReport, TaskError> {
+        match report {
+            Ok(report) => {
+                self.task_wait_next_due_at = report.next_due_at;
+                self.task_wait_last_poll_at = Some(now_unix());
+                if report.changed()
+                    && (self.any_panel_shows_workplace() || self.show_workplace_window)
+                {
+                    self.refresh_workplace();
+                }
+                Ok(report)
+            }
+            Err(error) => {
+                if matches!(error, TaskError::Storage(_)) {
+                    self.workplace.storage_failure = Some(StorageFailure {
+                        code: error.code().to_string(),
+                    });
+                }
+                Err(error)
+            }
         }
-        Ok(report)
     }
 
     /// Calm periodic waiter poll used by the GUI loop. It runs regardless of whether Workplace
     /// is visible, is bounded to one poll per `min_interval_seconds`, never starts inference and
-    /// never executes pending commands. Returns true when a meaningful change was observed.
+    /// never executes pending commands. When the background worker exists, the tick runs there
+    /// and this method only drains its completed report and requests the next bounded tick; it
+    /// never blocks the render thread on filesystem, process or SQLite observation.
+    /// Returns true when a meaningful change was observed.
     pub fn poll_task_waits(&mut self, min_interval_seconds: i64) -> bool {
         if self.task_wait_service.is_none() {
             return false;
         }
-        let now = now_unix();
-        if let Some(last) = self.task_wait_last_poll_at
-            && now.saturating_sub(last) < min_interval_seconds.max(1)
-        {
-            return false;
-        }
-        match self.tick_task_waits_now() {
-            Ok(report) => report.changed(),
-            Err(error) => {
-                self.workplace.storage_failure = Some(StorageFailure {
-                    code: error.code().to_string(),
-                });
-                false
+        let mut changed = false;
+        if let Some(worker) = &self.task_wait_worker {
+            let mut completed = None;
+            while let Some(report) = worker.try_recv() {
+                completed = Some(report);
             }
+            if let Some(report) = completed {
+                changed = self.apply_task_wait_report(report).map(|r| r.changed()).unwrap_or(false);
+            }
+        }
+        let now = now_unix();
+        let due = self
+            .task_wait_last_poll_at
+            .is_none_or(|last| now.saturating_sub(last) >= min_interval_seconds.max(1));
+        if !due {
+            return changed;
+        }
+        let Some(service) = self.task_wait_service.clone() else {
+            return changed;
+        };
+        if let Some(worker) = &self.task_wait_worker {
+            if worker.request_tick(&service) {
+                self.task_wait_last_poll_at = Some(now);
+            }
+            return changed;
+        }
+        // No worker (headless or test construction without a profile database worker): keep the
+        // explicit bounded synchronous fallback.
+        match self.apply_task_wait_report(service.tick()) {
+            Ok(report) => report.changed() || changed,
+            Err(_) => changed,
         }
     }
 

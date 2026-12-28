@@ -1812,6 +1812,9 @@ impl eframe::App for RCommanderApp {
         if self.model.poll_task_waits(1) {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        if self.model.task_wait_tick_in_flight() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+        }
         if let Some(due) = self.model.next_task_wait_due_at() {
             let now = chrono::Local::now().timestamp();
             let delay = (due - now).clamp(1, 3600) as u64;

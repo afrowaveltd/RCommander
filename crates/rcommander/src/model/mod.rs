@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod agent_provider_tools;
 pub mod agentworkspace;
+pub mod task_wait_worker;
 pub mod ai;
 pub mod ai_diagnostics;
 pub mod ai_wizard;
@@ -849,6 +850,9 @@ pub struct Model {
     /// Shared deterministic waiting service over the profile task store (Milestone 2E.3). It
     /// observes supported conditions without model inference; the GUI only schedules ticks.
     pub task_wait_service: Option<rc_runtime::task_wait_service::TaskWaitService>,
+    /// Single bounded background worker for waiting-service ticks (Milestone 2E.4). Keeps slow
+    /// filesystem/process observations off the render thread; no thread per waiting record.
+    pub task_wait_worker: Option<task_wait_worker::TaskWaitWorker>,
     /// Last wall-clock second when the GUI polled the waiting service.
     pub task_wait_last_poll_at: Option<i64>,
     /// Next persisted scheduler due slot, used only to schedule the GUI wake-up timer.
@@ -1298,6 +1302,7 @@ impl Model {
             durable_task_store: None,
             durable_task_reconcile_report: None,
             task_wait_service: None,
+            task_wait_worker: None,
             task_wait_last_poll_at: None,
             task_wait_next_due_at: None,
             task_evidence_root: None,
