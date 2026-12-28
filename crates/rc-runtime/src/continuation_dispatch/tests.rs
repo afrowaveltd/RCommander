@@ -714,3 +714,45 @@ fn crash_boundaries_never_create_duplicate_attempts_or_replay_uncertain_effects(
         NOW + 50,
     );
 }
+
+#[test]
+fn remote_disclosure_refusal_blocks_before_any_provider_attempt() {
+    struct DisclosureGate;
+    impl ContinuationGate for DisclosureGate {
+        fn revalidate(
+            &self,
+            _request: &ContinuationApprovalRequest,
+            _resolved: &ResolvedModel,
+            _task: &DurableTaskRecord,
+        ) -> Result<(), ContinuationBlockCode> {
+            Err(ContinuationBlockCode::DisclosureNotAuthorized)
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let store = SqliteTaskStore::open_or_create(dir.path().join("session.sqlite3")).unwrap();
+    let (_task, _previous, event) = setup_event(&store, "task:disclosure", "agent-a");
+    let catalog = test_catalog(10_000);
+    let ledger = test_ledger(dir.path(), &catalog);
+    let coordinator = Arc::new(Mutex::new(ResourceCoordinator::new(ResourcePolicy::Wait)));
+    let backend = Arc::new(FakeBackend::default());
+    let dispatcher = Dispatcher::new(SharedBackend(backend.clone()));
+    let error = approve_and_dispatch(
+        &store,
+        &dispatcher,
+        &ledger,
+        &coordinator,
+        &snapshot(),
+        &catalog,
+        &DisclosureGate,
+        &request(&event),
+        &ContinuationDispatchOptions::default(),
+    )
+    .unwrap_err();
+    assert!(error.blocks().contains(&ContinuationBlockCode::DisclosureNotAuthorized));
+    assert_eq!(backend.calls(), 0);
+    assert!(coordinator.lock().unwrap().active().count() == 0);
+    assert!(ledger.lock().unwrap().outstanding().is_empty());
+    let decisions = store.continuation_decisions_for_event(&event.id, 10).unwrap();
+    assert_eq!(decisions[0].state, ContinuationDecisionState::Blocked);
+    assert_eq!(decisions[0].block_code.as_deref(), Some("disclosure_not_authorized"));
+}

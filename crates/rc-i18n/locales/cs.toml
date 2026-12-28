@@ -5078,3 +5078,15 @@ authors = ["RCommander contributors"]
 "workplace.continuation.action.approve" = "Schválit pokračování"
 "workplace.continuation.action.decline" = "Odmítnout"
 "workplace.continuation.action.defer" = "Odložit"
+
+# Milestone 2E.4 agent tool error messages
+"agent.tool.storage_unavailable" = "Úložiště úkolů není v tomto profilu dostupné; nic nebylo zkontrolováno ani změněno."
+"agent.tool.error.attempt_not_current" = "Toto čekání musí být vázané na aktuální pokus úkolu."
+"agent.tool.error.circular_wait" = "Toto čekání na dokončení úkolu by vytvořilo kruhovou závislost."
+"agent.tool.error.observation_not_stoppable" = "Tato čekající podmínka neumožňuje zastavit pozorování."
+"agent.tool.error.process_not_authorized" = "Tento proces není pro pozorování tímto runtime autorizován."
+"agent.tool.error.process_not_found" = "Požadovaný proces nebyl nalezen; nic nebylo pozorováno."
+"agent.tool.error.task_terminal" = "Úkol je už v koncovém stavu; nové čekání nelze zaregistrovat."
+"agent.tool.error.invalid_arguments" = "Argumenty nástroje jsou neplatné nebo neúplné; nic nebylo změněno."
+"agent.tool.error.not_found" = "Nebyl nalezen žádný dostupný záznam; nic nebylo vráceno."
+"agent.tool.error.storage" = "Úložiště úkolů nemohlo volání dokončit; nic nebylo změněno."

@@ -5083,3 +5083,15 @@ authors = ["RCommander contributors"]
 "workplace.continuation.action.approve" = "Approve continuation"
 "workplace.continuation.action.decline" = "Decline"
 "workplace.continuation.action.defer" = "Defer"
+
+# Milestone 2E.4 agent tool error messages
+"agent.tool.storage_unavailable" = "Task storage is unavailable in this profile; nothing was inspected or changed."
+"agent.tool.error.attempt_not_current" = "This wait must be bound to the task's current attempt."
+"agent.tool.error.circular_wait" = "This task-completion wait would create a circular dependency."
+"agent.tool.error.observation_not_stoppable" = "This waiting condition does not allow stopping observation."
+"agent.tool.error.process_not_authorized" = "This process is not authorized for observation by this runtime."
+"agent.tool.error.process_not_found" = "The requested process was not found; nothing was observed."
+"agent.tool.error.task_terminal" = "The task is already in a terminal state; a new wait cannot be registered."
+"agent.tool.error.invalid_arguments" = "The tool arguments are invalid or incomplete; nothing was changed."
+"agent.tool.error.not_found" = "No accessible record was found; nothing was returned."
+"agent.tool.error.storage" = "The task store could not complete the call; nothing was changed."

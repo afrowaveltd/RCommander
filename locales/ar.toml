@@ -5025,3 +5025,15 @@ authors = ["RCommander contributors"]
 "workplace.continuation.action.approve" = "الموافقة على المتابعة"
 "workplace.continuation.action.decline" = "رفض"
 "workplace.continuation.action.defer" = "تأجيل"
+
+# Milestone 2E.4 agent tool error messages
+"agent.tool.storage_unavailable" = "تخزين المهام غير متاح في هذا الملف الشخصي؛ لم يُفحص أو يُغيَّر شيء."
+"agent.tool.error.attempt_not_current" = "يجب ربط هذا الانتظار بمحاولة المهمة الحالية."
+"agent.tool.error.circular_wait" = "سيؤدي انتظار إكمال المهمة هذا إلى تبعية دائرية."
+"agent.tool.error.observation_not_stoppable" = "شرط الانتظار هذا لا يسمح بإيقاف المراقبة."
+"agent.tool.error.process_not_authorized" = "هذه العملية غير مصرح بمراقبتها من قبل هذا النظام."
+"agent.tool.error.process_not_found" = "لم يتم العثور على العملية المطلوبة؛ لم تُلاحظ أي شيء."
+"agent.tool.error.task_terminal" = "المهمة في حالة نهائية بالفعل؛ لا يمكن تسجيل انتظار جديد."
+"agent.tool.error.invalid_arguments" = "معاملات الأداة غير صالحة أو غير مكتملة؛ لم يُغيَّر شيء."
+"agent.tool.error.not_found" = "لم يتم العثور على سجل متاح؛ لم يُعَد شيء."
+"agent.tool.error.storage" = "تعذر على مخزن المهام إكمال الطلب؛ لم يُغيَّر شيء."
