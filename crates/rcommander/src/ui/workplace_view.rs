@@ -231,7 +231,11 @@ fn draw_overview(
             );
             let label = format!(
                 "{}{} · {} · {}",
-                if operation.attention_required { "⚠ " } else { "" },
+                if operation.attention_required {
+                    "⚠ "
+                } else {
+                    ""
+                },
                 clip(&operation.title, 42),
                 model.t(&operation.state_key),
                 format_duration(operation.elapsed_seconds)

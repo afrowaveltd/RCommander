@@ -991,10 +991,7 @@ impl SqliteTaskStore {
 
     /// Bounded recent waits for Workplace background tabs: active and observation-unavailable
     /// waits first, then recently closed waits so results and acknowledgements stay visible.
-    pub fn recent_waits(
-        &self,
-        limit: usize,
-    ) -> Result<Vec<WaitingConditionRecord>, StorageError> {
+    pub fn recent_waits(&self, limit: usize) -> Result<Vec<WaitingConditionRecord>, StorageError> {
         let limit = limit.clamp(1, MAX_PAGE_LIMIT);
         self.database.read(|connection| {
             let mut statement = connection

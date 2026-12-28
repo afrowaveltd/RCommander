@@ -435,8 +435,9 @@ impl WorkplaceWaitItem {
             elapsed_seconds: now.saturating_sub(wait.started_at).max(0),
             result_available: wait.state == WaitingConditionState::Satisfied
                 && satisfied_event.is_some(),
-            result_acknowledged: satisfied_event
-                .is_some_and(|event| event.delivery_state == ContinuationDeliveryState::Acknowledged),
+            result_acknowledged: satisfied_event.is_some_and(|event| {
+                event.delivery_state == ContinuationDeliveryState::Acknowledged
+            }),
             requires_reconciliation: latest_event
                 .is_some_and(|event| event.requires_reconciliation)
                 || (wait.state == WaitingConditionState::ObservationUnavailable
@@ -813,12 +814,13 @@ impl<'a> WorkplaceOperationalService<'a> {
     }
 
     fn wait_events(&self, wait_id: &str) -> Result<Vec<ContinuationEventRecord>, StorageError> {
-        self.tasks.list_continuation_events(&ContinuationEventQuery {
-            waiting_id: Some(wait_id.to_string()),
-            include_fenced: true,
-            limit: 4,
-            ..Default::default()
-        })
+        self.tasks
+            .list_continuation_events(&ContinuationEventQuery {
+                waiting_id: Some(wait_id.to_string()),
+                include_fenced: true,
+                limit: 4,
+                ..Default::default()
+            })
     }
 
     pub fn task_detail(&self, task_id: &str) -> Result<Option<WorkplaceTaskDetail>, StorageError> {
