@@ -10,6 +10,8 @@ pub mod archive_bridge;
 pub mod build_info;
 pub mod continuation_cli;
 pub mod diagnostics_cli;
+pub mod external_cli;
+pub mod external_mcp;
 pub mod git_bridge;
 pub mod i18n;
 pub mod icons;

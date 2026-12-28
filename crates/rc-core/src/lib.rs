@@ -80,6 +80,7 @@ pub mod provider_plugin;
 pub mod providers;
 pub mod quicksearch;
 pub mod quota;
+pub mod random;
 pub mod rescue;
 pub mod reveal;
 pub mod routing;

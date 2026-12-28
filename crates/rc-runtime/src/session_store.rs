@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 6;
+pub const SESSION_SCHEMA_VERSION: u32 = 7;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -507,6 +507,69 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_task_continuation_decisions_prepared
 CREATE UNIQUE INDEX IF NOT EXISTS idx_task_continuation_decisions_attempt
     ON task_continuation_decisions(new_attempt_id)
     WHERE new_attempt_id IS NOT NULL;
+"#,
+    },
+    Migration {
+        version: 7,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS external_agent_sessions (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    client_instance_id TEXT NOT NULL,
+    logical_agent_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    expires_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(client_id) > 0),
+    CHECK (length(logical_agent_id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_external_agent_sessions_state
+    ON external_agent_sessions(state, created_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_external_agent_sessions_client
+    ON external_agent_sessions(client_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_external_agent_sessions_expiry
+    ON external_agent_sessions(state, expires_at);
+CREATE TABLE IF NOT EXISTS external_task_submissions (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    task_type TEXT NOT NULL,
+    state TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(idempotency_key) > 0),
+    CHECK (length(client_id) > 0),
+    CHECK (length(session_id) > 0),
+    CHECK (length(task_id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (client_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_external_task_submissions_session
+    ON external_task_submissions(session_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_external_task_submissions_task
+    ON external_task_submissions(task_id);
+CREATE INDEX IF NOT EXISTS idx_external_task_submissions_state
+    ON external_task_submissions(state, created_at ASC, id ASC);
 "#,
     },
 ];

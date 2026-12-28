@@ -10057,3 +10057,30 @@ wake-up; uncertain effects never replay and require owner reconciliation; CLI wa
 observer after process exit; scope exclusions remain per 2E.4 document. Recommended next bounded
 milestone: minimal external-client/ACP seam (read-only capability discovery + typed task
 submission/session-bound permissions) or owner standing-permission design, not autonomous replay.
+
+## 2026-12-28 — Milestone 2E.5 handoff (external agent sessions and typed task interoperability)
+
+**Delivered:** transport-independent `ExternalSessionService` in `rc-runtime` with profile-bound
+schema v7 session/submission tables, owner approval/revocation/close and exact scope checks,
+idempotent typed deterministic tasks (`capability_summary`, `bounded_text_analysis`), bounded
+evidence/result/wait/event/continuation access and audit; five external permissions plus reused
+wait/continuation permissions; `rcommander external-mcp` local stdio MCP server (20 tools, 2
+resources, no filesystem/shell/provider tools, no listener) and `rcommander external-sessions`
+owner CLI; Workplace external-session strip/detail/approve/reject/revoke/close in EN/CS/AR + RTL;
+separate-process fixture interoperability test using real stdio MCP and CLI processes;
+implementation documentation and standalone English engineering assessment.
+
+**Verification:** Windows focused: `external_sessions::tests` 12/12, `external_sessions_mcp` 3/3,
+Workplace external owner flow 1/1, `rc-i18n` 68/68. Full Windows: fmt clean; workspace clippy
+`-D warnings` exit 0; `cargo test --locked --workspace --no-fail-fast` **4,783 passed, 0 failed, 45
+ignored (93 targets)**; `--all-targets` **4,760 passed, 0 failed, 45 ignored (79 targets)**; release
+build result and WSL Debian result recorded in status/CI follow-up. One unrelated rc-research
+intermittent loopback HTTP test failure occurred in an earlier all-targets run and passed on
+standalone rerun and next full run.
+
+**Known limits / next:** no live Hermes connection or Hermes config change; only deterministic
+typed tasks and explicit CLI execution; no autonomous wake-up/replay, arbitrary shell, public
+listener, delegation, GPU/RAM management or distributed scheduler. Recommended next bounded step:
+an isolated live Hermes MCP trial against `rcommander external-mcp` (separate profile, no owner
+config edits) and/or symmetric RC→Hermes consultation request primitive; do not start before
+owner assignment.

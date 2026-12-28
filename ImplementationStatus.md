@@ -21855,3 +21855,44 @@ owner-profile modification was used. Authoritative architecture/acceptance mappi
   local WSL full workspace test passed at the same commit. Re-run for docs status commit
   `bd18070f`: Quality gates `52304613747` **success** (identical code; Linux workspace, clippy,
   release build, Windows auth guard all green).
+
+## Milestone 2E.5 status — external agent sessions and typed task interoperability
+
+Implemented and fixture-verified in isolated profiles; no live Hermes session, paid provider,
+model download or owner-profile modification was used. Authoritative documentation:
+`Docs/ExternalSessions-2E5-2026-12-28.md`; assessment:
+`Docs/ExternalSessionsEngineeringAssessment-2E5-2026-12-28.md`.
+
+- Added: `rc-runtime::external_sessions` (service, nine session states, scope/identity checks,
+  idempotent typed submissions, deterministic execution, evidence/result/events/wait/
+  continuation access, owner views/audit), schema v7 (`external_agent_sessions`,
+  `external_task_submissions`), two additive continuation categories (`task_completed`,
+  `task_failed`) and outcome-event publisher, five external permissions and EN/CS/AR labels,
+  `rcommander external-mcp` stdio MCP adapter (20 tools, 2 resources), `rcommander
+  external-sessions` owner CLI, Workplace external-session strip/detail and owner
+  approve/reject/revoke/close controls, `crates/rc-core/src/random.rs` opaque secret helper.
+- Focused verification (Windows, temp profiles, real SQLite): `rc-runtime --lib
+  external_sessions::tests` **12 passed, 0 failed**; `rcommander --test external_sessions_mcp`
+  **3 passed, 0 failed** (real separate-process MCP client/server, owner CLI, disconnect,
+  reconnect, revocation, secret-at-rest check, measurements); `durable_workplace` external owner
+  flow **1 passed**; `rc-i18n --lib` **68 passed**.
+- Full Windows verification: `cargo fmt --all --check` clean; `cargo clippy --locked --workspace
+  --all-targets -- -D warnings` exit 0; `cargo test --locked --workspace --no-fail-fast` exit 0
+  (**4,783 passed, 0 failed, 45 ignored**, 93 targets incl. doctests); `cargo test --locked
+  --workspace --all-targets --no-fail-fast` exit 0 (**4,760 passed, 0 failed, 45 ignored**, 79
+  targets). One unrelated rc-research loopback HTTP test (`a_narrowed_grant_cannot_authorize_an_
+  old_cached_document`, OS error 10053) failed once in an earlier `--all-targets` run and passed
+  in the next full run and standalone rerun; recorded as an intermittent local-network test.
+- Measurements (Windows debug test build, isolated warm temp profile, single process, no
+  network/inference): compact handshake 9,171 B; active capability summary 9,821 B; tools/list
+  11,033 B; session request 1,008 B / ~4.9 ms; 20 submissions ~440 ms (~22 ms each); execute 20
+  deterministic tasks ~228 ms (~11.4 ms each); result inspection ~0.19 ms; poll 20 events ~1.1 ms;
+  idle authenticated handshake ~0.12 ms. Environment-specific, not a release guarantee.
+- Limits: only two deterministic task types and explicit `run-pending` execution; no live
+  Hermes connection (stdlib MCP fixture client/server only); no public listener, arbitrary
+  shell/execution, autonomous replay/wake-up, delegation, GPU/RAM management or distributed
+  scheduler. Revocation during the exact middle of a blocking wait call is covered by a
+  re-validation hook and before/after tests, not a timing-sensitive stress race.
+- Prior unresolved reference: Quality gates run `52298843075` (2E.4) Linux workspace failure
+  remains unreproducible; hosted logs require admin and local WSL/full reruns passed. This
+  milestone's WSL Debian verification and hosted CI results are recorded below after push.

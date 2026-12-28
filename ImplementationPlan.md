@@ -16625,3 +16625,47 @@ Implemented bounded scope over the 2E.3 waiting service and durable task/event s
   autonomous CI/network polling, arbitrary process termination, full interactive messaging,
   Personal Chronicle, knowledge catalogue, metadata generator, MCP/ACP interoperability, external
   database drivers, media generation, executable plugins.
+
+## Milestone 2E.5 — External agent sessions and typed task interoperability (implemented and fixture-verified 2026-12-28)
+
+Architecture, contracts, recovery matrix, separate-process verification, measurements and limits:
+[Docs/ExternalSessions-2E5-2026-12-28.md](Docs/ExternalSessions-2E5-2026-12-28.md).
+Engineering assessment (documentation only):
+[Docs/ExternalSessionsEngineeringAssessment-2E5-2026-12-28.md](Docs/ExternalSessionsEngineeringAssessment-2E5-2026-12-28.md).
+
+Implemented bounded scope:
+
+- Transport-independent `rc-runtime::external_sessions::ExternalSessionService` reusing the
+  profile-bound durable task store, continuation event ledger, waiting service/tools,
+  continuation packages, bounded evidence preview, `AgentToolGrant`/`AgentToolPermission`, audit
+  log and the existing profile session database (additive schema v7 tables
+  `external_agent_sessions` and `external_task_submissions`, sealed JSON + SHA-256).
+- Nine session states (requested, awaiting owner approval, active, disconnected, expired,
+  revoked, closed, reconciliation required, rejected); transport disconnection never cancels
+  tasks or replays work; one-time random session secret hashed at rest; identity verification
+  across owner/profile, logical agent, external client, client instance, session, provider/model
+  claim, task, attempt and grant.
+- Versioned zero-side-effect handshake/capability discovery with on-demand schemas and honest
+  capability states (implemented, supported but unauthorized, unavailable, disabled, unknown).
+- Five new external permissions (`external.task.submit`, `external.task.attach`,
+  `external.task.detach`, `external.task.inspect`, `external.evidence.retrieve`) plus reuse of
+  seven waiting/continuation permissions; default deny, exact owner scope approval, optional
+  project/workspace/task scope, duration and submission limits, immediate revocation and
+  revalidation before publication.
+- Typed deterministic submissions (`capability_summary`, `bounded_text_analysis`), idempotency
+  keys with replay/conflict detection, explicit acceptance-not-execution, bounded
+  `run-pending` execution, evidence/result production, durable completion/failure events,
+  bounded evidence retrieval, wait tools, event poll/ack and continuation/section access.
+- First real transport adapter: `rcommander external-mcp` local stdio MCP server publishing only
+  the 20 external collaboration tools and 2 read-only resources (no filesystem/shell/provider
+  tools, no network listener), plus `rcommander external-sessions` owner CLI (list, inspect,
+  approve, reject, revoke, close, run-pending; versioned JSON, `--confirm`).
+- Workplace external-session strip/detail and owner actions (approve exact scope, reject,
+  revoke, close) with EN/CS/AR + RTL; separate-process fixture client/server interoperability
+  tested over real stdio MCP, including disconnect, owner CLI approval, execution, reconnect,
+  event acknowledgement and revocation denial.
+- Not started: live Hermes-ACP/MCP session, autonomous model wake-ups, automatic replay of
+  uncertain operations, arbitrary remote shell/execution, full delegation/reassignment, public
+  network listener, GPU/RAM management, distributed scheduler, Personal Chronicle, social/visitor
+  rooms, SQL knowledge catalogue, executable plugins, media generation, Hermes/LocalMaxxer
+  configuration changes, paid inference, model downloads or release publication.

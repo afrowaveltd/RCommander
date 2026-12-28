@@ -56,6 +56,7 @@ pub mod document_draft;
 pub mod durable_proposals;
 pub mod durable_tasks;
 pub mod evidence_preview;
+pub mod external_sessions;
 pub mod generation_telemetry;
 pub mod llama_cpp;
 pub mod local_service;

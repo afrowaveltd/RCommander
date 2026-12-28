@@ -37,6 +37,11 @@ enum WorkplaceAction {
     PreviewEvidence(String),
     PreviewMoreEvidence,
     ClearNotice,
+    SelectExternal(String),
+    ApproveExternal(String),
+    RejectExternal(String),
+    RevokeExternal(String),
+    CloseExternal(String),
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
@@ -210,6 +215,21 @@ fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceA
             WorkplaceAction::ClearNotice => {
                 model.workplace.continuation_notice = None;
             }
+            WorkplaceAction::SelectExternal(id) => {
+                model.select_workplace_external_session(&id);
+            }
+            WorkplaceAction::ApproveExternal(id) => {
+                model.approve_workplace_external_session(&id);
+            }
+            WorkplaceAction::RejectExternal(id) => {
+                model.reject_workplace_external_session(&id);
+            }
+            WorkplaceAction::RevokeExternal(id) => {
+                model.revoke_workplace_external_session(&id);
+            }
+            WorkplaceAction::CloseExternal(id) => {
+                model.close_workplace_external_session(&id);
+            }
         }
     }
 }
@@ -361,6 +381,40 @@ fn draw_overview(
             }
         }
     });
+    if !state.external_sessions.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(model.t("workplace.external.section")).strong());
+            for session in &state.external_sessions {
+                let selected = matches!(
+                    &state.selection,
+                    WorkplaceSelection::ExternalSession(id) if id == &session.id
+                );
+                let label = format!(
+                    "{} {} · {} · {}",
+                    if session.waiting_for_owner {
+                        "?"
+                    } else {
+                        "•"
+                    },
+                    clip(&session.client_display_name, 28),
+                    short_agent(&session.logical_agent_id),
+                    model.t(&session.state_key),
+                );
+                let mut button = egui::Button::new(label);
+                if selected {
+                    button = button.fill(palette.selected_background);
+                }
+                if ui
+                    .add(button)
+                    .on_hover_text(model.t("workplace.external.detail"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::SelectExternal(session.id.clone()));
+                }
+            }
+        });
+    }
     let _ = now;
 }
 
@@ -616,7 +670,223 @@ fn draw_detail(
                     draw_missing(ui, model, palette);
                 }
             }
+            WorkplaceSelection::ExternalSession(_) => {
+                if let Some(detail) = &state.detail_external {
+                    draw_external_detail(ui, model, palette, detail, actions)
+                } else {
+                    draw_missing(ui, model, palette);
+                }
+            }
         });
+}
+
+fn permission_label(model: &Model, code: &str) -> String {
+    rc_core::agent_tools::AgentToolPermission::parse_code(code)
+        .map(|permission| model.t(permission.label_key()))
+        .unwrap_or_else(|| code.to_string())
+}
+
+fn draw_external_detail(
+    ui: &mut egui::Ui,
+    model: &Model,
+    palette: &Palette,
+    detail: &rc_runtime::external_sessions::ExternalSessionDetail,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let session = &detail.session;
+    ui.label(
+        RichText::new(model.tf(
+            "workplace.external.detail",
+            &[("client", &session.client_display_name)],
+        ))
+        .strong(),
+    );
+    field(ui, model, "workplace.external.client", &session.client_id);
+    field(
+        ui,
+        model,
+        "workplace.external.agent",
+        &session.logical_agent_id,
+    );
+    field(
+        ui,
+        model,
+        "workplace.external.state",
+        &model.t(&session.state_key),
+    );
+    field(ui, model, "workplace.external.origin", &detail.origin_kind);
+    field(
+        ui,
+        model,
+        "workplace.external.origin_verified",
+        &detail.origin_verified_by,
+    );
+    field(ui, model, "workplace.external.transport", &detail.transport);
+    field(
+        ui,
+        model,
+        "workplace.external.instance",
+        &detail.client_instance_id,
+    );
+    if let Some(model_id) = &detail.serving_model_id {
+        field(ui, model, "workplace.external.model", model_id);
+    }
+    if let Some(provider) = &detail.serving_provider_id {
+        field(ui, model, "workplace.external.provider", provider);
+    }
+    let requested: Vec<String> = session
+        .requested_permissions
+        .iter()
+        .map(|code| permission_label(model, code))
+        .collect();
+    let granted: Vec<String> = session
+        .granted_permissions
+        .iter()
+        .map(|code| permission_label(model, code))
+        .collect();
+    field(
+        ui,
+        model,
+        "workplace.external.requested_permissions",
+        &requested.join(", "),
+    );
+    let granted_text = if granted.is_empty() {
+        model.t("workplace.external.none_granted")
+    } else {
+        granted.join(", ")
+    };
+    field(
+        ui,
+        model,
+        "workplace.external.granted_permissions",
+        &granted_text,
+    );
+    let task_types: Vec<String> = session.requested_task_types.clone();
+    field(
+        ui,
+        model,
+        "workplace.external.task_types",
+        &task_types.join(", "),
+    );
+    if let Some(project) = &session.project_ref {
+        field(ui, model, "workplace.external.project", project);
+    }
+    if let Some(workspace) = &session.workspace_ref {
+        field(ui, model, "workplace.external.workspace", workspace);
+    }
+    let now = now_seconds();
+    let expiry = session
+        .expires_at
+        .map(|at| {
+            if at <= now {
+                model.t("workplace.external.expired")
+            } else {
+                format_duration(at.saturating_sub(now))
+            }
+        })
+        .unwrap_or_else(|| "—".into());
+    field(ui, model, "workplace.external.expiry", &expiry);
+    if let Some(note) = &detail.note {
+        field(ui, model, "workplace.external.note", note);
+    }
+    if let Some(reason) = &detail.state_reason {
+        field(ui, model, "workplace.external.reason", reason);
+    }
+    field(
+        ui,
+        model,
+        "workplace.external.tasks",
+        &detail.tasks.len().to_string(),
+    );
+    field(
+        ui,
+        model,
+        "workplace.external.watching",
+        &detail.watching.len().to_string(),
+    );
+    field(
+        ui,
+        model,
+        "workplace.external.pending_results",
+        &detail.pending_results.len().to_string(),
+    );
+    field(
+        ui,
+        model,
+        "workplace.external.pending_events",
+        &detail.pending_event_count.to_string(),
+    );
+    if !detail.tasks.is_empty() {
+        ui.label(RichText::new(model.t("workplace.external.task_list")).strong());
+        for task in detail.tasks.iter().take(12) {
+            field(
+                ui,
+                model,
+                "workplace.external.task_row",
+                &format!(
+                    "{} · {} · {}",
+                    clip(&task.title, 48),
+                    task.task_type,
+                    task.external_state
+                ),
+            );
+        }
+    }
+    if !detail.watching.is_empty() {
+        ui.label(RichText::new(model.t("workplace.external.watch_list")).strong());
+        for watch in detail.watching.iter().take(8) {
+            field(
+                ui,
+                model,
+                "workplace.external.watch_row",
+                &format!("{} · {} · {}", watch.kind, watch.state, watch.wait_id),
+            );
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        if session.waiting_for_owner {
+            if ui
+                .button(model.t("workplace.external.action.approve"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::ApproveExternal(session.id.clone()));
+            }
+            if ui
+                .button(model.t("workplace.external.action.reject"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::RejectExternal(session.id.clone()));
+            }
+        }
+        if !session.state.is_terminal() && session.approved_at.is_some() {
+            if ui
+                .button(model.t("workplace.external.action.revoke"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::RevokeExternal(session.id.clone()));
+            }
+            if ui
+                .button(model.t("workplace.external.action.close"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::CloseExternal(session.id.clone()));
+            }
+        }
+    });
+    if let Some(notice) = &model.workplace.external_notice {
+        let key = match notice.as_str() {
+            "approved" => "workplace.external.notice.approved",
+            "rejected" => "workplace.external.notice.rejected",
+            "revoked" => "workplace.external.notice.revoked",
+            "closed" => "workplace.external.notice.closed",
+            _ => "workplace.external.notice.blocked",
+        };
+        ui.label(
+            RichText::new(model.tf(key, &[("code", notice)]))
+                .small()
+                .color(palette.warning),
+        );
+    }
 }
 
 fn draw_missing(ui: &mut egui::Ui, model: &Model, palette: &Palette) {

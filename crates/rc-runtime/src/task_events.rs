@@ -28,10 +28,12 @@ pub enum ContinuationEventCategory {
     WaitObservationUnavailable,
     WaitCancelled,
     TaskReconciliationRequired,
+    TaskCompleted,
+    TaskFailed,
 }
 
 impl ContinuationEventCategory {
-    pub const ALL: [ContinuationEventCategory; 7] = [
+    pub const ALL: [ContinuationEventCategory; 9] = [
         ContinuationEventCategory::WaitSatisfied,
         ContinuationEventCategory::WaitFailed,
         ContinuationEventCategory::WaitTimedOut,
@@ -39,6 +41,8 @@ impl ContinuationEventCategory {
         ContinuationEventCategory::WaitObservationUnavailable,
         ContinuationEventCategory::WaitCancelled,
         ContinuationEventCategory::TaskReconciliationRequired,
+        ContinuationEventCategory::TaskCompleted,
+        ContinuationEventCategory::TaskFailed,
     ];
 
     pub fn code(self) -> &'static str {
@@ -50,6 +54,8 @@ impl ContinuationEventCategory {
             Self::WaitObservationUnavailable => "wait_observation_unavailable",
             Self::WaitCancelled => "wait_cancelled",
             Self::TaskReconciliationRequired => "task_reconciliation_required",
+            Self::TaskCompleted => "task_completed",
+            Self::TaskFailed => "task_failed",
         }
     }
 
@@ -72,6 +78,8 @@ impl ContinuationEventCategory {
             Self::TaskReconciliationRequired => {
                 "workplace.event.category.task_reconciliation_required"
             }
+            Self::TaskCompleted => "workplace.event.category.task_completed",
+            Self::TaskFailed => "workplace.event.category.task_failed",
         }
     }
 

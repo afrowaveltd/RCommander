@@ -5,8 +5,13 @@
 //! repaints read the cache rather than querying SQLite. Every query is bounded and read-only.
 
 use super::Model;
+use rc_core::audit::AuditLog;
+use rc_runtime::agent_provider_tools::SharedAuditSink;
 use rc_runtime::durable_tasks::{TaskError, TaskState, TaskStore};
-use rc_runtime::session_store::StorageFailure;
+use rc_runtime::external_sessions::{
+    ExternalSessionDetail, ExternalSessionService, ExternalSessionView,
+};
+use rc_runtime::session_store::{StorageFailure, profile_identity};
 use rc_runtime::task_continuation::ContinuationPackage;
 use rc_runtime::workplace_tasks::{
     WorkplaceActivityItem, WorkplaceActivityPage, WorkplaceAgentDetail, WorkplaceBackgroundDetail,
@@ -30,6 +35,7 @@ pub enum WorkplaceSelection {
     Task(String),
     Proposal(String),
     Background(String),
+    ExternalSession(String),
 }
 
 /// Cached presentation state of the Workplace view. Purely session state.
@@ -50,6 +56,11 @@ pub struct WorkplaceState {
     pub detail_proposal: Option<WorkplaceProposalDetail>,
     pub detail_background: Option<WorkplaceBackgroundDetail>,
     pub detail_missing: bool,
+    /// External agent sessions waiting for owner approval or currently active (Milestone 2E.5).
+    pub external_sessions: Vec<ExternalSessionView>,
+    pub detail_external: Option<ExternalSessionDetail>,
+    /// Last external-session owner action outcome code (session state; never contains secrets).
+    pub external_notice: Option<String>,
     /// Owner review for the currently inspected continuation event (session state; 2E.4).
     pub continuation_review: Option<rc_runtime::task_continuation_flow::ContinuationReview>,
     /// Last owner action outcome notice for the Workplace (session state).
@@ -148,6 +159,132 @@ impl Model {
         service
             .agent_detail(agent_id)
             .map_err(|error| error.failure())
+    }
+
+    /// Open the profile-bound external-session service (Milestone 2E.5).
+    pub fn external_session_service(&self) -> Result<ExternalSessionService, StorageFailure> {
+        let Some(store) = self.durable_task_store.clone() else {
+            return Err(self.workplace_unavailable());
+        };
+        let dir = self.config_dir();
+        let profile_id = profile_identity(&dir);
+        let audit = SharedAuditSink::new(AuditLog::new(self.config_file("audit.log"), true));
+        let evidence_root = self
+            .task_evidence_root
+            .clone()
+            .unwrap_or_else(|| self.config_file("task-evidence"));
+        Ok(
+            ExternalSessionService::new(store, evidence_root, profile_id)
+                .with_observer(true)
+                .with_audit(Some(audit)),
+        )
+    }
+
+    pub fn workplace_external_sessions(&self) -> Result<Vec<ExternalSessionView>, StorageFailure> {
+        let service = self.external_session_service()?;
+        service
+            .list_owner_views(now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn workplace_external_detail(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<ExternalSessionDetail>, StorageFailure> {
+        let service = self.external_session_service()?;
+        service
+            .owner_detail(session_id, now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn select_workplace_external_session(&mut self, session_id: &str) {
+        self.workplace.selection = WorkplaceSelection::ExternalSession(session_id.to_string());
+        self.workplace.external_notice = None;
+        self.refresh_workplace_selection();
+    }
+
+    /// Approve the exact scope requested by a pending external session (never widened).
+    pub fn approve_workplace_external_session(&mut self, session_id: &str) {
+        let outcome = self
+            .external_session_service()
+            .and_then(|service| {
+                service
+                    .approve_session(session_id, "owner", None, now_unix())
+                    .map_err(|error| StorageFailure {
+                        code: error.code().to_string(),
+                    })
+            })
+            .map(|_| "approved".to_string())
+            .unwrap_or_else(|failure| failure.code);
+        self.workplace.external_notice = Some(outcome);
+        self.refresh_workplace();
+    }
+
+    pub fn reject_workplace_external_session(&mut self, session_id: &str) {
+        let outcome = self
+            .external_session_service()
+            .and_then(|service| {
+                service
+                    .reject_session(
+                        session_id,
+                        "owner",
+                        Some("rejected in Workplace"),
+                        now_unix(),
+                    )
+                    .map_err(|error| StorageFailure {
+                        code: error.code().to_string(),
+                    })
+            })
+            .map(|_| "rejected".to_string())
+            .unwrap_or_else(|failure| failure.code);
+        self.workplace.external_notice = Some(outcome);
+        self.refresh_workplace();
+    }
+
+    pub fn revoke_workplace_external_session(&mut self, session_id: &str) {
+        let outcome = self
+            .external_session_service()
+            .and_then(|service| {
+                service
+                    .revoke_session(
+                        session_id,
+                        "owner",
+                        Some("revoked in Workplace"),
+                        now_unix(),
+                    )
+                    .map_err(|error| StorageFailure {
+                        code: error.code().to_string(),
+                    })
+            })
+            .map(|_| "revoked".to_string())
+            .unwrap_or_else(|failure| failure.code);
+        self.workplace.external_notice = Some(outcome);
+        self.refresh_workplace();
+    }
+
+    pub fn close_workplace_external_session(&mut self, session_id: &str) {
+        let outcome = self
+            .external_session_service()
+            .and_then(|service| {
+                service
+                    .close_session_by_owner(
+                        session_id,
+                        "owner",
+                        Some("closed in Workplace"),
+                        now_unix(),
+                    )
+                    .map_err(|error| StorageFailure {
+                        code: error.code().to_string(),
+                    })
+            })
+            .map(|_| "closed".to_string())
+            .unwrap_or_else(|failure| failure.code);
+        self.workplace.external_notice = Some(outcome);
+        self.refresh_workplace();
     }
 
     pub fn workplace_background_detail(
@@ -311,6 +448,8 @@ impl Model {
                     self.workplace.activity_has_more = false;
                 }
                 self.workplace.storage_failure = None;
+                self.workplace.external_sessions =
+                    self.workplace_external_sessions().unwrap_or_default();
                 self.workplace.last_refresh_at = Some(now);
             }
             Err(error) => {
@@ -329,6 +468,7 @@ impl Model {
             self.workplace.detail_agent = None;
             self.workplace.detail_proposal = None;
             self.workplace.detail_background = None;
+            self.workplace.detail_external = None;
         }
     }
 
@@ -454,6 +594,7 @@ impl Model {
         self.workplace.detail_agent = None;
         self.workplace.detail_proposal = None;
         self.workplace.detail_background = None;
+        self.workplace.detail_external = None;
         self.workplace.detail_missing = false;
     }
 
@@ -606,6 +747,7 @@ impl Model {
         self.workplace.detail_agent = None;
         self.workplace.detail_proposal = None;
         self.workplace.detail_background = None;
+        self.workplace.detail_external = None;
         self.workplace.detail_missing = false;
         match self.workplace.selection.clone() {
             WorkplaceSelection::None => {}
@@ -629,6 +771,13 @@ impl Model {
             WorkplaceSelection::Background(wait_id) => {
                 match self.workplace_background_detail(&wait_id) {
                     Ok(Some(detail)) => self.workplace.detail_background = Some(detail),
+                    Ok(None) => self.workplace.detail_missing = true,
+                    Err(failure) => self.workplace.storage_failure = Some(failure),
+                }
+            }
+            WorkplaceSelection::ExternalSession(session_id) => {
+                match self.workplace_external_detail(&session_id) {
+                    Ok(Some(detail)) => self.workplace.detail_external = Some(detail),
                     Ok(None) => self.workplace.detail_missing = true,
                     Err(failure) => self.workplace.storage_failure = Some(failure),
                 }

@@ -1,5 +1,12 @@
 # Workplace · interactive design reference
 
+> **Milestone 2E.5 (28 December 2026): external agent sessions.** The owner Workplace now lists
+> external client sessions awaiting approval or active, with a progressive detail showing client,
+> logical agent, requested/granted permissions in plain language, scope, expiry, origin,
+> transport, tasks, observed waits, pending results/events, and approve-exact-scope / reject /
+> revoke / close controls. See [Docs/ExternalSessions-2E5-2026-12-28.md](../ExternalSessions-2E5-2026-12-28.md).
+>
+
 > **Milestone 2E.4 (28 December 2026): owner controls, lifecycle and bounded continuation review.**
 > Background detail now exposes bounded owner actions — acknowledge/dismiss notification, stop
 > observation (never terminating external work), review continuation, approve/decline/defer an

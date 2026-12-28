@@ -1810,3 +1810,95 @@ fn running_attempt_survives_real_child_process_exit_as_interrupted() {
     assert!(card.requires_attention);
     assert_eq!(card.state, TaskState::Interrupted);
 }
+
+#[test]
+fn workplace_external_session_owner_flow_approves_exact_scope_and_revokes() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut model = boot(profile.path());
+    let service = model.external_session_service().unwrap();
+    let now = chrono::Local::now().timestamp();
+    let response = service
+        .request_session(
+            rc_runtime::external_sessions::ExternalSessionRequest {
+                client: rc_runtime::external_sessions::ExternalClientClaim {
+                    client_id: "workplace-fixture".into(),
+                    client_instance_id: "workplace-fixture-1".into(),
+                    display_name: "Workplace fixture client".into(),
+                    transport: "stdio_mcp".into(),
+                    logical_agent_id: "hermes.workplace".into(),
+                    serving_provider_id: Some("fixture-provider".into()),
+                    serving_model_id: Some("fixture-model".into()),
+                },
+                requested_permissions: vec![
+                    AgentToolPermission::ExternalTaskSubmit,
+                    AgentToolPermission::ExternalTaskInspect,
+                ],
+                requested_task_types: vec![
+                    rc_runtime::external_sessions::ExternalTaskType::CapabilitySummary,
+                ],
+                requested_duration_seconds: Some(600),
+                project_ref: Some("project-fixture".into()),
+                workspace_ref: None,
+                requested_task_ids: Vec::new(),
+                note: Some("owner review fixture".into()),
+            },
+            now,
+        )
+        .unwrap();
+    let session_id = response["session_id"].as_str().unwrap().to_string();
+    model.refresh_workplace();
+    assert_eq!(model.workplace.external_sessions.len(), 1);
+    assert!(model.workplace.external_sessions[0].waiting_for_owner);
+
+    model.select_workplace_external_session(&session_id);
+    let detail = model.workplace.detail_external.as_ref().unwrap();
+    assert_eq!(detail.session.state_code, "awaiting_owner_approval");
+    assert_eq!(detail.session.requested_permissions.len(), 2);
+    assert_eq!(detail.session.granted_permissions.len(), 0);
+
+    model.approve_workplace_external_session(&session_id);
+    assert_eq!(model.workplace.external_notice.as_deref(), Some("approved"));
+    let detail = model.workplace.detail_external.as_ref().unwrap();
+    assert_eq!(detail.session.state_code, "active");
+    assert_eq!(detail.session.granted_permissions.len(), 2);
+    assert_eq!(detail.session.granted_task_types.len(), 1);
+    assert_eq!(
+        detail.session.project_ref.as_deref(),
+        Some("project-fixture")
+    );
+    assert_eq!(detail.session.expires_at, Some(now + 600));
+
+    model.revoke_workplace_external_session(&session_id);
+    assert_eq!(model.workplace.external_notice.as_deref(), Some("revoked"));
+    assert_eq!(
+        model
+            .workplace
+            .detail_external
+            .as_ref()
+            .unwrap()
+            .session
+            .state_code,
+        "revoked"
+    );
+    assert!(
+        model
+            .workplace
+            .detail_external
+            .as_ref()
+            .unwrap()
+            .session
+            .revoked_at
+            .is_some()
+    );
+    // The historical granted scope remains visible for audit, but the session is terminal.
+    assert!(
+        model
+            .workplace
+            .detail_external
+            .as_ref()
+            .unwrap()
+            .session
+            .state
+            .is_terminal()
+    );
+}

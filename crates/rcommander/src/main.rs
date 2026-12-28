@@ -17,6 +17,8 @@ RCommander — a cross-platform dual-pane file manager
 USAGE:
     rcommander [--chat | --chat-pane] [--room] [--task-board] [--ai-setup] [--hf-storage] [--setup] [LEFT_DIR] [RIGHT_DIR]
     rcommander mcp [--ask | --yes | --no-ask]
+    rcommander external-mcp
+    rcommander external-sessions list|inspect <id>|approve <id>|reject <id>|revoke <id>|close <id>|run-pending [--json] [--confirm]
     rcommander providers list|inspect <id>|test <id>|diagnose <id> [--json] [--allow-remote]
     rcommander models list [--json]
     rcommander resources status [--json]
@@ -40,6 +42,7 @@ OPTIONS:
       --ask         ask on this terminal before a destructive tool (default)
       --yes, -y     allow destructive tools without asking; the audit log still records them
       --no-ask      never allow destructive tools (read-only agent)
+    external-mcp      run the Milestone 2E.5 external-agent collaboration MCP server on stdio
 
 STATUS:
 ";
@@ -69,6 +72,20 @@ fn main() {
     if args.first().map(|a| a.as_str()) == Some("mcp") {
         run_mcp(&args[1..]);
         return;
+    }
+    if args.first().map(|a| a.as_str()) == Some("external-mcp") {
+        if args.len() > 1 {
+            eprintln!("rcommander external-mcp: no options are accepted (stdio only)");
+            std::process::exit(2);
+        }
+        if let Err(error) = rcommander::external_mcp::serve_stdio() {
+            eprintln!("rcommander external-mcp: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if let Some(code) = rcommander::external_cli::run(&args) {
+        std::process::exit(code);
     }
     if let Some(code) = rcommander::diagnostics_cli::run(&args) {
         std::process::exit(code);
