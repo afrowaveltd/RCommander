@@ -10045,8 +10045,11 @@ review hosted CI for the exact pushed SHA and record results in a follow-up stat
   - Quality gates run `52298843075`: Windows authentication guard **success**; Linux workspace
     **failure** (exit 101; job logs require repository admin, so the exact test name could not be
     fetched). Local WSL Debian full `cargo test --locked --workspace --no-fail-fast` passed at the
-    same commit, as did all new continuation/CLI/measurement tests; a later docs status commit
-    re-triggers hosted CI for a clean second sample (see hosted results for that SHA).
+    same commit, as did all new continuation/CLI/measurement tests.
+  - Re-run for docs status commit `bd18070f8c494fe219ed25b53e64d829c36ca443`:
+    Quality gates run `52304613747` **success** (Linux workspace, clippy, release build and
+    Windows authentication guard all success) — the earlier Linux failure was not reproducible
+    and the code is identical between both SHAs.
 
 **Known limitations / next:** remote continuation verified with deterministic gates only; owner
 approval intentionally not exposed to CLI/agent (Workplace/Model owner action); no autonomous

@@ -21852,5 +21852,6 @@ owner-profile modification was used. Authoritative architecture/acceptance mappi
   verification: `cargo fmt --all --check` clean and `task_continuation_flow::` 8 passed/0 failed.
   Hosted CI for SHA `e04557a6`: Linux UI regressions `52298842976` success; Quality gates
   `52298843075` Windows auth guard success, Linux workspace failed (exit 101, logs require admin);
-  local WSL full workspace test passed at the same commit. A follow-up status commit re-triggers
-  hosted CI; see `DevelopmentHandoff.md` and the GitHub run for that SHA for the second sample.
+  local WSL full workspace test passed at the same commit. Re-run for docs status commit
+  `bd18070f`: Quality gates `52304613747` **success** (identical code; Linux workspace, clippy,
+  release build, Windows auth guard all green).
