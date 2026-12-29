@@ -7,7 +7,9 @@
 use super::Model;
 use rc_core::audit::AuditLog;
 use rc_runtime::agent_consultation::{
-    AgentConsultationService, ConversationDetail, ConversationSummary,
+    AgentConsultationService, ConversationDetail, ConversationSummary, ROUND_OWNER_ID, RoundDetail,
+    RoundMessageKind, RoundMessageRequest, RoundMode, RoundOutcome, RoundStance,
+    RoundSubmitRequest, RoundSummary,
 };
 use rc_runtime::agent_provider_tools::SharedAuditSink;
 use rc_runtime::durable_tasks::{TaskError, TaskState, TaskStore};
@@ -40,6 +42,7 @@ pub enum WorkplaceSelection {
     Background(String),
     ExternalSession(String),
     Conversation(String),
+    Round(String),
 }
 
 /// Cached presentation state of the Workplace view. Purely session state.
@@ -69,6 +72,26 @@ pub struct WorkplaceState {
     pub conversations: Vec<rc_runtime::agent_consultation::ConversationSummary>,
     pub detail_conversation: Option<rc_runtime::agent_consultation::ConversationDetail>,
     pub conversation_notice: Option<String>,
+    /// Durable multi-agent consultation rounds (Milestone 2E.7).
+    pub rounds: Vec<RoundSummary>,
+    pub detail_round: Option<RoundDetail>,
+    pub round_notice: Option<String>,
+    /// Owner drafts for creating a round or contributing to one (session state only).
+    pub round_create_open: bool,
+    pub round_create_title: String,
+    pub round_create_question: String,
+    pub round_create_deadline_seconds: String,
+    pub round_create_max_discussion: String,
+    pub round_create_max_revisions: String,
+    pub round_create_owner_participates: bool,
+    pub round_create_independent: bool,
+    pub round_create_sessions: Vec<String>,
+    pub round_create_context_refs: String,
+    pub round_opinion_text: String,
+    pub round_opinion_stance: String,
+    pub round_opinion_position: String,
+    pub round_message_text: String,
+    pub round_message_kind: String,
     /// Owner review for the currently inspected continuation event (session state; 2E.4).
     pub continuation_review: Option<rc_runtime::task_continuation_flow::ContinuationReview>,
     /// Last owner action outcome notice for the Workplace (session state).
@@ -231,6 +254,268 @@ impl Model {
         self.workplace.selection = WorkplaceSelection::Conversation(conversation_id.to_string());
         self.workplace.conversation_notice = None;
         self.refresh_workplace_selection();
+    }
+
+    /// Bounded list of durable consultation rounds for the Workplace (Milestone 2E.7).
+    pub fn workplace_rounds(&self) -> Result<Vec<RoundSummary>, StorageFailure> {
+        let service = self.consultation_service()?;
+        service
+            .list_owner_rounds(now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn workplace_round_detail(
+        &self,
+        round_id: &str,
+    ) -> Result<Option<RoundDetail>, StorageFailure> {
+        let service = self.consultation_service()?;
+        service
+            .owner_round_detail(round_id, now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn select_workplace_round(&mut self, round_id: &str) {
+        self.workplace.selection = WorkplaceSelection::Round(round_id.to_string());
+        self.workplace.round_notice = None;
+        self.workplace.round_create_open = false;
+        self.refresh_workplace_selection();
+    }
+
+    fn record_round_notice(&mut self, outcome: String) {
+        self.workplace.round_notice = Some(outcome);
+        self.refresh_workplace();
+    }
+
+    fn round_action_outcome(result: Result<(), String>, success: &str) -> String {
+        match result {
+            Ok(()) => success.to_string(),
+            Err(code) => code,
+        }
+    }
+
+    pub fn disclose_workplace_round(&mut self, round_id: &str) {
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .disclose_round(round_id, ROUND_OWNER_ID, now_unix())
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "disclosed",
+        );
+        self.record_round_notice(outcome);
+    }
+
+    pub fn cancel_workplace_round(&mut self, round_id: &str) {
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .cancel_round(
+                            round_id,
+                            ROUND_OWNER_ID,
+                            Some("cancelled in Workplace"),
+                            now_unix(),
+                        )
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "cancelled",
+        );
+        self.record_round_notice(outcome);
+    }
+
+    pub fn close_workplace_round(&mut self, round_id: &str, outcome_code: &str) {
+        let Some(outcome) = RoundOutcome::parse(outcome_code) else {
+            self.workplace.round_notice = Some("invalid_outcome".into());
+            return;
+        };
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .close_round(
+                            round_id,
+                            ROUND_OWNER_ID,
+                            outcome,
+                            Some("closed in Workplace"),
+                            now_unix(),
+                        )
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "closed",
+        );
+        self.record_round_notice(outcome);
+    }
+
+    pub fn submit_workplace_round_opinion(&mut self, round_id: &str) {
+        let stance = match self.workplace.round_opinion_stance.as_str() {
+            "uncertain" => RoundStance::Uncertain,
+            "insufficient_info" => RoundStance::InsufficientInfo,
+            _ => RoundStance::Answer,
+        };
+        let position = self.workplace.round_opinion_position.trim();
+        let request = RoundSubmitRequest {
+            stance,
+            position: if position.is_empty() {
+                None
+            } else {
+                Some(position.to_string())
+            },
+            text: self.workplace.round_opinion_text.clone(),
+            evidence_refs: Vec::new(),
+            idempotency_key: next_round_ui_key("opinion"),
+        };
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .submit_owner_round_response(round_id, ROUND_OWNER_ID, request, now_unix())
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "opinion_saved",
+        );
+        if outcome == "opinion_saved" {
+            self.workplace.round_opinion_text.clear();
+            self.workplace.round_opinion_position.clear();
+        }
+        self.record_round_notice(outcome);
+    }
+
+    pub fn post_workplace_round_message(&mut self, round_id: &str) {
+        let kind = match self.workplace.round_message_kind.as_str() {
+            "clarify_reply" => RoundMessageKind::ClarifyReply,
+            "challenge" => RoundMessageKind::Challenge,
+            "evidence" => RoundMessageKind::Evidence,
+            "agree" => RoundMessageKind::Agree,
+            "disagree" => RoundMessageKind::Disagree,
+            _ => RoundMessageKind::Clarify,
+        };
+        let request = RoundMessageRequest {
+            kind,
+            text: self.workplace.round_message_text.clone(),
+            in_reply_to: None,
+            evidence_refs: Vec::new(),
+            position: None,
+            stance: None,
+            idempotency_key: next_round_ui_key("message"),
+        };
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .post_owner_round_message(round_id, ROUND_OWNER_ID, request, now_unix())
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "message_sent",
+        );
+        if outcome == "message_sent" {
+            self.workplace.round_message_text.clear();
+        }
+        self.record_round_notice(outcome);
+    }
+
+    /// Create a consultation round from the Workplace draft form (owner as initiator).
+    pub fn create_workplace_round(&mut self) {
+        let mode = if self.workplace.round_create_independent {
+            RoundMode::Independent
+        } else {
+            RoundMode::Open
+        };
+        let mut limits = rc_runtime::agent_consultation::RoundLimits::default();
+        if let Ok(value) = self
+            .workplace
+            .round_create_max_discussion
+            .trim()
+            .parse::<u32>()
+        {
+            limits.max_discussion_messages = value;
+        }
+        if let Ok(value) = self
+            .workplace
+            .round_create_max_revisions
+            .trim()
+            .parse::<u32>()
+        {
+            limits.max_revisions_per_participant = value;
+        }
+        let deadline = self
+            .workplace
+            .round_create_deadline_seconds
+            .trim()
+            .parse::<i64>()
+            .ok();
+        let context_refs: Vec<String> = self
+            .workplace
+            .round_create_context_refs
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect();
+        let request = rc_runtime::agent_consultation::CreateRoundRequest {
+            initiator_agent_id: ROUND_OWNER_ID.to_string(),
+            title: self.workplace.round_create_title.clone(),
+            question: self.workplace.round_create_question.clone(),
+            participant_session_ids: self.workplace.round_create_sessions.clone(),
+            owner_participates: self.workplace.round_create_owner_participates,
+            mode,
+            context_refs,
+            evidence_refs: Vec::new(),
+            deadline_in_seconds: deadline,
+            limits,
+            language: None,
+            idempotency_key: next_round_ui_key("create"),
+        };
+        let created = self.consultation_service().and_then(|service| {
+            service
+                .create_round(request, now_unix())
+                .map_err(|error| StorageFailure {
+                    code: error.code().to_string(),
+                })
+        });
+        match created {
+            Ok(receipt) => {
+                let round_id = receipt["round_id"].as_str().unwrap_or_default().to_string();
+                self.workplace.round_create_open = false;
+                self.workplace.round_create_title.clear();
+                self.workplace.round_create_question.clear();
+                self.workplace.round_create_context_refs.clear();
+                self.workplace.round_create_sessions.clear();
+                self.workplace.round_notice = Some("created".into());
+                if !round_id.is_empty() {
+                    self.workplace.selection = WorkplaceSelection::Round(round_id);
+                }
+                self.refresh_workplace();
+            }
+            Err(failure) => {
+                self.workplace.round_notice = Some(failure.code);
+                self.refresh_workplace();
+            }
+        }
     }
 
     /// Accept an external work result after owner review. Never accepts a consultation answer.
@@ -540,6 +825,7 @@ impl Model {
                 self.workplace.external_sessions =
                     self.workplace_external_sessions().unwrap_or_default();
                 self.workplace.conversations = self.workplace_conversations().unwrap_or_default();
+                self.workplace.rounds = self.workplace_rounds().unwrap_or_default();
                 self.workplace.last_refresh_at = Some(now);
             }
             Err(error) => {
@@ -560,6 +846,7 @@ impl Model {
             self.workplace.detail_background = None;
             self.workplace.detail_external = None;
             self.workplace.detail_conversation = None;
+            self.workplace.detail_round = None;
         }
     }
 
@@ -840,6 +1127,7 @@ impl Model {
         self.workplace.detail_background = None;
         self.workplace.detail_external = None;
         self.workplace.detail_conversation = None;
+        self.workplace.detail_round = None;
         self.workplace.detail_missing = false;
         match self.workplace.selection.clone() {
             WorkplaceSelection::None => {}
@@ -881,8 +1169,23 @@ impl Model {
                     Err(failure) => self.workplace.storage_failure = Some(failure),
                 }
             }
+            WorkplaceSelection::Round(round_id) => match self.workplace_round_detail(&round_id) {
+                Ok(Some(detail)) => self.workplace.detail_round = Some(detail),
+                Ok(None) => self.workplace.detail_missing = true,
+                Err(failure) => self.workplace.storage_failure = Some(failure),
+            },
         }
     }
+}
+
+fn next_round_ui_key(action: &str) -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQUENCE: AtomicU64 = AtomicU64::new(1);
+    format!(
+        "workplace-round:{action}:{}:{}",
+        now_unix(),
+        SEQUENCE.fetch_add(1, Ordering::SeqCst)
+    )
 }
 
 fn now_unix() -> i64 {

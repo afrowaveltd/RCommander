@@ -9,6 +9,7 @@ pub mod agent_host;
 pub mod archive_bridge;
 pub mod build_info;
 pub mod consultation_cli;
+pub mod consultation_round_cli;
 pub mod continuation_cli;
 pub mod diagnostics_cli;
 pub mod external_cli;

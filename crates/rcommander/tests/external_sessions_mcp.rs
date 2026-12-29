@@ -548,6 +548,63 @@ fn owner_consultations(profile: &std::path::Path, args: &[&str]) -> (Value, i32)
     (value, output.status.code().unwrap_or(-1))
 }
 
+fn owner_rounds(profile: &std::path::Path, args: &[&str]) -> (Value, i32) {
+    let output = Command::new(bin())
+        .arg("consultation-rounds")
+        .args(args)
+        .arg("--json")
+        .env("RCOMMANDER_CONFIG_DIR", profile)
+        .output()
+        .expect("run consultation-rounds CLI");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "non-JSON CLI output: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (value, output.status.code().unwrap_or(-1))
+}
+
+fn request_and_approve_session(
+    client: &mut McpProcess,
+    profile: &std::path::Path,
+    client_id: &str,
+    instance_id: &str,
+    logical_agent_id: &str,
+    display_name: &str,
+) -> (String, Value) {
+    let (request, is_error) = client.tool(
+        "rc_session_request",
+        json!({
+            "client_id": client_id,
+            "client_instance_id": instance_id,
+            "display_name": display_name,
+            "transport": "stdio_mcp",
+            "logical_agent_id": logical_agent_id,
+            "requested_permissions": ["external.consultation.receive"],
+            "requested_task_types": [],
+            "requested_duration_seconds": 3600,
+            "note": "Milestone 2E.7 separate-process fixture"
+        }),
+    );
+    assert!(!is_error, "{request}");
+    let session_id = request["session_id"].as_str().unwrap().to_string();
+    let creds = credentials(&request, client_id, instance_id);
+    let (approved, code) = owner_cli(
+        profile,
+        &[
+            "approve",
+            &session_id,
+            "--permissions",
+            "external.consultation.receive",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{approved}");
+    (session_id, creds)
+}
+
 #[test]
 fn separate_process_external_agent_handles_durable_consultations_and_work_requests() {
     let profile = tempfile::tempdir().unwrap();
@@ -565,7 +622,9 @@ fn separate_process_external_agent_handles_durable_consultations_and_work_reques
     for expected in ["rc_agent_inbox", "rc_agent_message_ack", "rc_agent_respond"] {
         assert!(names.contains(&expected.to_string()), "missing {expected}");
     }
-    assert_eq!(names.len(), 23);
+    assert_eq!(names.len(), 25);
+    assert!(names.contains(&"rc_consultation_round".to_string()));
+    assert!(names.contains(&"rc_consultation_round_message".to_string()));
 
     let (unauth, is_error) = client.tool("rc_handshake", json!({}));
     assert!(!is_error);
@@ -847,6 +906,274 @@ fn separate_process_external_agent_handles_durable_consultations_and_work_reques
     assert_eq!(denied["error"]["code"], "session_revoked");
     let (inspected, _) = owner_consultations(profile.path(), &["inspect", &work_id]);
     assert_eq!(inspected["data"]["conversation"]["state"], "completed");
+
+    client.shutdown();
+}
+
+#[test]
+fn separate_process_consultation_rounds_flow_uses_mcp_and_owner_cli() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    let init = client.initialize();
+    assert_eq!(init["serverInfo"]["name"], "rcommander-external");
+
+    let (alpha_session, alpha_creds) = request_and_approve_session(
+        &mut client,
+        profile.path(),
+        "hermes-2e7-alpha",
+        "hermes-2e7-alpha-1",
+        "hermes.alpha",
+        "Hermes 2E.7 alpha",
+    );
+    let (beta_session, beta_creds) = request_and_approve_session(
+        &mut client,
+        profile.path(),
+        "hermes-2e7-beta",
+        "hermes-2e7-beta-1",
+        "hermes.beta",
+        "Hermes 2E.7 beta",
+    );
+
+    // Owner initiates an independent round through the owner CLI; no self-approval is possible.
+    let (created, code) = owner_rounds(
+        profile.path(),
+        &[
+            "create",
+            "--title",
+            "Ledger WAL or rollback journal",
+            "--question",
+            "Should the fixture ledger use WAL or a rollback journal?",
+            "--session-id",
+            &alpha_session,
+            "--session-id",
+            &beta_session,
+            "--owner-participates",
+            "--mode",
+            "independent",
+            "--context-ref",
+            "doc:ledger-notes",
+            "--expires-seconds",
+            "3600",
+            "--max-discussion",
+            "4",
+            "--max-revisions",
+            "2",
+            "--idempotency-key",
+            "round-cli-1",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{created}");
+    let round_id = created["data"]["round_id"].as_str().unwrap().to_string();
+
+    // Alpha's inbox carries the round invitation in its ordinary 2E.6 consultation conversation.
+    let (alpha_inbox, is_error) = client.tool(
+        "rc_agent_inbox",
+        merge_credentials(json!({"limit": 10}), &alpha_creds),
+    );
+    assert!(!is_error, "{alpha_inbox}");
+    let alpha_request_id = alpha_inbox["messages"][0]["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("alpha inbox empty: {alpha_inbox} / created: {created}"))
+        .to_string();
+    let alpha_conversation_id = alpha_inbox["messages"][0]["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (alpha_accept, is_error) = client.tool(
+        "rc_agent_respond",
+        merge_credentials(
+            json!({
+                "conversation_id": alpha_conversation_id,
+                "in_reply_to": alpha_request_id,
+                "idempotency_key": "alpha-accept-1",
+                "action": "accept",
+                "text": "I will answer independently."
+            }),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{alpha_accept}");
+    let (alpha_answer, is_error) = client.tool(
+        "rc_agent_respond",
+        merge_credentials(
+            json!({
+                "conversation_id": alpha_conversation_id,
+                "in_reply_to": alpha_request_id,
+                "idempotency_key": "alpha-answer-1",
+                "action": "reply",
+                "stance": "answer",
+                "position": "wal",
+                "text": "Use WAL for concurrent readers; alpha secret body."
+            }),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{alpha_answer}");
+    assert_eq!(alpha_answer["state"], "answered");
+
+    // Beta responds independently in its own conversation and stays uncertain.
+    let (beta_inbox, is_error) = client.tool(
+        "rc_agent_inbox",
+        merge_credentials(json!({"limit": 10}), &beta_creds),
+    );
+    assert!(!is_error, "{beta_inbox}");
+    let beta_request_id = beta_inbox["messages"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let beta_conversation_id = beta_inbox["messages"][0]["conversation_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (beta_answer, is_error) = client.tool(
+        "rc_agent_respond",
+        merge_credentials(
+            json!({
+                "conversation_id": beta_conversation_id,
+                "in_reply_to": beta_request_id,
+                "idempotency_key": "beta-answer-1",
+                "action": "reply",
+                "stance": "uncertain",
+                "text": "I lack measurements; beta secret body."
+            }),
+            &beta_creds,
+        ),
+    );
+    assert!(!is_error, "{beta_answer}");
+    assert_eq!(beta_answer["state"], "answered");
+
+    // Owner contributes an independent opinion as a colleague.
+    let (owner_answer, code) = owner_rounds(
+        profile.path(),
+        &[
+            "respond",
+            &round_id,
+            "--text",
+            "WAL is the safer default for the fixture ledger; owner secret body.",
+            "--stance",
+            "answer",
+            "--position",
+            "wal",
+            "--idempotency-key",
+            "owner-answer-1",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{owner_answer}");
+
+    // Before disclosure the owner still cannot read peers' sealed bodies.
+    let (sealed, code) = owner_rounds(profile.path(), &["inspect", &round_id]);
+    assert_eq!(code, 0, "{sealed}");
+    let sealed_text = sealed.to_string();
+    assert!(!sealed_text.contains("alpha secret body"));
+    assert!(!sealed_text.contains("beta secret body"));
+    assert!(sealed_text.contains("owner secret body"));
+    assert_eq!(sealed["data"]["responses_sealed"], true);
+
+    // An external participant also cannot read a peer's sealed answer.
+    let (alpha_sealed_round, is_error) = client.tool(
+        "rc_consultation_round",
+        merge_credentials(json!({"round_id": round_id}), &alpha_creds),
+    );
+    assert!(!is_error, "{alpha_sealed_round}");
+    let alpha_sealed_text = alpha_sealed_round.to_string();
+    assert!(!alpha_sealed_text.contains("beta secret body"));
+    assert!(!alpha_sealed_text.contains("owner secret body"));
+
+    // Disclosure exposes every recorded response to authorized participants and the owner.
+    let (disclosed, code) = owner_rounds(profile.path(), &["disclose", &round_id, "--confirm"]);
+    assert_eq!(code, 0, "{disclosed}");
+    let (alpha_round, is_error) = client.tool(
+        "rc_consultation_round",
+        merge_credentials(json!({"round_id": round_id}), &alpha_creds),
+    );
+    assert!(!is_error, "{alpha_round}");
+    assert_eq!(
+        alpha_round["round"]["responses"].as_array().unwrap().len(),
+        3
+    );
+    let alpha_round_text = alpha_round.to_string();
+    assert!(alpha_round_text.contains("alpha secret body"));
+    assert!(alpha_round_text.contains("beta secret body"));
+    assert!(alpha_round_text.contains("owner secret body"));
+
+    let target_response_id = alpha_round["round"]["responses"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Bounded follow-up discussion over the existing MCP adapter.
+    let (follow_up, is_error) = client.tool(
+        "rc_consultation_round_message",
+        merge_credentials(
+            json!({
+                "round_id": round_id,
+                "idempotency_key": "alpha-followup-1",
+                "kind": "challenge",
+                "in_reply_to": target_response_id,
+                "text": "Can we measure reader contention before choosing?"
+            }),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{follow_up}");
+    assert_eq!(follow_up["kind"], "challenge");
+
+    let (after_discussion, code) = owner_rounds(profile.path(), &["inspect", &round_id]);
+    assert_eq!(code, 0, "{after_discussion}");
+    assert!(
+        after_discussion
+            .to_string()
+            .contains("measure reader contention"),
+        "{after_discussion}"
+    );
+    let suggested = after_discussion["data"]["analysis"]["suggested_outcome"]
+        .as_str()
+        .unwrap_or("unresolved")
+        .to_string();
+
+    // The owner closes the round with a substantive outcome; the deterministic summary stays honest.
+    let (closed, code) = owner_rounds(
+        profile.path(),
+        &[
+            "close",
+            &round_id,
+            "--outcome",
+            &suggested,
+            "--note",
+            "Recorded after bounded follow-up.",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{closed}");
+    assert_eq!(closed["data"]["state"], "closed");
+
+    // Closed rounds refuse further follow-up entries.
+    let (late, is_error) = client.tool(
+        "rc_consultation_round_message",
+        merge_credentials(
+            json!({
+                "round_id": round_id,
+                "idempotency_key": "alpha-followup-2",
+                "kind": "evidence",
+                "text": "Too late."
+            }),
+            &alpha_creds,
+        ),
+    );
+    assert!(is_error, "{late}");
+    assert_eq!(late["error"]["code"], "round_closed");
+
+    let (listed, code) = owner_rounds(profile.path(), &["list"]);
+    assert_eq!(code, 0, "{listed}");
+    assert!(
+        listed["data"]["rounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|round| round["id"] == round_id)
+    );
 
     client.shutdown();
 }

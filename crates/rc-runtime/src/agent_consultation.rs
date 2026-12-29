@@ -691,6 +691,7 @@ pub struct ConversationSummary {
 #[serde(deny_unknown_fields)]
 pub struct ConversationMessageView {
     pub id: String,
+    pub conversation_id: String,
     pub direction: String,
     pub kind: ConversationMessageKind,
     pub kind_code: String,
@@ -3572,6 +3573,7 @@ fn conversation_summary(
 fn message_view(message: &AgentMessageRecord) -> ConversationMessageView {
     ConversationMessageView {
         id: message.id.clone(),
+        conversation_id: message.conversation_id.clone(),
         direction: message.direction.code().to_string(),
         kind: message.kind,
         kind_code: message.kind.code().to_string(),
