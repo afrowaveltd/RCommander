@@ -10346,7 +10346,8 @@ i18n/rc-i18n pass. WSL Debian targeted Linux validation: series 11/11, separate-
 `granite4.1:8b` through real MCP/CLI processes passed:
 `Docs/ConsultationSeries-2E8-LiveValidation-2026-12-29.md` (deterministic summary flagged
 `unanimous_without_support` and `review_coverage_incomplete`; no paid/cloud inference).
-Hosted GitHub CI: recorded in ImplementationStatus after push/merge.
+Hosted GitHub CI on `84843aa7`: Quality gates `52620400727` success and Linux UI regressions
+`52620400815` success (opt-in snapshot/SFTP jobs skipped as expected).
 
 **Known risks / unverified.** No paid/cloud model-driven validation (the live run used one
 local model for both participants with different prompt notes, and both agreed, so live

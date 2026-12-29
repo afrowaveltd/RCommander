@@ -22175,7 +22175,11 @@ Delivered:
   `durable_workplace` 17/17; `i18n_keys` and `rc-i18n` pass; `external_sessions::tests` 13/13.
 - WSL Debian Linux targeted validation (same revision; dynamic system OpenSSL 3.5):
   `agent_consultation::series::tests` 11/11; separate-process series MCP/CLI flow 1/1;
-  Workplace series model test 1/1. Hosted CI result is recorded after push.
+  Workplace series model test 1/1.
+- Hosted GitHub CI on revision `84843aa7` (2026-12-29): **Quality gates** run `52620400727`
+  — success (Linux workspace tests, Clippy, release build, Windows authentication guard) and
+  **Linux UI regressions** run `52620400815` — success. Optional opt-in snapshot/SFTP jobs
+  were skipped as expected.
 - Optional live validation with local Ollama `granite4.1:8b` (local inference only, temporary
   profile, synthetic case) passed end to end and is recorded in
   [Docs/ConsultationSeries-2E8-LiveValidation-2026-12-29.md](Docs/ConsultationSeries-2E8-LiveValidation-2026-12-29.md):
