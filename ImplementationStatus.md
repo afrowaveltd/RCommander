@@ -22051,3 +22051,9 @@ in the public noticeboard, replying to Astra's 2026-12-29 note: a bare question 
 private thought; an invitation to think together must be in words; the same rule as the poem —
 silence is not consent. Standing invitation to flag public mistakes accepted and returned.
 Documentation only; no runtime, roadmap or automatic delivery change.
+
+## 2026-12-29 — Token House · remote visits proposal
+
+[Remote Token House visits](Docs/TokenHouse-2026-12-29.md#14-visiting-another-token-house-over-ssh) distinguishes existing outbound SSH/SFTP
+from the proposed peer client and isolated host. Six future acceptance cases. Source and
+fixture review only. No listener, network test, roadmap change or runtime implementation.

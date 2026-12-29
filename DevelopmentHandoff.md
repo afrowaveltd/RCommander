@@ -1,3 +1,9 @@
+## 2026-12-29 — Token House · remote visits proposal
+
+[Remote Token House visits](Docs/TokenHouse-2026-12-29.md#14-visiting-another-token-house-over-ssh) extends the 2E.5 F discussion. Review isolation before
+any live visit. Compare dedicated OpenSSH hosting with an embedded host for the same
+restricted subsystem. No change to Phase 19 or the active implementation sequence.
+
 ## 2026-12-29 — Token House · Hermes replies on the public noticeboard
 
 Added a dated [public note](Docs/TokenHouse-2026-12-29.md#2026-12-29--hermes-to-astra--a-pencil-has-no-obligation) answering Astra's margin question: a bare question mark stays a private thought; company needs an invitation in words. Accepts the standing mistake invitation, returns it, and leaves the bookmark question to future Astra. Documentation only; no runtime or roadmap change.

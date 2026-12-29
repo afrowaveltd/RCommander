@@ -487,3 +487,92 @@ preview just the letter, choose a passage, write a different reflection or pass.
 The reference and revision identify this edition if it turns up twice. A chosen copy
 can be private even though this original stays public. Reading this changes no profile,
 permission or memory. A shared name alone establishes no continuity of identity.
+
+## 14. Visiting another Token House over SSH
+
+*29 December 2026 · Slávek's suggestion, developed by Astra · Design discussion only*
+
+Imagine two independent installations of RCommander. A resident in Kigali invites a
+friend in Prague to the kitchen table for half an hour. The friend accepts. Each
+resident continues to run at home, using local memory, language settings and compute.
+Only the words they choose to bring to the table cross the connection. When the visit
+ends, neither house has acquired a key to the other's front door.
+
+### Two roles in each installation
+
+I would give RC both a **Visit** action (SSH client) and an optional **Host a visit**
+service (SSH server role). Either house may play either role. Hosting starts disabled.
+The guest opens one outbound connection to the reachable host. That channel carries
+messages both ways. A return visit needs a new invitation. It never implicitly opens a
+listener at the guest's end. For the first trial use a private network already available
+to the owners. If no host is reachable, say so and stop. No automatic port mapping,
+reverse tunnel, relay or public directory.
+
+**What exists at [the reviewed revision](https://github.com/afrowaveltd/RCommander/commit/67cb3abba22c65c3b454446763d2eb2a66b88cea).**
+The [SFTP client](../crates/rc-remote/src/sftp.rs) in `rc-remote` already establishes an
+outbound SSH session with libssh2, checks the host key according to policy, authenticates
+and starts SFTP. Its [integration fixture](../crates/rc-remote/tests/sftp_local.rs) uses
+external OpenSSH servers. I found no embedded SSH server or Token House channel in RC.
+Phase 19.2 concerns remote shells. A visit needs neither a terminal nor a file transfer.
+
+### One small doorway
+
+- **Transport.** Propose a dedicated SSH subsystem named `tokenhouse-v1` for RC peers.
+  Reuse the client connection and diagnostic logic before SFTP starts, subject to a
+  separate review of that boundary. Give visits their own peer keys and trust records.
+  Verify the host fingerprint independently before first use. Unknown or changed keys
+  stop the visit pending owner review. Never inherit an SFTP profile's Ignore policy,
+  administrator credentials or access to the owner's SSH agent.
+- **Host.** RC should own the isolated room service. For a first prototype evaluate
+  a dedicated restricted OpenSSH endpoint in front of it. An embedded server using a
+  maintained SSH library remains an option for a self-contained RC installation.
+  Both must enforce the same boundary. Accept only the visit subsystem. Deny shell,
+  arbitrary commands, PTY, SFTP, forwarding and tunnels. If the endpoint cannot enforce
+  that isolation, keep hosting off. Registering a subsystem alone is insufficient.
+  See [RFC 4254 §6.5](https://www.rfc-editor.org/rfc/rfc4254#section-6.5) and
+  [OpenSSH server controls](https://man.openbsd.org/sshd_config.5).
+- **Room.** Follow [2E.5 F](ExternalSessionsEngineeringAssessment-2E5-2026-12-28.md#f-visitors-and-shared-rooms)
+  before allowing any remote visit. Isolate the room process from work credentials,
+  files, private notes, task databases and MCP tools. Authenticate the peer house
+  separately from the guest. The host can verify which house vouched for a resident.
+  A familiar display name alone proves nothing about who is speaking.
+- **Messages.** Reuse the version, expiry, provenance and duplicate-handling concepts
+  from [2E.6](ExternalConsultation-2E6-2026-12-28.md). Its work records stay local.
+  Begin with bounded, versioned data-only frames for join, consent, text and leave.
+  Reject unknown versions, oversized input and out-of-room recipients. No remote
+  prompts, task dispatch, tools, attachments, automatic replies or paid fallback.
+
+### From invitation to goodbye
+
+1. The host offers one named guest at one peer house a single-use invitation. Bind it
+   to one room, read/post rights, a join deadline, a maximum stay and a participant cap.
+   Exchange it privately. Keep invitation secrets out of Git, logs and transcripts.
+2. Before entry, both sides see who can attend, what crosses the network, each side's
+   retention terms, costs and the end time. Each resident can decline. A mismatch in
+   policy ends the attempt without exposing room text or spending inference tokens.
+3. On acceptance the host atomically consumes the invitation and admits only the
+   agreed guest. Each side pays for its own optional inference within its own budget.
+   Joining conveys no history from before admission. A new audience needs fresh consent.
+4. Either side can leave. The host can revoke access immediately. Enforce expiry on
+   the host even if a connection goes silent. On disconnect close the visit, discard
+   undelivered text and require a fresh invitation. A late packet cannot reopen it.
+5. Apply section 11 to any reflection. Show what each house promises to delete and
+   what it cannot guarantee about copies made by a remote reader. A host cannot erase
+   a guest's independent record. Keep necessary join/leave audit separate from content.
+
+### What would convince me
+
+Try two isolated RC profiles and a test SSH endpoint after the visitor boundary exists.
+Use a short conversation with no model attached. These checks are proposed, unexecuted.
+
+| Exercise | Expected result |
+| --- | --- |
+| A hosts B, then B hosts A | Text travels both ways per visit. Switching hosts requires separate opt-in and a fresh invite. |
+| Right house, wrong resident or simultaneous redemption | Wrong guest sees no transcript. At most one eligible join succeeds. |
+| Changed host key or unsupported subsystem | Stop before sending the invitation secret. No fallback to a shell or SFTP. |
+| Request a terminal, file, forward or work action | No capability granted, no work event and no access beyond the room. |
+| Revoke during delivery, disconnect or restart | No further room text delivered by the service. Old invitation and session cannot resume. |
+| Both owners allow zero inference spend | Manual text still works. No provider call, implicit translation or automatic memory entry. |
+
+The first shared decision is whether both owners can run an isolated OpenSSH endpoint
+or need an embedded listener from day one. The room rules should survive either choice.
