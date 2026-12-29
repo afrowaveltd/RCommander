@@ -100,11 +100,14 @@ pub enum AgentToolPermission {
     /// Receive bounded work requests and accept, decline, defer or report on them.
     #[serde(rename = "external.work_request.receive")]
     ExternalWorkRequestReceive,
+    /// Use this external session's own durable personal mailbox (correspondence only).
+    #[serde(rename = "external.mailbox")]
+    ExternalMailbox,
 }
 
 impl AgentToolPermission {
     /// Every defined permission, in the stable order used by the UI and tests.
-    pub const ALL: [AgentToolPermission; 22] = [
+    pub const ALL: [AgentToolPermission; 23] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -127,6 +130,7 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalEvidenceRetrieve,
         AgentToolPermission::ExternalConsultationReceive,
         AgentToolPermission::ExternalWorkRequestReceive,
+        AgentToolPermission::ExternalMailbox,
     ];
 
     /// The permissions a read-only inspection surface may expose for granting.
@@ -141,7 +145,7 @@ impl AgentToolPermission {
 
     /// The permissions the owner UI may grant. Active provider operations remain reserved and are
     /// never offered; waiting/continuation permissions are separate, least-privilege capabilities.
-    pub const GRANTABLE: [AgentToolPermission; 21] = [
+    pub const GRANTABLE: [AgentToolPermission; 22] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -163,6 +167,7 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalEvidenceRetrieve,
         AgentToolPermission::ExternalConsultationReceive,
         AgentToolPermission::ExternalWorkRequestReceive,
+        AgentToolPermission::ExternalMailbox,
     ];
 
     /// Stable machine-readable code (also used in audit notes and denial results).
@@ -190,6 +195,7 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalEvidenceRetrieve => "external.evidence.retrieve",
             AgentToolPermission::ExternalConsultationReceive => "external.consultation.receive",
             AgentToolPermission::ExternalWorkRequestReceive => "external.work_request.receive",
+            AgentToolPermission::ExternalMailbox => "external.mailbox",
         }
     }
 
@@ -240,6 +246,7 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalWorkRequestReceive => {
                 "agent.tools.permission.external_work_request_receive"
             }
+            AgentToolPermission::ExternalMailbox => "agent.tools.permission.external_mailbox",
         }
     }
 
@@ -292,6 +299,7 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalWorkRequestReceive => {
                 "agent.tools.permission.external_work_request_receive.help"
             }
+            AgentToolPermission::ExternalMailbox => "agent.tools.permission.external_mailbox.help",
         }
     }
 
@@ -315,6 +323,7 @@ impl AgentToolPermission {
                 | AgentToolPermission::ExternalTaskDetach
                 | AgentToolPermission::ExternalConsultationReceive
                 | AgentToolPermission::ExternalWorkRequestReceive
+                | AgentToolPermission::ExternalMailbox
         )
     }
 }
@@ -1803,8 +1812,8 @@ mod tests {
         assert!(!AgentToolPermission::WaitObserveRegister.is_read_only());
         assert!(!AgentToolPermission::ContinuationEventAcknowledge.is_read_only());
         assert!(AgentToolPermission::WaitOwnInspect.is_read_only());
-        assert_eq!(AgentToolPermission::GRANTABLE.len(), 21);
-        assert_eq!(AgentToolPermission::ALL.len(), 22);
+        assert_eq!(AgentToolPermission::GRANTABLE.len(), 22);
+        assert_eq!(AgentToolPermission::ALL.len(), 23);
         assert!(!AgentToolPermission::ExternalTaskSubmit.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskAttach.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskDetach.is_read_only());

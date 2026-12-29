@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 10;
+pub const SESSION_SCHEMA_VERSION: u32 = 11;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -965,6 +965,128 @@ CREATE TABLE IF NOT EXISTS consultation_series_events (
 );
 CREATE INDEX IF NOT EXISTS idx_consultation_series_events_series
     ON consultation_series_events(series_id, created_at ASC, id ASC);
+"#,
+    },
+    Migration {
+        version: 11,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS mailbox_identities (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    address TEXT NOT NULL UNIQUE,
+    local_part TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL,
+    state TEXT NOT NULL,
+    capacity_bytes INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(owner_id) > 0),
+    CHECK (length(address) > 0),
+    CHECK (capacity_bytes > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (owner_kind, owner_id)
+);
+CREATE TABLE IF NOT EXISTS mailbox_aliases (
+    mailbox_id TEXT NOT NULL,
+    address TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (mailbox_id, address),
+    UNIQUE (address)
+);
+CREATE TABLE IF NOT EXISTS mailbox_messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    thread_id TEXT NOT NULL,
+    sender_mailbox_id TEXT NOT NULL,
+    sender_address TEXT NOT NULL,
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    submitted_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(thread_id) > 0),
+    CHECK (length(sender_mailbox_id) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_messages_thread
+    ON mailbox_messages(thread_id, created_at ASC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_mailbox_messages_sender
+    ON mailbox_messages(sender_mailbox_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS mailbox_recipients (
+    message_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    mailbox_id TEXT NOT NULL,
+    address TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    PRIMARY KEY (message_id, kind, mailbox_id)
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_recipients_mailbox
+    ON mailbox_recipients(mailbox_id, message_id);
+CREATE TABLE IF NOT EXISTS mailbox_items (
+    mailbox_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    folder TEXT NOT NULL,
+    read INTEGER NOT NULL DEFAULT 0,
+    starred INTEGER NOT NULL DEFAULT 0,
+    muted INTEGER NOT NULL DEFAULT 0,
+    labels_json TEXT NOT NULL DEFAULT '[]',
+    previous_folder TEXT,
+    created_at INTEGER NOT NULL,
+    delivered_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (mailbox_id, message_id),
+    CHECK (json_valid(record_json)),
+    CHECK (json_valid(labels_json))
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_items_mailbox_folder
+    ON mailbox_items(mailbox_id, folder, created_at DESC, message_id ASC);
+CREATE TABLE IF NOT EXISTS mailbox_drafts (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    mailbox_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(mailbox_id) > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_mailbox_drafts_mailbox
+    ON mailbox_drafts(mailbox_id, updated_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS mailbox_preferences (
+    mailbox_id TEXT PRIMARY KEY NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE TABLE IF NOT EXISTS mailbox_idempotency (
+    mailbox_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (mailbox_id, idempotency_key),
+    CHECK (json_valid(result_json))
+);
 "#,
     },
 ];

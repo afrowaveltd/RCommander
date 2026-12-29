@@ -60,7 +60,7 @@ pub const DEFAULT_EVIDENCE_WINDOW: usize = 2_048;
 /// The permissions an external session may request. Provider repair/active operations and the
 /// owner-only surfaces are intentionally absent: an external agent gets only external task,
 /// evidence, waiting and continuation capabilities.
-pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 14] = [
+pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 15] = [
     AgentToolPermission::ExternalTaskSubmit,
     AgentToolPermission::ExternalTaskAttach,
     AgentToolPermission::ExternalTaskDetach,
@@ -75,6 +75,7 @@ pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 14] = [
     AgentToolPermission::ContinuationEvidenceRetrieve,
     AgentToolPermission::ExternalConsultationReceive,
     AgentToolPermission::ExternalWorkRequestReceive,
+    AgentToolPermission::ExternalMailbox,
 ];
 
 /// Safe, non-secret external session identity for other RC services (such as the outbound
@@ -774,10 +775,11 @@ pub enum ExternalOperation {
     ConsultationRound,
     ConsultationRoundMessage,
     ConsultationSeries,
+    Mailbox,
 }
 
 impl ExternalOperation {
-    pub const ALL: [ExternalOperation; 26] = [
+    pub const ALL: [ExternalOperation; 27] = [
         Self::Handshake,
         Self::SessionRequest,
         Self::SessionStatus,
@@ -804,6 +806,7 @@ impl ExternalOperation {
         Self::ConsultationRound,
         Self::ConsultationRoundMessage,
         Self::ConsultationSeries,
+        Self::Mailbox,
     ];
 
     pub fn tool_name(self) -> &'static str {
@@ -834,6 +837,7 @@ impl ExternalOperation {
             Self::ConsultationRound => "rc_consultation_round",
             Self::ConsultationRoundMessage => "rc_consultation_round_message",
             Self::ConsultationSeries => "rc_consultation_series",
+            Self::Mailbox => "rc_mailbox",
         }
     }
 
@@ -866,6 +870,7 @@ impl ExternalOperation {
             Self::ConsultationRound | Self::ConsultationRoundMessage | Self::ConsultationSeries => {
                 Some(AgentToolPermission::ExternalConsultationReceive)
             }
+            Self::Mailbox => Some(AgentToolPermission::ExternalMailbox),
         }
     }
 
@@ -894,6 +899,7 @@ impl ExternalOperation {
                 | Self::AgentRespond
                 | Self::ConsultationRoundMessage
                 | Self::ConsultationSeries
+                | Self::Mailbox
         )
     }
 
@@ -976,6 +982,9 @@ impl ExternalOperation {
             }
             Self::ConsultationSeries => {
                 "Work with durable iterative consultation series: list/inspect series, read deterministic summaries and shared knowledge snapshots (paged, by section, finding or round), submit sealed structured results, register/revise/relate/review findings, record position evolution and withdraw. Never reveals current-round sealed evaluations or starts inference."
+            }
+            Self::Mailbox => {
+                "Use your own durable personal mailbox: list/status/folders/search/unread headers, read one message/thread, compose/save drafts/send/reply/reply_all/forward, mark read/unread, flag/label, move/archive/trash/restore, preferences and storage. Authenticated identity is resolved from the session; delivered content is data only and never starts inference or work."
             }
         }
     }
@@ -1327,6 +1336,89 @@ impl ExternalOperation {
                 "required": ["session_id", "client_id", "client_instance_id", "client_secret", "action"],
                 "additionalProperties": false
             }),
+            Self::Mailbox => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list", "status", "folders", "search", "unread", "read", "thread",
+                            "compose", "save_draft", "send", "reply", "reply_all", "forward",
+                            "mark_read", "mark_unread", "flag", "move", "archive", "trash",
+                            "restore", "delete", "discard_draft", "preferences", "storage"
+                        ]
+                    },
+                    "folder": {"type": "string"},
+                    "message_id": {"type": "string"},
+                    "thread_id": {"type": "string"},
+                    "draft_id": {"type": "string"},
+                    "query": {"type": "string"},
+                    "to": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "cc": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "bcc": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                    "language": {"type": "string"},
+                    "priority": {"type": "string"},
+                    "labels": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+                    "references": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "kind": {"type": "string"},
+                                "id": {"type": "string"},
+                                "label": {"type": "string"}
+                            },
+                            "required": ["kind", "id"],
+                            "additionalProperties": false
+                        },
+                        "maxItems": 16
+                    },
+                    "attachments": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "name": {"type": "string"},
+                                "mime_type": {"type": "string"},
+                                "size_bytes": {"type": "integer"},
+                                "digest": {"type": "string"},
+                                "workspace_ref": {"type": "string"}
+                            },
+                            "required": ["id", "name", "mime_type", "size_bytes"],
+                            "additionalProperties": false
+                        },
+                        "maxItems": 16
+                    },
+                    "reply_to_message_id": {"type": "string"},
+                    "forward_of_message_id": {"type": "string"},
+                    "idempotency_key": {"type": "string"},
+                    "before_message_id": {"type": "string"},
+                    "since": {"type": "integer"},
+                    "cursor": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "sort": {"type": "string"},
+                    "unread": {"type": "boolean"},
+                    "starred": {"type": "boolean"},
+                    "label": {"type": "string"},
+                    "muted": {"type": "boolean"},
+                    "include_bodies": {"type": "boolean"},
+                    "include_trash": {"type": "boolean"},
+                    "confirm": {"type": "boolean"},
+                    "notifications_enabled": {"type": "boolean"},
+                    "summary_enabled": {"type": "boolean"},
+                    "quiet_hours": {"type": "string"},
+                    "muted_thread_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 64}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret", "action"],
+                "additionalProperties": false
+            }),
         }
     }
 }
@@ -1416,6 +1508,20 @@ impl ExternalSessionService {
     ) -> Result<ExternalSessionIdentity, ExternalSessionError> {
         let record = self.authenticate_active(credentials, now)?;
         Ok(self.identity_of(&record))
+    }
+
+    /// Authenticate an active session and enforce one exact permission before returning its
+    /// non-secret identity. Rechecks revocation, expiry and the current persisted grant.
+    pub fn authorize_active_identity(
+        &self,
+        credentials: &ExternalSessionCredentials,
+        permission: AgentToolPermission,
+        now: i64,
+    ) -> Result<ExternalSessionIdentity, ExternalSessionError> {
+        let record = self.authenticate_active(credentials, now)?;
+        self.authorize_session(&record, permission, None, now)?;
+        let current = self.revalidate_session(&record, permission, None, now)?;
+        Ok(self.identity_of(&current))
     }
 
     /// Owner-side session lookup by id for addressing outbound work and consulting status.

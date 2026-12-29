@@ -22,6 +22,8 @@
 //!    announced is recorded, so the next request waits instead of retrying into the wall;
 //! 6. if the intent cannot be persisted, the request is not sent at all.
 
+#![recursion_limit = "512"]
+
 pub mod agent_browser;
 pub mod agent_consultation;
 pub mod agent_inbox;
@@ -61,6 +63,7 @@ pub mod external_sessions;
 pub mod generation_telemetry;
 pub mod llama_cpp;
 pub mod local_service;
+pub mod mailbox;
 pub mod maintenance;
 pub mod model_install;
 pub mod model_library;
