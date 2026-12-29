@@ -168,6 +168,8 @@ fn respond_request(
         artifact_refs: Vec::new(),
         evidence_refs: Vec::new(),
         language: None,
+        round_stance: None,
+        round_position: None,
     }
 }
 

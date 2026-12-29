@@ -12,7 +12,9 @@
 
 use crate::model::Model;
 use rc_core::audit::AuditLog;
-use rc_runtime::agent_consultation::{AgentConsultationService, RespondRequest, ResponderAction};
+use rc_runtime::agent_consultation::{
+    AgentConsultationService, RespondRequest, ResponderAction, RoundStance,
+};
 use rc_runtime::agent_provider_tools::SharedAuditSink;
 use rc_runtime::durable_tasks::SqliteTaskStore;
 use rc_runtime::external_sessions::{
@@ -692,6 +694,8 @@ impl ExternalMcpServer {
                         "artifact_refs",
                         "evidence_refs",
                         "language",
+                        "stance",
+                        "position",
                     ],
                 )?;
                 let credentials = parse_credentials(map)?;
@@ -719,6 +723,16 @@ impl ExternalMcpServer {
                     artifact_refs: string_list(map, "artifact_refs")?,
                     evidence_refs: string_list(map, "evidence_refs")?,
                     language: opt_string(map, "language")?,
+                    round_stance: match opt_string(map, "stance")? {
+                        Some(code) => Some(RoundStance::parse(&code).ok_or_else(|| {
+                            ExternalSessionError::new(
+                                "invalid_arguments",
+                                format!("unknown stance `{code}`"),
+                            )
+                        })?),
+                        None => None,
+                    },
+                    round_position: opt_string(map, "position")?,
                 };
                 self.consultation
                     .respond(&credentials, request, now)

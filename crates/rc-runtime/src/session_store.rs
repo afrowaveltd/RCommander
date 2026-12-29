@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 8;
+pub const SESSION_SCHEMA_VERSION: u32 = 9;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -645,6 +645,80 @@ CREATE INDEX IF NOT EXISTS idx_agent_messages_conversation
     ON agent_messages(conversation_id, created_at ASC, id ASC);
 CREATE INDEX IF NOT EXISTS idx_agent_messages_recipient
     ON agent_messages(recipient_agent_id, delivery_state, created_at ASC);
+"#,
+    },
+    Migration {
+        version: 9,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS consultation_rounds (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    mode TEXT NOT NULL,
+    initiator_agent_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    deadline_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(profile_id) > 0),
+    CHECK (length(initiator_agent_id) > 0),
+    CHECK (length(idempotency_key) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (profile_id, initiator_agent_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_rounds_state
+    ON consultation_rounds(state, updated_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_consultation_rounds_deadline
+    ON consultation_rounds(deadline_at) WHERE deadline_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS consultation_round_participants (
+    id TEXT PRIMARY KEY NOT NULL,
+    round_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    participant_agent_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    external_session_id TEXT,
+    conversation_id TEXT,
+    invited_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(round_id) > 0),
+    CHECK (length(participant_agent_id) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (round_id, participant_agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_round_participants_conv
+    ON consultation_round_participants(conversation_id);
+CREATE INDEX IF NOT EXISTS idx_consultation_round_participants_agent
+    ON consultation_round_participants(participant_agent_id, round_id);
+CREATE TABLE IF NOT EXISTS consultation_round_messages (
+    id TEXT PRIMARY KEY NOT NULL,
+    round_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    sender_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    reply_digest TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(round_id) > 0),
+    CHECK (length(sender_id) > 0),
+    CHECK (length(idempotency_key) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (round_id, sender_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_round_messages_round
+    ON consultation_round_messages(round_id, created_at ASC, id ASC);
 "#,
     },
 ];

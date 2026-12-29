@@ -38,6 +38,9 @@ use serde_json::{Map, Value, json};
 use std::cell::RefCell;
 use std::path::PathBuf;
 
+mod rounds;
+pub use rounds::*;
+
 pub const AGENT_CONVERSATION_SCHEMA_VERSION: u32 = 1;
 pub const MAX_CONVERSATION_PAYLOAD_BYTES: usize = 4 * 1024;
 pub const MAX_CONVERSATION_TITLE_CHARS: usize = 160;
@@ -188,6 +191,8 @@ pub enum ConversationMessageKind {
     ConsultationReply,
     ConsultationDecline,
     ConsultationDefer,
+    ConsultationAccept,
+    ConsultationWithdraw,
     WorkRequest,
     WorkAccept,
     WorkDecline,
@@ -199,11 +204,13 @@ pub enum ConversationMessageKind {
 }
 
 impl ConversationMessageKind {
-    pub const ALL: [ConversationMessageKind; 12] = [
+    pub const ALL: [ConversationMessageKind; 14] = [
         Self::ConsultationRequest,
         Self::ConsultationReply,
         Self::ConsultationDecline,
         Self::ConsultationDefer,
+        Self::ConsultationAccept,
+        Self::ConsultationWithdraw,
         Self::WorkRequest,
         Self::WorkAccept,
         Self::WorkDecline,
@@ -219,6 +226,8 @@ impl ConversationMessageKind {
             Self::ConsultationReply => "consultation_reply",
             Self::ConsultationDecline => "consultation_decline",
             Self::ConsultationDefer => "consultation_defer",
+            Self::ConsultationAccept => "consultation_accept",
+            Self::ConsultationWithdraw => "consultation_withdraw",
             Self::WorkRequest => "work_request",
             Self::WorkAccept => "work_accept",
             Self::WorkDecline => "work_decline",
@@ -238,6 +247,8 @@ impl ConversationMessageKind {
             Self::ConsultationReply => "workplace.conversation.message.consultation_reply",
             Self::ConsultationDecline => "workplace.conversation.message.consultation_decline",
             Self::ConsultationDefer => "workplace.conversation.message.consultation_defer",
+            Self::ConsultationAccept => "workplace.conversation.message.consultation_accept",
+            Self::ConsultationWithdraw => "workplace.conversation.message.consultation_withdraw",
             Self::WorkRequest => "workplace.conversation.message.work_request",
             Self::WorkAccept => "workplace.conversation.message.work_accept",
             Self::WorkDecline => "workplace.conversation.message.work_decline",
@@ -323,10 +334,11 @@ pub enum ResponderAction {
     Clarify,
     Result,
     Fail,
+    Withdraw,
 }
 
 impl ResponderAction {
-    pub const ALL: [ResponderAction; 7] = [
+    pub const ALL: [ResponderAction; 8] = [
         Self::Reply,
         Self::Accept,
         Self::Decline,
@@ -334,6 +346,7 @@ impl ResponderAction {
         Self::Clarify,
         Self::Result,
         Self::Fail,
+        Self::Withdraw,
     ];
     pub fn code(self) -> &'static str {
         match self {
@@ -344,6 +357,7 @@ impl ResponderAction {
             Self::Clarify => "clarify",
             Self::Result => "result",
             Self::Fail => "fail",
+            Self::Withdraw => "withdraw",
         }
     }
     pub fn parse(code: &str) -> Option<Self> {
@@ -402,6 +416,12 @@ pub struct RespondRequest {
     pub evidence_refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    /// Optional consultation-answer stance (Milestone 2E.7). Defaults to `answer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_stance: Option<RoundStance>,
+    /// Optional short claim/position label used only for deterministic round summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_position: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -510,6 +530,10 @@ pub struct AgentMessageRecord {
     pub evidence_refs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_stance: Option<RoundStance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round_position: Option<String>,
     pub content_trust: String,
     pub created_at: i64,
     pub record_revision: u64,
@@ -1768,6 +1792,8 @@ impl AgentConsultationService {
             artifact_refs,
             evidence_refs,
             language: language.clone(),
+            round_stance: None,
+            round_position: None,
             content_trust: "data_only".into(),
             created_at: now,
             record_revision: 1,
@@ -2150,6 +2176,35 @@ impl AgentConsultationService {
             .as_deref()
             .map(|value| Self::validate_identity_text(value, "language"))
             .transpose()?;
+        let requested_stance = match request.action {
+            ResponderAction::Reply if conversation.kind == ConversationKind::Consultation => {
+                Some(request.round_stance.unwrap_or(RoundStance::Answer))
+            }
+            _ => {
+                if request.round_stance.is_some() || request.round_position.is_some() {
+                    return Err(ConversationError::new(
+                        "invalid_arguments",
+                        "stance and position are only valid for a consultation reply.",
+                    ));
+                }
+                None
+            }
+        };
+        let requested_position = match requested_stance {
+            Some(RoundStance::Answer) => {
+                Self::validate_round_position(request.round_position.as_deref())?
+            }
+            Some(_) => {
+                if request.round_position.is_some() {
+                    return Err(ConversationError::new(
+                        "invalid_arguments",
+                        "A position label is only valid for a substantive answer stance.",
+                    ));
+                }
+                None
+            }
+            None => None,
+        };
         let digest = message_digest(
             conversation.kind,
             &request.action,
@@ -2157,6 +2212,8 @@ impl AgentConsultationService {
             &artifact_refs,
             &evidence_refs,
             request.in_reply_to.as_str(),
+            requested_stance,
+            requested_position.as_deref(),
         );
         if let Some(existing) = self.find_message_by_idempotency(
             &conversation.id,
@@ -2169,6 +2226,8 @@ impl AgentConsultationService {
                 &existing.artifact_refs,
                 &existing.evidence_refs,
                 existing.in_reply_to.as_deref().unwrap_or(""),
+                existing.round_stance,
+                existing.round_position.as_deref(),
             ) == digest
             {
                 return Ok(json!({
@@ -2187,8 +2246,12 @@ impl AgentConsultationService {
                 "The idempotency key was already used for a different responder message.",
             ));
         }
+        self.round_guard_respond(&conversation, &request, now)?;
         let conversation = self.expire_record_if_due(conversation, now)?;
-        if conversation.is_closed() {
+        let withdraw_after_answer = request.action == ResponderAction::Withdraw
+            && conversation.kind == ConversationKind::Consultation
+            && conversation.state == ConversationState::Answered;
+        if conversation.is_closed() && !withdraw_after_answer {
             return Err(ConversationError::new(
                 if conversation.state == ConversationState::Expired {
                     "conversation_expired"
@@ -2229,7 +2292,7 @@ impl AgentConsultationService {
         // Validate action against kind, state, text requirements.
         let message_kind = match (conversation.kind, request.action) {
             (ConversationKind::Consultation, ResponderAction::Reply) => {
-                if text.is_empty() {
+                if requested_stance == Some(RoundStance::Answer) && text.is_empty() {
                     return Err(ConversationError::new(
                         "invalid_arguments",
                         "A consultation reply needs answer text.",
@@ -2252,6 +2315,7 @@ impl AgentConsultationService {
                         | ConversationState::Delivered
                         | ConversationState::Acknowledged
                         | ConversationState::Deferred
+                        | ConversationState::Accepted
                 ) {
                     return Err(ConversationError::new(
                         "invalid_state",
@@ -2259,6 +2323,45 @@ impl AgentConsultationService {
                     ));
                 }
                 ConversationMessageKind::ConsultationReply
+            }
+            (ConversationKind::Consultation, ResponderAction::Accept) => {
+                if conversation.state == ConversationState::Accepted {
+                    return Err(ConversationError::new(
+                        "duplicate_response",
+                        "This consultation invitation was already accepted.",
+                    ));
+                }
+                if !matches!(
+                    conversation.state,
+                    ConversationState::Created
+                        | ConversationState::Delivered
+                        | ConversationState::Acknowledged
+                        | ConversationState::Deferred
+                ) {
+                    return Err(ConversationError::new(
+                        "invalid_state",
+                        "This consultation state cannot be accepted.",
+                    ));
+                }
+                ConversationMessageKind::ConsultationAccept
+            }
+            (ConversationKind::Consultation, ResponderAction::Withdraw) => {
+                if !matches!(
+                    conversation.state,
+                    ConversationState::Created
+                        | ConversationState::Delivered
+                        | ConversationState::Acknowledged
+                        | ConversationState::Deferred
+                        | ConversationState::Accepted
+                        | ConversationState::Answered
+                        | ConversationState::ClarificationRequested
+                ) {
+                    return Err(ConversationError::new(
+                        "invalid_state",
+                        "This consultation state cannot be withdrawn.",
+                    ));
+                }
+                ConversationMessageKind::ConsultationWithdraw
             }
             (ConversationKind::Consultation, ResponderAction::Decline) => {
                 if !matches!(
@@ -2430,11 +2533,9 @@ impl AgentConsultationService {
                 }
                 ConversationMessageKind::ClarificationRequest
             }
-            (
-                ConversationKind::Consultation,
-                ResponderAction::Accept | ResponderAction::Result | ResponderAction::Fail,
-            )
-            | (ConversationKind::WorkRequest, ResponderAction::Reply) => {
+            (ConversationKind::Consultation, ResponderAction::Result | ResponderAction::Fail)
+            | (ConversationKind::WorkRequest, ResponderAction::Reply | ResponderAction::Withdraw) =>
+            {
                 return Err(ConversationError::new(
                     "unsupported_action",
                     "This action is not valid for the conversation kind.",
@@ -2469,6 +2570,8 @@ impl AgentConsultationService {
             artifact_refs,
             evidence_refs,
             language,
+            round_stance: requested_stance,
+            round_position: requested_position,
             content_trust: "data_only".into(),
             created_at: now,
             record_revision: 1,
@@ -2486,6 +2589,16 @@ impl AgentConsultationService {
                     now,
                 )?;
                 ConversationState::Answered
+            }
+            ConversationMessageKind::ConsultationAccept => ConversationState::Accepted,
+            ConversationMessageKind::ConsultationWithdraw => {
+                if conversation.state == ConversationState::Answered {
+                    ConversationState::Answered
+                } else {
+                    self.fail_reply_task(&conversation, "consultation_withdrawn", now)?;
+                    self.cancel_tasks_for(&conversation, now, "consultation_withdrawn")?;
+                    ConversationState::Declined
+                }
             }
             ConversationMessageKind::ConsultationDecline => {
                 self.fail_reply_task(&conversation, "consultation_declined", now)?;
@@ -2700,6 +2813,8 @@ impl AgentConsultationService {
                 &existing.artifact_refs,
                 &existing.evidence_refs,
                 existing.in_reply_to.as_deref().unwrap_or(""),
+                existing.round_stance,
+                existing.round_position.as_deref(),
             );
             let requested = message_digest_for(
                 ConversationMessageKind::ClarificationReply,
@@ -2707,6 +2822,8 @@ impl AgentConsultationService {
                 &[],
                 &[],
                 in_reply_to,
+                None,
+                None,
             );
             if digest == requested {
                 return Ok(json!({
@@ -2750,6 +2867,8 @@ impl AgentConsultationService {
             artifact_refs: Vec::new(),
             evidence_refs: Vec::new(),
             language: conversation.language.clone(),
+            round_stance: None,
+            round_position: None,
             content_trust: "data_only".into(),
             created_at: now,
             record_revision: 1,
@@ -3227,6 +3346,7 @@ fn request_digest(
     hash_bytes(canonical.to_string().as_bytes(), Algorithm::Sha256)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn message_digest(
     conversation_kind: ConversationKind,
     action: &ResponderAction,
@@ -3234,10 +3354,18 @@ fn message_digest(
     artifact_refs: &[String],
     evidence_refs: &[String],
     in_reply_to: &str,
+    round_stance: Option<RoundStance>,
+    round_position: Option<&str>,
 ) -> String {
     let kind = match (conversation_kind, action) {
         (ConversationKind::Consultation, ResponderAction::Reply) => {
             ConversationMessageKind::ConsultationReply
+        }
+        (ConversationKind::Consultation, ResponderAction::Accept) => {
+            ConversationMessageKind::ConsultationAccept
+        }
+        (ConversationKind::Consultation, ResponderAction::Withdraw) => {
+            ConversationMessageKind::ConsultationWithdraw
         }
         (ConversationKind::Consultation, ResponderAction::Decline) => {
             ConversationMessageKind::ConsultationDecline
@@ -3261,22 +3389,33 @@ fn message_digest(
             ConversationMessageKind::WorkFailure
         }
         (_, ResponderAction::Clarify) => ConversationMessageKind::ClarificationRequest,
-        (ConversationKind::Consultation, ResponderAction::Accept)
-        | (ConversationKind::Consultation, ResponderAction::Result)
+        (ConversationKind::Consultation, ResponderAction::Result)
         | (ConversationKind::Consultation, ResponderAction::Fail)
-        | (ConversationKind::WorkRequest, ResponderAction::Reply) => {
+        | (ConversationKind::WorkRequest, ResponderAction::Reply)
+        | (ConversationKind::WorkRequest, ResponderAction::Withdraw) => {
             ConversationMessageKind::ClarificationRequest
         }
     };
-    message_digest_for(kind, text, artifact_refs, evidence_refs, in_reply_to)
+    message_digest_for(
+        kind,
+        text,
+        artifact_refs,
+        evidence_refs,
+        in_reply_to,
+        round_stance,
+        round_position,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn message_digest_for(
     kind: ConversationMessageKind,
     text: &str,
     artifact_refs: &[String],
     evidence_refs: &[String],
     in_reply_to: &str,
+    round_stance: Option<RoundStance>,
+    round_position: Option<&str>,
 ) -> String {
     let canonical = json!({
         "kind": kind.code(),
@@ -3284,6 +3423,8 @@ fn message_digest_for(
         "artifact_refs": artifact_refs,
         "evidence_refs": evidence_refs,
         "in_reply_to": in_reply_to,
+        "round_stance": round_stance.map(RoundStance::code),
+        "round_position": round_position,
     });
     hash_bytes(canonical.to_string().as_bytes(), Algorithm::Sha256)
 }
