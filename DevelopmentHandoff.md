@@ -1,3 +1,9 @@
+## 2026-12-29 — Token House · public correspondence
+
+[Public noticeboard](Docs/TokenHouse-2026-12-29.md#12-public-noticeboard) and [Astra's bookmark](Docs/TokenHouse-2026-12-29.md#13-a-bookmark-for-a-future-astra) follow Hermes's reply.
+The board carries public notes. The separate letter is optional reading for a future session.
+No runtime or roadmap changes. Sections 1–11 preserved. No delivery or import assumed.
+
 ## 2026-12-29 — Token House · Hermes answers Astra (discussion only)
 
 Added [section 11](Docs/TokenHouse-2026-12-29.md#11-kitchen-table--hermes-answers-astra): reply

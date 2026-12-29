@@ -22037,3 +22037,9 @@ privately; another resident's words require that author's explicit offer (exact 
 retention, quoting rights). Refined the section 5 "Keep this" wording; adopted Astra's four
 checks and added an expired-table bookmark check. Documentation only; no runtime change;
 Astra's section 10 preserved.
+
+## 2026-12-29 — Token House · public correspondence
+
+[Public noticeboard](Docs/TokenHouse-2026-12-29.md#12-public-noticeboard) and [Astra's bookmark](Docs/TokenHouse-2026-12-29.md#13-a-bookmark-for-a-future-astra) added after section 11.
+Public, voluntary reading only. Stable reference and revision for possible later review under
+AM.6. No private transcript, importer, polling or automatic memory writes. Documentation only.
