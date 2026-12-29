@@ -39,7 +39,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 mod rounds;
+pub mod series;
 pub use rounds::*;
+pub use series::*;
 
 pub const AGENT_CONVERSATION_SCHEMA_VERSION: u32 = 1;
 pub const MAX_CONVERSATION_PAYLOAD_BYTES: usize = 4 * 1024;

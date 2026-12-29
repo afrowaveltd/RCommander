@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 9;
+pub const SESSION_SCHEMA_VERSION: u32 = 10;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -719,6 +719,252 @@ CREATE TABLE IF NOT EXISTS consultation_round_messages (
 );
 CREATE INDEX IF NOT EXISTS idx_consultation_round_messages_round
     ON consultation_round_messages(round_id, created_at ASC, id ASC);
+"#,
+    },
+    Migration {
+        version: 10,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS consultation_series (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    initiator_agent_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(profile_id) > 0),
+    CHECK (length(initiator_agent_id) > 0),
+    CHECK (length(idempotency_key) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (profile_id, initiator_agent_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_series_state
+    ON consultation_series(state, updated_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS consultation_series_participants (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    participant_agent_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    external_session_id TEXT,
+    state TEXT NOT NULL,
+    joined_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(series_id) > 0),
+    CHECK (length(participant_agent_id) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (series_id, participant_agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_series_participants_session
+    ON consultation_series_participants(series_id, external_session_id);
+CREATE TABLE IF NOT EXISTS consultation_series_rounds (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    round_id TEXT NOT NULL UNIQUE,
+    round_number INTEGER NOT NULL,
+    parent_round_id TEXT,
+    snapshot_id TEXT,
+    idempotency_key TEXT NOT NULL,
+    request_digest TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(series_id) > 0),
+    CHECK (length(round_id) > 0),
+    CHECK (round_number > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (series_id, round_number),
+    UNIQUE (series_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_series_rounds_series
+    ON consultation_series_rounds(series_id, round_number ASC);
+CREATE TABLE IF NOT EXISTS consultation_findings (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    origin_round_id TEXT NOT NULL,
+    origin_participant_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    status TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(series_id) > 0),
+    CHECK (length(origin_round_id) > 0),
+    CHECK (length(origin_participant_id) > 0),
+    CHECK (revision > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (series_id, origin_participant_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_findings_series
+    ON consultation_findings(series_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS consultation_finding_revisions (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(finding_id) > 0),
+    CHECK (revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (finding_id, revision),
+    UNIQUE (finding_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_finding_revisions_finding
+    ON consultation_finding_revisions(finding_id, revision ASC);
+CREATE TABLE IF NOT EXISTS consultation_finding_relations (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    from_finding_id TEXT NOT NULL,
+    to_finding_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(from_finding_id) > 0),
+    CHECK (length(to_finding_id) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (series_id, from_finding_id, to_finding_id, relation)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_finding_relations_series
+    ON consultation_finding_relations(series_id, from_finding_id, to_finding_id);
+CREATE TABLE IF NOT EXISTS consultation_finding_reviews (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    round_id TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    outcome TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(finding_id) > 0),
+    CHECK (length(participant_id) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (finding_id, participant_id, idempotency_key)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_finding_reviews_series
+    ON consultation_finding_reviews(series_id, finding_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS consultation_finding_presentations (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    finding_id TEXT NOT NULL,
+    round_id TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(finding_id) > 0),
+    CHECK (length(participant_id) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (finding_id, round_id, participant_id)
+);
+CREATE TABLE IF NOT EXISTS consultation_position_evolutions (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    round_id TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    evolution TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(series_id) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (series_id, round_id, participant_id)
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_position_evolutions_series
+    ON consultation_position_evolutions(series_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS consultation_series_snapshots (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(series_id) > 0),
+    CHECK (version > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (series_id, version)
+);
+CREATE TABLE IF NOT EXISTS consultation_structured_results (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    round_id TEXT NOT NULL,
+    participant_id TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(round_id) > 0),
+    CHECK (length(participant_id) > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (round_id, participant_id)
+);
+CREATE TABLE IF NOT EXISTS consultation_series_events (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(series_id) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_consultation_series_events_series
+    ON consultation_series_events(series_id, created_at ASC, id ASC);
 "#,
     },
 ];
