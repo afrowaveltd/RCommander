@@ -773,10 +773,11 @@ pub enum ExternalOperation {
     AgentRespond,
     ConsultationRound,
     ConsultationRoundMessage,
+    ConsultationSeries,
 }
 
 impl ExternalOperation {
-    pub const ALL: [ExternalOperation; 25] = [
+    pub const ALL: [ExternalOperation; 26] = [
         Self::Handshake,
         Self::SessionRequest,
         Self::SessionStatus,
@@ -802,6 +803,7 @@ impl ExternalOperation {
         Self::AgentRespond,
         Self::ConsultationRound,
         Self::ConsultationRoundMessage,
+        Self::ConsultationSeries,
     ];
 
     pub fn tool_name(self) -> &'static str {
@@ -831,6 +833,7 @@ impl ExternalOperation {
             Self::AgentRespond => "rc_agent_respond",
             Self::ConsultationRound => "rc_consultation_round",
             Self::ConsultationRoundMessage => "rc_consultation_round_message",
+            Self::ConsultationSeries => "rc_consultation_series",
         }
     }
 
@@ -860,7 +863,7 @@ impl ExternalOperation {
             // Consultation and work-request tools choose their permission per conversation kind;
             // the conversation service enforces it after authenticating the session.
             Self::AgentInbox | Self::AgentMessageAck | Self::AgentRespond => None,
-            Self::ConsultationRound | Self::ConsultationRoundMessage => {
+            Self::ConsultationRound | Self::ConsultationRoundMessage | Self::ConsultationSeries => {
                 Some(AgentToolPermission::ExternalConsultationReceive)
             }
         }
@@ -890,6 +893,7 @@ impl ExternalOperation {
                 | Self::AgentMessageAck
                 | Self::AgentRespond
                 | Self::ConsultationRoundMessage
+                | Self::ConsultationSeries
         )
     }
 
@@ -969,6 +973,9 @@ impl ExternalOperation {
             }
             Self::ConsultationRoundMessage => {
                 "Post one bounded follow-up entry after disclosure: clarify, clarify_reply, challenge, evidence, agree, disagree or revise your own conclusion. Requires the consultation receive permission and an authorized session."
+            }
+            Self::ConsultationSeries => {
+                "Work with durable iterative consultation series: list/inspect series, read deterministic summaries and shared knowledge snapshots (paged, by section, finding or round), submit sealed structured results, register/revise/relate/review findings, record position evolution and withdraw. Never reveals current-round sealed evaluations or starts inference."
             }
         }
     }
@@ -1269,6 +1276,55 @@ impl ExternalOperation {
                     "stance": {"type": "string", "enum": ["answer", "uncertain", "insufficient_info"]}
                 },
                 "required": ["session_id", "client_id", "client_instance_id", "client_secret", "round_id", "idempotency_key", "kind"],
+                "additionalProperties": false
+            }),
+            Self::ConsultationSeries => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list", "view", "summary", "snapshot", "submit_structured_result",
+                            "register_finding", "revise_finding", "relate_finding",
+                            "review_finding", "record_position", "withdraw"
+                        ]
+                    },
+                    "series_id": {"type": "string"},
+                    "snapshot_id": {"type": "string"},
+                    "section": {"type": "string"},
+                    "finding_id": {"type": "string"},
+                    "round_id": {"type": "string"},
+                    "cursor": {"type": "integer", "minimum": 0},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "idempotency_key": {"type": "string"},
+                    "conclusion": {"type": "string"},
+                    "supporting_explanation": {"type": "string"},
+                    "findings": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "evidence_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "contradictions": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "missing_information": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "alternative_hypotheses": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "questions": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "uncertainty": {"type": "string"},
+                    "category": {"type": "string"},
+                    "description": {"type": "string"},
+                    "related_finding_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "related_contradictions": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "from_finding_id": {"type": "string"},
+                    "to_finding_id": {"type": "string"},
+                    "relation": {"type": "string"},
+                    "outcome": {"type": "string"},
+                    "explanation": {"type": "string"},
+                    "evolution": {"type": "string"},
+                    "previous_position": {"type": "string"},
+                    "current_position": {"type": "string"},
+                    "influencing_finding_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 32}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret", "action"],
                 "additionalProperties": false
             }),
         }

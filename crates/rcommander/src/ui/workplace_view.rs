@@ -53,6 +53,13 @@ enum WorkplaceAction {
     CloseRound(String, String),
     SubmitRoundOpinion(String),
     PostRoundMessage(String),
+    SelectSeries(String),
+    ToggleSeriesCreate,
+    CreateSeries,
+    DiscloseSeriesRound(String, String),
+    StartNextSeriesRound(String),
+    CompleteSeries(String),
+    CancelSeries(String),
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
@@ -275,6 +282,28 @@ fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceA
             WorkplaceAction::PostRoundMessage(id) => {
                 model.post_workplace_round_message(&id);
             }
+            WorkplaceAction::SelectSeries(id) => {
+                model.select_workplace_series(&id);
+            }
+            WorkplaceAction::ToggleSeriesCreate => {
+                model.workplace.series_create_open = !model.workplace.series_create_open;
+                model.workplace.series_notice = None;
+            }
+            WorkplaceAction::CreateSeries => {
+                model.create_workplace_series();
+            }
+            WorkplaceAction::DiscloseSeriesRound(series_id, round_id) => {
+                model.disclose_workplace_series_round(&series_id, &round_id);
+            }
+            WorkplaceAction::StartNextSeriesRound(series_id) => {
+                model.start_next_workplace_series_round(&series_id);
+            }
+            WorkplaceAction::CompleteSeries(series_id) => {
+                model.complete_workplace_series(&series_id);
+            }
+            WorkplaceAction::CancelSeries(series_id) => {
+                model.cancel_workplace_series(&series_id);
+            }
         }
     }
 }
@@ -490,6 +519,45 @@ fn draw_overview(
                     .clicked()
                 {
                     actions.push(WorkplaceAction::SelectRound(round.id.clone()));
+                }
+            }
+        });
+    }
+    if !state.series.is_empty() || state.series_create_open {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(model.t("workplace.series.section")).strong());
+            if ui.button(model.t("workplace.series.new")).clicked() {
+                actions.push(WorkplaceAction::ToggleSeriesCreate);
+            }
+            for series in &state.series {
+                let selected = matches!(
+                    &state.selection,
+                    WorkplaceSelection::Series(id) if id == &series.series_id
+                );
+                let label = format!(
+                    "{} {} · {} · {}/{} · {}",
+                    if series.state_code == "active" {
+                        "•"
+                    } else {
+                        "✓"
+                    },
+                    clip(&series.title, 32),
+                    model.t(&series.state_key),
+                    series.rounds_completed,
+                    series.rounds_total,
+                    series.findings_active,
+                );
+                let mut button = egui::Button::new(label);
+                if selected {
+                    button = button.fill(palette.selected_background);
+                }
+                if ui
+                    .add(button)
+                    .on_hover_text(model.t("workplace.series.detail"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::SelectSeries(series.series_id.clone()));
                 }
             }
         });
@@ -749,6 +817,29 @@ fn draw_detail(
     palette: &Palette,
     actions: &mut Vec<WorkplaceAction>,
 ) {
+    if model.workplace.series_create_open {
+        egui::ScrollArea::vertical()
+            .id_salt("workplace_series_create_pane")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                draw_series_create_form(ui, model, palette, actions)
+            });
+        return;
+    }
+    if matches!(model.workplace.selection, WorkplaceSelection::Series(_)) {
+        let detail = model.workplace.detail_series.clone();
+        egui::ScrollArea::vertical()
+            .id_salt("workplace_detail_pane")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                if let Some(detail) = &detail {
+                    draw_series_detail(ui, model, palette, detail, actions);
+                } else {
+                    draw_missing(ui, &*model, palette);
+                }
+            });
+        return;
+    }
     if model.workplace.round_create_open {
         egui::ScrollArea::vertical()
             .id_salt("workplace_round_create_pane")
@@ -818,7 +909,9 @@ fn draw_detail(
                     draw_missing(ui, model, palette);
                 }
             }
-            WorkplaceSelection::Round(_) => draw_missing(ui, model, palette),
+            WorkplaceSelection::Round(_) | WorkplaceSelection::Series(_) => {
+                draw_missing(ui, model, palette)
+            }
         });
 }
 
@@ -1222,6 +1315,420 @@ fn draw_conversation_detail(
             ui.label(RichText::new(note).small());
         }
     });
+}
+
+fn draw_series_create_form(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    palette: &Palette,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    ui.label(
+        RichText::new(model.t("workplace.series.create.heading"))
+            .strong()
+            .size(18.0),
+    );
+    ui.label(model.t("workplace.series.create.title_label"));
+    ui.add(egui::TextEdit::singleline(
+        &mut model.workplace.series_create_title,
+    ));
+    ui.label(model.t("workplace.series.create.question_label"));
+    ui.add(
+        egui::TextEdit::multiline(&mut model.workplace.series_create_question)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY),
+    );
+    let owner_label = model
+        .t("workplace.series.create.owner_participates")
+        .to_string();
+    ui.checkbox(
+        &mut model.workplace.series_create_owner_participates,
+        owner_label,
+    );
+    let independent_label = model.t("workplace.series.create.independent").to_string();
+    ui.checkbox(
+        &mut model.workplace.series_create_independent,
+        independent_label,
+    );
+    ui.label(model.t("workplace.series.create.participants_label"));
+    let sessions: Vec<_> = model
+        .workplace
+        .external_sessions
+        .iter()
+        .filter(|session| {
+            session
+                .granted_permissions
+                .iter()
+                .any(|permission| permission == "external.consultation.receive")
+                && matches!(session.state_code.as_str(), "active" | "disconnected")
+        })
+        .cloned()
+        .collect();
+    if sessions.is_empty() {
+        ui.label(
+            RichText::new(model.t("workplace.series.create.no_sessions"))
+                .small()
+                .color(palette.warning),
+        );
+    }
+    for session in sessions {
+        let mut selected = model.workplace.series_create_sessions.contains(&session.id);
+        let label = format!(
+            "{} · {} ({})",
+            session.client_display_name, session.logical_agent_id, session.state_code
+        );
+        if ui.checkbox(&mut selected, label).changed() {
+            if selected {
+                model
+                    .workplace
+                    .series_create_sessions
+                    .push(session.id.clone());
+            } else {
+                model
+                    .workplace
+                    .series_create_sessions
+                    .retain(|id| id != &session.id);
+            }
+        }
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(model.t("workplace.series.create.deadline_label"));
+        ui.add(
+            egui::TextEdit::singleline(&mut model.workplace.series_create_deadline_seconds)
+                .desired_width(90.0),
+        );
+        ui.label(model.t("workplace.series.create.max_rounds_label"));
+        ui.add(
+            egui::TextEdit::singleline(&mut model.workplace.series_create_max_rounds)
+                .desired_width(60.0),
+        );
+        ui.label(model.t("workplace.series.create.max_findings_label"));
+        ui.add(
+            egui::TextEdit::singleline(&mut model.workplace.series_create_max_findings)
+                .desired_width(60.0),
+        );
+    });
+    ui.label(model.t("workplace.series.create.context_refs_label"));
+    ui.add(
+        egui::TextEdit::singleline(&mut model.workplace.series_create_context_refs)
+            .desired_width(f32::INFINITY),
+    );
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(model.t("workplace.series.create.submit"))
+            .clicked()
+        {
+            actions.push(WorkplaceAction::CreateSeries);
+        }
+        if ui
+            .button(model.t("workplace.series.create.cancel"))
+            .clicked()
+        {
+            actions.push(WorkplaceAction::ToggleSeriesCreate);
+        }
+    });
+    if let Some(notice) = &model.workplace.series_notice {
+        ui.label(
+            RichText::new(model.tf(
+                "workplace.series.notice.blocked",
+                &[("code", notice.as_str())],
+            ))
+            .small()
+            .color(palette.warning),
+        );
+    }
+}
+
+fn draw_series_detail(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    palette: &Palette,
+    detail: &rc_runtime::agent_consultation::SeriesDetail,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let summary = &detail.summary;
+    ui.label(RichText::new(&summary.title).strong().size(18.0));
+    ui.label(
+        RichText::new(format!(
+            "{} · {} · {}",
+            summary.series_id,
+            model.t(&summary.state_key),
+            model.t(&summary.mode_key)
+        ))
+        .small()
+        .color(palette.hidden),
+    );
+    field(ui, model, "workplace.series.question", &detail.question);
+    if !detail.context_refs.is_empty() {
+        field(
+            ui,
+            model,
+            "workplace.series.context",
+            &detail.context_refs.join(", "),
+        );
+    }
+    ui.add_space(4.0);
+    ui.label(RichText::new(model.t("workplace.series.participants")).strong());
+    for participant in &detail.participants {
+        let mut line = format!(
+            "{} · {}",
+            participant.participant_agent_id,
+            model.t(&participant.state_key)
+        );
+        if participant.unavailable {
+            line.push_str(&format!(
+                " · {}",
+                model.t("workplace.series.participant_unavailable")
+            ));
+        }
+        ui.label(RichText::new(line).small());
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new(model.t("workplace.series.timeline")).strong());
+    for round in &detail.rounds {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!("#{} {}", round.round_number, round.summary.title))
+                        .strong()
+                        .small(),
+                );
+                ui.label(
+                    RichText::new(model.t(&round.summary.state_key))
+                        .small()
+                        .color(palette.hidden),
+                );
+                if let Some(outcome) = &round.summary.outcome_key {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            model.t("workplace.series.outcome"),
+                            model.t(outcome)
+                        ))
+                        .small(),
+                    );
+                }
+                if let Some(snapshot) = &round.snapshot_id {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}: {}",
+                            model.t("workplace.series.snapshot"),
+                            snapshot
+                        ))
+                        .small()
+                        .color(palette.hidden),
+                    );
+                }
+            });
+            if !round.summary.disclosed
+                && round.summary.state_code == "open"
+                && ui
+                    .button(model.t("workplace.series.action.disclose"))
+                    .clicked()
+            {
+                actions.push(WorkplaceAction::DiscloseSeriesRound(
+                    summary.series_id.clone(),
+                    round.round_id.clone(),
+                ));
+            }
+        });
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new(model.t("workplace.series.findings")).strong());
+    if detail.findings.is_empty() {
+        ui.label(
+            RichText::new(model.t("workplace.series.no_findings"))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    for finding in &detail.findings {
+        ui.group(|ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    RichText::new(format!(
+                        "{} · {}",
+                        model.t(&finding.category_key),
+                        finding.origin_participant_id
+                    ))
+                    .strong()
+                    .small(),
+                );
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        model.t("workplace.series.review_state"),
+                        finding.review_state
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+                if finding.revision > 1 {
+                    ui.label(
+                        RichText::new(format!("rev {}", finding.revision))
+                            .small()
+                            .color(palette.hidden),
+                    );
+                }
+            });
+            ui.label(RichText::new(&finding.description).small());
+            if !finding.evidence_refs.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        model.t("workplace.series.evidence"),
+                        finding.evidence_refs.join(", ")
+                    ))
+                    .small(),
+                );
+            }
+            if let Some(row) = detail
+                .review_matrix
+                .iter()
+                .find(|row| row.finding_id == finding.id)
+            {
+                let cells: Vec<String> = row
+                    .cells
+                    .iter()
+                    .map(|cell| format!("{}: {}", cell.participant_id, cell.outcome_code))
+                    .collect();
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {}",
+                        model.t("workplace.series.review_matrix"),
+                        cells.join(" · ")
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+            }
+        });
+    }
+
+    if !detail.positions.is_empty() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(model.t("workplace.series.positions")).strong());
+        for position in &detail.positions {
+            let mut line = format!(
+                "{} · {} · {}",
+                position.participant_id,
+                model.t(&position.evolution_key),
+                position.current_position.as_deref().unwrap_or("—")
+            );
+            if let Some(explanation) = &position.explanation {
+                line.push_str(&format!(" — {explanation}"));
+            }
+            ui.label(RichText::new(line).small());
+        }
+    }
+
+    ui.add_space(4.0);
+    ui.label(RichText::new(model.t("workplace.series.summary")).strong());
+    ui.label(
+        RichText::new(model.t("workplace.series.deterministic_note"))
+            .small()
+            .color(palette.hidden),
+    );
+    ui.label(RichText::new(&summary.summary_text).small());
+    for (label, count) in [
+        (
+            "workplace.series.outstanding.contradictions",
+            summary.unresolved_contradictions.len(),
+        ),
+        (
+            "workplace.series.outstanding.missing_evidence",
+            summary.missing_evidence.len(),
+        ),
+        (
+            "workplace.series.outstanding.questions",
+            summary.outstanding_questions.len(),
+        ),
+        (
+            "workplace.series.outstanding.changed",
+            summary.changed_conclusions.len(),
+        ),
+        (
+            "workplace.series.outstanding.failures",
+            summary.technical_failures.len(),
+        ),
+    ] {
+        if count > 0 {
+            ui.label(
+                RichText::new(format!("{}: {}", model.t(label), count))
+                    .small()
+                    .color(palette.warning),
+            );
+        }
+    }
+    for item in summary
+        .unresolved_contradictions
+        .iter()
+        .chain(summary.missing_evidence.iter())
+        .chain(summary.outstanding_questions.iter())
+        .take(12)
+    {
+        ui.label(RichText::new(format!("  • {}", item.text)).small());
+    }
+    if !summary.explicit_disagreements.is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "{}: {}",
+                model.t("workplace.series.explicit_disagreements"),
+                summary.explicit_disagreements.len()
+            ))
+            .small(),
+        );
+    }
+
+    ui.add_space(4.0);
+    if summary.state_code == "active" {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(model.t("workplace.series.next_focus"));
+            ui.add(
+                egui::TextEdit::singleline(&mut model.workplace.series_next_focus)
+                    .desired_width(240.0),
+            );
+        });
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(model.t("workplace.series.action.start_next"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::StartNextSeriesRound(
+                    summary.series_id.clone(),
+                ));
+            }
+            if ui
+                .button(model.t("workplace.series.action.complete"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::CompleteSeries(summary.series_id.clone()));
+            }
+            if ui
+                .button(model.t("workplace.series.action.cancel"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::CancelSeries(summary.series_id.clone()));
+            }
+        });
+    }
+    if let Some(notice) = &model.workplace.series_notice {
+        let key = match notice.as_str() {
+            "created" => "workplace.series.notice.created",
+            "disclosed" => "workplace.series.notice.disclosed",
+            "round_started" => "workplace.series.notice.round_started",
+            "completed" => "workplace.series.notice.completed",
+            "cancelled" => "workplace.series.notice.cancelled",
+            _ => "workplace.series.notice.blocked",
+        };
+        ui.label(
+            RichText::new(model.tf(key, &[("code", notice.as_str())]))
+                .small()
+                .color(palette.warning),
+        );
+    }
 }
 
 fn draw_round_create_form(

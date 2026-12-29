@@ -566,6 +566,24 @@ fn owner_rounds(profile: &std::path::Path, args: &[&str]) -> (Value, i32) {
     (value, output.status.code().unwrap_or(-1))
 }
 
+fn owner_series(profile: &std::path::Path, args: &[&str]) -> (Value, i32) {
+    let output = Command::new(bin())
+        .arg("consultation-series")
+        .args(args)
+        .arg("--json")
+        .env("RCOMMANDER_CONFIG_DIR", profile)
+        .output()
+        .expect("run consultation-series CLI");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "non-JSON CLI output: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (value, output.status.code().unwrap_or(-1))
+}
+
 fn request_and_approve_session(
     client: &mut McpProcess,
     profile: &std::path::Path,
@@ -622,9 +640,10 @@ fn separate_process_external_agent_handles_durable_consultations_and_work_reques
     for expected in ["rc_agent_inbox", "rc_agent_message_ack", "rc_agent_respond"] {
         assert!(names.contains(&expected.to_string()), "missing {expected}");
     }
-    assert_eq!(names.len(), 25);
+    assert_eq!(names.len(), 26);
     assert!(names.contains(&"rc_consultation_round".to_string()));
     assert!(names.contains(&"rc_consultation_round_message".to_string()));
+    assert!(names.contains(&"rc_consultation_series".to_string()));
 
     let (unauth, is_error) = client.tool("rc_handshake", json!({}));
     assert!(!is_error);
@@ -1174,6 +1193,548 @@ fn separate_process_consultation_rounds_flow_uses_mcp_and_owner_cli() {
             .iter()
             .any(|round| round["id"] == round_id)
     );
+
+    client.shutdown();
+}
+
+#[test]
+fn separate_process_consultation_series_flow_uses_mcp_owner_cli_and_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    let (alpha_session, alpha_creds) = request_and_approve_session(
+        &mut client,
+        profile.path(),
+        "hermes-2e8-alpha",
+        "hermes-2e8-alpha-1",
+        "hermes.alpha",
+        "Hermes 2E.8 alpha",
+    );
+    let (beta_session, beta_creds) = request_and_approve_session(
+        &mut client,
+        profile.path(),
+        "hermes-2e8-beta",
+        "hermes-2e8-beta-1",
+        "hermes.beta",
+        "Hermes 2E.8 beta",
+    );
+    let (gamma_session, gamma_creds) = request_and_approve_session(
+        &mut client,
+        profile.path(),
+        "hermes-2e8-gamma",
+        "hermes-2e8-gamma-1",
+        "hermes.gamma",
+        "Hermes 2E.8 gamma",
+    );
+
+    // Series creation is owner-only through the separate-process CLI with --confirm.
+    let (unconfirmed, code) = owner_series(
+        profile.path(),
+        &[
+            "create",
+            "--title",
+            "Historical witness timeline",
+            "--question",
+            "Which hypothesis explains the witness timestamps?",
+            "--session-id",
+            &alpha_session,
+            "--session-id",
+            &beta_session,
+            "--session-id",
+            &gamma_session,
+            "--max-rounds",
+            "2",
+            "--deadline-seconds",
+            "3600",
+            "--idempotency-key",
+            "series-cli-1",
+        ],
+    );
+    assert_eq!(code, 2, "{unconfirmed}");
+    let (created, code) = owner_series(
+        profile.path(),
+        &[
+            "create",
+            "--title",
+            "Historical witness timeline",
+            "--question",
+            "Which hypothesis explains the witness timestamps?",
+            "--session-id",
+            &alpha_session,
+            "--session-id",
+            &beta_session,
+            "--session-id",
+            &gamma_session,
+            "--max-rounds",
+            "2",
+            "--deadline-seconds",
+            "3600",
+            "--idempotency-key",
+            "series-cli-1",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{created}");
+    let series_id = created["data"]["series_id"].as_str().unwrap().to_string();
+    let round1 = created["data"]["round_id"].as_str().unwrap().to_string();
+    assert_eq!(created["data"]["state"], "active");
+
+    let session_creds: [(&Value, &str); 3] = [
+        (&alpha_creds, "alpha"),
+        (&beta_creds, "beta"),
+        (&gamma_creds, "gamma"),
+    ];
+    let mut conversations = Vec::new();
+    for (creds, label) in session_creds {
+        let (inbox, is_error) = client.tool(
+            "rc_agent_inbox",
+            merge_credentials(json!({"limit": 10}), creds),
+        );
+        assert!(!is_error, "{inbox}");
+        let message = &inbox["messages"][0];
+        let body = message["body"].as_str().unwrap();
+        assert!(body.contains(&series_id), "{label}: {body}");
+        assert!(
+            body.contains("shared knowledge snapshot"),
+            "{label}: {body}"
+        );
+        conversations.push((
+            creds,
+            message["conversation_id"].as_str().unwrap().to_string(),
+            message["id"].as_str().unwrap().to_string(),
+        ));
+    }
+
+    // Round 1: A and B support X; C proposes Y. Structured results stay sealed.
+    let (alpha_structured, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "submit_structured_result",
+                "series_id": series_id,
+                "round_id": round1,
+                "conclusion": "Hypothesis X fits the ledger.",
+                "findings": ["A margin note mentions an evening courier."],
+                "questions": ["Were witness statements recorded the same night?"],
+                "idempotency_key": "s-alpha-structured"
+            }),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{alpha_structured}");
+    assert_eq!(alpha_structured["sealed_until_disclosure"], true);
+    let (premature, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "register_finding",
+                "series_id": series_id,
+                "round_id": round1,
+                "category": "observation",
+                "description": "Too early",
+                "idempotency_key": "s-premature"
+            }),
+            &gamma_creds,
+        ),
+    );
+    assert!(is_error, "{premature}");
+    assert_eq!(premature["error"]["code"], "round_not_disclosed");
+
+    for (index, (creds, conversation_id, request_id)) in conversations.iter().enumerate() {
+        let (position, text) = match index {
+            0 => ("hypothesis_x", "Alpha answer: X supported."),
+            1 => ("hypothesis_x", "Beta answer: X supported independently."),
+            _ => ("hypothesis_y", "Gamma answer: timestamps contradict X."),
+        };
+        let (answer, is_error) = client.tool(
+            "rc_agent_respond",
+            merge_credentials(
+                json!({
+                    "conversation_id": conversation_id,
+                    "in_reply_to": request_id,
+                    "idempotency_key": format!("s-answer-{index}"),
+                    "action": "reply",
+                    "stance": "answer",
+                    "position": position,
+                    "text": text
+                }),
+                creds,
+            ),
+        );
+        assert!(!is_error, "{answer}");
+    }
+
+    // Before disclosure peers and the owner cannot read sealed answers.
+    let (alpha_view, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({"action": "view", "series_id": series_id}),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{alpha_view}");
+    assert!(!alpha_view.to_string().contains("timestamps contradict X"));
+    let (sealed_owner, code) = owner_series(profile.path(), &["inspect", &series_id]);
+    assert_eq!(code, 0, "{sealed_owner}");
+    assert!(!sealed_owner.to_string().contains("timestamps contradict X"));
+
+    let (disclosed, code) = owner_series(
+        profile.path(),
+        &["disclose", &series_id, &round1, "--confirm"],
+    );
+    assert_eq!(code, 0, "{disclosed}");
+
+    // Gamma registers the overlooked contradiction through MCP.
+    let (contradiction, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "register_finding",
+                "series_id": series_id,
+                "round_id": round1,
+                "category": "contradiction",
+                "description": "Witness A says 21:15 while witness B says 21:40.",
+                "evidence_refs": ["doc:witness-a", "doc:witness-b"],
+                "idempotency_key": "s-gamma-contradiction"
+            }),
+            &gamma_creds,
+        ),
+    );
+    assert!(!is_error, "{contradiction}");
+    let finding_id = contradiction["finding_id"].as_str().unwrap().to_string();
+    // Peer review stays sealed until the review round is disclosed; silence is never agreement.
+    let (review_alpha, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "review_finding",
+                "series_id": series_id,
+                "finding_id": finding_id,
+                "round_id": round1,
+                "outcome": "supports",
+                "explanation": "Confirmed both statements.",
+                "idempotency_key": "s-alpha-review-1"
+            }),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{review_alpha}");
+    let (review_beta, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "review_finding",
+                "series_id": series_id,
+                "finding_id": finding_id,
+                "round_id": round1,
+                "outcome": "requires_additional_evidence",
+                "explanation": "Need the original courier log.",
+                "idempotency_key": "s-beta-review-1"
+            }),
+            &beta_creds,
+        ),
+    );
+    assert!(!is_error, "{review_beta}");
+
+    // Round 2 creates an immutable shared snapshot and explicitly requests review from everyone.
+    let (round2_receipt, code) = owner_series(
+        profile.path(),
+        &[
+            "start-next",
+            &series_id,
+            "--focus",
+            "Examine the timestamp contradiction.",
+            "--deadline-seconds",
+            "3600",
+            "--idempotency-key",
+            "s-round-2",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{round2_receipt}");
+    let round2 = round2_receipt["data"]["round_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let snapshot_id = round2_receipt["data"]["snapshot_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(round2_receipt["data"]["snapshot_version"], 1);
+    assert!(
+        round2_receipt["data"]["new_finding_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| id == &json!(finding_id))
+    );
+
+    let mut round2_conversations = Vec::new();
+    for (creds, label) in [
+        (&alpha_creds, "alpha"),
+        (&beta_creds, "beta"),
+        (&gamma_creds, "gamma"),
+    ] {
+        let (inbox, is_error) = client.tool(
+            "rc_agent_inbox",
+            merge_credentials(json!({"limit": 10}), creds),
+        );
+        assert!(!is_error, "{inbox}");
+        let message = inbox["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|message| {
+                message["body"]
+                    .as_str()
+                    .is_some_and(|body| body.contains(&round2))
+            })
+            .unwrap_or_else(|| panic!("{label} missing round-2 invitation: {inbox}"));
+        let body = message["body"].as_str().unwrap();
+        assert!(body.contains(&snapshot_id), "{body}");
+        assert!(body.contains(&finding_id), "{body}");
+        assert!(body.contains("Explicit review request"), "{body}");
+        round2_conversations.push((
+            creds,
+            message["conversation_id"].as_str().unwrap().to_string(),
+            message["id"].as_str().unwrap().to_string(),
+        ));
+    }
+
+    // Snapshot retrieval is paged and can target a single finding.
+    let (snapshot, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "snapshot",
+                "series_id": series_id,
+                "snapshot_id": snapshot_id,
+                "section": "findings",
+                "finding_id": finding_id,
+                "limit": 1
+            }),
+            &beta_creds,
+        ),
+    );
+    assert!(!is_error, "{snapshot}");
+    assert_eq!(snapshot["items"].as_array().unwrap().len(), 1);
+    assert_eq!(snapshot["items"][0]["id"], finding_id);
+    assert_eq!(snapshot["immutable"], true);
+    assert_eq!(snapshot["record_digest"].as_str().unwrap().len(), 64);
+
+    // Round 2 independent answers: A revises to Y, B maintains X but asks for evidence, C keeps Y.
+    for (index, (creds, conversation_id, request_id)) in round2_conversations.iter().enumerate() {
+        let (position, text) = match index {
+            0 => (
+                "hypothesis_y",
+                "Alpha revises to Y after the contradiction.",
+            ),
+            1 => ("hypothesis_x", "Beta maintains X pending the courier log."),
+            _ => ("hypothesis_y", "Gamma maintains Y."),
+        };
+        let (answer, is_error) = client.tool(
+            "rc_agent_respond",
+            merge_credentials(
+                json!({
+                    "conversation_id": conversation_id,
+                    "in_reply_to": request_id,
+                    "idempotency_key": format!("s-round2-answer-{index}"),
+                    "action": "reply",
+                    "stance": "answer",
+                    "position": position,
+                    "text": text
+                }),
+                creds,
+            ),
+        );
+        assert!(!is_error, "{answer}");
+    }
+    let (gamma_sealed, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({"action": "view", "series_id": series_id}),
+            &gamma_creds,
+        ),
+    );
+    assert!(!is_error, "{gamma_sealed}");
+    assert!(!gamma_sealed.to_string().contains("Alpha revises to Y"));
+
+    let (disclosed2, code) = owner_series(
+        profile.path(),
+        &["disclose", &series_id, &round2, "--confirm"],
+    );
+    assert_eq!(code, 0, "{disclosed2}");
+
+    // Position evolution records change and influence without overwriting history.
+    let (alpha_position, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "record_position",
+                "series_id": series_id,
+                "round_id": round2,
+                "evolution": "revised",
+                "explanation": "The timestamp contradiction changed my view.",
+                "influencing_finding_ids": [finding_id],
+                "idempotency_key": "s-alpha-position"
+            }),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{alpha_position}");
+    assert_eq!(alpha_position["previous_position"], "hypothesis_x");
+    assert_eq!(alpha_position["current_position"], "hypothesis_y");
+    let (gamma_position, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({
+                "action": "record_position",
+                "series_id": series_id,
+                "round_id": round2,
+                "evolution": "maintained",
+                "explanation": "Y remains the best explanation.",
+                "influencing_finding_ids": [finding_id],
+                "idempotency_key": "s-gamma-position"
+            }),
+            &gamma_creds,
+        ),
+    );
+    assert!(!is_error, "{gamma_position}");
+
+    let (summary, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({"action": "summary", "series_id": series_id}),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{summary}");
+    assert_eq!(summary["summary"]["deterministic"], true);
+    assert_eq!(summary["summary"]["model_inference"], false);
+    assert_eq!(
+        summary["summary"]["flags"]["unresolved_contradiction_remains"],
+        true
+    );
+    assert_eq!(
+        summary["summary"]["flags"]["additional_evidence_required"],
+        true
+    );
+    assert_eq!(summary["summary"]["flags"]["stable_disagreement"], true);
+    assert_eq!(summary["summary"]["rounds_total"], 2);
+    assert!(
+        summary["summary"]["changed_conclusions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|position| position["participant_id"] == "hermes.alpha")
+    );
+    assert!(
+        summary["summary"]["minority_positions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|group| {
+                group["participants"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|participant| participant == "hermes.beta")
+            })
+    );
+
+    // The configured round limit is enforced; explicit completion preserves the record.
+    let (limit_error, code) = owner_series(
+        profile.path(),
+        &[
+            "start-next",
+            &series_id,
+            "--idempotency-key",
+            "s-round-3",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 1, "{limit_error}");
+    assert_eq!(limit_error["error"]["code"], "series_round_limit_reached");
+    let (completed, code) = owner_series(
+        profile.path(),
+        &[
+            "complete",
+            &series_id,
+            "--note",
+            "Open contradiction and evidence request preserved.",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{completed}");
+    assert_eq!(completed["data"]["state"], "completed");
+
+    // Restart: a fresh external-mcp process authenticates with the same credentials and sees
+    // the durable series, findings, snapshot and summary; the owner CLI sees full history.
+    client.shutdown();
+    let mut client = McpProcess::start(profile.path());
+    let (reconnected, is_error) = client.tool(
+        "rc_session_status",
+        merge_credentials(json!({}), &alpha_creds),
+    );
+    assert!(!is_error, "{reconnected}");
+    let (listed, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(json!({"action": "list", "limit": 10}), &alpha_creds),
+    );
+    assert!(!is_error, "{listed}");
+    assert!(
+        listed["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|series| series["series_id"] == series_id)
+    );
+    let (view, is_error) = client.tool(
+        "rc_consultation_series",
+        merge_credentials(
+            json!({"action": "view", "series_id": series_id}),
+            &alpha_creds,
+        ),
+    );
+    assert!(!is_error, "{view}");
+    assert_eq!(view["series"]["rounds"].as_array().unwrap().len(), 2);
+    assert_eq!(view["series"]["findings"].as_array().unwrap().len(), 1);
+    assert_eq!(view["series"]["snapshots"].as_array().unwrap().len(), 1);
+    assert_eq!(view["series"]["positions"].as_array().unwrap().len(), 2);
+    assert!(
+        view["series"]["review_matrix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["finding_id"] == finding_id)
+    );
+    assert_eq!(view["series"]["summary"]["state"], "completed");
+
+    let (inspected, code) = owner_series(profile.path(), &["inspect", &series_id]);
+    assert_eq!(code, 0, "{inspected}");
+    assert_eq!(inspected["data"]["rounds"].as_array().unwrap().len(), 2);
+    assert_eq!(inspected["data"]["findings"].as_array().unwrap().len(), 1);
+    assert!(inspected["data"]["events"].as_array().unwrap().len() >= 8);
+    let round1_detail = &inspected["data"]["rounds"][0];
+    assert_eq!(round1_detail["round_number"], 1);
+    let (round1_owner, code) = owner_rounds(profile.path(), &["inspect", &round1]);
+    assert_eq!(code, 0, "{round1_owner}");
+    assert_eq!(
+        round1_owner["data"]["responses"].as_array().unwrap().len(),
+        3
+    );
+    assert!(
+        round1_owner
+            .to_string()
+            .contains("Gamma answer: timestamps contradict X.")
+    );
+
+    let (snapshot_after, code) = owner_series(
+        profile.path(),
+        &["snapshot", &series_id, "--section", "overview"],
+    );
+    assert_eq!(code, 0, "{snapshot_after}");
+    assert_eq!(snapshot_after["data"]["immutable"], true);
+    assert_eq!(snapshot_after["data"]["items"][0]["findings_total"], 1);
 
     client.shutdown();
 }

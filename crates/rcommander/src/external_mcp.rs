@@ -13,8 +13,10 @@
 use crate::model::Model;
 use rc_core::audit::AuditLog;
 use rc_runtime::agent_consultation::{
-    AgentConsultationService, RespondRequest, ResponderAction, RoundMessageKind,
-    RoundMessageRequest, RoundStance,
+    AgentConsultationService, FindingCategory, FindingRelationKind, PositionEvolution,
+    RecordPositionRequest, RegisterFindingRequest, RelateFindingRequest, RespondRequest,
+    ResponderAction, ReviewFindingRequest, ReviewOutcome, ReviseFindingRequest, RoundMessageKind,
+    RoundMessageRequest, RoundStance, StructuredResultRequest,
 };
 use rc_runtime::agent_provider_tools::SharedAuditSink;
 use rc_runtime::durable_tasks::SqliteTaskStore;
@@ -818,6 +820,222 @@ impl ExternalMcpServer {
                 self.consultation
                     .post_session_round_message(&credentials, &round_id, request, now)
                     .map_err(|error| error.to_external())
+            }
+            ExternalOperation::ConsultationSeries => {
+                let map = args_object(arguments)?;
+                check_keys(
+                    map,
+                    &[
+                        "session_id",
+                        "client_id",
+                        "client_instance_id",
+                        "client_secret",
+                        "action",
+                        "series_id",
+                        "snapshot_id",
+                        "section",
+                        "finding_id",
+                        "round_id",
+                        "cursor",
+                        "limit",
+                        "idempotency_key",
+                        "conclusion",
+                        "supporting_explanation",
+                        "findings",
+                        "evidence_refs",
+                        "contradictions",
+                        "missing_information",
+                        "alternative_hypotheses",
+                        "questions",
+                        "uncertainty",
+                        "category",
+                        "description",
+                        "related_finding_ids",
+                        "related_contradictions",
+                        "from_finding_id",
+                        "to_finding_id",
+                        "relation",
+                        "outcome",
+                        "explanation",
+                        "evolution",
+                        "previous_position",
+                        "current_position",
+                        "influencing_finding_ids",
+                    ],
+                )?;
+                let credentials = parse_credentials(map)?;
+                let action = required_string(map, "action")?;
+                let invalid =
+                    |message: String| ExternalSessionError::new("invalid_arguments", message);
+                match action.as_str() {
+                    "list" => {
+                        let limit = opt_usize(map, "limit")?.unwrap_or(20);
+                        self.consultation
+                            .session_list_series(&credentials, limit, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "view" => {
+                        let series_id = required_string(map, "series_id")?;
+                        self.consultation
+                            .session_series_view(&credentials, &series_id, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "summary" => {
+                        let series_id = required_string(map, "series_id")?;
+                        self.consultation
+                            .session_series_summary(&credentials, &series_id, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "snapshot" => {
+                        let series_id = required_string(map, "series_id")?;
+                        let snapshot_id = opt_string(map, "snapshot_id")?;
+                        let section = opt_string(map, "section")?;
+                        let finding_id = opt_string(map, "finding_id")?;
+                        let round_id = opt_string(map, "round_id")?;
+                        let cursor = opt_usize(map, "cursor")?.unwrap_or(0);
+                        let limit = opt_usize(map, "limit")?.unwrap_or(20);
+                        self.consultation
+                            .session_read_snapshot(
+                                &credentials,
+                                &series_id,
+                                snapshot_id.as_deref(),
+                                section.as_deref(),
+                                finding_id.as_deref(),
+                                round_id.as_deref(),
+                                cursor,
+                                limit,
+                                now,
+                            )
+                            .map_err(|error| error.to_external())
+                    }
+                    "submit_structured_result" => {
+                        let series_id = required_string(map, "series_id")?;
+                        let request = StructuredResultRequest {
+                            round_id: required_string(map, "round_id")?,
+                            conclusion: opt_string(map, "conclusion")?,
+                            supporting_explanation: opt_string(map, "supporting_explanation")?,
+                            findings: string_list(map, "findings")?,
+                            evidence_refs: string_list(map, "evidence_refs")?,
+                            contradictions: string_list(map, "contradictions")?,
+                            missing_information: string_list(map, "missing_information")?,
+                            alternative_hypotheses: string_list(map, "alternative_hypotheses")?,
+                            questions: string_list(map, "questions")?,
+                            uncertainty: opt_string(map, "uncertainty")?,
+                            idempotency_key: required_string(map, "idempotency_key")?,
+                        };
+                        self.consultation
+                            .session_submit_structured_result(
+                                &credentials,
+                                &series_id,
+                                request,
+                                now,
+                            )
+                            .map_err(|error| error.to_external())
+                    }
+                    "register_finding" => {
+                        let series_id = required_string(map, "series_id")?;
+                        let category_code =
+                            opt_string(map, "category")?.unwrap_or_else(|| "observation".into());
+                        let category = FindingCategory::parse(&category_code).ok_or_else(|| {
+                            invalid(format!("unknown finding category `{category_code}`"))
+                        })?;
+                        let request = RegisterFindingRequest {
+                            origin_round_id: required_string(map, "round_id")?,
+                            category,
+                            description: required_string(map, "description")?,
+                            evidence_refs: string_list(map, "evidence_refs")?,
+                            related_finding_ids: string_list(map, "related_finding_ids")?,
+                            related_contradictions: string_list(map, "related_contradictions")?,
+                            idempotency_key: required_string(map, "idempotency_key")?,
+                        };
+                        self.consultation
+                            .session_register_finding(&credentials, &series_id, request, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "revise_finding" => {
+                        let series_id = required_string(map, "series_id")?;
+                        let finding_id = required_string(map, "finding_id")?;
+                        let category_code =
+                            opt_string(map, "category")?.unwrap_or_else(|| "correction".into());
+                        let category = FindingCategory::parse(&category_code).ok_or_else(|| {
+                            invalid(format!("unknown finding category `{category_code}`"))
+                        })?;
+                        let request = ReviseFindingRequest {
+                            finding_id,
+                            category,
+                            description: required_string(map, "description")?,
+                            evidence_refs: string_list(map, "evidence_refs")?,
+                            idempotency_key: required_string(map, "idempotency_key")?,
+                        };
+                        self.consultation
+                            .session_revise_finding(&credentials, &series_id, request, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "relate_finding" => {
+                        let series_id = required_string(map, "series_id")?;
+                        let relation_code = required_string(map, "relation")?;
+                        let relation =
+                            FindingRelationKind::parse(&relation_code).ok_or_else(|| {
+                                invalid(format!("unknown finding relation `{relation_code}`"))
+                            })?;
+                        let request = RelateFindingRequest {
+                            from_finding_id: required_string(map, "from_finding_id")?,
+                            to_finding_id: required_string(map, "to_finding_id")?,
+                            relation,
+                            idempotency_key: required_string(map, "idempotency_key")?,
+                        };
+                        self.consultation
+                            .session_relate_finding(&credentials, &series_id, request, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "review_finding" => {
+                        let series_id = required_string(map, "series_id")?;
+                        let outcome_code = required_string(map, "outcome")?;
+                        let outcome = ReviewOutcome::parse(&outcome_code).ok_or_else(|| {
+                            invalid(format!("unknown review outcome `{outcome_code}`"))
+                        })?;
+                        let request = ReviewFindingRequest {
+                            finding_id: required_string(map, "finding_id")?,
+                            round_id: required_string(map, "round_id")?,
+                            outcome,
+                            explanation: opt_string(map, "explanation")?,
+                            evidence_refs: string_list(map, "evidence_refs")?,
+                            idempotency_key: required_string(map, "idempotency_key")?,
+                        };
+                        self.consultation
+                            .session_review_finding(&credentials, &series_id, request, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "record_position" => {
+                        let series_id = required_string(map, "series_id")?;
+                        let evolution_code = required_string(map, "evolution")?;
+                        let evolution =
+                            PositionEvolution::parse(&evolution_code).ok_or_else(|| {
+                                invalid(format!("unknown position evolution `{evolution_code}`"))
+                            })?;
+                        let request = RecordPositionRequest {
+                            round_id: required_string(map, "round_id")?,
+                            evolution,
+                            previous_position: opt_string(map, "previous_position")?,
+                            current_position: opt_string(map, "current_position")?,
+                            explanation: opt_string(map, "explanation")?,
+                            influencing_finding_ids: string_list(map, "influencing_finding_ids")?,
+                            idempotency_key: required_string(map, "idempotency_key")?,
+                        };
+                        self.consultation
+                            .session_record_position(&credentials, &series_id, request, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    "withdraw" => {
+                        let series_id = required_string(map, "series_id")?;
+                        self.consultation
+                            .session_withdraw_series(&credentials, &series_id, now)
+                            .map_err(|error| error.to_external())
+                    }
+                    other => Err(invalid(format!(
+                        "unknown series action `{other}`; expected list, view, summary, snapshot, submit_structured_result, register_finding, revise_finding, relate_finding, review_finding, record_position or withdraw"
+                    ))),
+                }
             }
         }
     }

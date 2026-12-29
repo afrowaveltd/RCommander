@@ -1904,3 +1904,120 @@ fn workplace_external_session_owner_flow_approves_exact_scope_and_revokes() {
             .is_terminal()
     );
 }
+
+#[test]
+fn workplace_series_views_and_owner_actions_are_bounded_and_deterministic() {
+    use rc_runtime::agent_consultation::{
+        CreateSeriesRequest, RoundLimits, RoundMode, SeriesLimits,
+    };
+    use rc_runtime::external_sessions::{
+        ExternalClientClaim, ExternalSessionCredentials, ExternalSessionRequest, ExternalTaskType,
+    };
+
+    let profile = tempfile::tempdir().unwrap();
+    let mut model = boot(profile.path());
+    let now = chrono::Local::now().timestamp();
+    let external = model.external_session_service().unwrap();
+    let mut sessions: Vec<ExternalSessionCredentials> = Vec::new();
+    for suffix in ["alpha", "beta"] {
+        let client_id = format!("ui-series-{suffix}");
+        let response = external
+            .request_session(
+                ExternalSessionRequest {
+                    client: ExternalClientClaim {
+                        client_id: client_id.clone(),
+                        client_instance_id: format!("{client_id}-1"),
+                        display_name: format!("UI series {suffix}"),
+                        transport: "stdio_mcp".into(),
+                        logical_agent_id: format!("colleague.{suffix}"),
+                        serving_provider_id: Some("fixture-provider".into()),
+                        serving_model_id: Some("fixture-model".into()),
+                    },
+                    requested_permissions: vec![AgentToolPermission::ExternalConsultationReceive],
+                    requested_task_types: ExternalTaskType::ALL.to_vec(),
+                    requested_duration_seconds: Some(86_400),
+                    project_ref: None,
+                    workspace_ref: None,
+                    requested_task_ids: Vec::new(),
+                    note: Some("workplace series fixture".into()),
+                },
+                now,
+            )
+            .unwrap();
+        let credentials = ExternalSessionCredentials {
+            session_id: response["session_id"].as_str().unwrap().to_string(),
+            client_id: client_id.clone(),
+            client_instance_id: format!("{client_id}-1"),
+            client_secret: response["client_secret"].as_str().unwrap().to_string(),
+        };
+        external
+            .approve_session(&credentials.session_id, "owner", None, now)
+            .unwrap();
+        sessions.push(credentials);
+    }
+    let service = model.consultation_service().unwrap();
+    let created = service
+        .create_series(
+            CreateSeriesRequest {
+                initiator_agent_id: "owner".into(),
+                title: "Workplace series".into(),
+                question: "What does the fixture evidence support?".into(),
+                participant_session_ids: sessions
+                    .iter()
+                    .map(|session| session.session_id.clone())
+                    .collect(),
+                owner_participates: false,
+                mode: RoundMode::Independent,
+                context_refs: vec!["doc:fixture".into()],
+                evidence_refs: Vec::new(),
+                deadline_in_seconds: Some(3_600),
+                round_limits: RoundLimits::default(),
+                limits: SeriesLimits::default(),
+                language: Some("en".into()),
+                idempotency_key: "ui-series-1".into(),
+            },
+            now,
+        )
+        .unwrap();
+    let series_id = created["series_id"].as_str().unwrap().to_string();
+    let round1 = created["round_id"].as_str().unwrap().to_string();
+
+    model.refresh_workplace();
+    assert_eq!(model.workplace.series.len(), 1);
+    assert_eq!(model.workplace.series[0].series_id, series_id);
+    model.select_workplace_series(&series_id);
+    assert_eq!(
+        model.workplace.selection,
+        WorkplaceSelection::Series(series_id.clone())
+    );
+    let detail = model.workplace.detail_series.as_ref().unwrap();
+    assert_eq!(detail.rounds.len(), 1);
+    assert_eq!(detail.summary.state_code, "active");
+    assert_eq!(detail.findings.len(), 0);
+
+    // The owner discloses round 1, starts round 2 with a snapshot, discloses it and completes.
+    model.disclose_workplace_series_round(&series_id, &round1);
+    assert_eq!(model.workplace.series_notice.as_deref(), Some("disclosed"));
+    model.workplace.series_next_focus = "Re-examine the contradiction.".into();
+    model.start_next_workplace_series_round(&series_id);
+    assert_eq!(
+        model.workplace.series_notice.as_deref(),
+        Some("round_started")
+    );
+    let detail = model.workplace.detail_series.as_ref().unwrap();
+    assert_eq!(detail.rounds.len(), 2);
+    assert_eq!(detail.snapshots.len(), 1);
+    let round2 = detail.rounds[1].round_id.clone();
+    model.disclose_workplace_series_round(&series_id, &round2);
+    model.complete_workplace_series(&series_id);
+    assert_eq!(model.workplace.series_notice.as_deref(), Some("completed"));
+    let detail = model.workplace.detail_series.as_ref().unwrap();
+    assert_eq!(detail.summary.state_code, "completed");
+
+    // Invalid transitions are surfaced as codes, never as silent success.
+    model.start_next_workplace_series_round(&series_id);
+    assert_eq!(
+        model.workplace.series_notice.as_deref(),
+        Some("series_not_active")
+    );
+}

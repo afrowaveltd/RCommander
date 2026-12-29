@@ -7,9 +7,10 @@
 use super::Model;
 use rc_core::audit::AuditLog;
 use rc_runtime::agent_consultation::{
-    AgentConsultationService, ConversationDetail, ConversationSummary, ROUND_OWNER_ID, RoundDetail,
-    RoundMessageKind, RoundMessageRequest, RoundMode, RoundOutcome, RoundStance,
-    RoundSubmitRequest, RoundSummary,
+    AgentConsultationService, ConversationDetail, ConversationSummary, CreateSeriesRequest,
+    ROUND_OWNER_ID, RoundDetail, RoundMessageKind, RoundMessageRequest, RoundMode, RoundOutcome,
+    RoundStance, RoundSubmitRequest, RoundSummary, SeriesDetail, SeriesLimits, SeriesSummaryView,
+    StartNextRoundRequest,
 };
 use rc_runtime::agent_provider_tools::SharedAuditSink;
 use rc_runtime::durable_tasks::{TaskError, TaskState, TaskStore};
@@ -43,6 +44,7 @@ pub enum WorkplaceSelection {
     ExternalSession(String),
     Conversation(String),
     Round(String),
+    Series(String),
 }
 
 /// Cached presentation state of the Workplace view. Purely session state.
@@ -92,6 +94,21 @@ pub struct WorkplaceState {
     pub round_opinion_position: String,
     pub round_message_text: String,
     pub round_message_kind: String,
+    /// Durable iterative consultation series (Milestone 2E.8).
+    pub series: Vec<SeriesSummaryView>,
+    pub detail_series: Option<SeriesDetail>,
+    pub series_notice: Option<String>,
+    pub series_create_open: bool,
+    pub series_create_title: String,
+    pub series_create_question: String,
+    pub series_create_deadline_seconds: String,
+    pub series_create_max_rounds: String,
+    pub series_create_max_findings: String,
+    pub series_create_owner_participates: bool,
+    pub series_create_independent: bool,
+    pub series_create_sessions: Vec<String>,
+    pub series_create_context_refs: String,
+    pub series_next_focus: String,
     /// Owner review for the currently inspected continuation event (session state; 2E.4).
     pub continuation_review: Option<rc_runtime::task_continuation_flow::ContinuationReview>,
     /// Last owner action outcome notice for the Workplace (session state).
@@ -518,6 +535,215 @@ impl Model {
         }
     }
 
+    /// Bounded list of durable consultation series for the Workplace (Milestone 2E.8).
+    pub fn workplace_series(&self) -> Result<Vec<SeriesSummaryView>, StorageFailure> {
+        let service = self.consultation_service()?;
+        service
+            .list_owner_series(now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn workplace_series_detail(
+        &self,
+        series_id: &str,
+    ) -> Result<Option<SeriesDetail>, StorageFailure> {
+        let service = self.consultation_service()?;
+        service
+            .owner_series_detail(series_id, now_unix())
+            .map_err(|error| StorageFailure {
+                code: error.code().to_string(),
+            })
+    }
+
+    pub fn select_workplace_series(&mut self, series_id: &str) {
+        self.workplace.selection = WorkplaceSelection::Series(series_id.to_string());
+        self.workplace.series_notice = None;
+        self.workplace.series_create_open = false;
+        self.refresh_workplace_selection();
+    }
+
+    fn record_series_notice(&mut self, outcome: String) {
+        self.workplace.series_notice = Some(outcome);
+        self.refresh_workplace();
+    }
+
+    pub fn create_workplace_series(&mut self) {
+        let mode = if self.workplace.series_create_independent {
+            RoundMode::Independent
+        } else {
+            RoundMode::Open
+        };
+        let mut limits = SeriesLimits::default();
+        if let Ok(value) = self
+            .workplace
+            .series_create_max_rounds
+            .trim()
+            .parse::<u32>()
+        {
+            limits.max_rounds = value;
+        }
+        if let Ok(value) = self
+            .workplace
+            .series_create_max_findings
+            .trim()
+            .parse::<u32>()
+        {
+            limits.max_findings = value;
+        }
+        let deadline = self
+            .workplace
+            .series_create_deadline_seconds
+            .trim()
+            .parse::<i64>()
+            .ok();
+        let context_refs: Vec<String> = self
+            .workplace
+            .series_create_context_refs
+            .split(',')
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string)
+            .collect();
+        let request = CreateSeriesRequest {
+            initiator_agent_id: ROUND_OWNER_ID.to_string(),
+            title: self.workplace.series_create_title.clone(),
+            question: self.workplace.series_create_question.clone(),
+            participant_session_ids: self.workplace.series_create_sessions.clone(),
+            owner_participates: self.workplace.series_create_owner_participates,
+            mode,
+            context_refs,
+            evidence_refs: Vec::new(),
+            deadline_in_seconds: deadline,
+            round_limits: rc_runtime::agent_consultation::RoundLimits::default(),
+            limits,
+            language: None,
+            idempotency_key: next_round_ui_key("series-create"),
+        };
+        let created = self.consultation_service().and_then(|service| {
+            service
+                .create_series(request, now_unix())
+                .map_err(|error| StorageFailure {
+                    code: error.code().to_string(),
+                })
+        });
+        match created {
+            Ok(receipt) => {
+                let series_id = receipt["series_id"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string();
+                self.workplace.series_create_open = false;
+                self.workplace.series_create_title.clear();
+                self.workplace.series_create_question.clear();
+                self.workplace.series_create_context_refs.clear();
+                self.workplace.series_create_sessions.clear();
+                self.workplace.series_notice = Some("created".into());
+                if !series_id.is_empty() {
+                    self.workplace.selection = WorkplaceSelection::Series(series_id);
+                }
+                self.refresh_workplace();
+            }
+            Err(failure) => {
+                self.workplace.series_notice = Some(failure.code);
+                self.refresh_workplace();
+            }
+        }
+    }
+
+    pub fn disclose_workplace_series_round(&mut self, series_id: &str, round_id: &str) {
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .disclose_series_round(series_id, round_id, ROUND_OWNER_ID, now_unix())
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "disclosed",
+        );
+        self.record_series_notice(outcome);
+    }
+
+    pub fn start_next_workplace_series_round(&mut self, series_id: &str) {
+        let focus = self.workplace.series_next_focus.trim();
+        let request = StartNextRoundRequest {
+            focus: if focus.is_empty() {
+                None
+            } else {
+                Some(focus.to_string())
+            },
+            deadline_in_seconds: None,
+            participant_session_ids: None,
+            idempotency_key: next_round_ui_key("series-next"),
+        };
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .start_next_round(series_id, ROUND_OWNER_ID, request, now_unix())
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "round_started",
+        );
+        if outcome == "round_started" {
+            self.workplace.series_next_focus.clear();
+        }
+        self.record_series_notice(outcome);
+    }
+
+    pub fn complete_workplace_series(&mut self, series_id: &str) {
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .complete_series(
+                            series_id,
+                            ROUND_OWNER_ID,
+                            Some("completed in Workplace"),
+                            now_unix(),
+                        )
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "completed",
+        );
+        self.record_series_notice(outcome);
+    }
+
+    pub fn cancel_workplace_series(&mut self, series_id: &str) {
+        let outcome = Self::round_action_outcome(
+            self.consultation_service()
+                .and_then(|service| {
+                    service
+                        .cancel_series(
+                            series_id,
+                            ROUND_OWNER_ID,
+                            Some("cancelled in Workplace"),
+                            now_unix(),
+                        )
+                        .map_err(|error| StorageFailure {
+                            code: error.code().to_string(),
+                        })
+                })
+                .map(|_| ())
+                .map_err(|failure| failure.code),
+            "cancelled",
+        );
+        self.record_series_notice(outcome);
+    }
+
     /// Accept an external work result after owner review. Never accepts a consultation answer.
     pub fn accept_workplace_work_result(&mut self, conversation_id: &str) {
         let outcome = self
@@ -826,6 +1052,7 @@ impl Model {
                     self.workplace_external_sessions().unwrap_or_default();
                 self.workplace.conversations = self.workplace_conversations().unwrap_or_default();
                 self.workplace.rounds = self.workplace_rounds().unwrap_or_default();
+                self.workplace.series = self.workplace_series().unwrap_or_default();
                 self.workplace.last_refresh_at = Some(now);
             }
             Err(error) => {
@@ -1128,6 +1355,7 @@ impl Model {
         self.workplace.detail_external = None;
         self.workplace.detail_conversation = None;
         self.workplace.detail_round = None;
+        self.workplace.detail_series = None;
         self.workplace.detail_missing = false;
         match self.workplace.selection.clone() {
             WorkplaceSelection::None => {}
@@ -1174,6 +1402,13 @@ impl Model {
                 Ok(None) => self.workplace.detail_missing = true,
                 Err(failure) => self.workplace.storage_failure = Some(failure),
             },
+            WorkplaceSelection::Series(series_id) => {
+                match self.workplace_series_detail(&series_id) {
+                    Ok(Some(detail)) => self.workplace.detail_series = Some(detail),
+                    Ok(None) => self.workplace.detail_missing = true,
+                    Err(failure) => self.workplace.storage_failure = Some(failure),
+                }
+            }
         }
     }
 }
