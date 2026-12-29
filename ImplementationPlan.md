@@ -16716,6 +16716,45 @@ Authoritative docs: `Docs/ExternalConsultation-2E6-2026-12-28.md`,
 `Docs/HermesInteroperabilityTestGuide-2E6-2026-12-28.md`,
 `Docs/ExternalConsultationEngineeringAssessment-2E6-2026-12-28.md`.
 
+## Milestone 2E.7 — Consultation rounds and independent peer opinions (implemented and fixture-verified 2026-12-29)
+
+Owner-authorized extension of 2E.6. Scope: durable multi-agent consultation rounds where several
+colleagues consider the same question independently, responses stay sealed until a designated
+disclosure point, and a bounded post-disclosure discussion can preserve disagreement without
+artificial consensus. Reuses the 2E.6 conversation/task/session/permission/workplace owners; no
+parallel engine, scheduler, permission database, identity system or conversation database.
+
+Contracts and decisions:
+- Additive schema v9 tables in the profile session database: `consultation_rounds`,
+  `consultation_round_participants`, `consultation_round_messages` (canonical JSON + SHA-256).
+- Each external participant receives exactly one ordinary 2E.6 consultation conversation bound
+  to the round; participation uses existing inbox/respond actions, extended with
+  accept/withdraw and optional consultation reply `stance` (`answer`/`uncertain`/
+  `insufficient_info`) and `position` (answer only), included in the idempotency digest.
+- Independent (sealed until disclosure) and open modes; lifecycle `open`, `disclosed`, `closed`,
+  `cancelled`, `expired`; voluntary outcomes decline/defer/uncertain/insufficient-info/withdraw
+  without penalty or hidden scheduling impact; unavailable/missing participants never block
+  other rounds.
+- Sealing enforced across all participant/owner view, listing and serialized surfaces; after
+  disclosure bounded follow-up discussion (clarify, clarify_reply, challenge, evidence, agree,
+  disagree, revise own conclusion) keeps original responses and revision history and never
+  auto-replies or creates tasks.
+- Deterministic analysis/summary without model inference: participation counts, position
+  groups, minority positions, unresolved objections and suggested outcome; closing validates
+  the substantive outcome (converged, partial disagreement, unresolved, insufficient evidence)
+  and rejects manufactured agreement. Cancellation/expiry/technical failure stay separate.
+- Two new stdio MCP tools: `rc_consultation_round`, `rc_consultation_round_message` (25 total);
+  `rc_agent_respond` adds withdrawal and stance/position; inbox message views include
+  `conversation_id`. Owner CLI: `rcommander consultation-rounds
+  list|inspect|create|disclose|close|cancel|expire|respond|message` with `--confirm`. Workplace
+  rounds section/detail/creation form + EN/CS/AR localization and RTL reuse.
+- Token House boundary: no automatic conversion of private conversations into work, no
+  automatic memory creation, no participation rankings, no compulsory social activity, no
+  automatic disclosure of private notes, no emotional inference from silence. SSH visitor
+  service, public listeners and the full Token House remain out of scope.
+
+Authoritative doc: `Docs/ConsultationRounds-2E7-2026-12-29.md`.
+
 ### 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Interrupted chat and transcript clarity (planned)
 
 Extend [chat continuity](Docs/ChatContinuity-2026-12-18.md) and the [CHAT.3b indicator](Docs/Chat3bContextIndicator-2026-12-22.md).

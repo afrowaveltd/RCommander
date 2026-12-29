@@ -122,3 +122,24 @@ fixed height so narrow and detached layouts remain usable; all labels exist in E
 RTL. The view is read-only until an explicit action, never starts inference, and reuses the
 same durable store, waiting service, continuation-event ledger and permission registry as the
 rest of RCommander.
+
+## Consultation rounds and peer opinions (Milestone 2E.7)
+
+The Workplace sidebar gains a **Consultation rounds** strip with a **New round** action. The
+creation form asks for a title, question, participants (active external sessions holding the
+consultation receive permission), optional owner participation, independent first round
+(responses sealed until disclosure) or open mode, optional deadline, discussion/revision limits
+and shared context references. Drafts are session-only and never persisted until the owner
+explicitly creates the round.
+
+A round detail pane shows the question, shared context and evidence references, limits,
+participants with localized states and availability, a sealed-responses notice while
+independent responses are hidden, recorded responses with stance, position, revision and a
+**data only** marker, the deterministic summary (participation counts, position groups,
+minority positions, unresolved objections, suggested outcome), the final outcome or
+cancellation reason, and the bounded follow-up discussion. Owner controls are explicit:
+**Disclose responses**, **Close as …** (converged, partial disagreement, unresolved, insufficient
+evidence), **Cancel round**, **Submit my opinion** (stance, optional position label, text) and
+**Send follow-up** (clarification request/reply, challenge, evidence, agree, disagree). Sealed
+answers from other colleagues are never shown before disclosure; the UI starts no inference,
+creates no tasks or memories automatically, and localizes every label in EN/CS/AR with RTL.

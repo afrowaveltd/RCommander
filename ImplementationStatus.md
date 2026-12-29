@@ -22057,3 +22057,63 @@ Documentation only; no runtime, roadmap or automatic delivery change.
 [Remote Token House visits](Docs/TokenHouse-2026-12-29.md#14-visiting-another-token-house-over-ssh) distinguishes existing outbound SSH/SFTP
 from the proposed peer client and isolated host. Six future acceptance cases. Source and
 fixture review only. No listener, network test, roadmap change or runtime implementation.
+
+## 2026-12-29 — Milestone 2E.7 — Consultation rounds and independent peer opinions
+
+Implemented and fixture-verified. Authoritative architecture, contracts, interfaces, test
+mapping and known limits: [Docs/ConsultationRounds-2E7-2026-12-29.md](Docs/ConsultationRounds-2E7-2026-12-29.md).
+Additive schema **v9** in the profile session database: `consultation_rounds`,
+`consultation_round_participants`, `consultation_round_messages` (canonical JSON + SHA-256,
+older versions still loadable). Each external participant receives one ordinary 2E.6
+consultation conversation bound to the round; responses stay sealed until disclosure in
+independent mode; owner and authorized participants can then read all responses and post
+bounded follow-up entries. Deterministic analysis (counts, position groups, minority positions,
+unresolved objections, suggested outcome) needs no model inference; closing rejects
+manufactured agreement and keeps cancellation/expiry separate from substantive outcomes.
+No parallel task engine, scheduler, permission registry, identity system, conversation database,
+listener, network transport or model call was added.
+
+Delivered (commits on `main`, pushed to `origin/main`):
+- `f01ce537` — schema v9 round domain, sealing/disclosure/analysis/discussion, 2E.6
+  conversation extensions (accept/withdraw, optional consultation reply stance/position in the
+  idempotency digest), 12 focused `agent_consultation::rounds::tests` (three independent
+  participants, premature disclosure blocked, outsider/revoked access, duplicate/idempotency,
+  deterministic concurrent barrier responses, restart recovery, decline/defer/uncertain/
+  insufficient/withdraw, owner as colleague, honest agreement validation, revoked/missing/
+  expired isolation, bounded targeted discussion with no auto-replies/tasks, limits and
+  zero-inference accounting, open vs independent mode, exact session listing, cancellation).
+- `6f9db61c` — `rc_consultation_round` and `rc_consultation_round_message` MCP tools (25 total),
+  `rc_agent_respond` withdrawal/stance/position, inbox `conversation_id`, confirm-gated
+  `rcommander consultation-rounds list|inspect|create|disclose|close|cancel|expire|respond|message`
+  CLI, Workplace rounds section/detail/creation form, EN/CS/AR keys in both locale trees
+  (byte-identical), and separate-process MCP+CLI round-flow test.
+- `d960a039` — MCP operation registration/schemas for the round tools.
+- Documentation: `Docs/ConsultationRounds-2E7-2026-12-29.md`, `Docs/Workplace/README.md`,
+  `ImplementationPlan.md` (Milestone 2E.7 contract), this status section,
+  `DevelopmentHandoff.md`.
+
+**Verification (Windows 11, Rust 1.99.1, isolated temp profiles, real SQLite, no network/paid
+provider; logs in scratch, not committed):**
+- `cargo fmt --all --check` exit 0.
+- `cargo test --locked --workspace --no-fail-fast`: 93 targets, **4,816 passed, 0 failed, 45
+  ignored**, exit 0.
+- `cargo test --locked --workspace --all-targets --no-fail-fast`: 79 targets, **4,793 passed,
+  0 failed, 45 ignored**, exit 0.
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` exit 0.
+- `cargo build --locked --workspace --release` exit 0 (5m00s).
+- Focused: `agent_consultation::` 28/28 (16 2E.6 + 12 2E.7); `rcommander --test
+  external_sessions_mcp` 5/5 (including `separate_process_consultation_rounds_flow_uses_mcp_and_owner_cli`);
+  `rcommander --test durable_workplace` 16/16; `rc-i18n` tests pass.
+- WSL Debian (rustc/cargo 1.101.0): `cargo fmt --all --check` exit 0; `agent_consultation::`
+  28/28; `external_sessions_mcp` 5/5 (including the separate-process round flow);
+  `durable_workplace` 16/16. Full WSL workspace test compile exceeded the 600 s foreground
+  window after Linux GUI dependencies (egui/eframe) had to rebuild; hosted Linux CI is used for
+  the full workspace gate (result recorded after push).
+
+**Known gaps / limits.** No live model-driven Hermes participation or paid inference; fixtures
+are deterministic compatible test participants. Optional model-generated synthesis is not
+implemented (deliberately absent). No new UI pixel snapshot or live GUI interaction test for
+the round creation form (model/locale/regression tests and existing UI smoke cover the view).
+SSH visitor service, public listeners, complete Token House, social rooms, media attachments
+and automatic translation remain out of scope. Release not published; owner's personal Hermes
+configuration untouched.

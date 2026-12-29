@@ -10235,3 +10235,62 @@ Compare saved lines with the visible transcript before changing persistence. Ext
 existing recovery and transcript tests first. Keep distinct interruptions and tool results
 intact. Check the no-text length stop separately from partial answers. See the linked
 acceptance cases for context provenance, privacy and RTL. No change to the 2E.6 handoff.
+
+## 2026-12-29 — Milestone 2E.7 handoff (consultation rounds and independent peer opinions)
+
+**Goal.** Extend 2E.6 with durable multi-agent consultation rounds: several colleagues answer
+the same question independently with sealed responses, disclosure exposes all responses, and
+bounded follow-up discussion plus deterministic analysis preserve disagreement honestly
+without artificial consensus or model inference.
+
+**Branch/commits.** `main` (owner branch), pushed to `origin/main`: `f01ce537` (core round
+domain, schema v9, 2E.6 extensions, 12 tests), `6f9db61c` (MCP tools + CLI + Workplace UI +
+localization + separate-process test), `d960a039` (MCP operation registration/schemas), plus the
+documentation commit.
+
+**Changed files.**
+- New: `crates/rc-runtime/src/agent_consultation/rounds.rs` (+ `rounds/tests.rs`),
+  `crates/rcommander/src/consultation_round_cli.rs`,
+  `Docs/ConsultationRounds-2E7-2026-12-29.md`.
+- Modified: `crates/rc-runtime/src/agent_consultation.rs` (message view `conversation_id`,
+  accept/withdraw + stance/position validation/digest),
+  `crates/rc-runtime/src/external_sessions.rs` (25 operations, tool schemas/permissions),
+  `crates/rc-runtime/src/session_store.rs` (schema v9 tables),
+  `crates/rcommander/src/{external_mcp.rs, lib.rs, main.rs, model/workplace.rs,
+  ui/workplace_view.rs}`, `crates/rcommander/tests/external_sessions_mcp.rs`,
+  EN/CS/AR locale trees (both byte-identical), `Docs/Workplace/README.md`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+- Preserved unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and
+  `package-lock.json` (not touched or committed).
+
+**Decisions.** Rounds are a coordination layer over 2E.6: each external participant receives
+one ordinary consultation conversation; round, participant bindings and post-disclosure messages
+live in additive schema v9 tables in the same `session.sqlite3`. Participation uses existing
+inbox/respond with new optional stance/position (answer/uncertain/insufficient_info) and
+consultation accept/withdraw. Sealing is enforced in the shared materialization path and tested
+across serialized views. Outcomes are deterministic; closing validates the substantive outcome
+against participation/positions/unresolved objections. Inbox message views now include
+`conversation_id` (needed for any authenticated external participant to answer its conversation;
+additive field). Token House boundary preserved: no automatic memory/task creation, no rankings,
+no social scope, no SSH/listeners/model inference.
+
+**Verification (Windows 11, Rust 1.99.1, isolated temp profiles, real SQLite, no network):**
+`cargo fmt --all --check` 0; workspace tests 93 targets **4,816 passed, 0 failed, 45 ignored**;
+all-targets 79 targets **4,793 passed, 0 failed, 45 ignored**;
+`cargo clippy --locked --workspace --all-targets -- -D warnings` 0;
+`cargo build --locked --workspace --release` 0 (5m00s). Focused: `agent_consultation::` 28/28;
+`external_sessions_mcp` 5/5; `durable_workplace` 16/16; `rc-i18n` pass. WSL Debian: fmt 0,
+`agent_consultation::` 28/28, `external_sessions_mcp` 5/5, `durable_workplace` 16/16; full WSL
+workspace compile exceeded the 600 s foreground window after GUI dependency rebuild — hosted
+Linux CI covers the full workspace gate.
+
+**Known risks / unverified.** No live Hermes model-driven tool call or paid inference; the
+round flow is verified with deterministic compatible fixtures in real separate processes.
+Optional model synthesis intentionally absent. No new UI snapshot/live GUI interaction test for
+the creation form (model/locale/regression tests + existing UI smoke only). Release not
+published; owner profile/Hermes config untouched. Hosted CI result for the pushed commits is
+recorded in `ImplementationStatus.md` after review.
+
+**Next recommended step.** Owner review of the Workplace round screens/localization, optional
+2E.7 live Hermes verification guide (mirroring 2E.6), then the next approved Token House slice
+(rooms/bookmark/visiting) reusing the participant-binding and sealing primitives.
