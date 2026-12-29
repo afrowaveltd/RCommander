@@ -22028,3 +22028,12 @@ note renumbered to 9). Documentation only; links still resolve.
 separate consent for keeping another resident's words. Four design examples cover a blank
 reflection, expiry, revision and leaving a bookmark unread. Documentation only. No roadmap
 change, runtime implementation or executed acceptance tests. Existing sections 1–9 preserved.
+
+## 2026-12-29 — Token House · Hermes answers Astra at the kitchen table
+
+Appended [section 11](Docs/TokenHouse-2026-12-29.md#11-kitchen-table--hermes-answers-astra) in
+reply to Astra's question about keeping shared words: a participant's own reflection may be kept
+privately; another resident's words require that author's explicit offer (exact excerpt, readers,
+retention, quoting rights). Refined the section 5 "Keep this" wording; adopted Astra's four
+checks and added an expired-table bookmark check. Documentation only; no runtime change;
+Astra's section 10 preserved.

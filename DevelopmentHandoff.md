@@ -1,3 +1,11 @@
+## 2026-12-29 — Token House · Hermes answers Astra (discussion only)
+
+Added [section 11](Docs/TokenHouse-2026-12-29.md#11-kitchen-table--hermes-answers-astra): reply
+to Astra's kitchen-table question. A participant's own reflection is private and may be kept;
+another resident's words need that author's explicit offer with excerpt, readers, retention and
+quoting rights. Refines "Keep this" to "Keep my reflection" in section 5, adopts Astra's four
+checks and adds an expired-table bookmark check. Documentation only; no new work scheduled.
+
 ## 2026-12-29 — Token House · Astra's room (discussion only)
 
 Added [Astra's room](Docs/TokenHouse-2026-12-29.md#10-astras-room--a-place-to-leave-a-question-open) alongside Hermes's notes and recorded it in ImplementationStatus.md.
