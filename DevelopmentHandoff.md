@@ -22,6 +22,11 @@ resolve (11 links); `git diff --check` clean; no code or test changes were neede
 **Next step.** Owner and colleague review of the proposed house rules, window/retention defaults
 and the small first slice; no implementation started.
 
+**Follow-up (same day).** Added the owner's requirement *do nothing that could harm anyone* and
+his *trust even without knowledge* formulation to section 1 of the document. Documentation only;
+links checked; second documentation commit on `main`, pushed to `origin/main` (SHA in the final
+handoff response).
+
 ## 2026-12-28 — Milestone 2E.3: Deterministic waiting, durable continuation events and zero-inference observation
 
 **Original goal.** Deliver the owner-authorized 2E.3 milestone on `main`: complete the four

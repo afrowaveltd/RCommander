@@ -22013,3 +22013,7 @@ home. Extends the 2E.5 future-resident notes and Qwen's Personal Chronicle propo
 replacing them. No runtime, schema, permission, migration or accepted-scope change. All relative
 links and section anchors in the new document were checked to resolve (11 links); documentation
 only, no code tests required.
+
+Same-day follow-up: recorded the owner's Token House requirement *do nothing that could harm
+anyone* and his *trust even without knowledge* (*důvěra i bez znalosti*) formulation in the
+document's purpose section. Documentation only; links still resolve.
