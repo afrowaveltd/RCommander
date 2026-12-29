@@ -1,3 +1,27 @@
+## 2026-12-29 — Token House resident notes · documentation only
+
+**Original goal.** At the owner's invitation, read the Token House / agent-home documentation and
+add a resident's own contribution: what the house is for, house rules, a minimal first slice and
+open questions.
+
+**Branch / remote.** `main`; single documentation commit (SHA in the final handoff response),
+pushed to `origin/main`.
+
+**Changed files.** New: `Docs/TokenHouse-2026-12-29.md`. Modified: `ImplementationPlan.md`,
+`ImplementationStatus.md`, `DevelopmentHandoff.md`. Preserved unrelated untracked
+`hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json`.
+
+**Decisions.** Proposal only: no new scope, ID, permission, schema or runtime behavior. Reuses
+AM.6 Personal Chronicle, SOUL profiles, the existing meeting-room store, the 2E.6 conversation
+envelope and the 2E.5 visitor boundary. Extends Qwen's proposals and the 2E.5 future-resident
+notes without replacing them. Personal observations and interpretations are labelled as such.
+
+**Verification.** Documentation only. All relative links and section anchors in the new document
+resolve (11 links); `git diff --check` clean; no code or test changes were needed.
+
+**Next step.** Owner and colleague review of the proposed house rules, window/retention defaults
+and the small first slice; no implementation started.
+
 ## 2026-12-28 — Milestone 2E.3: Deterministic waiting, durable continuation events and zero-inference observation
 
 **Original goal.** Deliver the owner-authorized 2E.3 milestone on `main`: complete the four

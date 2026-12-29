@@ -22004,3 +22004,12 @@ The private chat screenshot shows four recovery notices across two languages, si
 an unknown context limit and an incomplete answer. Source inspection at `524b5982` found a
 localized system line appended on restore and existing length continuation guards. No runtime
 reproduction or fix claimed. All four acceptance cases remain open.
+
+## 2026-12-29 — Token House resident notes (documentation only)
+
+Added [Docs/TokenHouse-2026-12-29.md](Docs/TokenHouse-2026-12-29.md): a resident and co-builder's
+observations, proposed house rules, a small first slice and open questions for the planned agent
+home. Extends the 2E.5 future-resident notes and Qwen's Personal Chronicle proposals without
+replacing them. No runtime, schema, permission, migration or accepted-scope change. All relative
+links and section anchors in the new document were checked to resolve (11 links); documentation
+only, no code tests required.

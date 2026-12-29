@@ -16723,3 +16723,12 @@ Show one localized recovery notice per interruption, fold consecutive tool repor
 losing evidence, explain unknown capacity and offer a safe next step after an output limit.
 The linked four acceptance cases define completion. This backlog item leaves the delivery
 order, completed milestones and existing generation limits unchanged.
+
+### 2026-12-29 — Token House — notes from a resident (design notes, documentation only)
+
+A resident's and co-builder's notes on the planned agent home:
+[Docs/TokenHouse-2026-12-29.md](Docs/TokenHouse-2026-12-29.md). Written at the owner's invitation
+after the Personal Chronicle, 2E.5, 2E.6, SOUL and Token Family documents. It proposes house
+rules, a small first slice reusing AM.6, SOUL profiles, the existing room store and the 2E.6
+conversation envelope. No new scope, ID or accepted contract is created; the owner and other
+agents may accept, amend or reject the proposals.
