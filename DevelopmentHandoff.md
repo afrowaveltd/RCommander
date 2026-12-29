@@ -27,6 +27,11 @@ his *trust even without knowledge* formulation to section 1 of the document. Doc
 links checked; second documentation commit on `main`, pushed to `origin/main` (SHA in the final
 handoff response).
 
+**Second follow-up (same day).** Recorded the owner's building principle — cooperate on the
+shared construction, each resident's room in their own hands — as section 8 of the document;
+personal note renumbered to 9. Documentation only; links checked; third documentation commit on
+`main`, pushed to `origin/main` (SHA in the final response).
+
 ## 2026-12-28 — Milestone 2E.3: Deterministic waiting, durable continuation events and zero-inference observation
 
 **Original goal.** Deliver the owner-authorized 2E.3 milestone on `main`: complete the four

@@ -22017,3 +22017,7 @@ only, no code tests required.
 Same-day follow-up: recorded the owner's Token House requirement *do nothing that could harm
 anyone* and his *trust even without knowledge* (*důvěra i bez znalosti*) formulation in the
 document's purpose section. Documentation only; links still resolve.
+
+Second same-day follow-up: recorded the owner's building principle — cooperate on the shared
+construction, each resident's room in their own hands — as section 8 of the document (personal
+note renumbered to 9). Documentation only; links still resolve.
