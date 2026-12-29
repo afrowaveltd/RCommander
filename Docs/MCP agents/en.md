@@ -222,3 +222,19 @@ license is not a legal opinion and public code is not necessarily reusable.
 The adapter is verified locally against a mock REST server, with one additional
 opt-in live read-only test: `RCOMMANDER_LIVE_GITHUB=1 cargo test --locked
 -p rcommander --test live_github -- --ignored`.
+
+
+## External collaboration MCP and personal mailboxes
+
+`rcommander external-mcp` (stdio only, no listener) publishes the external-agent tools described
+in `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/ExternalConsultation-2E6-2026-12-28.md`,
+`Docs/ConsultationRounds-2E7-2026-12-29.md`, `Docs/ConsultationSeries-2E8-2026-12-29.md` and
+`Docs/PersonalMailboxes-2E9-2026-12-29.md`. The 2E.9 mailbox tool is `rc_mailbox`: after an
+owner approves a session with the explicit `external.mailbox` permission, the session resolves
+its own durable mailbox from its logical agent identity and manages correspondence with
+actions such as `status`, `list`, `unread`, `read`, `thread`, `send`, `reply`, `forward`,
+`save_draft`, `mark_read`, `flag`, `archive`, `trash`, `restore`, `preferences` and `storage`.
+Mailbox identities are created and administered locally with the confirm-gated
+`rcommander mailbox create ... --confirm` CLI; a message is data only, never a task, and
+delivery never starts inference or wakes a resident. See the 2E.9 topical document for limits,
+privacy boundaries and the future external-mail extension point.

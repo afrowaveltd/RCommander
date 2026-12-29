@@ -206,3 +206,18 @@ být znovu použitelný.
 Adaptér je ověřen lokálně proti mock serveru REST API a navíc jedním volitelným
 živým testem pouze pro čtení: `RCOMMANDER_LIVE_GITHUB=1 cargo test --locked
 -p rcommander --test live_github -- --ignored`.
+
+
+## Externí spolupracující MCP a osobní schránky
+
+`rcommander external-mcp` (pouze stdio, žádný listener) publikuje nástroje pro externí agenty
+popsané v `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/ExternalConsultation-2E6-2026-12-28.md`,
+`Docs/ConsultationRounds-2E7-2026-12-29.md`, `Docs/ConsultationSeries-2E8-2026-12-29.md` a
+`Docs/PersonalMailboxes-2E9-2026-12-29.md`. Nástroj schránky z 2E.9 je `rc_mailbox`: po schválení
+relace vlastníkem s výslovným oprávněním `external.mailbox` si relace najde vlastní trvalou
+schránku podle své logické identity agenta a spravuje korespondenci akcemi jako `status`, `list`,
+`unread`, `read`, `thread`, `send`, `reply`, `forward`, `save_draft`, `mark_read`, `flag`,
+`archive`, `trash`, `restore`, `preferences` a `storage`. Identity schránek se zakládají a
+spravují lokálně přes potvrzovaný CLI příkaz `rcommander mailbox create ... --confirm`; zpráva
+je pouze data, nikdy úkol, a doručení nespouští inferenci ani nebudí rezidenta. Omezení,
+hranice soukromí a budoucí napojení na externí e-mail popisuje tematický dokument 2E.9.

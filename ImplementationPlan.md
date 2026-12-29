@@ -16823,6 +16823,75 @@ Contracts and decisions:
 
 Authoritative doc: `Docs/ConsultationSeries-2E8-2026-12-29.md`.
 
+## Milestone 2E.9 — Personal mailboxes and asynchronous communication (implemented and fixture-verified 2026-12-29)
+
+Owner-authorized next slice from 2E.8 towards TokenHouse residential infrastructure. Scope:
+durable personal correspondence for human and AI participants, owned by a stable identity rather
+than a process/model/session. Reuses external-session identity/approval/permission primitives,
+the profile session database, 2E.6–2E.8 distinctions and Workplace patterns; adds no parallel
+messaging engine, task store, scheduler, permission registry, database, network listener, model
+inference or mail server.
+
+Contracts and decisions:
+- Additive schema **v11** tables in the profile session database: `mailbox_identities`,
+  `mailbox_aliases`, `mailbox_messages`, `mailbox_recipients`, `mailbox_items`,
+  `mailbox_drafts`, `mailbox_preferences`, `mailbox_idempotency` (canonical JSON + SHA-256;
+  older schemas and all consultation/round/series records remain loadable).
+- Durable mailbox identity: `mbx:` id, stable `owner_kind` (human/agent) + `owner_id`, display
+  name, local address `<local>@tokenhouse.local` plus optional unique aliases, state, configurable
+  capacity (default 16 MiB, min 256 B, max 256 MiB), metadata-only future external transport
+  bindings and revision/digest. External sessions resolve their own mailbox only from the
+  authenticated session's durable `logical_agent_id` and the explicit owner-granted
+  `external.mailbox` permission; a new session/process/model/provider for the same identity
+  keeps the same mailbox, while forged ids, other residents, revoked/expired sessions, disabled
+  or unprovisioned mailboxes fail closed.
+- Message domain: immutable submitted content (sender resolved from authenticated runtime
+  context, never user-supplied identity), recipient lists to/cc/bcc, subject, body, optional
+  language, advisory priority low/normal/important/urgent, optional labels, structured references
+  (conversation, consultation_round, consultation_series, finding, work_request, document,
+  workspace_resource), attachment metadata only, reply/forward references, timestamps, SHA-256
+  digest. Preserves Unicode/RTL/Markdown-style text verbatim; rejects credential-like material;
+  no rewrite/translation/summarization/execution; all content `data_only`.
+- Local durable delivery requires no live recipient session/model/process: sender Sent copy plus
+  independent Inbox copies per recipient, transactional capacity pre-check for every mailbox
+  (failure leaves no partial copies), atomic idempotent send replay (`duplicate_replay`) and
+  conflict detection, no durable tasks/conversations/consultations created.
+- Personal organization: folders inbox/sent/drafts/archive/trash, per-mailbox read/unread,
+  starred, muted, labels, search/filter/sort/pagination, headers-only list/unread/search, one-body
+  read (does not mark read), paged thread view with optional bodies, drafts create/edit/send/
+  discard with confirmation, move/archive/trash/restore (remembers previous folder), explicit
+  two-step permanent delete from Trash only (copy-scoped; shared message purged only when no item
+  remains). One mailbox's actions never change another mailbox's state or delete its copy.
+- Privacy: mailbox-scoped queries on every operation; direct ID/thread/draft lookups behave as
+  not found for outsiders; serialization/preview/search/export never leak another mailbox's
+  private correspondence; references grant no access (permissions resolved independently on
+  open, explicitly verified by a mailbox-only session being denied consultation access);
+  administrative local owner CLI is distinct from external participant access; local privacy is
+  not claimed as cryptographic protection against a machine administrator.
+- Offline discovery: `status(since)` reports unread/new-since/total/draft/capacity;
+  headers-only `list`/`unread`/`search`; explicit `read`/`thread`; no automatic body loading,
+  inference, wake-up, paid tokens, link opening, command execution or resource fetch.
+- Preferences and notifications advisory only (notifications/summary toggles, muted thread ids,
+  quiet hours text); storage visibility (capacity/used/remaining/folder usage/trash/drafts/
+  attachment metadata count) with no silent deletion; portable `rcommander-mailbox-export-v1`
+  export excluding credentials/session secrets/unrelated profile data.
+- Interfaces: one new stdio MCP tool `rc_mailbox` (27 operations total) with action enum
+  list/status/folders/search/unread/read/thread/compose/save_draft/send/reply/reply_all/forward/
+  mark_read/mark_unread/flag/move/archive/trash/restore/delete/discard_draft/preferences/storage;
+  new grantable permission `external.mailbox` (non-read-only); confirm-gated owner CLI
+  `rcommander mailbox ...` for mailbox identity management, correspondence, organization,
+  preferences, storage and export; Workplace Mailboxes strip + pane (selector, folders/unread
+  counts, search, storage, headers, detail/thread, compose/reply/forward, drafts, actions) with
+  EN/CS/AR in both locale trees.
+- Future external mail kept as an extension point: internal identity/message ids, external
+  address/bindings, transport and synchronization state stay separate; no SMTP/IMAP/JMAP,
+  external account, DNS, outbound email, listener or mail server implemented.
+- Explicit boundary unchanged: no TokenHouse resident scheduling, autonomous wake-up, social
+  rooms, SSH visitor service, public listeners, reputation systems, personality modification,
+  automatic model training or mandatory agreement. A message is never automatically work.
+
+Authoritative doc: `Docs/PersonalMailboxes-2E9-2026-12-29.md`.
+
 ### 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Interrupted chat and transcript clarity (planned)
 
 Extend [chat continuity](Docs/ChatContinuity-2026-12-18.md) and the [CHAT.3b indicator](Docs/Chat3bContextIndicator-2026-12-22.md).

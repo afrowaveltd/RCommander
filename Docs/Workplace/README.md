@@ -167,3 +167,23 @@ continuing participant an invitation containing the snapshot id/version and newl
 finding ids with an explicit review request. All labels exist in EN/CS/AR in both locale trees
 with RTL support, and the view reuses the existing external-session, consultation and Workplace
 components.
+
+## Personal mailboxes and asynchronous correspondence (Milestone 2E.9)
+
+The Workplace sidebar adds a **Mailboxes** strip listing durable personal mailboxes in the
+profile. Opening one shows its address, state, unread/total counts and storage use, a row of
+standard folders with unread counts and totals (Inbox, Sent, Drafts, Archive, Trash), a
+mailbox-scoped search box, and a **Compose** action. The message list shows headers only with
+unread/starred markers; selecting a message explicitly retrieves its body, advisory priority,
+metadata-only references and attachment metadata, plus the thread timeline. Opening never
+marks a message read and never executes or opens message content. Available actions are mark
+read/unread, star/unstar, archive, move to Trash, restore from Trash, explicit permanent delete
+only for a message already in Trash, reply and forward. Compose/reply/forward offer To/Cc/Bcc,
+subject, body, advisory priority, Send, Save draft and Cancel; the Drafts folder lists private
+drafts for editing or confirmed discard. All new labels exist in EN/CS/AR in both locale trees
+with RTL support; messages are stored and displayed strictly as data, delivery requires no
+live resident model and no mailbox action starts inference or creates work. The pane is a
+presentation/organization surface over the same schema-v11 profile database used by the MCP
+`rc_mailbox` tool and the `rcommander mailbox` owner CLI; mailbox identities themselves are
+created/managed through the confirm-gated CLI so a running process cannot self-provision its
+own mailbox.

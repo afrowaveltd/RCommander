@@ -22186,3 +22186,70 @@ Delivered:
   the deterministic summary honestly flagged `unanimous_without_support` and
   `review_coverage_incomplete`. Known gaps: no paid/cloud model-driven validation, no autonomous
   resident scheduling, no new UI pixel snapshot; release not published.
+
+## 2026-12-29 — Milestone 2E.9 — Personal mailboxes and asynchronous communication
+
+Implemented and fixture-verified. Authoritative architecture, identity lifecycle, delivery
+semantics, sleeping-resident behaviour, privacy/ownership, folders/threading, limits, permission
+boundaries, integration, future external mail path, TokenHouse architectural note and test
+mapping: [Docs/PersonalMailboxes-2E9-2026-12-29.md](Docs/PersonalMailboxes-2E9-2026-12-29.md).
+Additive schema **v11** in the profile session database (mailbox identities/aliases, immutable
+messages, recipients, per-mailbox items, drafts, preferences, idempotency; canonical JSON +
+SHA-256; v10 and earlier records remain compatible). Mailboxes belong to stable human/agent
+identities, not processes or sessions; local delivery requires no live recipient model and
+creates no tasks, conversations or consultations. One new stdio MCP tool `rc_mailbox` (27
+operations total) and grantable permission `external.mailbox`; confirm-gated owner CLI
+`rcommander mailbox ...`; Workplace Mailboxes strip/pane with folders, headers-only list, detail,
+thread, compose/reply/forward, drafts, actions and storage; EN/CS/AR in both byte-identical
+locale trees.
+
+Delivered:
+- `crates/rc-runtime/src/mailbox.rs` (+ `mailbox/tests.rs`, 11 focused tests): identity/admin,
+  sealed message/item/draft/identity/preference records, transactional delivery and idempotency,
+  recipient resolution, reply/reply-all/forward threading, per-mailbox organization and drafts,
+  privacy scoping, capacity, storage/folders/status, preferences and portable export.
+- Schema v11 migration in `crates/rc-runtime/src/session_store.rs`; `SESSION_SCHEMA_VERSION = 11`.
+- Permission `AgentToolPermission::ExternalMailbox` (`external.mailbox`) in
+  `crates/rc-core/src/agent_tools.rs` (ALL 23, GRANTABLE 22); `EXTERNAL_GRANTABLE_PERMISSIONS`
+  15; `ExternalOperation::Mailbox` (`rc_mailbox`, 27 total) and schema in
+  `crates/rc-runtime/src/external_sessions.rs`; MCP handler and metadata parsers in
+  `crates/rcommander/src/external_mcp.rs`.
+- Owner CLI `crates/rcommander/src/mailbox_cli.rs` (`mailbox create|list|show|set-capacity|
+  enable|disable|folders|storage|status|list-messages|read|thread|send|reply|forward|save-draft|
+  discard-draft|mark-read|mark-unread|flag|move|archive|trash|restore|delete|preferences|
+  export`, `--json`, `--confirm` on state changes).
+- Workplace model methods/state in `crates/rcommander/src/model/workplace.rs`; sidebar strip and
+  mailbox pane in `crates/rcommander/src/ui/workplace_view.rs`; localization keys EN/CS/AR in
+  both trees.
+- Tests: `mailbox::tests` 11/11; `external_sessions_mcp` now 7 tests including
+  `separate_process_mailboxes_deliver_to_sleeping_resident_and_keep_privacy`; `durable_workplace`
+  now 18 tests including `workplace_mailbox_views_compose_and_actions_are_bounded_and_durable`.
+- Documentation: `Docs/PersonalMailboxes-2E9-2026-12-29.md`, `Docs/Workplace/README.md`,
+  `ImplementationPlan.md`, this section, `DevelopmentHandoff.md`.
+
+**Verification (local Windows 11, 2026-12-29; `--locked`).**
+- `cargo fmt --all --check` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` — 93 suites, 4 842 passed, 0 failed,
+  45 ignored (exit 0).
+- `cargo test --locked --workspace --all-targets --no-fail-fast` — 79 suites, 4 819 passed,
+  0 failed, 45 ignored (exit 0).
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo build --locked --workspace --release` — exit 0 (4m 56s).
+- Focused: `mailbox::tests` 11/11; `external_sessions_mcp` 7/7 (including
+  `separate_process_mailboxes_deliver_to_sleeping_resident_and_keep_privacy`);
+  `durable_workplace` 18/18 (including
+  `workplace_mailbox_views_compose_and_actions_are_bounded_and_durable`); `i18n_keys` 5/5;
+  `rc-i18n` doctests pass; `rc-core agent_tools` 9/9; `external_sessions::tests` 13/13.
+- WSL Debian targeted Linux validation (same revision; dynamic system OpenSSL 3.5):
+  `mailbox::tests` 11/11; separate-process mailbox MCP/CLI flow 1/1; Workplace mailbox model
+  test 1/1. Hosted CI result is recorded after push.
+- Optional live validation with already-installed local Ollama `granite4.1:8b`
+(temporary profile, synthetic `owner` and `agent.alpha`, real stdio MCP + CLI processes) passed:
+human letter delivered while the resident had no process/session, activation discovered
+`unread_count = 1`, headers-only unread hid the body, explicit read returned `data_only`, a real
+local-model voluntary reply preserved the thread, and after resident shutdown the durable thread
+had 2 entries and portable export contained 2 messages without credentials. Record:
+[Docs/PersonalMailboxes-2E9-LiveValidation-2026-12-29.md](Docs/PersonalMailboxes-2E9-LiveValidation-2026-12-29.md).
+Known gaps: no external mail transport, no attachment content transfer, no UI reply-all draft,
+no custom folders (labels cover organization), no live GUI click test; release not published.
+Hosted CI is added after push/merge; final CI status will be recorded in the handoff.

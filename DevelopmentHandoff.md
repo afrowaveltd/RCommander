@@ -1,3 +1,62 @@
+## 2026-12-29 — Milestone 2E.9 handoff (personal mailboxes and asynchronous communication)
+
+**Goal.** Give human and AI participants durable personal correspondence whose identity belongs
+to a stable resident/human identity, not to a process, model, provider or inference session:
+offline/sleeping delivery, privacy-scoped headers/read/thread retrieval, independent per-mailbox
+organization, drafts/reply/forward, advisory priorities/preferences, bounded capacity and
+portable export without introducing a messaging engine, scheduler, store, listener or mail
+server.
+
+**Branch/commits.** `feat/2e9-mailboxes` (to be fast-forwarded into `main` and pushed after the
+gates). Commits: domain/schema v11/tests/CLI; MCP+Workplace+localization/tests; documentation.
+
+**Changed files.**
+- New: `crates/rc-runtime/src/mailbox.rs` (+ `mailbox/tests.rs`),
+  `crates/rcommander/src/mailbox_cli.rs`, `Docs/PersonalMailboxes-2E9-2026-12-29.md`.
+- Modified: `crates/rc-runtime/src/session_store.rs` (schema v11 mailbox tables;
+  `SESSION_SCHEMA_VERSION = 11`), `crates/rc-runtime/src/lib.rs` (mailbox module and recursion
+  limit for the larger MCP schema), `crates/rc-core/src/agent_tools.rs` (permission
+  `external.mailbox`; counts), `crates/rc-runtime/src/external_sessions.rs` (operation
+  `Mailbox`/`rc_mailbox`, 27 total; permission grant list 15; schema),
+  `crates/rcommander/src/{external_mcp.rs,lib.rs,main.rs,model/workplace.rs,ui/workplace_view.rs}`,
+  `crates/rcommander/tests/{external_sessions_mcp.rs,durable_workplace.rs}`, EN/CS/AR locale
+  trees (both byte-identical), `Docs/Workplace/README.md`, `ImplementationPlan.md`,
+  `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+- Preserved unrelated untracked files.
+
+**Decisions.** Mailbox identity is durable (`owner_kind`+`owner_id`, local
+`<local>@tokenhouse.local`, aliases, state, capacity, digest); external sessions resolve their
+own mailbox only from authenticated `logical_agent_id` with the owner-granted `external.mailbox`
+permission. Messages are immutable, `data_only`, and never create tasks/conversations or start
+inference. Delivery is one SQLite transaction with sender Sent + per-recipient Inbox copies,
+capacity pre-check for every mailbox, and idempotent send replay; bcc exists only in the
+sender's view and reply-all never includes bcc. All lookups are mailbox-scoped. Drafts are
+private and confirmation-gated on discard; permanent delete is only from Trash and copy-scoped.
+Local owner CLI is the profile recovery/admin surface and requires `--confirm` for state
+changes. One action-discriminated MCP tool avoids proliferation. Future external mail is an
+unused metadata-only transport extension; no external server/DNS/network/listener was added.
+
+**Verification.** Local Windows 11 gates all green (exit 0): `cargo fmt --all --check`;
+`cargo test --locked --workspace --no-fail-fast` (93 suites, 4 842 passed, 0 failed, 45 ignored);
+`cargo test --locked --workspace --all-targets --no-fail-fast` (79 suites, 4 819 passed,
+0 failed, 45 ignored); `cargo clippy --locked --workspace --all-targets -- -D warnings`;
+`cargo build --locked --workspace --release` (4m 56s). Focused: `mailbox::tests` 11/11;
+`external_sessions_mcp` 7/7; `durable_workplace` 18/18; i18n keys 5/5; rc-i18n doctests; rc-core
+agent_tools 9/9; external_sessions 13/13. WSL Debian targeted Linux validation: mailbox 11/11,
+separate-process mailbox MCP/CLI flow 1/1, Workplace mailbox model test 1/1. Optional live
+validation with local Ollama `granite4.1:8b` through real MCP/CLI processes passed end to end:
+`Docs/PersonalMailboxes-2E9-LiveValidation-2026-12-29.md` (offline delivery, activation
+discovery, headers-only unread, explicit read, real local-model voluntary reply preserving the
+thread, durable thread after shutdown, export without credentials; no paid/cloud inference).
+Hosted GitHub CI recorded after push/merge.
+
+**Known risks / unverified.** No external mail transport, attachment content transfer or live
+GUI click/pixel test; UI covered by model/locale tests. Local privacy is not cryptographic
+protection against a machine administrator. No autonomous wake-up/scheduling or automatic
+message-to-work conversion. Release not published. Next recommended step: owner review of the
+Workplace mailbox pane, optional local-model letter exchange through `rc_mailbox`, then the next
+approved Token House slice.
+
 ## 2026-12-29 — Token House · remote visits proposal
 
 [Remote Token House visits](Docs/TokenHouse-2026-12-29.md#14-visiting-another-token-house-over-ssh) extends the 2E.5 F discussion. Review isolation before
