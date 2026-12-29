@@ -143,3 +143,27 @@ evidence), **Cancel round**, **Submit my opinion** (stance, optional position la
 **Send follow-up** (clarification request/reply, challenge, evidence, agree, disagree). Sealed
 answers from other colleagues are never shown before disclosure; the UI starts no inference,
 creates no tasks or memories automatically, and localizes every label in EN/CS/AR with RTL.
+
+## Consultation series and collective knowledge refinement (Milestone 2E.8)
+
+The Workplace sidebar adds a **Consultation series** strip with a **New series** action. The
+creation form takes the original title, question, participants (active external sessions with
+the consultation receive permission), optional owner participation, independent/open first-round
+mode, optional deadline, max rounds, max findings and shared context references. Drafts are
+session-only until **Create series**; nothing starts inference or writes durable state before
+that explicit action.
+
+A series detail pane explains the process to humans and agent operators: the original question
+and context, participant membership and availability, the ordered round timeline with snapshot
+ids and outcomes, the shared findings register (category, provenance, review state, revision
+count, evidence and the participant review matrix), position evolution across rounds, and the
+deterministic series summary with outstanding contradictions, missing evidence, questions,
+changed conclusions and technical delivery failures. Sealed current-round answers, structured
+results and current-round review evaluations are never shown before disclosure; reviews from an
+open round are similarly withheld from views until disclosure. Owner controls are explicit:
+**Disclose this round**, **Start next round** (optional focus), **Complete series** and
+**Cancel series**. Starting the next round creates a durable shared snapshot and delivers every
+continuing participant an invitation containing the snapshot id/version and newly introduced
+finding ids with an explicit review request. All labels exist in EN/CS/AR in both locale trees
+with RTL support, and the view reuses the existing external-session, consultation and Workplace
+components.

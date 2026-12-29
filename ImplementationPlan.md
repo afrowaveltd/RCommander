@@ -16755,6 +16755,74 @@ Contracts and decisions:
 
 Authoritative doc: `Docs/ConsultationRounds-2E7-2026-12-29.md`.
 
+## Milestone 2E.8 — Iterative consultation and collective knowledge refinement (implemented and fixture-verified 2026-12-29)
+
+Owner-authorized extension of 2E.7. Scope: a durable, ordered **consultation series** over the
+same original question, context and participant membership, where later rounds use an immutable
+shared knowledge snapshot built from disclosed rounds. Reuses the 2E.6 consultation domain and
+the 2E.7 round layer; no parallel engine, scheduler, permission/identity system, conversation
+database, listener or model inference was added.
+
+Contracts and decisions:
+- Additive schema **v10** tables in the profile session database: `consultation_series`,
+  `consultation_series_participants`, `consultation_series_rounds`, `consultation_findings`,
+  `consultation_finding_revisions`, `consultation_finding_relations`,
+  `consultation_finding_reviews`, `consultation_finding_presentations`,
+  `consultation_position_evolutions`, `consultation_structured_results`,
+  `consultation_series_snapshots`, `consultation_series_events` (canonical JSON + SHA-256;
+  older versions and standalone 2E.7 rounds remain loadable and functional).
+- Each round still creates one ordinary 2E.6 consultation conversation per participant;
+  independent current-round answers, structured results and current-round reviews stay sealed
+  from peers and from series views until that round is disclosed.
+- First round includes optional structured results (conclusion, explanation, findings,
+  evidence, contradictions, missing information, alternative hypotheses, questions, explicit
+  uncertainty; every field optional; no hidden chain-of-thought collected).
+- Shared findings register after disclosure: stable identity and provenance, categories
+  (observation, hypothesis, contradiction, missing evidence, procedural concern, new evidence,
+  alternative explanation, open question, correction), append-only revisions (author only),
+  non-destructive typed relations (supports, contradicts, extends, corrects, duplicates,
+  depends on, requires verification), evidence and related-finding links, bounded limits.
+- Subsequent rounds are explicit owner actions: they create a new immutable snapshot version,
+  present every active finding to every continuing participant with an explicit review
+  request, and deliver invitations containing the snapshot id/version and newly introduced
+  finding ids. A single participant's finding is therefore never lost; unresolved
+  contradictions and minority positions are preserved.
+- Review matrix outcomes distinguish supports/disputes/partially supports/requires additional
+  evidence/unable to verify/uncertain/irrelevant/already addressed/withdrawn/declined/not yet
+  reviewed and technical delivery failure. Silence is never agreement; missing review never
+  blocks rounds or completion; withdrawn participants are not invited and do not block others.
+- Position evolution records previous/current position, participant explanation and
+  influencing finding ids per round without overwriting history; no rankings, scores or
+  reputation.
+- Deterministic series summary (no model inference) reports rounds, participants, findings per
+  round/category, review coverage, supported/minority positions, explicit disagreements,
+  unresolved contradictions, missing evidence, changed conclusions, outstanding questions and
+  technical failures, with informational flags (`no_new_findings`, `positions_unchanged`,
+  `unresolved_contradiction_remains`, `additional_evidence_required`,
+  `review_coverage_incomplete`, `round_limit_reached`, `stable_disagreement`,
+  `unanimous_without_support`). Completion/failure never fabricates consensus.
+- Context-budget support: immutable snapshots are logically complete while retrieval is
+  paginated by section (`overview`, `rounds`, `findings`, `reviews`, `review_matrix`,
+  `positions`, `contradictions`, `missing_evidence`, `questions`, `changed_conclusions`,
+  `delta`) with `finding_id`/`round_id` filters and cursor/limit; minority opinions and
+  unresolved contradictions are never silently truncated; availability is not recorded as
+  review.
+- Interfaces: one new stdio MCP tool `rc_consultation_series` (26 operations total) for
+  authorized participants; owner-only confirm-gated `rcommander consultation-series
+  list|inspect|summary|snapshot|create|start-next|disclose|register-finding|revise-finding|relate-finding|review-finding|record-position|structured-result|withdraw|complete|cancel`
+  CLI; Workplace series strip/detail/create form with round timeline, findings register,
+  review matrix, position evolution, summary and explicit owner controls; EN/CS/AR in both
+  locale trees.
+- Limits: configurable max rounds (default 5, max 12), total findings (default 64, max 256),
+  findings per participant (default 16, max 64), finding/explanation length 2 000 chars,
+  8 revisions per finding, 8 structured items × 500 chars per list, 12 references per list,
+  128 KiB snapshot, snapshot page default 20/max 50. Explicit owner advancement only; no
+  autonomous inference, hidden scheduling or paid calls.
+- Token House boundary unchanged: no resident scheduling, rooms, SSH visitor service, public
+  listeners, reputation systems, automatic training or compulsory agreement.
+
+Authoritative doc: `Docs/ConsultationSeries-2E8-2026-12-29.md`.
+
 ### 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Interrupted chat and transcript clarity (planned)
 
 Extend [chat continuity](Docs/ChatContinuity-2026-12-18.md) and the [CHAT.3b indicator](Docs/Chat3bContextIndicator-2026-12-22.md).

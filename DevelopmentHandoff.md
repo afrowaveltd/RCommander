@@ -10294,3 +10294,65 @@ published; owner profile/Hermes config untouched. Hosted CI on `a4d74463`: Quali
 **Next recommended step.** Owner review of the Workplace round screens/localization, optional
 2E.7 live Hermes verification guide (mirroring 2E.6), then the next approved Token House slice
 (rooms/bookmark/visiting) reusing the participant-binding and sealing primitives.
+
+## 2026-12-29 — Milestone 2E.8 handoff (iterative consultation and collective knowledge refinement)
+
+**Goal.** Extend 2E.7 with durable iterative consultation series: ordered rounds over the same
+question/context/participants, a shared findings register with provenance/revisions/typed
+relations, a review matrix that never treats silence as agreement, explicit position evolution,
+immutable paged shared-knowledge snapshots for the next independent round, and a deterministic
+series summary that preserves disagreement and uncertainty without model inference.
+
+**Branch/commits.** `feat/2e8-series` (to be merged fast-forward into `main` and pushed to
+`origin/main` per owner workflow after gates). Commits: series domain + schema v10 + tests;
+MCP/CLI/Workplace/localization + separate-process test; documentation.
+
+**Changed files.**
+- New: `crates/rc-runtime/src/agent_consultation/series.rs` (+ `series/tests.rs`),
+  `crates/rcommander/src/consultation_series_cli.rs`,
+  `Docs/ConsultationSeries-2E8-2026-12-29.md`.
+- Modified: `crates/rc-runtime/src/agent_consultation.rs` (module export),
+  `crates/rc-runtime/src/session_store.rs` (schema v10 series tables; `SESSION_SCHEMA_VERSION`
+  = 10), `crates/rc-runtime/src/external_sessions.rs` (operation `ConsultationSeries`; 26
+  total; permission/schema/description), `crates/rcommander/src/{external_mcp.rs, lib.rs,
+  main.rs, model/workplace.rs, ui/workplace_view.rs}`, `crates/rcommander/tests/
+  {external_sessions_mcp.rs, durable_workplace.rs}`, EN/CS/AR locale trees (both byte-identical),
+  `Docs/Workplace/README.md`, `ImplementationPlan.md`, `ImplementationStatus.md`,
+  `DevelopmentHandoff.md`.
+- Preserved unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and
+  `package-lock.json` (not touched or committed).
+
+**Decisions.** Series is a coordination and knowledge layer over the existing 2E.6/2E.7
+owners: each round still uses one ordinary consultation conversation per participant; series
+and finding/snapshot data live in additive v10 tables of the same profile database. Current
+round answers, structured results and review evaluations stay sealed until that round is
+disclosed; reviews in an open review round are accepted but filtered from all views/summaries
+until disclosure. `supersedes` is excluded from the round-message idempotency digest as before.
+Findings require a disclosed round; only the author may revise; duplicates are linked, never
+deleted. Deterministic summary flags are informational; consensus is never fabricated.
+One new MCP tool (`rc_consultation_series`, action-discriminated) avoids tool proliferation.
+Snapshot retrieval is section-paged with finding/round filters; logical content is always
+preserved. All owner mutations through CLIs require `--confirm` and no inference/network is
+started.
+
+**Verification.** Local Windows 11 gates all green (exit 0): `cargo fmt --all --check`;
+`cargo test --locked --workspace --no-fail-fast` (93 suites, 4 829 passed, 0 failed,
+45 ignored); `cargo test --locked --workspace --all-targets --no-fail-fast` (79 suites,
+4 806 passed, 0 failed, 45 ignored); `cargo clippy --locked --workspace --all-targets -- -D warnings`;
+`cargo build --locked --workspace --release` (5m 38s). Focused: series 11/11,
+separate-process MCP/CLI series flow 1/1, durable_workplace 17/17, external_sessions 13/13,
+i18n/rc-i18n pass. WSL Debian targeted Linux validation: series 11/11, separate-process flow
+1/1, Workplace series model test 1/1. Optional live validation using local Ollama
+`granite4.1:8b` through real MCP/CLI processes passed:
+`Docs/ConsultationSeries-2E8-LiveValidation-2026-12-29.md` (deterministic summary flagged
+`unanimous_without_support` and `review_coverage_incomplete`; no paid/cloud inference).
+Hosted GitHub CI: recorded in ImplementationStatus after push/merge.
+
+**Known risks / unverified.** No paid/cloud model-driven validation (the live run used one
+local model for both participants with different prompt notes, and both agreed, so live
+minority/contradiction paths rely on deterministic tests; owner Hermes profile untouched).
+No autonomous resident scheduling or background model calls. Snapshot paging is offset-based
+over immutable payloads. No new pixel UI snapshot/live GUI interaction test; model/locale/
+regression tests and existing UI smoke cover the view. Release not published. Next recommended
+step: owner review of the Workplace series screens, an optional multi-model local experiment,
+then the next approved Token House slice.

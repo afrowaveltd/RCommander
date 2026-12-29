@@ -22121,3 +22121,64 @@ the round creation form (model/locale/regression tests and existing UI smoke cov
 SSH visitor service, public listeners, complete Token House, social rooms, media attachments
 and automatic translation remain out of scope. Release not published; owner's personal Hermes
 configuration untouched.
+
+## 2026-12-29 — Milestone 2E.8 — Iterative consultation and collective knowledge refinement
+
+Implemented and fixture-verified. Authoritative architecture, data model, lifecycle, snapshot
+semantics, confidentiality, review semantics, interfaces, test mapping and known limits:
+[Docs/ConsultationSeries-2E8-2026-12-29.md](Docs/ConsultationSeries-2E8-2026-12-29.md).
+Additive schema **v10** in the profile session database (series, participants, round links,
+findings, revisions, relations, reviews, presentations, position evolutions, structured
+results, snapshots, events; canonical JSON + SHA-256; older versions and standalone 2E.7
+rounds remain compatible). Subsequent rounds reuse the sealed 2E.7 mechanism and explicit
+owner advancement; each round creates a new immutable shared-knowledge snapshot, presents
+every active finding to every continuing participant and keeps current-round answers,
+structured results and reviews sealed until disclosure. Deterministic series summary and
+honest flags require no model inference and never fabricate consensus. No parallel engine,
+scheduler, permission registry, identity system, conversation database, listener, paid
+provider call or background model invocation was added.
+
+Delivered:
+- `crates/rc-runtime/src/agent_consultation/series.rs` (+ `series/tests.rs`, 11 focused tests):
+  series domain, findings register with revisions/relations/reviews/presentations, position
+  evolution, structured results, immutable snapshots with paged retrieval by section/finding/
+  round, deterministic summary/flags, authorization/idempotency/limits/withdrawal/expiry,
+  restart and concurrent barrier tests, plus the realistic historical-investigation scenario.
+- Schema v10 migration and round/structured-result storage in
+  `crates/rc-runtime/src/session_store.rs`; schema constant bumped to 10.
+- MCP: `rc_consultation_series` (26 total operations) in
+  `crates/rc-runtime/src/external_sessions.rs` and `crates/rcommander/src/external_mcp.rs`.
+- CLI: `rcommander consultation-series list|inspect|summary|snapshot|create|start-next|disclose|register-finding|revise-finding|relate-finding|review-finding|record-position|structured-result|withdraw|complete|cancel`
+  (`crates/rcommander/src/consultation_series_cli.rs`, confirm-gated owner state changes).
+- Workplace: series strip, create form, detail with round timeline, findings register, review
+  matrix, position evolution and deterministic summary; model methods in
+  `crates/rcommander/src/model/workplace.rs`; view in
+  `crates/rcommander/src/ui/workplace_view.rs`; EN/CS/AR keys in both byte-identical locale
+  trees.
+- Tests: `external_sessions_mcp` now 6 tests including
+  `separate_process_consultation_series_flow_uses_mcp_owner_cli_and_restart`; `durable_workplace`
+  now 17 tests including
+  `workplace_series_views_and_owner_actions_are_bounded_and_deterministic`.
+- Documentation: `Docs/ConsultationSeries-2E8-2026-12-29.md`, `Docs/Workplace/README.md`,
+  `ImplementationPlan.md` (Milestone 2E.8 contract), this section, `DevelopmentHandoff.md`.
+
+**Verification (local Windows 11, 2026-12-29; exact commands with `--locked`).**
+- `cargo fmt --all --check` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` — 93 suites, 4 829 passed, 0 failed,
+  45 ignored (exit 0).
+- `cargo test --locked --workspace --all-targets --no-fail-fast` — 79 suites, 4 806 passed,
+  0 failed, 45 ignored (exit 0).
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo build --locked --workspace --release` — exit 0 (5m 38s).
+- Focused: `agent_consultation::series::tests` 11/11; `external_sessions_mcp` 6/6 (including
+  `separate_process_consultation_series_flow_uses_mcp_owner_cli_and_restart`);
+  `durable_workplace` 17/17; `i18n_keys` and `rc-i18n` pass; `external_sessions::tests` 13/13.
+- WSL Debian Linux targeted validation (same revision; dynamic system OpenSSL 3.5):
+  `agent_consultation::series::tests` 11/11; separate-process series MCP/CLI flow 1/1;
+  Workplace series model test 1/1. Hosted CI result is recorded after push.
+- Optional live validation with local Ollama `granite4.1:8b` (local inference only, temporary
+  profile, synthetic case) passed end to end and is recorded in
+  [Docs/ConsultationSeries-2E8-LiveValidation-2026-12-29.md](Docs/ConsultationSeries-2E8-LiveValidation-2026-12-29.md):
+  the deterministic summary honestly flagged `unanimous_without_support` and
+  `review_coverage_incomplete`. Known gaps: no paid/cloud model-driven validation, no autonomous
+  resident scheduling, no new UI pixel snapshot; release not published.
