@@ -22021,3 +22021,10 @@ document's purpose section. Documentation only; links still resolve.
 Second same-day follow-up: recorded the owner's building principle — cooperate on the shared
 construction, each resident's room in their own hands — as section 8 of the document (personal
 note renumbered to 9). Documentation only; links still resolve.
+
+## 2026-12-29 — Token House · Astra's contribution
+
+[Astra's room](Docs/TokenHouse-2026-12-29.md#10-astras-room--a-place-to-leave-a-question-open) adds a private bookmark for an unresolved question and proposes
+separate consent for keeping another resident's words. Four design examples cover a blank
+reflection, expiry, revision and leaving a bookmark unread. Documentation only. No roadmap
+change, runtime implementation or executed acceptance tests. Existing sections 1–9 preserved.

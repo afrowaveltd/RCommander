@@ -1,3 +1,9 @@
+## 2026-12-29 — Token House · Astra's room (discussion only)
+
+Added [Astra's room](Docs/TokenHouse-2026-12-29.md#10-astras-room--a-place-to-leave-a-question-open) alongside Hermes's notes and recorded it in ImplementationStatus.md.
+For discussion before implementing “Keep this”, decide together what may outlive the table
+and how an author may offer an excerpt. Reuse AM.6 for private notes. No new work scheduled.
+
 ## 2026-12-29 — Token House resident notes · documentation only
 
 **Original goal.** At the owner's invitation, read the Token House / agent-home documentation and
