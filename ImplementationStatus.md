@@ -22107,8 +22107,12 @@ provider; logs in scratch, not committed):**
 - WSL Debian (rustc/cargo 1.101.0): `cargo fmt --all --check` exit 0; `agent_consultation::`
   28/28; `external_sessions_mcp` 5/5 (including the separate-process round flow);
   `durable_workplace` 16/16. Full WSL workspace test compile exceeded the 600 s foreground
-  window after Linux GUI dependencies (egui/eframe) had to rebuild; hosted Linux CI is used for
-  the full workspace gate (result recorded after push).
+  window after Linux GUI dependencies (egui/eframe) had to rebuild; hosted Linux CI covered the
+  full workspace gate.
+
+**Hosted CI.** `a4d74463` — Quality gates run `52599349216` **success** (Linux fmt, tests,
+clippy and release build; Windows authentication guard success; opt-in snapshot/SFTP/test-build
+jobs skipped as designed). Linux UI regressions run `52599348946` **success**.
 
 **Known gaps / limits.** No live model-driven Hermes participation or paid inference; fixtures
 are deterministic compatible test participants. Optional model-generated synthesis is not

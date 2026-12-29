@@ -10288,8 +10288,8 @@ Linux CI covers the full workspace gate.
 round flow is verified with deterministic compatible fixtures in real separate processes.
 Optional model synthesis intentionally absent. No new UI snapshot/live GUI interaction test for
 the creation form (model/locale/regression tests + existing UI smoke only). Release not
-published; owner profile/Hermes config untouched. Hosted CI result for the pushed commits is
-recorded in `ImplementationStatus.md` after review.
+published; owner profile/Hermes config untouched. Hosted CI on `a4d74463`: Quality gates run
+`52599349216` success, Linux UI regressions run `52599348946` success.
 
 **Next recommended step.** Owner review of the Workplace round screens/localization, optional
 2E.7 live Hermes verification guide (mirroring 2E.6), then the next approved Token House slice
