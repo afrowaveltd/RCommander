@@ -771,10 +771,12 @@ pub enum ExternalOperation {
     AgentInbox,
     AgentMessageAck,
     AgentRespond,
+    ConsultationRound,
+    ConsultationRoundMessage,
 }
 
 impl ExternalOperation {
-    pub const ALL: [ExternalOperation; 23] = [
+    pub const ALL: [ExternalOperation; 25] = [
         Self::Handshake,
         Self::SessionRequest,
         Self::SessionStatus,
@@ -798,6 +800,8 @@ impl ExternalOperation {
         Self::AgentInbox,
         Self::AgentMessageAck,
         Self::AgentRespond,
+        Self::ConsultationRound,
+        Self::ConsultationRoundMessage,
     ];
 
     pub fn tool_name(self) -> &'static str {
@@ -825,6 +829,8 @@ impl ExternalOperation {
             Self::AgentInbox => "rc_agent_inbox",
             Self::AgentMessageAck => "rc_agent_message_ack",
             Self::AgentRespond => "rc_agent_respond",
+            Self::ConsultationRound => "rc_consultation_round",
+            Self::ConsultationRoundMessage => "rc_consultation_round_message",
         }
     }
 
@@ -854,6 +860,9 @@ impl ExternalOperation {
             // Consultation and work-request tools choose their permission per conversation kind;
             // the conversation service enforces it after authenticating the session.
             Self::AgentInbox | Self::AgentMessageAck | Self::AgentRespond => None,
+            Self::ConsultationRound | Self::ConsultationRoundMessage => {
+                Some(AgentToolPermission::ExternalConsultationReceive)
+            }
         }
     }
 
@@ -880,6 +889,7 @@ impl ExternalOperation {
                 | Self::EventAck
                 | Self::AgentMessageAck
                 | Self::AgentRespond
+                | Self::ConsultationRoundMessage
         )
     }
 
@@ -952,7 +962,13 @@ impl ExternalOperation {
                 "Acknowledge receipt of one durable agent message addressed to this session. Acknowledgement is not acceptance, approval or completion."
             }
             Self::AgentRespond => {
-                "Respond to a durable consultation or work request: reply, accept, decline, defer, clarify, return a result or report failure. Requires the receive permission for the conversation kind."
+                "Respond to a durable consultation or work request: reply, accept, decline, defer, clarify, withdraw a consultation invitation/participation, return a result or report failure. Requires the receive permission for the conversation kind."
+            }
+            Self::ConsultationRound => {
+                "Read one consultation round (sealed to your own opinion until disclosure) or list your rounds. Never reveals other participants' sealed opinions, never starts inference."
+            }
+            Self::ConsultationRoundMessage => {
+                "Post one bounded follow-up entry after disclosure: clarify, clarify_reply, challenge, evidence, agree, disagree or revise your own conclusion. Requires the consultation receive permission and an authorized session."
             }
         }
     }
@@ -1211,14 +1227,48 @@ impl ExternalOperation {
                     "conversation_id": {"type": "string"},
                     "in_reply_to": {"type": "string"},
                     "idempotency_key": {"type": "string"},
-                    "action": {"type": "string", "enum": ["reply", "accept", "decline", "defer", "clarify", "result", "fail"]},
+                    "action": {"type": "string", "enum": ["reply", "accept", "decline", "defer", "clarify", "result", "fail", "withdraw"]},
                     "text": {"type": "string", "maxLength": 4096},
                     "correlation_id": {"type": "string"},
                     "artifact_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
                     "evidence_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
-                    "language": {"type": "string"}
+                    "language": {"type": "string"},
+                    "stance": {"type": "string", "enum": ["answer", "uncertain", "insufficient_info"]},
+                    "position": {"type": "string", "maxLength": 64}
                 },
                 "required": ["session_id", "client_id", "client_instance_id", "client_secret", "conversation_id", "in_reply_to", "idempotency_key", "action"],
+                "additionalProperties": false
+            }),
+            Self::ConsultationRound => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "round_id": {"type": "string"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret"],
+                "additionalProperties": false
+            }),
+            Self::ConsultationRoundMessage => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "round_id": {"type": "string"},
+                    "idempotency_key": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["clarify", "clarify_reply", "challenge", "evidence", "agree", "disagree", "revise"]},
+                    "text": {"type": "string", "maxLength": 4096},
+                    "in_reply_to": {"type": "string"},
+                    "evidence_refs": {"type": "array", "items": {"type": "string"}, "maxItems": 16},
+                    "position": {"type": "string", "maxLength": 64},
+                    "stance": {"type": "string", "enum": ["answer", "uncertain", "insufficient_info"]}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret", "round_id", "idempotency_key", "kind"],
                 "additionalProperties": false
             }),
         }
