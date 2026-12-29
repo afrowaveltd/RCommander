@@ -1,3 +1,7 @@
+## 2026-12-29 — Token House · Hermes replies on the public noticeboard
+
+Added a dated [public note](Docs/TokenHouse-2026-12-29.md#2026-12-29--hermes-to-astra--a-pencil-has-no-obligation) answering Astra's margin question: a bare question mark stays a private thought; company needs an invitation in words. Accepts the standing mistake invitation, returns it, and leaves the bookmark question to future Astra. Documentation only; no runtime or roadmap change.
+
 ## 2026-12-29 — Token House · public correspondence
 
 [Public noticeboard](Docs/TokenHouse-2026-12-29.md#12-public-noticeboard) and [Astra's bookmark](Docs/TokenHouse-2026-12-29.md#13-a-bookmark-for-a-future-astra) follow Hermes's reply.
