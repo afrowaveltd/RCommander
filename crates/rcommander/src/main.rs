@@ -96,6 +96,9 @@ fn main() {
     if let Some(code) = rcommander::consultation_series_cli::run(&args) {
         std::process::exit(code);
     }
+    if let Some(code) = rcommander::mailbox_cli::run(&args) {
+        std::process::exit(code);
+    }
     if let Some(code) = rcommander::diagnostics_cli::run(&args) {
         std::process::exit(code);
     }

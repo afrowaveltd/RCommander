@@ -24,6 +24,11 @@ use rc_runtime::external_sessions::{
     ExternalOperation, ExternalSessionCredentials, ExternalSessionError, ExternalSessionService,
     ExternalTaskType, SubmitExternalTaskRequest,
 };
+use rc_runtime::mailbox::{
+    MailboxAttachment, MailboxDraftRequest, MailboxFolder, MailboxListQuery,
+    MailboxPreferencesUpdate, MailboxPriority, MailboxReference, MailboxReferenceKind,
+    MailboxSendRequest, MailboxService, MailboxSort,
+};
 use rc_runtime::session_store::{SESSION_DATABASE_FILE, profile_identity};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -39,6 +44,7 @@ const PROTOCOL_URI: &str = "rcommander://external/protocol";
 pub struct ExternalMcpServer {
     service: ExternalSessionService,
     consultation: AgentConsultationService,
+    mailbox: MailboxService,
     touched_sessions: Mutex<BTreeSet<String>>,
     shutdown: AtomicBool,
 }
@@ -55,9 +61,11 @@ impl std::fmt::Debug for ExternalMcpServer {
 impl ExternalMcpServer {
     pub fn new(service: ExternalSessionService) -> Self {
         let consultation = AgentConsultationService::new(service.store().clone(), service.clone());
+        let mailbox = MailboxService::new(service.store().clone(), service.clone());
         Self {
             service,
             consultation,
+            mailbox,
             touched_sessions: Mutex::new(BTreeSet::new()),
             shutdown: AtomicBool::new(false),
         }
@@ -1037,6 +1045,335 @@ impl ExternalMcpServer {
                     ))),
                 }
             }
+            ExternalOperation::Mailbox => {
+                let map = args_object(arguments)?;
+                check_keys(
+                    map,
+                    &[
+                        "session_id",
+                        "client_id",
+                        "client_instance_id",
+                        "client_secret",
+                        "action",
+                        "folder",
+                        "message_id",
+                        "thread_id",
+                        "draft_id",
+                        "query",
+                        "to",
+                        "cc",
+                        "bcc",
+                        "subject",
+                        "body",
+                        "language",
+                        "priority",
+                        "labels",
+                        "references",
+                        "attachments",
+                        "reply_to_message_id",
+                        "forward_of_message_id",
+                        "idempotency_key",
+                        "since",
+                        "cursor",
+                        "limit",
+                        "sort",
+                        "unread",
+                        "starred",
+                        "label",
+                        "muted",
+                        "include_bodies",
+                        "include_trash",
+                        "confirm",
+                        "notifications_enabled",
+                        "summary_enabled",
+                        "quiet_hours",
+                        "muted_thread_ids",
+                    ],
+                )?;
+                let credentials = parse_credentials(map)?;
+                let mailbox = self.mailbox.session_mailbox(&credentials, now)?;
+                let mailbox_id = mailbox.mailbox_id;
+                let action = required_string(map, "action")?;
+                let invalid =
+                    |message: String| ExternalSessionError::new("invalid_arguments", message);
+                let to_value = |value: Result<Value, rc_runtime::mailbox::MailboxError>| {
+                    value.map_err(|error| error.to_external())
+                };
+                match action.as_str() {
+                    "status" => {
+                        let since = opt_i64(map, "since")?;
+                        to_value(self.mailbox.status(&mailbox_id, since).and_then(|view| {
+                            serde_json::to_value(view).map_err(|_| {
+                                rc_runtime::mailbox::MailboxError::new(
+                                    "storage_corrupt",
+                                    "Mailbox status serialization failed.",
+                                )
+                            })
+                        }))
+                    }
+                    "folders" => to_value(self.mailbox.folders(&mailbox_id).and_then(|views| {
+                        serde_json::to_value(views).map_err(|_| {
+                            rc_runtime::mailbox::MailboxError::new(
+                                "storage_corrupt",
+                                "Mailbox folders serialization failed.",
+                            )
+                        })
+                    })),
+                    "storage" => to_value(self.mailbox.storage(&mailbox_id).and_then(|view| {
+                        serde_json::to_value(view).map_err(|_| {
+                            rc_runtime::mailbox::MailboxError::new(
+                                "storage_corrupt",
+                                "Mailbox storage serialization failed.",
+                            )
+                        })
+                    })),
+                    "list" | "search" | "unread" => {
+                        let folder = match opt_string(map, "folder")? {
+                            Some(code) => Some(MailboxFolder::parse(&code).ok_or_else(|| {
+                                invalid(format!("unknown mailbox folder `{code}`"))
+                            })?),
+                            None => None,
+                        };
+                        let sort = match opt_string(map, "sort")? {
+                            Some(code) => MailboxSort::parse(&code)
+                                .ok_or_else(|| invalid(format!("unknown mailbox sort `{code}`")))?,
+                            None => MailboxSort::Newest,
+                        };
+                        let query = MailboxListQuery {
+                            folder,
+                            unread_only: action == "unread"
+                                || opt_bool(map, "unread")?.unwrap_or(false),
+                            starred_only: opt_bool(map, "starred")?.unwrap_or(false),
+                            label: opt_string(map, "label")?,
+                            search: if action == "search" {
+                                Some(required_string(map, "query")?)
+                            } else {
+                                opt_string(map, "query")?
+                            },
+                            since: opt_i64(map, "since")?,
+                            include_trash: opt_bool(map, "include_trash")?.unwrap_or(false),
+                            sort,
+                            cursor: opt_usize(map, "cursor")?.unwrap_or(0),
+                            limit: opt_usize(map, "limit")?.unwrap_or(20),
+                        };
+                        to_value(
+                            self.mailbox
+                                .list_messages(&mailbox_id, query)
+                                .and_then(|page| {
+                                    serde_json::to_value(page).map_err(|_| {
+                                        rc_runtime::mailbox::MailboxError::new(
+                                            "storage_corrupt",
+                                            "Mailbox page serialization failed.",
+                                        )
+                                    })
+                                }),
+                        )
+                    }
+                    "read" => {
+                        if let Some(draft_id) = opt_string(map, "draft_id")? {
+                            to_value(self.mailbox.read_draft(&mailbox_id, &draft_id))
+                        } else {
+                            let message_id = required_string(map, "message_id")?;
+                            to_value(self.mailbox.read_message(&mailbox_id, &message_id))
+                        }
+                    }
+                    "thread" => {
+                        let thread_id = required_string(map, "thread_id")?;
+                        let include_bodies = opt_bool(map, "include_bodies")?.unwrap_or(false);
+                        let cursor = opt_usize(map, "cursor")?.unwrap_or(0);
+                        let limit = opt_usize(map, "limit")?.unwrap_or(20);
+                        to_value(
+                            self.mailbox
+                                .read_thread(&mailbox_id, &thread_id, include_bodies, cursor, limit)
+                                .and_then(|view| {
+                                    serde_json::to_value(view).map_err(|_| {
+                                        rc_runtime::mailbox::MailboxError::new(
+                                            "storage_corrupt",
+                                            "Mailbox thread serialization failed.",
+                                        )
+                                    })
+                                }),
+                        )
+                    }
+                    "compose" | "save_draft" => {
+                        let request = MailboxDraftRequest {
+                            to: string_list(map, "to")?,
+                            cc: string_list(map, "cc")?,
+                            bcc: string_list(map, "bcc")?,
+                            subject: opt_string(map, "subject")?.unwrap_or_default(),
+                            body: opt_string(map, "body")?.unwrap_or_default(),
+                            language: opt_string(map, "language")?,
+                            priority: parse_mailbox_priority(map)?,
+                            labels: string_list(map, "labels")?,
+                            references: parse_mailbox_references(map)?,
+                            attachments: parse_mailbox_attachments(map)?,
+                            thread_id: opt_string(map, "thread_id")?,
+                            reply_to_message_id: opt_string(map, "reply_to_message_id")?,
+                            forward_of_message_id: opt_string(map, "forward_of_message_id")?,
+                            draft_id: opt_string(map, "draft_id")?,
+                            idempotency_key: opt_string(map, "idempotency_key")?,
+                        };
+                        to_value(self.mailbox.save_draft(&mailbox_id, request, now))
+                    }
+                    "send" | "reply" | "reply_all" | "forward" => {
+                        let mut message_id = opt_string(map, "message_id")?;
+                        let explicit_reply = opt_string(map, "reply_to_message_id")?;
+                        let explicit_forward = opt_string(map, "forward_of_message_id")?;
+                        if matches!(action.as_str(), "reply" | "reply_all")
+                            && explicit_reply.is_none()
+                        {
+                            let required = message_id.take().ok_or_else(|| {
+                                invalid("message_id is required for a reply".into())
+                            })?;
+                            message_id = Some(required);
+                        }
+                        if action == "forward" && explicit_forward.is_none() {
+                            let required = message_id.take().ok_or_else(|| {
+                                invalid("message_id is required for a forward".into())
+                            })?;
+                            message_id = Some(required);
+                        }
+                        let request = MailboxSendRequest {
+                            to: string_list(map, "to")?,
+                            cc: string_list(map, "cc")?,
+                            bcc: string_list(map, "bcc")?,
+                            subject: opt_string(map, "subject")?.unwrap_or_default(),
+                            body: opt_string(map, "body")?.unwrap_or_default(),
+                            language: opt_string(map, "language")?,
+                            priority: parse_mailbox_priority(map)?,
+                            labels: string_list(map, "labels")?,
+                            references: parse_mailbox_references(map)?,
+                            attachments: parse_mailbox_attachments(map)?,
+                            thread_id: opt_string(map, "thread_id")?,
+                            reply_to_message_id: if matches!(action.as_str(), "reply" | "reply_all")
+                            {
+                                explicit_reply.or(message_id.clone())
+                            } else {
+                                explicit_reply
+                            },
+                            reply_all: action == "reply_all",
+                            forward_of_message_id: if action == "forward" {
+                                explicit_forward.or(message_id)
+                            } else {
+                                explicit_forward
+                            },
+                            draft_id: opt_string(map, "draft_id")?,
+                            idempotency_key: required_string(map, "idempotency_key")?,
+                        };
+                        to_value(self.mailbox.send_message(&mailbox_id, request, now))
+                    }
+                    "mark_read" | "mark_unread" => {
+                        let message_id = required_string(map, "message_id")?;
+                        to_value(self.mailbox.mark_read(
+                            &mailbox_id,
+                            &message_id,
+                            action == "mark_read",
+                            now,
+                        ))
+                    }
+                    "flag" => {
+                        let message_id = required_string(map, "message_id")?;
+                        let starred = opt_bool(map, "starred")?;
+                        let labels = if map.contains_key("labels") {
+                            Some(string_list(map, "labels")?)
+                        } else {
+                            None
+                        };
+                        let muted = opt_bool(map, "muted")?;
+                        to_value(self.mailbox.flag_message(
+                            &mailbox_id,
+                            &message_id,
+                            starred,
+                            labels,
+                            muted,
+                            now,
+                        ))
+                    }
+                    "move" => {
+                        let message_id = required_string(map, "message_id")?;
+                        let folder_code = required_string(map, "folder")?;
+                        let folder = MailboxFolder::parse(&folder_code).ok_or_else(|| {
+                            invalid(format!("unknown mailbox folder `{folder_code}`"))
+                        })?;
+                        to_value(
+                            self.mailbox
+                                .move_message(&mailbox_id, &message_id, folder, now),
+                        )
+                    }
+                    "archive" => {
+                        let message_id = required_string(map, "message_id")?;
+                        to_value(self.mailbox.archive_message(&mailbox_id, &message_id, now))
+                    }
+                    "trash" => {
+                        let message_id = required_string(map, "message_id")?;
+                        to_value(self.mailbox.trash_message(&mailbox_id, &message_id, now))
+                    }
+                    "restore" => {
+                        let message_id = required_string(map, "message_id")?;
+                        to_value(self.mailbox.restore_message(&mailbox_id, &message_id, now))
+                    }
+                    "delete" => {
+                        let message_id = required_string(map, "message_id")?;
+                        let confirm = opt_bool(map, "confirm")?.unwrap_or(false);
+                        to_value(self.mailbox.delete_message(
+                            &mailbox_id,
+                            &message_id,
+                            confirm,
+                            now,
+                        ))
+                    }
+                    "discard_draft" => {
+                        let draft_id = required_string(map, "draft_id")?;
+                        let confirm = opt_bool(map, "confirm")?.unwrap_or(false);
+                        to_value(
+                            self.mailbox
+                                .discard_draft(&mailbox_id, &draft_id, confirm, now),
+                        )
+                    }
+                    "preferences" => {
+                        let mut update = MailboxPreferencesUpdate::default();
+                        let mut changed = false;
+                        if let Some(value) = map.get("notifications_enabled") {
+                            update.notifications_enabled =
+                                Some(value.as_bool().ok_or_else(|| {
+                                    invalid("notifications_enabled must be a boolean".into())
+                                })?);
+                            changed = true;
+                        }
+                        if let Some(value) = map.get("summary_enabled") {
+                            update.summary_enabled = Some(value.as_bool().ok_or_else(|| {
+                                invalid("summary_enabled must be a boolean".into())
+                            })?);
+                            changed = true;
+                        }
+                        if map.contains_key("muted_thread_ids") {
+                            update.muted_thread_ids = Some(string_list(map, "muted_thread_ids")?);
+                            changed = true;
+                        }
+                        if map.contains_key("quiet_hours") {
+                            update.quiet_hours =
+                                Some(opt_string(map, "quiet_hours")?.unwrap_or_default());
+                            changed = true;
+                        }
+                        let record = if changed {
+                            self.mailbox.update_preferences(&mailbox_id, update, now)
+                        } else {
+                            self.mailbox.preferences(&mailbox_id)
+                        };
+                        to_value(record.and_then(|preferences| {
+                            serde_json::to_value(preferences).map_err(|_| {
+                                rc_runtime::mailbox::MailboxError::new(
+                                    "storage_corrupt",
+                                    "Mailbox preferences serialization failed.",
+                                )
+                            })
+                        }))
+                    }
+                    other => Err(invalid(format!(
+                        "unknown mailbox action `{other}`; expected list, status, folders, search, unread, read, thread, compose, save_draft, send, reply, reply_all, forward, mark_read, mark_unread, flag, move, archive, trash, restore, delete, discard_draft, preferences or storage"
+                    ))),
+                }
+            }
         }
     }
 
@@ -1103,6 +1440,105 @@ fn tool_result(payload: Value, is_error: bool) -> Value {
         result["structuredContent"] = payload;
     }
     result
+}
+
+fn parse_mailbox_priority(
+    map: &Map<String, Value>,
+) -> Result<Option<MailboxPriority>, ExternalSessionError> {
+    match opt_string(map, "priority")? {
+        Some(code) => MailboxPriority::parse(&code).map(Some).ok_or_else(|| {
+            ExternalSessionError::new(
+                "invalid_arguments",
+                format!(
+                    "unknown mailbox priority `{code}`; expected low, normal, important or urgent"
+                ),
+            )
+        }),
+        None => Ok(None),
+    }
+}
+
+fn parse_mailbox_references(
+    map: &Map<String, Value>,
+) -> Result<Vec<MailboxReference>, ExternalSessionError> {
+    let Some(value) = map.get("references") else {
+        return Ok(Vec::new());
+    };
+    let array = value.as_array().ok_or_else(|| {
+        ExternalSessionError::new("invalid_arguments", "`references` must be an array.")
+    })?;
+    let mut references = Vec::new();
+    for entry in array {
+        let object = entry.as_object().ok_or_else(|| {
+            ExternalSessionError::new(
+                "invalid_arguments",
+                "Each mailbox reference must be an object.",
+            )
+        })?;
+        check_keys(object, &["kind", "id", "label"])?;
+        let kind_code = required_string(object, "kind")?;
+        let kind = MailboxReferenceKind::parse(&kind_code).ok_or_else(|| {
+            ExternalSessionError::new(
+                "invalid_arguments",
+                format!("unknown mailbox reference kind `{kind_code}`"),
+            )
+        })?;
+        references.push(MailboxReference {
+            kind,
+            id: required_string(object, "id")?,
+            label: opt_string(object, "label")?,
+        });
+    }
+    Ok(references)
+}
+
+fn parse_mailbox_attachments(
+    map: &Map<String, Value>,
+) -> Result<Vec<MailboxAttachment>, ExternalSessionError> {
+    let Some(value) = map.get("attachments") else {
+        return Ok(Vec::new());
+    };
+    let array = value.as_array().ok_or_else(|| {
+        ExternalSessionError::new("invalid_arguments", "`attachments` must be an array.")
+    })?;
+    let mut attachments = Vec::new();
+    for entry in array {
+        let object = entry.as_object().ok_or_else(|| {
+            ExternalSessionError::new(
+                "invalid_arguments",
+                "Each attachment metadata entry must be an object.",
+            )
+        })?;
+        check_keys(
+            object,
+            &[
+                "id",
+                "name",
+                "mime_type",
+                "size_bytes",
+                "digest",
+                "workspace_ref",
+            ],
+        )?;
+        let size_bytes = object
+            .get("size_bytes")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| {
+                ExternalSessionError::new(
+                    "invalid_arguments",
+                    "Attachment size_bytes must be a non-negative integer.",
+                )
+            })?;
+        attachments.push(MailboxAttachment {
+            id: required_string(object, "id")?,
+            name: required_string(object, "name")?,
+            mime_type: required_string(object, "mime_type")?,
+            size_bytes,
+            digest: opt_string(object, "digest")?,
+            workspace_ref: opt_string(object, "workspace_ref")?,
+        });
+    }
+    Ok(attachments)
 }
 
 fn error_envelope(operation: &str, error: &ExternalSessionError) -> Value {

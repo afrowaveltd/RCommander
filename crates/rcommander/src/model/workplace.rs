@@ -17,6 +17,10 @@ use rc_runtime::durable_tasks::{TaskError, TaskState, TaskStore};
 use rc_runtime::external_sessions::{
     ExternalSessionDetail, ExternalSessionService, ExternalSessionView,
 };
+use rc_runtime::mailbox::{
+    MailboxDraftRequest, MailboxFolder, MailboxListQuery, MailboxPriority, MailboxSendRequest,
+    MailboxService, MailboxSort,
+};
 use rc_runtime::session_store::{StorageFailure, profile_identity};
 use rc_runtime::task_continuation::ContinuationPackage;
 use rc_runtime::workplace_tasks::{
@@ -45,6 +49,7 @@ pub enum WorkplaceSelection {
     Conversation(String),
     Round(String),
     Series(String),
+    Mailbox(String),
 }
 
 /// Cached presentation state of the Workplace view. Purely session state.
@@ -109,6 +114,30 @@ pub struct WorkplaceState {
     pub series_create_sessions: Vec<String>,
     pub series_create_context_refs: String,
     pub series_next_focus: String,
+    /// Durable personal mailboxes (Milestone 2E.9): metadata, per-mailbox view state and drafts.
+    pub mailboxes: Vec<rc_runtime::mailbox::MailboxIdentityRecord>,
+    pub mailbox_folders: Vec<rc_runtime::mailbox::MailboxFolderView>,
+    pub mailbox_messages: Vec<serde_json::Value>,
+    pub mailbox_drafts: Vec<serde_json::Value>,
+    pub mailbox_total: usize,
+    pub mailbox_next_cursor: Option<usize>,
+    pub mailbox_folder: MailboxFolder,
+    pub mailbox_search: String,
+    pub mailbox_selected_message: Option<serde_json::Value>,
+    pub mailbox_thread: Option<rc_runtime::mailbox::MailboxThreadView>,
+    pub mailbox_storage: Option<rc_runtime::mailbox::MailboxStorageView>,
+    pub mailbox_status: Option<rc_runtime::mailbox::MailboxStatusView>,
+    pub mailbox_notice: Option<String>,
+    pub mailbox_compose_open: bool,
+    pub mailbox_compose_to: String,
+    pub mailbox_compose_cc: String,
+    pub mailbox_compose_bcc: String,
+    pub mailbox_compose_subject: String,
+    pub mailbox_compose_body: String,
+    pub mailbox_compose_priority: String,
+    pub mailbox_compose_reply_to: Option<String>,
+    pub mailbox_compose_forward_of: Option<String>,
+    pub mailbox_compose_draft_id: Option<String>,
     /// Owner review for the currently inspected continuation event (session state; 2E.4).
     pub continuation_review: Option<rc_runtime::task_continuation_flow::ContinuationReview>,
     /// Last owner action outcome notice for the Workplace (session state).
@@ -243,6 +272,445 @@ impl Model {
         let store = external.store().clone();
         let audit = SharedAuditSink::new(AuditLog::new(self.config_file("audit.log"), true));
         Ok(AgentConsultationService::new(store, external).with_audit(Some(audit)))
+    }
+
+    /// Open the profile-bound durable personal mailbox service (Milestone 2E.9).
+    pub fn mailbox_service(&self) -> Result<MailboxService, StorageFailure> {
+        let external = self.external_session_service()?;
+        let store = external.store().clone();
+        Ok(MailboxService::new(store, external))
+    }
+
+    pub fn workplace_mailboxes(
+        &self,
+    ) -> Result<Vec<rc_runtime::mailbox::MailboxIdentityRecord>, StorageFailure> {
+        let service = self.mailbox_service()?;
+        service.list_mailboxes().map_err(Self::mailbox_failure_code)
+    }
+
+    fn mailbox_failure_code(error: rc_runtime::mailbox::MailboxError) -> StorageFailure {
+        StorageFailure {
+            code: error.code().to_string(),
+        }
+    }
+
+    fn selected_mailbox_id(&self) -> Option<String> {
+        match &self.workplace.selection {
+            WorkplaceSelection::Mailbox(id) => Some(id.clone()),
+            _ => None,
+        }
+    }
+
+    fn clear_mailbox_compose(&mut self) {
+        self.workplace.mailbox_compose_open = false;
+        self.workplace.mailbox_compose_to.clear();
+        self.workplace.mailbox_compose_cc.clear();
+        self.workplace.mailbox_compose_bcc.clear();
+        self.workplace.mailbox_compose_subject.clear();
+        self.workplace.mailbox_compose_body.clear();
+        self.workplace.mailbox_compose_priority = "normal".into();
+        self.workplace.mailbox_compose_reply_to = None;
+        self.workplace.mailbox_compose_forward_of = None;
+        self.workplace.mailbox_compose_draft_id = None;
+    }
+
+    pub fn select_workplace_mailbox(&mut self, mailbox_id: &str) {
+        self.workplace.selection = WorkplaceSelection::Mailbox(mailbox_id.to_string());
+        self.workplace.mailbox_folder = MailboxFolder::Inbox;
+        self.workplace.mailbox_search.clear();
+        self.workplace.mailbox_selected_message = None;
+        self.workplace.mailbox_thread = None;
+        self.workplace.mailbox_notice = None;
+        self.clear_mailbox_compose();
+        self.refresh_workplace_selection();
+    }
+
+    pub fn refresh_workplace_mailbox(&mut self) {
+        if let Some(mailbox_id) = self.selected_mailbox_id() {
+            self.refresh_mailbox_view(&mailbox_id);
+        }
+    }
+
+    fn refresh_mailbox_view(&mut self, mailbox_id: &str) {
+        let service = match self.mailbox_service() {
+            Ok(service) => service,
+            Err(failure) => {
+                self.workplace.storage_failure = Some(failure);
+                return;
+            }
+        };
+        let folder = self.workplace.mailbox_folder;
+        let search = self.workplace.mailbox_search.trim().to_string();
+        let query = MailboxListQuery {
+            folder: Some(folder),
+            search: if search.is_empty() {
+                None
+            } else {
+                Some(search)
+            },
+            include_trash: true,
+            sort: MailboxSort::Newest,
+            limit: 30,
+            ..MailboxListQuery::default()
+        };
+        let folders = match service.folders(mailbox_id) {
+            Ok(folders) => folders,
+            Err(error) => {
+                self.workplace.mailbox_notice = Some(error.code().to_string());
+                return;
+            }
+        };
+        let storage = service.storage(mailbox_id).ok();
+        let status = service.status(mailbox_id, None).ok();
+        let page = match service.list_messages(mailbox_id, query) {
+            Ok(page) => page,
+            Err(error) => {
+                self.workplace.mailbox_notice = Some(error.code().to_string());
+                return;
+            }
+        };
+        self.workplace.mailbox_folders = folders;
+        self.workplace.mailbox_storage = storage;
+        self.workplace.mailbox_status = status;
+        self.workplace.mailbox_messages = page.messages;
+        self.workplace.mailbox_drafts = page.drafts;
+        self.workplace.mailbox_total = page.total;
+        self.workplace.mailbox_next_cursor = page.next_cursor;
+        if let Some(selected) = self.workplace.mailbox_selected_message.clone() {
+            let message_id = selected["message_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            match service.read_message(mailbox_id, &message_id) {
+                Ok(detail) => {
+                    let thread_id = detail["thread_id"].as_str().unwrap_or_default().to_string();
+                    self.workplace.mailbox_thread = service
+                        .read_thread(mailbox_id, &thread_id, false, 0, 20)
+                        .ok();
+                    self.workplace.mailbox_selected_message = Some(detail);
+                }
+                Err(_) => {
+                    self.workplace.mailbox_selected_message = None;
+                    self.workplace.mailbox_thread = None;
+                }
+            }
+        }
+    }
+
+    pub fn set_workplace_mailbox_folder(&mut self, folder: MailboxFolder) {
+        self.workplace.mailbox_folder = folder;
+        self.workplace.mailbox_selected_message = None;
+        self.workplace.mailbox_thread = None;
+        self.refresh_workplace_mailbox();
+    }
+
+    pub fn select_workplace_mailbox_message(&mut self, message_id: &str) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let service = match self.mailbox_service() {
+            Ok(service) => service,
+            Err(failure) => {
+                self.workplace.storage_failure = Some(failure);
+                return;
+            }
+        };
+        match service.read_message(&mailbox_id, message_id) {
+            Ok(detail) => {
+                let thread_id = detail["thread_id"].as_str().unwrap_or_default().to_string();
+                self.workplace.mailbox_thread = service
+                    .read_thread(&mailbox_id, &thread_id, false, 0, 20)
+                    .ok();
+                self.workplace.mailbox_selected_message = Some(detail);
+                self.workplace.mailbox_notice = None;
+            }
+            Err(error) => self.workplace.mailbox_notice = Some(error.code().to_string()),
+        }
+    }
+
+    pub fn begin_workplace_mailbox_compose(&mut self) {
+        self.clear_mailbox_compose();
+        self.workplace.mailbox_compose_open = true;
+    }
+
+    pub fn begin_workplace_mailbox_reply(&mut self, message_id: &str) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let Ok(service) = self.mailbox_service() else {
+            return;
+        };
+        let Ok(detail) = service.read_message(&mailbox_id, message_id) else {
+            return;
+        };
+        self.clear_mailbox_compose();
+        let own_address = self
+            .workplace
+            .mailboxes
+            .iter()
+            .find(|mailbox| mailbox.mailbox_id == mailbox_id)
+            .map(|mailbox| mailbox.address.clone())
+            .unwrap_or_default();
+        let sender = detail["sender_address"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        if sender != own_address {
+            self.workplace.mailbox_compose_to = sender;
+        } else if let Some(first) = detail["to"].as_array().and_then(|list| list.first()) {
+            self.workplace.mailbox_compose_to =
+                first["address"].as_str().unwrap_or_default().to_string();
+        }
+        let subject = detail["subject"].as_str().unwrap_or_default();
+        self.workplace.mailbox_compose_subject = if subject.starts_with("Re: ") {
+            subject.to_string()
+        } else {
+            format!("Re: {subject}")
+        };
+        self.workplace.mailbox_compose_reply_to = Some(message_id.to_string());
+        self.workplace.mailbox_compose_open = true;
+    }
+
+    pub fn begin_workplace_mailbox_forward(&mut self, message_id: &str) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let Ok(service) = self.mailbox_service() else {
+            return;
+        };
+        let Ok(detail) = service.read_message(&mailbox_id, message_id) else {
+            return;
+        };
+        self.clear_mailbox_compose();
+        let subject = detail["subject"].as_str().unwrap_or_default();
+        self.workplace.mailbox_compose_subject = if subject.starts_with("Fwd: ") {
+            subject.to_string()
+        } else {
+            format!("Fwd: {subject}")
+        };
+        self.workplace.mailbox_compose_forward_of = Some(message_id.to_string());
+        self.workplace.mailbox_compose_open = true;
+    }
+
+    pub fn edit_workplace_mailbox_draft(&mut self, draft_id: &str) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let Ok(service) = self.mailbox_service() else {
+            return;
+        };
+        let Ok(draft) = service.read_draft(&mailbox_id, draft_id) else {
+            return;
+        };
+        self.clear_mailbox_compose();
+        let join_addresses = |value: &serde_json::Value| -> String {
+            value
+                .as_array()
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|entry| entry.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        };
+        self.workplace.mailbox_compose_to = join_addresses(&draft["to"]);
+        self.workplace.mailbox_compose_cc = join_addresses(&draft["cc"]);
+        self.workplace.mailbox_compose_bcc = join_addresses(&draft["bcc"]);
+        self.workplace.mailbox_compose_subject =
+            draft["subject"].as_str().unwrap_or_default().to_string();
+        self.workplace.mailbox_compose_body =
+            draft["body"].as_str().unwrap_or_default().to_string();
+        self.workplace.mailbox_compose_priority =
+            draft["priority"].as_str().unwrap_or("normal").to_string();
+        self.workplace.mailbox_compose_reply_to =
+            draft["reply_to_message_id"].as_str().map(str::to_string);
+        self.workplace.mailbox_compose_forward_of =
+            draft["forward_of_message_id"].as_str().map(str::to_string);
+        self.workplace.mailbox_compose_draft_id = Some(draft_id.to_string());
+        self.workplace.mailbox_compose_open = true;
+    }
+
+    pub fn cancel_workplace_mailbox_compose(&mut self) {
+        self.clear_mailbox_compose();
+    }
+
+    fn compose_addresses(value: &str) -> Vec<String> {
+        value
+            .split([',', ';', '\n'])
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(str::to_string)
+            .collect()
+    }
+
+    pub fn send_workplace_mailbox_message(&mut self) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let priority = MailboxPriority::parse(&self.workplace.mailbox_compose_priority)
+            .unwrap_or(MailboxPriority::Normal);
+        let request = MailboxSendRequest {
+            to: Self::compose_addresses(&self.workplace.mailbox_compose_to),
+            cc: Self::compose_addresses(&self.workplace.mailbox_compose_cc),
+            bcc: Self::compose_addresses(&self.workplace.mailbox_compose_bcc),
+            subject: self.workplace.mailbox_compose_subject.clone(),
+            body: self.workplace.mailbox_compose_body.clone(),
+            language: None,
+            priority: Some(priority),
+            labels: Vec::new(),
+            references: Vec::new(),
+            attachments: Vec::new(),
+            thread_id: None,
+            reply_to_message_id: self.workplace.mailbox_compose_reply_to.clone(),
+            reply_all: false,
+            forward_of_message_id: self.workplace.mailbox_compose_forward_of.clone(),
+            draft_id: self.workplace.mailbox_compose_draft_id.clone(),
+            idempotency_key: next_round_ui_key("mailbox-send"),
+        };
+        let service = match self.mailbox_service() {
+            Ok(service) => service,
+            Err(failure) => {
+                self.workplace.storage_failure = Some(failure);
+                return;
+            }
+        };
+        match service.send_message(&mailbox_id, request, now_unix()) {
+            Ok(_) => {
+                self.workplace.mailbox_notice = Some("sent".into());
+                self.clear_mailbox_compose();
+                self.refresh_mailbox_view(&mailbox_id);
+            }
+            Err(error) => {
+                self.workplace.mailbox_notice = Some(error.code().to_string());
+            }
+        }
+    }
+
+    pub fn save_workplace_mailbox_draft(&mut self) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let priority = MailboxPriority::parse(&self.workplace.mailbox_compose_priority)
+            .unwrap_or(MailboxPriority::Normal);
+        let request = MailboxDraftRequest {
+            to: Self::compose_addresses(&self.workplace.mailbox_compose_to),
+            cc: Self::compose_addresses(&self.workplace.mailbox_compose_cc),
+            bcc: Self::compose_addresses(&self.workplace.mailbox_compose_bcc),
+            subject: self.workplace.mailbox_compose_subject.clone(),
+            body: self.workplace.mailbox_compose_body.clone(),
+            language: None,
+            priority: Some(priority),
+            labels: Vec::new(),
+            references: Vec::new(),
+            attachments: Vec::new(),
+            thread_id: None,
+            reply_to_message_id: self.workplace.mailbox_compose_reply_to.clone(),
+            forward_of_message_id: self.workplace.mailbox_compose_forward_of.clone(),
+            draft_id: self.workplace.mailbox_compose_draft_id.clone(),
+            idempotency_key: Some(next_round_ui_key("mailbox-draft")),
+        };
+        let service = match self.mailbox_service() {
+            Ok(service) => service,
+            Err(failure) => {
+                self.workplace.storage_failure = Some(failure);
+                return;
+            }
+        };
+        match service.save_draft(&mailbox_id, request, now_unix()) {
+            Ok(_) => {
+                self.workplace.mailbox_notice = Some("draft_saved".into());
+                self.clear_mailbox_compose();
+                self.refresh_mailbox_view(&mailbox_id);
+            }
+            Err(error) => {
+                self.workplace.mailbox_notice = Some(error.code().to_string());
+            }
+        }
+    }
+
+    pub fn workplace_mailbox_mark_read(&mut self, message_id: &str, read: bool) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let Ok(service) = self.mailbox_service() else {
+            return;
+        };
+        match service.mark_read(&mailbox_id, message_id, read, now_unix()) {
+            Ok(_) => {
+                self.workplace.mailbox_notice =
+                    Some(if read { "marked_read" } else { "marked_unread" }.into());
+                self.refresh_mailbox_view(&mailbox_id);
+            }
+            Err(error) => self.workplace.mailbox_notice = Some(error.code().to_string()),
+        }
+    }
+
+    pub fn workplace_mailbox_flag(&mut self, message_id: &str, starred: bool) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let Ok(service) = self.mailbox_service() else {
+            return;
+        };
+        match service.flag_message(
+            &mailbox_id,
+            message_id,
+            Some(starred),
+            None,
+            None,
+            now_unix(),
+        ) {
+            Ok(_) => {
+                self.workplace.mailbox_notice =
+                    Some(if starred { "starred" } else { "unstarred" }.into());
+                self.refresh_mailbox_view(&mailbox_id);
+            }
+            Err(error) => self.workplace.mailbox_notice = Some(error.code().to_string()),
+        }
+    }
+
+    pub fn workplace_mailbox_folder_action(&mut self, message_id: &str, action: &str) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let Ok(service) = self.mailbox_service() else {
+            return;
+        };
+        let now = now_unix();
+        let result = match action {
+            "archive" => service.archive_message(&mailbox_id, message_id, now),
+            "trash" => service.trash_message(&mailbox_id, message_id, now),
+            "restore" => service.restore_message(&mailbox_id, message_id, now),
+            "delete" => service.delete_message(&mailbox_id, message_id, true, now),
+            _ => return,
+        };
+        match result {
+            Ok(_) => {
+                self.workplace.mailbox_notice = Some(action.to_string());
+                self.workplace.mailbox_selected_message = None;
+                self.workplace.mailbox_thread = None;
+                self.refresh_mailbox_view(&mailbox_id);
+            }
+            Err(error) => self.workplace.mailbox_notice = Some(error.code().to_string()),
+        }
+    }
+
+    pub fn workplace_mailbox_discard_draft(&mut self, draft_id: &str) {
+        let Some(mailbox_id) = self.selected_mailbox_id() else {
+            return;
+        };
+        let Ok(service) = self.mailbox_service() else {
+            return;
+        };
+        match service.discard_draft(&mailbox_id, draft_id, true, now_unix()) {
+            Ok(_) => {
+                self.workplace.mailbox_notice = Some("draft_discarded".into());
+                self.clear_mailbox_compose();
+                self.refresh_mailbox_view(&mailbox_id);
+            }
+            Err(error) => self.workplace.mailbox_notice = Some(error.code().to_string()),
+        }
     }
 
     /// Bounded list of durable consultations and work requests for the Workplace.
@@ -1053,6 +1521,7 @@ impl Model {
                 self.workplace.conversations = self.workplace_conversations().unwrap_or_default();
                 self.workplace.rounds = self.workplace_rounds().unwrap_or_default();
                 self.workplace.series = self.workplace_series().unwrap_or_default();
+                self.workplace.mailboxes = self.workplace_mailboxes().unwrap_or_default();
                 self.workplace.last_refresh_at = Some(now);
             }
             Err(error) => {
@@ -1408,6 +1877,9 @@ impl Model {
                     Ok(None) => self.workplace.detail_missing = true,
                     Err(failure) => self.workplace.storage_failure = Some(failure),
                 }
+            }
+            WorkplaceSelection::Mailbox(mailbox_id) => {
+                self.refresh_mailbox_view(&mailbox_id);
             }
         }
     }

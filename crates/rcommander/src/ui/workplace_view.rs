@@ -60,6 +60,21 @@ enum WorkplaceAction {
     StartNextSeriesRound(String),
     CompleteSeries(String),
     CancelSeries(String),
+    SelectMailbox(String),
+    SelectMailboxFolder(String),
+    RefreshMailbox,
+    SelectMailboxMessage(String),
+    MailboxMarkRead(String, bool),
+    MailboxFlag(String, bool),
+    MailboxFolderAction(String, String),
+    BeginMailboxCompose,
+    BeginMailboxReply(String),
+    BeginMailboxForward(String),
+    SendMailboxCompose,
+    SaveMailboxDraft,
+    CancelMailboxCompose,
+    EditMailboxDraft(String),
+    DiscardMailboxDraft(String),
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
@@ -304,6 +319,53 @@ fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceA
             WorkplaceAction::CancelSeries(series_id) => {
                 model.cancel_workplace_series(&series_id);
             }
+            WorkplaceAction::SelectMailbox(id) => {
+                model.select_workplace_mailbox(&id);
+            }
+            WorkplaceAction::SelectMailboxFolder(folder) => {
+                if let Some(folder) = rc_runtime::mailbox::MailboxFolder::parse(&folder) {
+                    model.set_workplace_mailbox_folder(folder);
+                }
+            }
+            WorkplaceAction::RefreshMailbox => {
+                model.refresh_workplace_mailbox();
+            }
+            WorkplaceAction::SelectMailboxMessage(id) => {
+                model.select_workplace_mailbox_message(&id);
+            }
+            WorkplaceAction::MailboxMarkRead(id, read) => {
+                model.workplace_mailbox_mark_read(&id, read);
+            }
+            WorkplaceAction::MailboxFlag(id, starred) => {
+                model.workplace_mailbox_flag(&id, starred);
+            }
+            WorkplaceAction::MailboxFolderAction(id, action) => {
+                model.workplace_mailbox_folder_action(&id, &action);
+            }
+            WorkplaceAction::BeginMailboxCompose => {
+                model.begin_workplace_mailbox_compose();
+            }
+            WorkplaceAction::BeginMailboxReply(id) => {
+                model.begin_workplace_mailbox_reply(&id);
+            }
+            WorkplaceAction::BeginMailboxForward(id) => {
+                model.begin_workplace_mailbox_forward(&id);
+            }
+            WorkplaceAction::SendMailboxCompose => {
+                model.send_workplace_mailbox_message();
+            }
+            WorkplaceAction::SaveMailboxDraft => {
+                model.save_workplace_mailbox_draft();
+            }
+            WorkplaceAction::CancelMailboxCompose => {
+                model.cancel_workplace_mailbox_compose();
+            }
+            WorkplaceAction::EditMailboxDraft(id) => {
+                model.edit_workplace_mailbox_draft(&id);
+            }
+            WorkplaceAction::DiscardMailboxDraft(id) => {
+                model.workplace_mailbox_discard_draft(&id);
+            }
         }
     }
 }
@@ -519,6 +581,34 @@ fn draw_overview(
                     .clicked()
                 {
                     actions.push(WorkplaceAction::SelectRound(round.id.clone()));
+                }
+            }
+        });
+    }
+    if !state.mailboxes.is_empty() {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(model.t("workplace.mailbox.section")).strong());
+            for mailbox in &state.mailboxes {
+                let selected = matches!(
+                    &state.selection,
+                    WorkplaceSelection::Mailbox(id) if id == &mailbox.mailbox_id
+                );
+                let label = format!(
+                    "✉ {} · {}",
+                    clip(&mailbox.display_name, 24),
+                    mailbox.address
+                );
+                let mut button = egui::Button::new(label);
+                if selected {
+                    button = button.fill(palette.selected_background);
+                }
+                if ui
+                    .add(button)
+                    .on_hover_text(model.t("workplace.mailbox.detail"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::SelectMailbox(mailbox.mailbox_id.clone()));
                 }
             }
         });
@@ -840,6 +930,13 @@ fn draw_detail(
             });
         return;
     }
+    if matches!(model.workplace.selection, WorkplaceSelection::Mailbox(_)) {
+        egui::ScrollArea::vertical()
+            .id_salt("workplace_mailbox_pane")
+            .auto_shrink([false, false])
+            .show(ui, |ui| draw_mailbox_view(ui, model, palette, actions));
+        return;
+    }
     if model.workplace.round_create_open {
         egui::ScrollArea::vertical()
             .id_salt("workplace_round_create_pane")
@@ -909,9 +1006,9 @@ fn draw_detail(
                     draw_missing(ui, model, palette);
                 }
             }
-            WorkplaceSelection::Round(_) | WorkplaceSelection::Series(_) => {
-                draw_missing(ui, model, palette)
-            }
+            WorkplaceSelection::Round(_)
+            | WorkplaceSelection::Series(_)
+            | WorkplaceSelection::Mailbox(_) => draw_missing(ui, model, palette),
         });
 }
 
@@ -1315,6 +1412,461 @@ fn draw_conversation_detail(
             ui.label(RichText::new(note).small());
         }
     });
+}
+
+fn mailbox_folder_label(model: &Model, folder: &str) -> String {
+    match folder {
+        "inbox" => model.t("workplace.mailbox.folder.inbox").to_string(),
+        "sent" => model.t("workplace.mailbox.folder.sent").to_string(),
+        "drafts" => model.t("workplace.mailbox.folder.drafts").to_string(),
+        "archive" => model.t("workplace.mailbox.folder.archive").to_string(),
+        "trash" => model.t("workplace.mailbox.folder.trash").to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn mailbox_notice_key(notice: &str) -> &'static str {
+    match notice {
+        "sent" => "workplace.mailbox.notice.sent",
+        "draft_saved" => "workplace.mailbox.notice.draft_saved",
+        "marked_read" => "workplace.mailbox.notice.marked_read",
+        "marked_unread" => "workplace.mailbox.notice.marked_unread",
+        "starred" => "workplace.mailbox.notice.starred",
+        "unstarred" => "workplace.mailbox.notice.unstarred",
+        "archive" => "workplace.mailbox.notice.archive",
+        "trash" => "workplace.mailbox.notice.trash",
+        "restore" => "workplace.mailbox.notice.restore",
+        "delete" => "workplace.mailbox.notice.delete",
+        "draft_discarded" => "workplace.mailbox.notice.draft_discarded",
+        _ => "workplace.mailbox.notice.blocked",
+    }
+}
+
+fn draw_mailbox_view(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    palette: &Palette,
+    actions: &mut Vec<WorkplaceAction>,
+) {
+    let mailbox_id = match &model.workplace.selection {
+        WorkplaceSelection::Mailbox(id) => id.clone(),
+        _ => return,
+    };
+    let Some(mailbox) = model
+        .workplace
+        .mailboxes
+        .iter()
+        .find(|mailbox| mailbox.mailbox_id == mailbox_id)
+        .cloned()
+    else {
+        draw_missing(ui, model, palette);
+        return;
+    };
+    ui.label(RichText::new(&mailbox.display_name).strong().size(18.0));
+    ui.label(
+        RichText::new(format!("{} · {}", mailbox.address, mailbox.mailbox_id))
+            .small()
+            .color(palette.hidden),
+    );
+    if let Some(status) = &model.workplace.mailbox_status {
+        ui.label(
+            RichText::new(format!(
+                "{}: {} · {}: {}",
+                model.t("workplace.mailbox.unread"),
+                status.unread_count,
+                model.t("workplace.mailbox.total"),
+                status.total_messages
+            ))
+            .small(),
+        );
+    }
+    if let Some(storage) = &model.workplace.mailbox_storage {
+        ui.label(
+            RichText::new(format!(
+                "{}: {} / {} B · {}: {}",
+                model.t("workplace.mailbox.storage"),
+                storage.used_bytes,
+                storage.capacity_bytes,
+                model.t("workplace.mailbox.drafts_count"),
+                storage.draft_count
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("workplace.mailbox.refresh")).clicked() {
+            actions.push(WorkplaceAction::RefreshMailbox);
+        }
+        if ui.button(model.t("workplace.mailbox.compose")).clicked() {
+            actions.push(WorkplaceAction::BeginMailboxCompose);
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for folder in model.workplace.mailbox_folders.clone() {
+            let code = folder.folder.code().to_string();
+            let unread = if folder.unread > 0 {
+                format!(" ({})", folder.unread)
+            } else {
+                String::new()
+            };
+            let label = format!(
+                "{}{} · {}",
+                mailbox_folder_label(model, &code),
+                unread,
+                folder.total
+            );
+            let selected = model.workplace.mailbox_folder.code() == code;
+            let mut button = egui::Button::new(label);
+            if selected {
+                button = button.fill(palette.selected_background);
+            }
+            if ui.add(button).clicked() {
+                actions.push(WorkplaceAction::SelectMailboxFolder(code));
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let search_hint = model.t("workplace.mailbox.search_hint").to_string();
+        ui.add(
+            egui::TextEdit::singleline(&mut model.workplace.mailbox_search)
+                .hint_text(search_hint)
+                .desired_width(240.0),
+        );
+        if ui.button(model.t("workplace.mailbox.search")).clicked() {
+            actions.push(WorkplaceAction::RefreshMailbox);
+        }
+    });
+    if let Some(notice) = &model.workplace.mailbox_notice {
+        let key = mailbox_notice_key(notice);
+        ui.label(
+            RichText::new(model.tf(key, &[("code", notice.as_str())]))
+                .small()
+                .color(palette.warning),
+        );
+    }
+    ui.separator();
+    if model.workplace.mailbox_compose_open {
+        ui.label(
+            RichText::new(model.t("workplace.mailbox.compose.heading"))
+                .strong()
+                .size(16.0),
+        );
+        ui.label(model.t("workplace.mailbox.compose.to"));
+        ui.add(
+            egui::TextEdit::singleline(&mut model.workplace.mailbox_compose_to)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.label(model.t("workplace.mailbox.compose.cc"));
+            ui.add(
+                egui::TextEdit::singleline(&mut model.workplace.mailbox_compose_cc)
+                    .desired_width(180.0),
+            );
+            ui.label(model.t("workplace.mailbox.compose.bcc"));
+            ui.add(
+                egui::TextEdit::singleline(&mut model.workplace.mailbox_compose_bcc)
+                    .desired_width(180.0),
+            );
+            ui.label(model.t("workplace.mailbox.compose.priority"));
+            ui.add(
+                egui::TextEdit::singleline(&mut model.workplace.mailbox_compose_priority)
+                    .desired_width(80.0),
+            );
+        });
+        ui.label(model.t("workplace.mailbox.compose.subject"));
+        ui.add(
+            egui::TextEdit::singleline(&mut model.workplace.mailbox_compose_subject)
+                .desired_width(f32::INFINITY),
+        );
+        ui.label(model.t("workplace.mailbox.compose.body"));
+        ui.add(
+            egui::TextEdit::multiline(&mut model.workplace.mailbox_compose_body)
+                .desired_rows(5)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .button(model.t("workplace.mailbox.compose.send"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::SendMailboxCompose);
+            }
+            if ui
+                .button(model.t("workplace.mailbox.compose.save_draft"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::SaveMailboxDraft);
+            }
+            if ui
+                .button(model.t("workplace.mailbox.compose.cancel"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::CancelMailboxCompose);
+            }
+        });
+        ui.separator();
+    }
+    let current_folder = model.workplace.mailbox_folder;
+    if current_folder == rc_runtime::mailbox::MailboxFolder::Drafts {
+        ui.label(RichText::new(model.t("workplace.mailbox.drafts")).strong());
+        if model.workplace.mailbox_drafts.is_empty() {
+            ui.label(
+                RichText::new(model.t("workplace.mailbox.empty"))
+                    .small()
+                    .color(palette.hidden),
+            );
+        }
+        for draft in model.workplace.mailbox_drafts.clone() {
+            ui.group(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let draft_id = draft["draft_id"].as_str().unwrap_or_default();
+                    let subject = draft["subject"].as_str().unwrap_or("—");
+                    if ui
+                        .button(RichText::new(format!("✎ {}", clip(subject, 60))).strong())
+                        .clicked()
+                    {
+                        actions.push(WorkplaceAction::EditMailboxDraft(draft_id.to_string()));
+                    }
+                    if ui
+                        .button(model.t("workplace.mailbox.draft.discard"))
+                        .clicked()
+                    {
+                        actions.push(WorkplaceAction::DiscardMailboxDraft(draft_id.to_string()));
+                    }
+                });
+                let to = draft["to"]
+                    .as_array()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|entry| entry.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .unwrap_or_default();
+                ui.label(
+                    RichText::new(format!(
+                        "{}: {} · rev {}",
+                        model.t("workplace.mailbox.compose.to"),
+                        to,
+                        draft["record_revision"]
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+            });
+        }
+        return;
+    }
+    ui.label(RichText::new(model.t("workplace.mailbox.messages")).strong());
+    if model.workplace.mailbox_messages.is_empty() {
+        ui.label(
+            RichText::new(model.t("workplace.mailbox.empty"))
+                .small()
+                .color(palette.hidden),
+        );
+    }
+    let now = chrono::Local::now().timestamp();
+    for header in model.workplace.mailbox_messages.clone() {
+        let message_id = header["message_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let read = header["read"].as_bool().unwrap_or(true);
+        let starred = header["starred"].as_bool().unwrap_or(false);
+        let subject = header["subject"].as_str().unwrap_or("—");
+        let sender = header["sender_display_name"].as_str().unwrap_or("—");
+        let created_at = header["created_at"].as_i64().unwrap_or(now);
+        let selected = model
+            .workplace
+            .mailbox_selected_message
+            .as_ref()
+            .and_then(|detail| detail["message_id"].as_str())
+            .is_some_and(|id| id == message_id);
+        let label = format!(
+            "{} {}{} {} — {} · {}",
+            if read { " " } else { "●" },
+            if starred { "★ " } else { "" },
+            clip(subject, 56),
+            sender,
+            format_timestamp(created_at, now),
+            header["folder"].as_str().unwrap_or("")
+        );
+        let mut button = egui::Button::new(label);
+        if selected {
+            button = button.fill(palette.selected_background);
+        }
+        if ui.add(button).clicked() {
+            actions.push(WorkplaceAction::SelectMailboxMessage(message_id));
+        }
+    }
+    if let Some(detail) = model.workplace.mailbox_selected_message.clone() {
+        ui.separator();
+        let message_id = detail["message_id"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        ui.label(
+            RichText::new(detail["subject"].as_str().unwrap_or("—"))
+                .strong()
+                .size(16.0),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{}: {} <{}> · {}",
+                model.t("workplace.mailbox.compose.to"),
+                detail["sender_display_name"].as_str().unwrap_or("—"),
+                detail["sender_address"].as_str().unwrap_or("—"),
+                format_timestamp(detail["created_at"].as_i64().unwrap_or(now), now)
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+        ui.label(
+            RichText::new(format!(
+                "{} · {}: {}",
+                model.t("workplace.mailbox.content_trust"),
+                model.t("workplace.mailbox.priority"),
+                detail["priority"].as_str().unwrap_or("normal")
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+        ui.add(
+            egui::Label::new(RichText::new(detail["body"].as_str().unwrap_or(""))).selectable(true),
+        );
+        if let Some(references) = detail["references"].as_array()
+            && !references.is_empty()
+        {
+            ui.label(
+                RichText::new(format!(
+                    "{} ({}): {}",
+                    model.t("workplace.mailbox.references"),
+                    model.t("workplace.mailbox.metadata_only"),
+                    references
+                        .iter()
+                        .map(|reference| format!(
+                            "{}:{}",
+                            reference["kind"].as_str().unwrap_or("?"),
+                            reference["id"].as_str().unwrap_or("?")
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+                .small(),
+            );
+        }
+        if let Some(attachments) = detail["attachments"].as_array()
+            && !attachments.is_empty()
+        {
+            ui.label(
+                RichText::new(format!(
+                    "{} ({}): {}",
+                    model.t("workplace.mailbox.attachments"),
+                    model.t("workplace.mailbox.metadata_only"),
+                    attachments
+                        .iter()
+                        .map(|attachment| format!(
+                            "{} [{}]",
+                            attachment["name"].as_str().unwrap_or("?"),
+                            attachment["size_bytes"]
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ))
+                .small(),
+            );
+        }
+        let read = detail["read"].as_bool().unwrap_or(false);
+        let starred = detail["starred"].as_bool().unwrap_or(false);
+        let folder = detail["folder"].as_str().unwrap_or("inbox").to_string();
+        ui.horizontal_wrapped(|ui| {
+            let read_label = if read {
+                model.t("workplace.mailbox.action.mark_unread")
+            } else {
+                model.t("workplace.mailbox.action.mark_read")
+            };
+            if ui.button(read_label).clicked() {
+                actions.push(WorkplaceAction::MailboxMarkRead(message_id.clone(), !read));
+            }
+            let star_label = if starred {
+                model.t("workplace.mailbox.action.unstar")
+            } else {
+                model.t("workplace.mailbox.action.star")
+            };
+            if ui.button(star_label).clicked() {
+                actions.push(WorkplaceAction::MailboxFlag(message_id.clone(), !starred));
+            }
+            if folder != "trash"
+                && ui
+                    .button(model.t("workplace.mailbox.action.archive"))
+                    .clicked()
+            {
+                actions.push(WorkplaceAction::MailboxFolderAction(
+                    message_id.clone(),
+                    "archive".into(),
+                ));
+            }
+            if folder == "trash" {
+                if ui
+                    .button(model.t("workplace.mailbox.action.restore"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::MailboxFolderAction(
+                        message_id.clone(),
+                        "restore".into(),
+                    ));
+                }
+                if ui
+                    .button(model.t("workplace.mailbox.action.delete"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::MailboxFolderAction(
+                        message_id.clone(),
+                        "delete".into(),
+                    ));
+                }
+            } else if ui
+                .button(model.t("workplace.mailbox.action.trash"))
+                .clicked()
+            {
+                actions.push(WorkplaceAction::MailboxFolderAction(
+                    message_id.clone(),
+                    "trash".into(),
+                ));
+            }
+            if folder != "sent" {
+                if ui
+                    .button(model.t("workplace.mailbox.action.reply"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::BeginMailboxReply(message_id.clone()));
+                }
+                if ui
+                    .button(model.t("workplace.mailbox.action.forward"))
+                    .clicked()
+                {
+                    actions.push(WorkplaceAction::BeginMailboxForward(message_id.clone()));
+                }
+            }
+        });
+        if let Some(thread) = model.workplace.mailbox_thread.clone()
+            && thread.total > 1
+        {
+            ui.label(RichText::new(model.t("workplace.mailbox.thread")).strong());
+            for entry in thread.entries {
+                ui.label(
+                    RichText::new(format!(
+                        "• {} — {} · {}",
+                        entry["subject"].as_str().unwrap_or("—"),
+                        entry["sender_display_name"].as_str().unwrap_or("—"),
+                        format_timestamp(entry["created_at"].as_i64().unwrap_or(now), now)
+                    ))
+                    .small(),
+                );
+            }
+        }
+    }
 }
 
 fn draw_series_create_form(

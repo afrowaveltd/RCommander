@@ -2021,3 +2021,198 @@ fn workplace_series_views_and_owner_actions_are_bounded_and_deterministic() {
         Some("series_not_active")
     );
 }
+
+#[test]
+fn workplace_mailbox_views_compose_and_actions_are_bounded_and_durable() {
+    use rc_runtime::mailbox::{
+        CreateMailboxRequest, DEFAULT_MAILBOX_CAPACITY_BYTES, MailboxFolder, MailboxOwnerKind,
+        MailboxSendRequest,
+    };
+
+    let profile = tempfile::tempdir().unwrap();
+    let mut model = boot(profile.path());
+    let now = chrono::Local::now().timestamp();
+    let service = model.mailbox_service().unwrap();
+    let owner = service
+        .create_mailbox(
+            CreateMailboxRequest {
+                owner_kind: MailboxOwnerKind::Human,
+                owner_id: "owner".into(),
+                display_name: "Slávek".into(),
+                local_part: None,
+                aliases: Vec::new(),
+                capacity_bytes: Some(DEFAULT_MAILBOX_CAPACITY_BYTES),
+            },
+            now,
+        )
+        .unwrap();
+    let alpha = service
+        .create_mailbox(
+            CreateMailboxRequest {
+                owner_kind: MailboxOwnerKind::Agent,
+                owner_id: "agent.alpha".into(),
+                display_name: "Alpha".into(),
+                local_part: None,
+                aliases: Vec::new(),
+                capacity_bytes: Some(DEFAULT_MAILBOX_CAPACITY_BYTES),
+            },
+            now,
+        )
+        .unwrap();
+    let sent = service
+        .send_message(
+            &owner.mailbox_id,
+            MailboxSendRequest {
+                to: vec!["agent.alpha".into()],
+                subject: "Hello, welcome home".into(),
+                body: "When you have a free moment, please tell me what kind of projects interest you.".into(),
+                idempotency_key: "ui-mailbox-1".into(),
+                ..MailboxSendRequest::default()
+            },
+            now,
+        )
+        .unwrap();
+    let message_id = sent["message_id"].as_str().unwrap().to_string();
+
+    model.refresh_workplace();
+    assert_eq!(model.workplace.mailboxes.len(), 2);
+    model.select_workplace_mailbox(&alpha.mailbox_id);
+    assert_eq!(model.workplace.mailbox_folder, MailboxFolder::Inbox);
+    assert_eq!(model.workplace.mailbox_messages.len(), 1);
+    assert_eq!(model.workplace.mailbox_total, 1);
+    assert_eq!(
+        model
+            .workplace
+            .mailbox_status
+            .as_ref()
+            .unwrap()
+            .unread_count,
+        1
+    );
+    assert!(model.workplace.mailbox_storage.as_ref().unwrap().used_bytes > 0);
+    assert_eq!(model.workplace.mailbox_folders.len(), 5);
+    model.select_workplace_mailbox_message(&message_id);
+    let detail = model.workplace.mailbox_selected_message.as_ref().unwrap();
+    assert!(
+        detail["body"]
+            .as_str()
+            .unwrap()
+            .contains("kind of projects")
+    );
+    assert_eq!(detail["content_trust"], "data_only");
+    assert_eq!(model.workplace.mailbox_thread.as_ref().unwrap().total, 1);
+
+    model.workplace_mailbox_mark_read(&message_id, true);
+    assert_eq!(
+        model.workplace.mailbox_notice.as_deref(),
+        Some("marked_read")
+    );
+    assert_eq!(
+        model
+            .workplace
+            .mailbox_status
+            .as_ref()
+            .unwrap()
+            .unread_count,
+        0
+    );
+    model.workplace_mailbox_flag(&message_id, true);
+    assert_eq!(
+        model.workplace.mailbox_selected_message.as_ref().unwrap()["starred"],
+        true
+    );
+
+    model.begin_workplace_mailbox_reply(&message_id);
+    assert!(model.workplace.mailbox_compose_open);
+    assert_eq!(model.workplace.mailbox_compose_to, "owner@tokenhouse.local");
+    assert_eq!(
+        model.workplace.mailbox_compose_subject,
+        "Re: Hello, welcome home"
+    );
+    model.workplace.mailbox_compose_body = "I like careful history projects.".into();
+    model.send_workplace_mailbox_message();
+    assert_eq!(model.workplace.mailbox_notice.as_deref(), Some("sent"));
+    assert!(!model.workplace.mailbox_compose_open);
+    assert_eq!(
+        model
+            .workplace
+            .mailbox_status
+            .as_ref()
+            .unwrap()
+            .total_messages,
+        2
+    );
+    let owner_inbox = service
+        .list_messages(
+            &owner.mailbox_id,
+            rc_runtime::mailbox::MailboxListQuery {
+                folder: Some(MailboxFolder::Inbox),
+                ..rc_runtime::mailbox::MailboxListQuery::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(owner_inbox.total, 1);
+    assert_eq!(
+        owner_inbox.messages[0]["subject"],
+        "Re: Hello, welcome home"
+    );
+
+    model.set_workplace_mailbox_folder(MailboxFolder::Sent);
+    assert_eq!(model.workplace.mailbox_messages.len(), 1);
+    let reply_id = model.workplace.mailbox_messages[0]["message_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    model.workplace_mailbox_folder_action(&reply_id, "archive");
+    assert_eq!(model.workplace.mailbox_notice.as_deref(), Some("archive"));
+    assert!(model.workplace.mailbox_selected_message.is_none());
+    model.set_workplace_mailbox_folder(MailboxFolder::Archive);
+    assert_eq!(model.workplace.mailbox_messages.len(), 1);
+
+    // Compose/save draft/edit/discard through the model, and an honest refused send.
+    model.begin_workplace_mailbox_compose();
+    model.workplace.mailbox_compose_to = "owner@tokenhouse.local".into();
+    model.workplace.mailbox_compose_subject = "Later letter".into();
+    model.workplace.mailbox_compose_body = "draft body".into();
+    model.save_workplace_mailbox_draft();
+    assert_eq!(
+        model.workplace.mailbox_notice.as_deref(),
+        Some("draft_saved")
+    );
+    model.set_workplace_mailbox_folder(MailboxFolder::Drafts);
+    assert_eq!(model.workplace.mailbox_drafts.len(), 1);
+    let draft_id = model.workplace.mailbox_drafts[0]["draft_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    model.edit_workplace_mailbox_draft(&draft_id);
+    assert!(model.workplace.mailbox_compose_open);
+    assert_eq!(model.workplace.mailbox_compose_body, "draft body");
+    model.cancel_workplace_mailbox_compose();
+    assert!(!model.workplace.mailbox_compose_open);
+    model.workplace_mailbox_discard_draft(&draft_id);
+    assert_eq!(
+        model.workplace.mailbox_notice.as_deref(),
+        Some("draft_discarded")
+    );
+    assert_eq!(model.workplace.mailbox_drafts.len(), 0);
+
+    model.begin_workplace_mailbox_compose();
+    model.workplace.mailbox_compose_subject = "No recipient".into();
+    model.workplace.mailbox_compose_body = "hello".into();
+    model.send_workplace_mailbox_message();
+    assert_eq!(
+        model.workplace.mailbox_notice.as_deref(),
+        Some("recipient_required")
+    );
+    assert!(model.workplace.mailbox_compose_open);
+    model.cancel_workplace_mailbox_compose();
+
+    // A fresh model over the same profile sees the durable mailboxes.
+    let mut reopened = boot(profile.path());
+    reopened.refresh_workplace();
+    assert_eq!(reopened.workplace.mailboxes.len(), 2);
+    reopened.select_workplace_mailbox(&alpha.mailbox_id);
+    reopened.set_workplace_mailbox_folder(MailboxFolder::Archive);
+    assert_eq!(reopened.workplace.mailbox_messages.len(), 1);
+}
