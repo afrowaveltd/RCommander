@@ -22351,3 +22351,89 @@ local model supplied sign text only, not a full model tool-calling loop; no manu
 accessibility audit; no 3-D/richer graphical house; no autonomous scheduling/wake-up; no external
 mail, public listener, SSH visit, shared social room, economic transactions, training or
 ORD.1+/KIT/CORE.UX. Release not published.
+
+## 2026-12-30 — Milestone 2E.11 — Household preservation, recovery and portability
+
+Implemented and verified on Windows 11 and WSL Debian; see
+[Docs/HouseholdPreservation-2E11-2026-12-30.md](Docs/HouseholdPreservation-2E11-2026-12-30.md)
+and [Docs/HouseholdPreservation-2E11-LiveValidation-2026-12-30.md](Docs/HouseholdPreservation-2E11-LiveValidation-2026-12-30.md).
+
+Preservation slice inserted before ORD.1 at the owner's direction. The **House** (host installation,
+hardware, local models, host configuration, credentials, machine permissions and workplace
+records) is separated from the **Household** (portable `hh:<24 hex>` identity, residents, rooms,
+belongings, mailbox, SOUL profiles and audit state). ORD.1–3, KIT.1–2 and CORE.UX remain planned
+after these Token House slices. Legacy 2E.9/2E.10 profile-local data remains compatible.
+
+Delivered:
+- `crates/rc-core/src/file_lock.rs`: non-blocking `flock(LOCK_EX|LOCK_NB)` / `LockFileEx`
+  `ExclusiveFileLock`, Windows boot/host tags and shared process liveness helper.
+- `crates/rc-runtime/src/household/` (`mod.rs`, `lease.rs`, `package.rs`, `snapshot.rs`,
+  `tests.rs`): `hh:` household manifest/identity, independent portable storage
+  (`household.json`, `household.sqlite3`, `token-house/`, `agent_souls.json`, `snapshots/`),
+  host-local `household_local.json`, non-destructive profile adoption with pre-migration snapshot,
+  lock probe + durable participant lease (`household_unclean_shutdown`, `household_locking_unavailable`,
+  `household_lease_lost` via `lease_is_current`), explicit verified recovery, interrupted
+  migration marker rollback/completion, versioned ZIP package
+  `rcommander-household-package` v1 with sealed manifest + SHA-256 for every member, table
+  inventory/counts, schema/format compatibility checks, archive path/symlink/duplicate safety,
+  SQLite binding/quick_check and sealed-record verification, empty non-household-table guard,
+  non-destructive Move House Out / staging-based Move House In with free-space check and conflict
+  refusal, automatic verified snapshots with bounded retention (2 hourly, 2 daily, 1 weekly, 1
+  pre-migration, manual separate; failed snapshot keeps older recovery points), snapshot
+  status/health/warnings and owner check-out/check-in hotel architecture.
+- `MailboxService::with_storage` / `ResidenceService::with_storage_boot_id` let household services
+  use the portable household data store/root while external-session authentication remains on the
+  host profile store.
+- `crates/rcommander/src/household_runtime.rs`, `household_cli.rs`: owner CLI
+  `rcommander household status|recover|check-out|check-in|storage show|storage set|move-out|verify|
+  preview|move-in|snapshots|snapshot now|snapshot auto|snapshot verify|snapshot config|list` with
+  `--json`, `--confirm`, explicit refusal codes; mutating mailbox/residence CLI commands trigger
+  the throttled automatic snapshot tick.
+- External MCP `rc_session_status`/household resolver: MCP process resolves the active household
+  storage, exposes `rc_mailbox`/`rc_residence` over it, and refuses household tools with
+  `household_lease_lost` if its lease participant was invalidated; mutating tool calls trigger the
+  automatic snapshot tick.
+- Native Token House window: `model/household.rs` UI state/actions and `ui/home_view.rs`
+  **Household preservation and portability** section (status identity/storage/counts/lease/snapshot
+  health and warnings, storage location with adopt-profile + confirmation, Move House Out / Verify /
+  Preview / Move House In, snapshot policy fields, snapshot-now, verify/recover). EN/CS/AR keys
+  (52 new keys per locale) in both byte-identical locale trees; periodic GUI snapshot tick
+  (`poll_household_snapshots`) in `ui/app.rs`.
+- Documentation: `Docs/HouseholdPreservation-2E11-2026-12-30.md`,
+  `Docs/HouseholdPreservation-2E11-LiveValidation-2026-12-30.md`,
+  `Docs/TokenHouseFutureArchitecture-2026-12-30.md` (parcel box, memory offering, hierarchical
+  Token House addressing, security-before-federation — documented only, no listener),
+  `ImplementationPlan.md`, this section, `DevelopmentHandoff.md`.
+- Tests: `household::tests` 16 (portable identity/init refusal, 2E.9/2E.10 adoption + second-host
+  reopen, Move House Out/verify/preview/restore comparison, corrupt/truncated/unsafe/duplicate/
+  symlink/unsupported packages, insufficient space, automatic snapshot RPO/dedup/retention/failed
+  snapshot preservation, cross-boot/unclean lease + recovery + lost-token detection, interrupted
+  restore marker rollback/completion, interrupted export cleanup, missing storage device,
+  existing-household conflict, hotel check-out/check-in, status counts/exclusions);
+  `household_portability.rs` 1 separate-process owner CLI workflow test; `model::household::tests`
+  2; `ui::home_view::tests` 2 (still render EN/CS/AR RTL); `i18n_keys` 5; existing
+  `external_sessions_mcp` 8 passed.
+
+**Verification (local Windows 11, 2026-12-30; `--locked --offline`, `RCOMMANDER_CONFIG_DIR` unset).**
+- `cargo fmt --all --check` — exit 0.
+- `cargo test --locked --offline --workspace --no-fail-fast` — 94 suites, 4 882 passed, 0 failed,
+  45 ignored (exit 0).
+- `cargo test --locked --offline --workspace --all-targets --no-fail-fast` — 80 suites, 4 859
+  passed, 0 failed, 45 ignored (exit 0).
+- `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo build --locked --offline --workspace --release` — exit 0 (5m 16s).
+- Focused: `rc-runtime household::tests` 16/16; `rcommander model::household::tests` 2/2;
+  `ui::home_view::tests` 2/2; `household_portability` 1/1; `i18n_keys` 5/5.
+- WSL Debian targeted validation (same revision): `household::tests` 16/16;
+  `model::household::tests` 2/2; `ui::home_view::tests` 2/2; `household_portability` 1/1.
+- Live cross-OS portability: Windows-created package restored on WSL Debian (same household id,
+  resident id, room, personal file, mailbox message, SOUL, verified snapshot) and Linux-created
+  package restored back on Windows clean profile with the same state; recorded in
+  `Docs/HouseholdPreservation-2E11-LiveValidation-2026-12-30.md`.
+- Hosted GitHub CI: CI_PENDING.
+
+Known gaps: no always-on OS snapshot service (snapshots run while RCommander desktop/MCP/CLI
+processes are active; external scheduler can call `household snapshot auto --confirm`); no per-file
+locking against external non-RCommander writers during export; no AM.5/AM.6 memory backend to
+export (documented unsupported); parcel box/memory offering/hierarchical addressing/security
+federation documented only, no listener; no manual GUI pixel click-through; no release published.

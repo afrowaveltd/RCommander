@@ -16954,6 +16954,57 @@ Contracts:
 
 Authoritative doc: `Docs/TokenHouseResidence-2E10-2026-12-30.md`.
 
+## Milestone 2E.11 — Household Preservation, Recovery & Portability (implemented 2026-12-30)
+
+Continuity slice inserted before ORD.1 at the owner's direction. Distinguishes the **House**
+(host, installation, hardware, local models, configuration, credentials, machine permissions,
+workplace records) from the **Household** (portable `hh:` identity, residents, rooms, belongings,
+mailbox, SOUL profiles and their durable state). ORD.1–3, KIT.1–2 and CORE.UX remain planned
+after the Token House residential/household slices; their order is unchanged.
+
+Contracts:
+- Household identity `hh:<24 hex>` in sealed `household.json`; independent of path, OS and host
+  profile. Legacy 2E.9/2E.10 profile-local data remains compatible and can be adopted
+  non-destructively into portable storage while preserving the profile copy.
+- Independent household storage (`<profile>/household_local.json` points to a portable directory;
+  layout `household.json`, `household.sqlite3`, `token-house/`, `agent_souls.json`, `snapshots/`).
+  Refuses missing/corrupt configured storage without creating replacement households, refuses
+  initialization over non-empty data, guards metadata with cross-platform OS advisory locks plus a
+  lock probe, and uses a durable participant lease (host, boot tag, pid, process token) to detect
+  concurrent incompatible writers, crashes, hibernation and dual-boot access
+  (`household_unclean_shutdown`); explicit verified recovery preserves every byte.
+- Portable package `rcommander-household-package` v1 (ZIP): sealed `manifest.json` +
+  `manifest.sha256`, household manifest, `data/household.sqlite3`, `data/agent_souls.json`,
+  `data/token-house/**`; precise table counts, per-file size/SHA-256, schema/format compatibility
+  metadata, documented included/excluded/unsupported inventory. Excludes host credentials, API
+  keys, tokens, machine permissions, workplace tasks/evidence, external sessions, consultations,
+  snapshots and unrelated profile files. Verification re-checks archive safety (traversal,
+  absolute/drive paths, duplicates, symlinks, special files), digests, SQLite binding/quick_check,
+  sealed records, empty non-household tables and newer schema/format refusal.
+- Move House Out / Move House In: non-destructive staging-based export verified before placement
+  and restore into clean profile/new empty target only; refuse dirty profiles, existing households
+  or non-empty targets, insufficient space; atomic activation where supported; recovery marker
+  rolls back incomplete staging or completes late activation; never deletes original data or
+  source packages; works without original model/provider (missing host dependencies are reported
+  as configuration requirements).
+- Automatic verified snapshots on changed state with bounded retention (defaults 2 hourly, 2
+  daily, 1 weekly, 1 verified pre-migration, manual separately; newest verified point never
+  removed; failed snapshot keeps old recovery points and reports a warning). RPO target default
+  ~1 hour (3600 s, configurable 60 s–7 days); status exposes health, timestamps, age, integrity,
+  count, storage bytes and warnings.
+- Headless owner CLI `rcommander household status|recover|check-out|check-in|storage|move-out|
+  verify|preview|move-in|snapshots|snapshot ...` and native Token House window section with
+  EN/CS/AR localization. One active household per host profile remains the default; optional
+  Check Out/Check In switching keeps independent household directories strictly separated with
+  shared host equipment (architecture only, no multi-household UI complexity).
+
+Future architecture (documented only, not implemented; no external listener): parcel box, memory
+offering, hierarchical Token House addressing, and security-before-federation review requirements
+are recorded in `Docs/TokenHouseFutureArchitecture-2026-12-30.md`.
+
+Authoritative docs: `Docs/HouseholdPreservation-2E11-2026-12-30.md`,
+`Docs/TokenHouseFutureArchitecture-2026-12-30.md`.
+
 ### 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Interrupted chat and transcript clarity (planned)
 
 Extend [chat continuity](Docs/ChatContinuity-2026-12-18.md) and the [CHAT.3b indicator](Docs/Chat3bContextIndicator-2026-12-22.md).
