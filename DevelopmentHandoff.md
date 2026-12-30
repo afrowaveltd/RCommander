@@ -7,7 +7,7 @@ resident-facing action-discriminated MCP tool with explicit permissions, and an 
 administration/recovery CLI — with home and workplace kept distinct and without adding a parallel
 identity, task, messaging, scheduler, permission, session, memory or network service.
 
-**Branch/commits.** `feat/2e10-residence` (fast-forward into `main` and push after gates):
+**Branch/commits.** `feat/2e10-residence`, merged fast-forward into `main` at `441b8f65` and deleted locally/remotely:
 - `9f3c1053` — residence domain, schema v12, permissions, focused domain tests.
 - `0f77244a` — `rc_residence` MCP tool, owner CLI, separate-process MCP test.
 - `3c4beff6` — native Token House window, UI model, EN/CS/AR locales, render/localization tests.
@@ -71,7 +71,7 @@ drawers, mailbox panel and owner admin; EN/CS/AR localization; docs and test map
 EN/CS/AR RTL render + UI-model tests only); local model chose sign text only, not a model-driven
 tool-calling loop; no richer 3-D/graphical house; no autonomous scheduling/wake-up, external mail,
 public listener, SSH visit, shared social rooms, economic transactions, training or ORD.1+/KIT/
-CORE.UX; release not published. Hosted CI for this branch is recorded after push.
+CORE.UX; release not published. Hosted CI on `441b8f65`: PR #101 Quality gates `52743399520` and Wallet regressions `52743399579` success; main push Quality gates `52747770050`, Linux UI regressions `52747770014`, Wallet regressions `52747769989` success (optional snapshot/SFTP/artifact jobs skipped).
 
 **Next recommended step.** Keep the planned order: ORD.1+/KIT/CORE.UX remain after this first
 habitable Token House slice. Review the merged residence contracts, then continue the accepted

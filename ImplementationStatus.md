@@ -22339,6 +22339,13 @@ Delivered:
   (`invalid_arguments`) and only household-shared sign visible, owner `show` audited; no provider
   configured and no inference needed for persistence. Record:
   [Docs/TokenHouseResidence-2E10-LiveValidation-2026-12-30.md](Docs/TokenHouseResidence-2E10-LiveValidation-2026-12-30.md).
+- Hosted GitHub CI on code revision `441b8f65` (2026-12-30): PR #101 **Quality gates** run
+  `52743399520` success (Linux workspace, Windows authentication guard, wallet regressions;
+  optional snapshot/SFTP/Windows artifact jobs skipped as expected) and **Wallet regressions**
+  run `52743399579` success. After fast-forward merge into `main`, push runs **Quality gates**
+  `52747770050` success, **Linux UI regressions** `52747770014` success and **Wallet
+  regressions** `52747769989` success. Task branch `feat/2e10-residence` deleted locally and on
+  the remote.
 Known gaps: no manual GUI pixel click-through (headless EN/CS/AR render + UI-model tests only);
 local model supplied sign text only, not a full model tool-calling loop; no manual OS
 accessibility audit; no 3-D/richer graphical house; no autonomous scheduling/wake-up; no external
