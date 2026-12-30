@@ -21,6 +21,7 @@ USAGE:
     rcommander external-sessions list|inspect <id>|approve <id>|reject <id>|revoke <id>|close <id>|run-pending [--json] [--confirm]
     rcommander residence create|list|show|rename|set-room|set-preferences|set-door|set-window|set-sign|clear-sign|enable|disable|remove|set-quota|storage-status|storage-list|storage-mkdir|storage-read|storage-write|storage-delete|household|audit ... [--json] [--confirm]
     rcommander household status|recover|check-out --confirm|check-in <path> --confirm|storage show|storage set <path> [--adopt-profile] [--recover] --confirm|move-out <package> --confirm|verify <package>|preview <package>|move-in <package> [--target-storage <path>] --confirm|snapshot now|snapshots|snapshot verify <file>|snapshot config ... [--json] [--confirm]
+    rcommander memory --resident <res_id> stats|search|show|history|journal|create|revise|correct|retire|link|backend-put|backend-list|backend-restore|forget|offer|offers|offer-edit|offer-accept|offer-decline|offer-defer|album-list|album-create|album-show|album-update|album-add|album-remove|album-reorder|share-create|share-list|share-received|share-read|share-revoke|export|time ... [--json] [--confirm]
     rcommander providers list|inspect <id>|test <id>|diagnose <id> [--json] [--allow-remote]
     rcommander models list [--json]
     rcommander resources status [--json]
@@ -105,6 +106,9 @@ fn main() {
         std::process::exit(code);
     }
     if let Some(code) = rcommander::household_cli::run(&args) {
+        std::process::exit(code);
+    }
+    if let Some(code) = rcommander::memory_cli::run(&args) {
         std::process::exit(code);
     }
     if let Some(code) = rcommander::diagnostics_cli::run(&args) {

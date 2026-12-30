@@ -22,6 +22,7 @@ pub mod i18n;
 pub mod icons;
 pub mod keys;
 pub mod mailbox_cli;
+pub mod memory_cli;
 pub mod model;
 pub mod ops_runner;
 pub mod paths;

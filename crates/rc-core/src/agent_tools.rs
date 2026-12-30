@@ -115,11 +115,23 @@ pub enum AgentToolPermission {
     /// Manage this external session's own authorized personal storage namespace.
     #[serde(rename = "external.residence.storage")]
     ExternalResidenceStorage,
+    /// Read and search this external session's own personal memory, albums and factual time history.
+    #[serde(rename = "external.memory.read")]
+    ExternalMemoryRead,
+    /// Create, revise, link, retire, set aside or restore this session's own personal memories and albums.
+    #[serde(rename = "external.memory.write")]
+    ExternalMemoryWrite,
+    /// Explicitly forget selected personal memory records (destructive, confirmation-gated).
+    #[serde(rename = "external.memory.forget")]
+    ExternalMemoryForget,
+    /// Create and revoke scoped shared views of selected personal memories, fragments or albums.
+    #[serde(rename = "external.memory.share")]
+    ExternalMemoryShare,
 }
 
 impl AgentToolPermission {
     /// Every defined permission, in the stable order used by the UI and tests.
-    pub const ALL: [AgentToolPermission; 27] = [
+    pub const ALL: [AgentToolPermission; 31] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -147,6 +159,10 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalResidenceRoom,
         AgentToolPermission::ExternalResidenceHousehold,
         AgentToolPermission::ExternalResidenceStorage,
+        AgentToolPermission::ExternalMemoryRead,
+        AgentToolPermission::ExternalMemoryWrite,
+        AgentToolPermission::ExternalMemoryForget,
+        AgentToolPermission::ExternalMemoryShare,
     ];
 
     /// The permissions a read-only inspection surface may expose for granting.
@@ -161,7 +177,7 @@ impl AgentToolPermission {
 
     /// The permissions the owner UI may grant. Active provider operations remain reserved and are
     /// never offered; waiting/continuation permissions are separate, least-privilege capabilities.
-    pub const GRANTABLE: [AgentToolPermission; 26] = [
+    pub const GRANTABLE: [AgentToolPermission; 30] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -188,6 +204,10 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalResidenceRoom,
         AgentToolPermission::ExternalResidenceHousehold,
         AgentToolPermission::ExternalResidenceStorage,
+        AgentToolPermission::ExternalMemoryRead,
+        AgentToolPermission::ExternalMemoryWrite,
+        AgentToolPermission::ExternalMemoryForget,
+        AgentToolPermission::ExternalMemoryShare,
     ];
 
     /// Stable machine-readable code (also used in audit notes and denial results).
@@ -220,6 +240,10 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalResidenceRoom => "external.residence.room",
             AgentToolPermission::ExternalResidenceHousehold => "external.residence.household",
             AgentToolPermission::ExternalResidenceStorage => "external.residence.storage",
+            AgentToolPermission::ExternalMemoryRead => "external.memory.read",
+            AgentToolPermission::ExternalMemoryWrite => "external.memory.write",
+            AgentToolPermission::ExternalMemoryForget => "external.memory.forget",
+            AgentToolPermission::ExternalMemoryShare => "external.memory.share",
         }
     }
 
@@ -282,6 +306,18 @@ impl AgentToolPermission {
             }
             AgentToolPermission::ExternalResidenceStorage => {
                 "agent.tools.permission.external_residence_storage"
+            }
+            AgentToolPermission::ExternalMemoryRead => {
+                "agent.tools.permission.external_memory_read"
+            }
+            AgentToolPermission::ExternalMemoryWrite => {
+                "agent.tools.permission.external_memory_write"
+            }
+            AgentToolPermission::ExternalMemoryForget => {
+                "agent.tools.permission.external_memory_forget"
+            }
+            AgentToolPermission::ExternalMemoryShare => {
+                "agent.tools.permission.external_memory_share"
             }
         }
     }
@@ -348,6 +384,18 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalResidenceStorage => {
                 "agent.tools.permission.external_residence_storage.help"
             }
+            AgentToolPermission::ExternalMemoryRead => {
+                "agent.tools.permission.external_memory_read.help"
+            }
+            AgentToolPermission::ExternalMemoryWrite => {
+                "agent.tools.permission.external_memory_write.help"
+            }
+            AgentToolPermission::ExternalMemoryForget => {
+                "agent.tools.permission.external_memory_forget.help"
+            }
+            AgentToolPermission::ExternalMemoryShare => {
+                "agent.tools.permission.external_memory_share.help"
+            }
         }
     }
 
@@ -374,6 +422,9 @@ impl AgentToolPermission {
                 | AgentToolPermission::ExternalMailbox
                 | AgentToolPermission::ExternalResidenceRoom
                 | AgentToolPermission::ExternalResidenceStorage
+                | AgentToolPermission::ExternalMemoryWrite
+                | AgentToolPermission::ExternalMemoryForget
+                | AgentToolPermission::ExternalMemoryShare
         )
     }
 }
@@ -1862,8 +1913,12 @@ mod tests {
         assert!(!AgentToolPermission::WaitObserveRegister.is_read_only());
         assert!(!AgentToolPermission::ContinuationEventAcknowledge.is_read_only());
         assert!(AgentToolPermission::WaitOwnInspect.is_read_only());
-        assert_eq!(AgentToolPermission::GRANTABLE.len(), 26);
-        assert_eq!(AgentToolPermission::ALL.len(), 27);
+        assert_eq!(AgentToolPermission::GRANTABLE.len(), 30);
+        assert_eq!(AgentToolPermission::ALL.len(), 31);
+        assert!(AgentToolPermission::ExternalMemoryRead.is_read_only());
+        assert!(!AgentToolPermission::ExternalMemoryWrite.is_read_only());
+        assert!(!AgentToolPermission::ExternalMemoryForget.is_read_only());
+        assert!(!AgentToolPermission::ExternalMemoryShare.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskSubmit.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskAttach.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskDetach.is_read_only());
