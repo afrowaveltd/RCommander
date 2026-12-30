@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 11;
+pub const SESSION_SCHEMA_VERSION: u32 = 12;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1087,6 +1087,60 @@ CREATE TABLE IF NOT EXISTS mailbox_idempotency (
     PRIMARY KEY (mailbox_id, idempotency_key),
     CHECK (json_valid(result_json))
 );
+"#,
+    },
+    Migration {
+        version: 12,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS residents (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    owner_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    state TEXT NOT NULL,
+    storage_quota_bytes INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(owner_id) > 0),
+    CHECK (storage_quota_bytes > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (owner_kind, owner_id)
+);
+CREATE INDEX IF NOT EXISTS idx_residents_owner
+    ON residents(owner_kind, owner_id);
+CREATE TABLE IF NOT EXISTS resident_rooms (
+    resident_id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(resident_id) > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE TABLE IF NOT EXISTS residence_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    profile_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    actor_kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    detail_json TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    CHECK (length(resident_id) > 0),
+    CHECK (json_valid(detail_json))
+);
+CREATE INDEX IF NOT EXISTS idx_residence_audit_resident
+    ON residence_audit(resident_id, id ASC);
 "#,
     },
 ];

@@ -3650,6 +3650,8 @@ dependencies = [
 name = "rc-runtime"
 version = "0.1.0"
 dependencies = [
+ "base64",
+ "image",
  "png",
  "rc-core",
  "rc-llm",

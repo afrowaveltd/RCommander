@@ -60,7 +60,7 @@ pub const DEFAULT_EVIDENCE_WINDOW: usize = 2_048;
 /// The permissions an external session may request. Provider repair/active operations and the
 /// owner-only surfaces are intentionally absent: an external agent gets only external task,
 /// evidence, waiting and continuation capabilities.
-pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 15] = [
+pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 19] = [
     AgentToolPermission::ExternalTaskSubmit,
     AgentToolPermission::ExternalTaskAttach,
     AgentToolPermission::ExternalTaskDetach,
@@ -76,6 +76,10 @@ pub const EXTERNAL_GRANTABLE_PERMISSIONS: [AgentToolPermission; 15] = [
     AgentToolPermission::ExternalConsultationReceive,
     AgentToolPermission::ExternalWorkRequestReceive,
     AgentToolPermission::ExternalMailbox,
+    AgentToolPermission::ExternalResidenceInspect,
+    AgentToolPermission::ExternalResidenceRoom,
+    AgentToolPermission::ExternalResidenceHousehold,
+    AgentToolPermission::ExternalResidenceStorage,
 ];
 
 /// Safe, non-secret external session identity for other RC services (such as the outbound
@@ -776,10 +780,11 @@ pub enum ExternalOperation {
     ConsultationRoundMessage,
     ConsultationSeries,
     Mailbox,
+    Residence,
 }
 
 impl ExternalOperation {
-    pub const ALL: [ExternalOperation; 27] = [
+    pub const ALL: [ExternalOperation; 28] = [
         Self::Handshake,
         Self::SessionRequest,
         Self::SessionStatus,
@@ -807,6 +812,7 @@ impl ExternalOperation {
         Self::ConsultationRoundMessage,
         Self::ConsultationSeries,
         Self::Mailbox,
+        Self::Residence,
     ];
 
     pub fn tool_name(self) -> &'static str {
@@ -838,6 +844,7 @@ impl ExternalOperation {
             Self::ConsultationRoundMessage => "rc_consultation_round_message",
             Self::ConsultationSeries => "rc_consultation_series",
             Self::Mailbox => "rc_mailbox",
+            Self::Residence => "rc_residence",
         }
     }
 
@@ -871,6 +878,9 @@ impl ExternalOperation {
                 Some(AgentToolPermission::ExternalConsultationReceive)
             }
             Self::Mailbox => Some(AgentToolPermission::ExternalMailbox),
+            // Residence chooses its exact permission per action after authenticating the session;
+            // inspecting, room management, household viewing and personal storage are separate.
+            Self::Residence => None,
         }
     }
 
@@ -879,6 +889,12 @@ impl ExternalOperation {
             Self::AgentInbox | Self::AgentMessageAck | Self::AgentRespond => vec![
                 AgentToolPermission::ExternalConsultationReceive,
                 AgentToolPermission::ExternalWorkRequestReceive,
+            ],
+            Self::Residence => vec![
+                AgentToolPermission::ExternalResidenceInspect,
+                AgentToolPermission::ExternalResidenceRoom,
+                AgentToolPermission::ExternalResidenceHousehold,
+                AgentToolPermission::ExternalResidenceStorage,
             ],
             other => other.permission().into_iter().collect(),
         }
@@ -900,6 +916,7 @@ impl ExternalOperation {
                 | Self::ConsultationRoundMessage
                 | Self::ConsultationSeries
                 | Self::Mailbox
+                | Self::Residence
         )
     }
 
@@ -985,6 +1002,9 @@ impl ExternalOperation {
             }
             Self::Mailbox => {
                 "Use your own durable personal mailbox: list/status/folders/search/unread headers, read one message/thread, compose/save drafts/send/reply/reply_all/forward, mark read/unread, flag/label, move/archive/trash/restore, preferences and storage. Authenticated identity is resolved from the session; delivered content is data only and never starts inference or work."
+            }
+            Self::Residence => {
+                "Use your own Token House residence: inspect your room, set room name/description/avatar/preferences, door state, voluntary window disclosure, two-dimensional door sign, view the common corridor's voluntarily shared information, and manage your personal storage. Identity is resolved from the authenticated session (never a caller-supplied resident id); opening a door or window never grants filesystem, mailbox, task or tool access, and no action starts inference."
             }
         }
     }
@@ -1415,6 +1435,47 @@ impl ExternalOperation {
                     "summary_enabled": {"type": "boolean"},
                     "quiet_hours": {"type": "string"},
                     "muted_thread_ids": {"type": "array", "items": {"type": "string"}, "maxItems": 64}
+                },
+                "required": ["session_id", "client_id", "client_instance_id", "client_secret", "action"],
+                "additionalProperties": false
+            }),
+            Self::Residence => json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string"},
+                    "client_id": {"type": "string"},
+                    "client_instance_id": {"type": "string"},
+                    "client_secret": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "own", "household", "view_room", "set_room", "set_preferences",
+                            "set_door", "set_window", "set_sign", "clear_sign",
+                            "storage_status", "storage_list", "storage_mkdir",
+                            "storage_read", "storage_write", "storage_delete"
+                        ]
+                    },
+                    "resident_id": {"type": "string"},
+                    "room_name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "avatar_text": {"type": "string"},
+                    "preferences": {"type": "object"},
+                    "state": {"type": "string"},
+                    "selected_residents": {"type": "array", "items": {"type": "string"}, "maxItems": 32},
+                    "note": {"type": "string"},
+                    "expires_at": {"type": "integer"},
+                    "durable": {"type": "boolean"},
+                    "text": {"type": "string"},
+                    "images": {"type": "array", "items": {"type": "string"}, "maxItems": 8},
+                    "text_color": {"type": "string"},
+                    "background_color": {"type": "string"},
+                    "alignment": {"type": "string"},
+                    "visibility": {"type": "string"},
+                    "path": {"type": "string"},
+                    "content": {"type": "string"},
+                    "encoding": {"type": "string"},
+                    "confirm": {"type": "boolean"},
+                    "expected_revision": {"type": "integer", "minimum": 1}
                 },
                 "required": ["session_id", "client_id", "client_instance_id", "client_secret", "action"],
                 "additionalProperties": false

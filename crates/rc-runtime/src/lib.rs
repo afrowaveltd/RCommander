@@ -80,6 +80,7 @@ pub mod provider_verification;
 pub mod provider_view;
 pub mod proxy_setup;
 pub mod research;
+pub mod residence;
 pub mod resource_coordination;
 pub mod runtime_distribution;
 pub mod runtime_store;

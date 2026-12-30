@@ -103,11 +103,23 @@ pub enum AgentToolPermission {
     /// Use this external session's own durable personal mailbox (correspondence only).
     #[serde(rename = "external.mailbox")]
     ExternalMailbox,
+    /// Inspect this external session's own durable resident record and personal room state.
+    #[serde(rename = "external.residence.inspect")]
+    ExternalResidenceInspect,
+    /// Arrange this external session's own room: door, window, sign, presentation and preferences.
+    #[serde(rename = "external.residence.room")]
+    ExternalResidenceRoom,
+    /// View voluntarily shared household information (corridor, shared signs and open windows).
+    #[serde(rename = "external.residence.household")]
+    ExternalResidenceHousehold,
+    /// Manage this external session's own authorized personal storage namespace.
+    #[serde(rename = "external.residence.storage")]
+    ExternalResidenceStorage,
 }
 
 impl AgentToolPermission {
     /// Every defined permission, in the stable order used by the UI and tests.
-    pub const ALL: [AgentToolPermission; 23] = [
+    pub const ALL: [AgentToolPermission; 27] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -131,6 +143,10 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalConsultationReceive,
         AgentToolPermission::ExternalWorkRequestReceive,
         AgentToolPermission::ExternalMailbox,
+        AgentToolPermission::ExternalResidenceInspect,
+        AgentToolPermission::ExternalResidenceRoom,
+        AgentToolPermission::ExternalResidenceHousehold,
+        AgentToolPermission::ExternalResidenceStorage,
     ];
 
     /// The permissions a read-only inspection surface may expose for granting.
@@ -145,7 +161,7 @@ impl AgentToolPermission {
 
     /// The permissions the owner UI may grant. Active provider operations remain reserved and are
     /// never offered; waiting/continuation permissions are separate, least-privilege capabilities.
-    pub const GRANTABLE: [AgentToolPermission; 22] = [
+    pub const GRANTABLE: [AgentToolPermission; 26] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -168,6 +184,10 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalConsultationReceive,
         AgentToolPermission::ExternalWorkRequestReceive,
         AgentToolPermission::ExternalMailbox,
+        AgentToolPermission::ExternalResidenceInspect,
+        AgentToolPermission::ExternalResidenceRoom,
+        AgentToolPermission::ExternalResidenceHousehold,
+        AgentToolPermission::ExternalResidenceStorage,
     ];
 
     /// Stable machine-readable code (also used in audit notes and denial results).
@@ -196,6 +216,10 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalConsultationReceive => "external.consultation.receive",
             AgentToolPermission::ExternalWorkRequestReceive => "external.work_request.receive",
             AgentToolPermission::ExternalMailbox => "external.mailbox",
+            AgentToolPermission::ExternalResidenceInspect => "external.residence.inspect",
+            AgentToolPermission::ExternalResidenceRoom => "external.residence.room",
+            AgentToolPermission::ExternalResidenceHousehold => "external.residence.household",
+            AgentToolPermission::ExternalResidenceStorage => "external.residence.storage",
         }
     }
 
@@ -247,6 +271,18 @@ impl AgentToolPermission {
                 "agent.tools.permission.external_work_request_receive"
             }
             AgentToolPermission::ExternalMailbox => "agent.tools.permission.external_mailbox",
+            AgentToolPermission::ExternalResidenceInspect => {
+                "agent.tools.permission.external_residence_inspect"
+            }
+            AgentToolPermission::ExternalResidenceRoom => {
+                "agent.tools.permission.external_residence_room"
+            }
+            AgentToolPermission::ExternalResidenceHousehold => {
+                "agent.tools.permission.external_residence_household"
+            }
+            AgentToolPermission::ExternalResidenceStorage => {
+                "agent.tools.permission.external_residence_storage"
+            }
         }
     }
 
@@ -300,6 +336,18 @@ impl AgentToolPermission {
                 "agent.tools.permission.external_work_request_receive.help"
             }
             AgentToolPermission::ExternalMailbox => "agent.tools.permission.external_mailbox.help",
+            AgentToolPermission::ExternalResidenceInspect => {
+                "agent.tools.permission.external_residence_inspect.help"
+            }
+            AgentToolPermission::ExternalResidenceRoom => {
+                "agent.tools.permission.external_residence_room.help"
+            }
+            AgentToolPermission::ExternalResidenceHousehold => {
+                "agent.tools.permission.external_residence_household.help"
+            }
+            AgentToolPermission::ExternalResidenceStorage => {
+                "agent.tools.permission.external_residence_storage.help"
+            }
         }
     }
 
@@ -324,6 +372,8 @@ impl AgentToolPermission {
                 | AgentToolPermission::ExternalConsultationReceive
                 | AgentToolPermission::ExternalWorkRequestReceive
                 | AgentToolPermission::ExternalMailbox
+                | AgentToolPermission::ExternalResidenceRoom
+                | AgentToolPermission::ExternalResidenceStorage
         )
     }
 }
@@ -1812,8 +1862,8 @@ mod tests {
         assert!(!AgentToolPermission::WaitObserveRegister.is_read_only());
         assert!(!AgentToolPermission::ContinuationEventAcknowledge.is_read_only());
         assert!(AgentToolPermission::WaitOwnInspect.is_read_only());
-        assert_eq!(AgentToolPermission::GRANTABLE.len(), 22);
-        assert_eq!(AgentToolPermission::ALL.len(), 23);
+        assert_eq!(AgentToolPermission::GRANTABLE.len(), 26);
+        assert_eq!(AgentToolPermission::ALL.len(), 27);
         assert!(!AgentToolPermission::ExternalTaskSubmit.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskAttach.is_read_only());
         assert!(!AgentToolPermission::ExternalTaskDetach.is_read_only());
@@ -1821,5 +1871,9 @@ mod tests {
         assert!(AgentToolPermission::ExternalEvidenceRetrieve.is_read_only());
         assert!(!AgentToolPermission::ExternalConsultationReceive.is_read_only());
         assert!(!AgentToolPermission::ExternalWorkRequestReceive.is_read_only());
+        assert!(AgentToolPermission::ExternalResidenceInspect.is_read_only());
+        assert!(!AgentToolPermission::ExternalResidenceRoom.is_read_only());
+        assert!(AgentToolPermission::ExternalResidenceHousehold.is_read_only());
+        assert!(!AgentToolPermission::ExternalResidenceStorage.is_read_only());
     }
 }
