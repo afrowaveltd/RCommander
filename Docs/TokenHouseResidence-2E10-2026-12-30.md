@@ -1,5 +1,11 @@
 # Token House — Residential Foundations and Personal Rooms (Milestone 2E.10)
 
+> **Update 30 December 2026 (AM.5/AM.6):** a fifth Token House memory surface and a new
+> action-discriminated MCP tool `rc_memory` were added (29 tools total, 31 agent permissions,
+> 23 external-grantable). Residence contracts below are unchanged; see
+> [PersonalMemory-AM5-AM6-2026-12-30.md](PersonalMemory-AM5-AM6-2026-12-30.md). The residence
+> counts in this historical 2E.10 document describe that milestone.
+
 Date: 2026-12-30
 Status: implemented and local-fixture verified; final gate/CI evidence recorded in
 `ImplementationStatus.md` and `DevelopmentHandoff.md`.

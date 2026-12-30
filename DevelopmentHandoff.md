@@ -1,3 +1,111 @@
+# 2026-12-30 — Milestone AM.5 / AM.6 handoff (Personal Memory, Chronicle and Memory Album)
+
+**Goal.** Give Token House inhabitants the foundations of their own autobiographical memory,
+following the owner's principle that we provide capabilities and residents decide how, when and
+whether to use them: a typed storage-independent memory service with explicit adapters (bundled
+SQLite first), AM.6 Personal Chronicle, an optional Memory Album, the owner-directed reversible
+`put_to_backend` set-aside, factual personal history, scoped revocable reminiscence, household
+portability/backup integration, and compact Rust/MCP/CLI/Token House UI interfaces with EN/CS/AR
+localization. Step 0 completed first: 2E.11 PR #102 checks `52796057430`/`52796057465` succeeded
+and 2E.11 was integrated into `main` at `271bdf87`; branch `feat/2e11-household` was removed;
+new branch `feat/am5-am6-memory` was created from integrated main.
+
+**Branch/commits.** Branch `feat/am5-am6-memory` (from integrated `main` at `db2526ae`). Commits:
+`53ff5c40` (typed memory service, schema v13, household portability), `c1fe70a1` (MCP, owner CLI, Token House UI, locales, tests), and this documentation commit. PR: PENDING_PR. Preserved unrelated untracked
+`hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` (not committed).
+
+**Changed files.**
+- New: `crates/rc-runtime/src/memory.rs`, `crates/rc-runtime/src/memory/tests.rs`;
+  `crates/rcommander/src/memory_cli.rs`, `crates/rcommander/src/model/memory.rs`,
+  `crates/rcommander/src/ui/memory_view.rs`, `crates/rcommander/tests/memory_portability.rs`,
+  `Docs/PersonalMemory-AM5-AM6-2026-12-30.md`.
+- Modified: `crates/rc-runtime/src/session_store.rs` (schema 13, seven memory tables),
+  `crates/rc-runtime/src/lib.rs`; `crates/rc-runtime/src/household/{mod.rs,package.rs,tests.rs}`
+  (memory tables in preservation, package format 2 with v1 compatibility, memory adoption/package/
+  old-package tests); `crates/rc-runtime/src/mailbox/tests.rs` (schema 13); `crates/rc-runtime/src/
+  external_sessions.rs` (`rc_memory` operation/permissions/schema); `crates/rc-core/src/agent_tools.rs`
+  (4 memory permissions; 31 total / 30 grantable); `crates/rcommander/src/{lib.rs,main.rs,
+  external_mcp.rs}` (CLI entry/help, 34 memory MCP actions, 29 tools); `crates/rcommander/src/
+  model/{mod.rs,memory.rs}`, `crates/rcommander/src/ui/{mod.rs,app.rs,home_view.rs,memory_view.rs}`
+  (Token House memory window); `crates/rcommander/tests/external_sessions_mcp.rs` (29 tools, new
+  memory MCP test); EN/CS/AR locales in both byte-identical trees (132 `memory.*` + 8 permission
+  keys); documentation updates (`Docs/PersonalChronicle-2026-12-28.md`,
+  `Docs/TokenHouseFutureArchitecture-2026-12-30.md`, `Docs/HouseholdPreservation-2E11-2026-12-30.md`,
+  `Docs/TokenHouseResidence-2E10-2026-12-30.md`, `Docs/ExternalSessions-2E5-2026-12-28.md`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, this file).
+
+**Decisions.**
+- One typed `MemoryService<B: MemoryBackend>` and bundled SQLite adapter over the existing
+  `SqliteTaskStore`/session DB (schema v13). No second store/authority, no raw SQL or database
+  credentials exposed; records carry SHA-256 `record_digest` seals and optimistic
+  `record_revision` checks inside atomic transactions.
+- Personal scope is implemented fully; project/team/community/owner-instruction/operational-
+  evidence/conversation-record scopes are named/documented only and rejected for storage
+  (`memory_scope_not_supported`). Memory content is `data_only` and never grants authority,
+  instruction priority or automatic context.
+
+- AM.6 offers are voluntary (pending/deferred never searched); revisions/corrections preserve
+  history and attribution (owner corrections attributed to owner); independent interpretations
+  are never auto-reconciled; forget is explicit, permission/confirmation-gated, deletes live
+  entry/versions/links/shares and leaves a non-content tombstone with documented backup/snapshot
+  implications.
+- `put_to_backend` is a reversible set-aside with optional reminder, excluded from ordinary
+  search/active album references, no expiry/auto-restore/waiting period; archive browse/restore
+  and separate forget remain explicit. Documented in `Docs/PersonalMemory-AM5-AM6-2026-12-30.md`
+  as owner-directed design decision.
+- Memory Album (owner proposal) is implemented as optional resident albums with memories and
+  artifact references, annotations/tags/ordering, explicit availability, duplicate references
+  without copying memories, and item removal distinct from memory deletion; recorded as
+  owner-directed decision.
+- Scoped sharing is a revocable view (memory/version, exact fragment, or album with artifacts
+  redacted), never a grant of archive access, never a merge, no inference; delivered copies are
+  distinct and not automated.
+- `HouseholdRuntime::memory_service()` follows 2E.11 portable storage; memory tables added to
+  household snapshots/packages; package format version 2, minimum 1; older packages may omit
+  new tables only when current counts are zero. Adoption rebinding updates memory records and
+  nested sealed version snapshots.
+- UI shows only the profile's own human resident; agents use authenticated MCP/CLI. MCP tool
+  `rc_memory` is action-discriminated with four permissions; permission denial includes
+  `required_permission`; forget requires confirm=true.
+
+**Tests and validation.**
+- Focused (Windows 11, `--locked --offline`, `RCOMMANDER_CONFIG_DIR` unset): `rc-runtime
+  memory::tests` 7/7; `household::tests` 18/18; `rc-core agent_tools` 9/9; `external_sessions`
+  13/13; `rcommander model::memory::tests` 1/1; `ui::memory_view::tests` 1/1; `i18n_keys` 5/5;
+  `memory_portability` 1/1; `external_sessions_mcp` 9/9 (including new separate-process memory
+  MCP test).
+- `cargo fmt --all --check` — exit 0.
+- `cargo test --locked --offline --workspace --no-fail-fast` — 95 suites, 4 895 passed,
+  0 failed, 45 ignored (exit 0).
+- `cargo test --locked --offline --workspace --all-targets --no-fail-fast` — 81 suites, 4 872
+  passed, 0 failed, 45 ignored (exit 0).
+- `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo build --locked --offline --workspace --release` — exit 0 (6m 24s / 385 s).
+- WSL Debian focused validation (same revision, `--locked --offline`, exit 0): `memory::tests` 7/7, `household::tests` 18/18, `model::memory::tests` 1/1, `ui::memory_view::tests` 1/1, `memory_portability` 1/1, `external_sessions_mcp separate_process_memory_mcp` 1/1.
+- Local Ollama live validation was not performed (optional; no inference or private profile
+  accessed).
+
+**Deliverables.** Typed memory service + SQLite adapter; Chronicle/Album/put_to_backend and
+sharing APIs; MCP `rc_memory`; owner CLI `rcommander memory`; Token House **Personal Memory &
+Album** window; schema v13 migration; household package format 2 + backward compatibility;
+EN/CS/AR strings; docs and evidence.
+
+**Known risks / unverified behavior / blockers.** Non-personal scopes, PostgreSQL/shared
+adapters, semantic retrieval, automatic context/consolidation, delivered-copy mailbox workflow
+and active runtime telemetry remain deferred as documented. UI share creation covers whole/
+fragment memories for the owner resident; album sharing and version pinning are CLI/MCP/service
+only. Forgetting does not rewrite older snapshots/packages (explicit operator deletion needed for
+physical erasure from backups). Optional live Ollama validation not performed. Hosted CI for the
+new PR is pending push/PR opening at handoff update time; see final integration state below.
+
+**Next recommended step.** Push `feat/am5-am6-memory`, open PR, monitor required hosted CI to
+completion (Windows authentication guard, Linux workspace, wallet regressions), then integrate
+into `main` and delete the short-lived branch when green; continue with the next approved
+roadmap slice (ORD.1 and remaining Token House/AM follow-ups) with non-personal memory scopes
+and additional adapters only under separately approved scope.
+
+---
+
 # 2026-12-30 — Milestone 2E.11 handoff (Household Preservation, Recovery & Portability)
 
 **Goal.** Preserve continuity of the household and its residents across operating systems,
