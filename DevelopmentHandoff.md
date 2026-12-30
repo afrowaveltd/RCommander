@@ -8,7 +8,7 @@ automatic snapshots, explicit verification/recovery, an owner CLI and a native T
 section, and document (without implementing) parcel box, memory offering, hierarchical addressing
 and security-before-federation.
 
-**Branch/commits.** Branch `feat/2e11-household`: `e4a39fe0` (cross-platform lock, lease, portable package, snapshots, recovery, 16 focused tests), `02dd7969` (household CLI, MCP lease guard, Token House preservation section, EN/CS/AR locales, integration tests), followed by this documentation commit. Integrated into `main` at MERGE_PENDING and deleted locally/remotely. Preserved unrelated untracked
+**Branch/commits.** Branch `feat/2e11-household`: `e4a39fe0` (cross-platform lock, lease, portable package, snapshots, recovery, 16 focused tests), `02dd7969` (household CLI, MCP lease guard, Token House preservation section, EN/CS/AR locales, integration tests), `23be0bb6` (documentation and validation evidence), followed by this CI-blocker documentation update. **Not merged into `main` yet**: PR #102 remains open because hosted CI runs stayed queued externally with no runner assigned (see Hosted CI below); merge and delete the branch when the required checks pass. Preserved unrelated untracked
 `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` (not committed).
 
 **Changed files.**
@@ -79,7 +79,7 @@ and security-before-federation.
   `ui::home_view::tests` 2/2; `household_portability` 1/1.
 - Live cross-OS: Windows package → WSL Debian restore → Linux package → Windows restore, same
   household/resident ids, room, personal file, mailbox message, SOUL and verified snapshot.
-- Hosted CI: CI_PENDING.
+- Hosted CI: **pending external queue** — PR #102 (`23be0bb6`); Quality gates run `52790228272`, Wallet regressions run `52790228257` and manual dispatch run `52795703541` stayed `queued` with no runner assigned (repeated checks over ~45 minutes; Actions enabled, repository public, GitHub status operational). PR and branch left open for merge only after green hosted checks.
 
 **Known risks / unverified.** No always-on OS snapshot service (processes trigger snapshots;
 external scheduler can call `household snapshot auto --confirm`); external programs writing
