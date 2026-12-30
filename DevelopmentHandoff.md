@@ -11,7 +11,7 @@ identity, task, messaging, scheduler, permission, session, memory or network ser
 - `9f3c1053` — residence domain, schema v12, permissions, focused domain tests.
 - `0f77244a` — `rc_residence` MCP tool, owner CLI, separate-process MCP test.
 - `3c4beff6` — native Token House window, UI model, EN/CS/AR locales, render/localization tests.
-- Documentation/handoff commit follows this file (tip of the branch).
+- `ec75780e` — documentation and handoff.
 
 **Changed files.**
 - New: `crates/rc-runtime/src/residence.rs` (+ `residence/tests.rs`),
