@@ -315,6 +315,24 @@ fn validate_manifest(manifest: &PackageManifest) -> Result<(), HouseholdError> {
     Ok(())
 }
 
+/// Compatibility of a package's declared table counts with the current migrated schema. New
+/// household-owned tables that did not exist in an older package (for example memory tables in
+/// 2E.11 packages) are allowed only when the migrated current count is zero, so an older package
+/// can never hide or inject rows in newer tables.
+fn tables_compatible(declared: &BTreeMap<String, u64>, actual: &BTreeMap<String, u64>) -> bool {
+    for (table, expected) in declared {
+        if actual.get(table) != Some(expected) {
+            return false;
+        }
+    }
+    for (table, count) in actual {
+        if !declared.contains_key(table) && *count != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 fn read_zip_member<R: Read + std::io::Seek>(
     archive: &mut zip::ZipArchive<R>,
     index: usize,
@@ -608,7 +626,7 @@ pub fn verify_package(path: &Path) -> Result<PackageVerification, HouseholdError
         }
         verify_quick_check(&store)?;
         let counts = household_table_counts(&store)?;
-        if counts != manifest.contents.tables {
+        if !tables_compatible(&manifest.contents.tables, &counts) {
             return Err(package_error(
                 "Package table counts do not match the manifest.",
             ));
@@ -865,6 +883,29 @@ fn copy_household_tables(
                         "profile_id".to_string(),
                         serde_json::Value::String(destination_profile_id.to_string()),
                     );
+                    // Memory versions embed a sealed memory snapshot that also carries the
+                    // household/profile binding; rebind it before sealing the outer version.
+                    if let Some(snapshot) = unsigned
+                        .get_mut("snapshot")
+                        .and_then(serde_json::Value::as_object_mut)
+                        && snapshot.contains_key("profile_id")
+                    {
+                        snapshot.insert(
+                            "profile_id".to_string(),
+                            serde_json::Value::String(destination_profile_id.to_string()),
+                        );
+                        let mut snapshot_unsigned = snapshot.clone();
+                        snapshot_unsigned.remove("record_digest");
+                        let snapshot_digest = hash_bytes(
+                            &serde_json::to_vec(&serde_json::Value::Object(snapshot_unsigned))
+                                .unwrap_or_default(),
+                            Algorithm::Sha256,
+                        );
+                        snapshot.insert(
+                            "record_digest".to_string(),
+                            serde_json::Value::String(snapshot_digest),
+                        );
+                    }
                     rebound_digest = hash_bytes(
                         &serde_json::to_vec(&serde_json::Value::Object(unsigned.clone()))
                             .unwrap_or_default(),
@@ -1523,7 +1564,7 @@ pub fn restore_package(
             .map_err(HouseholdError::from)?;
             verify_quick_check(&store)?;
             let counts = household_table_counts(&store)?;
-            if counts != verification.tables {
+            if !tables_compatible(&verification.tables, &counts) {
                 return Err(HouseholdError::new(
                     "household_package_invalid",
                     "Staged household table counts do not match the verified package.",

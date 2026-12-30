@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 pub const HOUSEHOLD_FORMAT_VERSION: u32 = 1;
 pub const HOUSEHOLD_PACKAGE_FORMAT: &str = "rcommander-household-package";
-pub const HOUSEHOLD_PACKAGE_VERSION: u32 = 1;
+pub const HOUSEHOLD_PACKAGE_VERSION: u32 = 2;
 pub const HOUSEHOLD_MANIFEST_FILE: &str = "household.json";
 pub const LEGACY_MANIFEST_FILE: &str = "household-manifest.json";
 pub const HOUSEHOLD_DATABASE_FILE: &str = "household.sqlite3";
@@ -59,6 +59,13 @@ pub const HOUSEHOLD_TABLES: &[&str] = &[
     "mailbox_drafts",
     "mailbox_preferences",
     "mailbox_idempotency",
+    "memory_entries",
+    "memory_versions",
+    "memory_offers",
+    "memory_albums",
+    "memory_links",
+    "memory_shares",
+    "memory_tombstones",
 ];
 
 /// Precise, secret-free inventory shown in package manifests, previews and status.
@@ -72,7 +79,7 @@ pub const HOUSEHOLD_EXCLUDED: &[&str] = &[
 ];
 
 pub const HOUSEHOLD_UNSUPPORTED: &[&str] = &[
-    "AM.5/AM.6 personal memory store (not implemented; SOUL private memory namespace references only)",
+    "non-personal memory scopes, PostgreSQL/shared memory adapters and future federated knowledge sources (designed in AM.5, not implemented)",
     "external network/mail transport and federation state",
 ];
 

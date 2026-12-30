@@ -66,6 +66,7 @@ pub mod llama_cpp;
 pub mod local_service;
 pub mod mailbox;
 pub mod maintenance;
+pub mod memory;
 pub mod model_install;
 pub mod model_library;
 pub mod model_remove;
