@@ -36,6 +36,15 @@ enum HomeAction {
     RemoveArm(String),
     RemoveConfirm(String),
     RemoveCancel,
+    HouseholdRefresh,
+    HouseholdStorageApply,
+    HouseholdMoveOut,
+    HouseholdVerify,
+    HouseholdPreview,
+    HouseholdMoveIn,
+    HouseholdSnapshotNow,
+    HouseholdSavePolicy,
+    HouseholdRecover,
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
@@ -56,6 +65,8 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
                 draw_own_room(ui, model, palette, &mut actions);
                 ui.separator();
                 draw_administration(ui, model, palette, &mut actions);
+                ui.separator();
+                draw_household(ui, model, palette, &mut actions);
             });
             let _ = rtl;
             apply(model, actions);
@@ -159,6 +170,33 @@ fn apply(model: &mut Model, actions: Vec<HomeAction>) {
             }
             HomeAction::RemoveCancel => {
                 model.home.remove_armed = None;
+            }
+            HomeAction::HouseholdRefresh => {
+                model.household_refresh_ui(chrono::Local::now().timestamp());
+            }
+            HomeAction::HouseholdStorageApply => {
+                model.household_storage_apply();
+            }
+            HomeAction::HouseholdMoveOut => {
+                model.household_move_out();
+            }
+            HomeAction::HouseholdVerify => {
+                model.household_verify_package();
+            }
+            HomeAction::HouseholdPreview => {
+                model.household_preview_restore();
+            }
+            HomeAction::HouseholdMoveIn => {
+                model.household_move_in();
+            }
+            HomeAction::HouseholdSnapshotNow => {
+                model.household_snapshot_now();
+            }
+            HomeAction::HouseholdSavePolicy => {
+                model.household_save_snapshot_policy();
+            }
+            HomeAction::HouseholdRecover => {
+                model.household_recover();
             }
         }
     }
@@ -1125,6 +1163,257 @@ fn draw_administration(
             actions.push(HomeAction::AdminCreate);
         }
     });
+}
+
+fn draw_household(
+    ui: &mut egui::Ui,
+    model: &mut Model,
+    palette: &Palette,
+    actions: &mut Vec<HomeAction>,
+) {
+    ui.heading(model.t("residence.household.title"));
+    ui.label(egui::RichText::new(model.t("residence.household.explain")).color(palette.hidden));
+    if let Some((code, message)) = &model.home.household_error {
+        ui.label(egui::RichText::new(format!("{code}: {message}")).color(palette.warning));
+    }
+    let mut header_action: Option<HomeAction> = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("residence.refresh")).clicked() {
+            header_action = Some(HomeAction::HouseholdRefresh);
+        }
+        if ui.button(model.t("residence.household.recover")).clicked() {
+            header_action = Some(HomeAction::HouseholdRecover);
+        }
+    });
+    if let Some(action) = header_action {
+        actions.push(action);
+    }
+    if let Some(status) = model.home.household_status.clone() {
+        ui.label(
+            egui::RichText::new(format!(
+                "{}: {}",
+                model.t("residence.household.identity"),
+                status.household_id.as_deref().unwrap_or("—")
+            ))
+            .strong(),
+        );
+        ui.label(format!(
+            "{}: {} · {}",
+            model.t("residence.household.mode"),
+            model.t(&format!("residence.household.mode.{}", status.storage_mode)),
+            status.storage_path.as_deref().unwrap_or("—")
+        ));
+        ui.label(model.tf(
+            "residence.household.counts",
+            &[
+                ("residents", &status.residents.to_string()),
+                ("rooms", &status.rooms.to_string()),
+                ("mailboxes", &status.mailboxes.to_string()),
+                ("messages", &status.messages.to_string()),
+                ("files", &status.personal_files.to_string()),
+                ("bytes", &status.personal_bytes.to_string()),
+            ],
+        ));
+        if status.lease.open || status.lease.unclean {
+            ui.label(
+                egui::RichText::new(model.tf(
+                    "residence.household.lease",
+                    &[
+                        ("participants", &status.lease.participants.to_string()),
+                        (
+                            "state",
+                            &model.t(if status.lease.unclean {
+                                "residence.household.lease.unclean"
+                            } else {
+                                "residence.household.lease.open"
+                            }),
+                        ),
+                    ],
+                ))
+                .color(if status.lease.unclean {
+                    palette.warning
+                } else {
+                    palette.hidden
+                }),
+            );
+        }
+        let snapshot = &status.snapshots;
+        ui.label(
+            egui::RichText::new(model.tf(
+                "residence.household.snapshot_health",
+                &[
+                    (
+                        "state",
+                        &model.t(if snapshot.healthy {
+                            "residence.household.snapshot_healthy"
+                        } else if snapshot.recovery_available {
+                            "residence.household.snapshot_warning"
+                        } else {
+                            "residence.household.snapshot_none"
+                        }),
+                    ),
+                    ("count", &snapshot.snapshots.len().to_string()),
+                    ("bytes", &snapshot.total_bytes.to_string()),
+                ],
+            ))
+            .color(if snapshot.healthy {
+                palette.directory
+            } else {
+                palette.warning
+            }),
+        );
+        if let Some(age) = snapshot.age_seconds {
+            ui.label(
+                egui::RichText::new(model.tf(
+                    "residence.household.snapshot_age",
+                    &[
+                        ("age", &age.to_string()),
+                        ("target", &snapshot.rpo_target_seconds.to_string()),
+                    ],
+                ))
+                .color(palette.hidden),
+            );
+        }
+        for warning in &status.warnings {
+            ui.label(egui::RichText::new(format!("⚠ {warning}")).color(palette.warning));
+        }
+    }
+
+    ui.separator();
+    ui.label(egui::RichText::new(model.t("residence.household.storage_heading")).strong());
+    ui.label(
+        egui::RichText::new(model.t("residence.household.storage_help")).color(palette.hidden),
+    );
+    ui.horizontal(|ui| {
+        ui.label(model.t("residence.storage.path"));
+        ui.text_edit_singleline(&mut model.home.household_storage_input);
+    });
+    ui.horizontal_wrapped(|ui| {
+        let adopt_label = model.t("residence.household.adopt_profile");
+        ui.checkbox(&mut model.home.household_adopt_profile, adopt_label);
+        let confirm_label = model.t("residence.household.confirm");
+        ui.checkbox(&mut model.home.household_confirm, confirm_label);
+    });
+    if ui
+        .button(model.t("residence.household.storage_apply"))
+        .clicked()
+    {
+        actions.push(HomeAction::HouseholdStorageApply);
+    }
+
+    ui.separator();
+    ui.label(egui::RichText::new(model.t("residence.household.relocate_heading")).strong());
+    ui.label(
+        egui::RichText::new(model.t("residence.household.relocate_help")).color(palette.hidden),
+    );
+    ui.horizontal(|ui| {
+        ui.label(model.t("residence.household.package_path"));
+        ui.text_edit_singleline(&mut model.home.household_package_input);
+    });
+    ui.horizontal(|ui| {
+        ui.label(model.t("residence.household.target_storage"));
+        ui.text_edit_singleline(&mut model.home.household_target_storage_input);
+    });
+    let mut relocation_action: Option<HomeAction> = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("residence.household.move_out")).clicked() {
+            relocation_action = Some(HomeAction::HouseholdMoveOut);
+        }
+        if ui.button(model.t("residence.household.verify")).clicked() {
+            relocation_action = Some(HomeAction::HouseholdVerify);
+        }
+        if ui.button(model.t("residence.household.preview")).clicked() {
+            relocation_action = Some(HomeAction::HouseholdPreview);
+        }
+        if ui.button(model.t("residence.household.move_in")).clicked() {
+            relocation_action = Some(HomeAction::HouseholdMoveIn);
+        }
+    });
+    if let Some(action) = relocation_action {
+        actions.push(action);
+    }
+    if let Some(verification) = &model.home.household_verification {
+        ui.label(
+            egui::RichText::new(model.tf(
+                "residence.household.verified",
+                &[
+                    ("household", &verification.household_id),
+                    ("files", &verification.files.to_string()),
+                    ("bytes", &verification.extracted_bytes.to_string()),
+                    ("schema", &verification.session_schema_version.to_string()),
+                ],
+            ))
+            .color(palette.directory),
+        );
+    }
+    if let Some(preview) = &model.home.household_preview {
+        ui.label(
+            egui::RichText::new(model.tf(
+                "residence.household.preview_summary",
+                &[
+                    ("household", &preview.verification.household_id),
+                    (
+                        "can",
+                        &model.t(if preview.can_restore {
+                            "residence.household.preview_can"
+                        } else {
+                            "residence.household.preview_cannot"
+                        }),
+                    ),
+                ],
+            ))
+            .strong(),
+        );
+        for conflict in &preview.conflicts {
+            ui.label(egui::RichText::new(format!("⚠ {conflict}")).color(palette.warning));
+        }
+        for requirement in &preview.requirements {
+            ui.label(egui::RichText::new(format!("• {requirement}")).color(palette.hidden));
+        }
+    }
+
+    ui.separator();
+    ui.label(egui::RichText::new(model.t("residence.household.snapshot_heading")).strong());
+    ui.label(
+        egui::RichText::new(model.t("residence.household.snapshot_help")).color(palette.hidden),
+    );
+    let snapshot_enabled_label = model.t("residence.household.snapshot_enabled");
+    ui.checkbox(
+        &mut model.home.household_snapshot_enabled,
+        snapshot_enabled_label,
+    );
+    ui.horizontal_wrapped(|ui| {
+        ui.label(model.t("residence.household.snapshot_interval"));
+        ui.text_edit_singleline(&mut model.home.household_snapshot_interval);
+        ui.label(model.t("residence.household.snapshot_hourly"));
+        ui.text_edit_singleline(&mut model.home.household_snapshot_hourly);
+        ui.label(model.t("residence.household.snapshot_daily"));
+        ui.text_edit_singleline(&mut model.home.household_snapshot_daily);
+        ui.label(model.t("residence.household.snapshot_weekly"));
+        ui.text_edit_singleline(&mut model.home.household_snapshot_weekly);
+        ui.label(model.t("residence.household.snapshot_pre_keep"));
+        ui.text_edit_singleline(&mut model.home.household_snapshot_pre_keep);
+    });
+    let mut snapshot_action: Option<HomeAction> = None;
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .button(model.t("residence.household.snapshot_save"))
+            .clicked()
+        {
+            snapshot_action = Some(HomeAction::HouseholdSavePolicy);
+        }
+        if ui
+            .button(model.t("residence.household.snapshot_now"))
+            .clicked()
+        {
+            snapshot_action = Some(HomeAction::HouseholdSnapshotNow);
+        }
+    });
+    if let Some(action) = snapshot_action {
+        actions.push(action);
+    }
+    ui.label(egui::RichText::new(model.t("residence.household.excluded")).color(palette.hidden));
+    let _ = actions;
 }
 
 #[cfg(test)]

@@ -74,6 +74,26 @@ pub struct HomeUi {
     pub remove_armed: Option<String>,
     pub remove_files: bool,
     pub thumbnails: BTreeMap<String, egui::TextureHandle>,
+
+    /// Household preservation, recovery and portability panel state (2E.11).
+    pub household_status: Option<rc_runtime::household::HouseholdStatus>,
+    pub household_error: Option<(String, String)>,
+    pub household_storage_input: String,
+    pub household_adopt_profile: bool,
+    pub household_confirm: bool,
+    pub household_package_input: String,
+    pub household_target_storage_input: String,
+    pub household_snapshot_input: String,
+    pub household_verification: Option<rc_runtime::household::package::PackageVerification>,
+    pub household_preview: Option<rc_runtime::household::package::RestorePreview>,
+    pub household_snapshot_enabled: bool,
+    pub household_snapshot_interval: String,
+    pub household_snapshot_hourly: String,
+    pub household_snapshot_daily: String,
+    pub household_snapshot_weekly: String,
+    pub household_snapshot_pre_keep: String,
+    pub household_policy_loaded: bool,
+    pub household_last_tick_at: Option<i64>,
 }
 
 impl Default for HomeUi {
@@ -126,6 +146,24 @@ impl Default for HomeUi {
             remove_armed: None,
             remove_files: false,
             thumbnails: BTreeMap::new(),
+            household_status: None,
+            household_error: None,
+            household_storage_input: String::new(),
+            household_adopt_profile: false,
+            household_confirm: false,
+            household_package_input: String::new(),
+            household_target_storage_input: String::new(),
+            household_snapshot_input: String::new(),
+            household_verification: None,
+            household_preview: None,
+            household_snapshot_enabled: true,
+            household_snapshot_interval: "3600".into(),
+            household_snapshot_hourly: "2".into(),
+            household_snapshot_daily: "2".into(),
+            household_snapshot_weekly: "1".into(),
+            household_snapshot_pre_keep: "1".into(),
+            household_policy_loaded: false,
+            household_last_tick_at: None,
         }
     }
 }
@@ -185,7 +223,18 @@ impl Model {
     /// the window is closed, revoked, expired or the application restarts.
     pub fn home_service(&mut self) -> Option<ResidenceService> {
         if let Some(service) = &self.home_residence_service {
-            return Some(service.clone());
+            // A resumed hibernation or crashed peer may have invalidated our participation
+            // lease; refuse further household work until explicit verified recovery.
+            if let Ok(runtime) = self.household_runtime()
+                && runtime.lease_is_current()
+            {
+                return Some(service.clone());
+            }
+            self.home.error = Some((
+                "household_lease_lost".into(),
+                "The household lease was closed or invalidated by another session. Run Verify and recover before continuing; existing data was preserved.".into(),
+            ));
+            return None;
         }
         #[cfg(test)]
         if let Some(service) = &self.home_residence_override {
@@ -201,16 +250,71 @@ impl Model {
             ));
             return None;
         }
+        let runtime = match self.household_runtime() {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                self.home.error = Some((error.code().to_string(), error.message().to_string()));
+                return None;
+            }
+        };
         let external = self.home_external(&store, &config_dir);
-        let service = ResidenceService::new(store, external, config_dir);
+        let service = runtime.residence_service(&external);
         self.home_residence_service = Some(service.clone());
         Some(service)
     }
 
     fn home_mailbox_service(&self) -> Option<MailboxService> {
+        let runtime = self.household_runtime().ok()?;
         let (store, config_dir) = self.home_profile_parts()?;
         let external = self.home_external(&store, &config_dir);
-        Some(MailboxService::new(store, external))
+        Some(runtime.mailbox_service(&external))
+    }
+
+    /// Resolve (and cache) the active household runtime for this host profile. A configured
+    /// portable household that is unavailable or uncleaned fails closed; it never silently falls
+    /// back to profile-local data.
+    pub(crate) fn household_runtime(
+        &self,
+    ) -> Result<rc_runtime::household::HouseholdRuntime, rc_runtime::household::HouseholdError>
+    {
+        {
+            let guard = self
+                .household_runtime_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(runtime) = guard.as_ref() {
+                if runtime.lease_is_current() {
+                    return Ok(runtime.clone());
+                }
+                return Err(rc_runtime::household::HouseholdError::new(
+                    "household_lease_lost",
+                    "The household lease was closed or invalidated by another session (for example after hibernation or another boot). Run Verify and recover before continuing; existing data was preserved.",
+                ));
+            }
+        }
+        let Some((store, config_dir)) = self.home_profile_parts() else {
+            return Err(rc_runtime::household::HouseholdError::new(
+                "household_unavailable",
+                "The profile session database is unavailable.",
+            ));
+        };
+        let runtime = rc_runtime::household::HouseholdRuntime::resolve(&config_dir, store, false)?;
+        {
+            let mut guard = self
+                .household_runtime_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = Some(runtime.clone());
+        }
+        Ok(runtime)
+    }
+
+    pub(crate) fn invalidate_household_runtime(&self) {
+        let mut guard = self
+            .household_runtime_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = None;
     }
 
     /// Open the Token House window. Opening is passive: no model call, no network, no wake-up.
@@ -279,6 +383,7 @@ impl Model {
             self.home.mailbox_messages.clear();
             self.home.mailbox_detail = None;
         }
+        self.household_refresh_ui(now);
     }
 
     fn home_fill_forms(&mut self, own: &OwnRoomView) {

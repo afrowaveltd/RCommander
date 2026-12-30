@@ -52,6 +52,9 @@ const SOURCES: &[&str] = &[
     include_str!("../src/ui/agent_proposal_view.rs"),
     include_str!("../src/model/setup_guide.rs"),
     include_str!("../src/model/setup_assistant.rs"),
+    include_str!("../src/ui/home_view.rs"),
+    include_str!("../src/model/home.rs"),
+    include_str!("../src/model/household.rs"),
 ];
 
 /// Keys that appear as static strings in the sources but are not translation keys.

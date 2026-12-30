@@ -16,6 +16,8 @@ pub mod diagnostics_cli;
 pub mod external_cli;
 pub mod external_mcp;
 pub mod git_bridge;
+pub mod household_cli;
+pub mod household_runtime;
 pub mod i18n;
 pub mod icons;
 pub mod keys;

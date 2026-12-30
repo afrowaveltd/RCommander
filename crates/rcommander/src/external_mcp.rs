@@ -24,6 +24,7 @@ use rc_runtime::external_sessions::{
     ExternalOperation, ExternalSessionCredentials, ExternalSessionError, ExternalSessionService,
     ExternalTaskType, SubmitExternalTaskRequest,
 };
+use rc_runtime::household::HouseholdRuntime;
 use rc_runtime::mailbox::{
     MailboxAttachment, MailboxDraftRequest, MailboxFolder, MailboxListQuery,
     MailboxPreferencesUpdate, MailboxPriority, MailboxReference, MailboxReferenceKind,
@@ -50,6 +51,11 @@ pub struct ExternalMcpServer {
     consultation: AgentConsultationService,
     mailbox: MailboxService,
     residence: ResidenceService,
+    /// Keeps the household lease participant alive for the server lifetime and lets the
+    /// household data store differ from the host profile store.
+    _household: HouseholdRuntime,
+    profile_dir: std::path::PathBuf,
+    last_auto_tick: Mutex<Option<i64>>,
     touched_sessions: Mutex<BTreeSet<String>>,
     shutdown: AtomicBool,
 }
@@ -64,27 +70,31 @@ impl std::fmt::Debug for ExternalMcpServer {
 }
 
 impl ExternalMcpServer {
-    pub fn new(service: ExternalSessionService) -> Self {
+    pub fn new(service: ExternalSessionService) -> Result<Self, String> {
         let consultation = AgentConsultationService::new(service.store().clone(), service.clone());
-        let mailbox = MailboxService::new(service.store().clone(), service.clone());
         // The evidence root is always <profile>/task-evidence; its parent is the profile directory
-        // that holds personal storage (`token-house/`). One residence service per MCP process gives
-        // transient window disclosures their boot identity.
+        // used to resolve the active household storage location. One household runtime per MCP
+        // process keeps the lease participant and the residence boot identity stable.
         let profile_dir = service
             .evidence_root()
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| service.evidence_root().clone());
-        let residence =
-            ResidenceService::new(service.store().clone(), service.clone(), profile_dir);
-        Self {
+        let household = HouseholdRuntime::resolve(&profile_dir, service.store().clone(), false)
+            .map_err(|error| format!("{}: {}", error.code(), error.message()))?;
+        let mailbox = household.mailbox_service(&service);
+        let residence = household.residence_service(&service);
+        Ok(Self {
             service,
             consultation,
             mailbox,
             residence,
+            _household: household,
+            profile_dir,
+            last_auto_tick: Mutex::new(None),
             touched_sessions: Mutex::new(BTreeSet::new()),
             shutdown: AtomicBool::new(false),
-        }
+        })
     }
 
     /// Open the profile-bound store, evidence root and audit log from the active config dir.
@@ -101,7 +111,7 @@ impl ExternalMcpServer {
             ExternalSessionService::new(store, config_dir.join("task-evidence"), profile_id)
                 .with_observer(true)
                 .with_audit(Some(audit));
-        Ok(Self::new(service))
+        Self::new(service)
     }
 
     pub fn service(&self) -> &ExternalSessionService {
@@ -175,7 +185,13 @@ impl ExternalMcpServer {
             "notifications/initialized" | "notifications/cancelled" => Ok(json!({})),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(self.tools_list()),
-            "tools/call" => self.call_tool(&message.params),
+            "tools/call" => {
+                let result = self.call_tool(&message.params);
+                // Headless MCP residents also preserve changed household state; throttled and
+                // deduplicated by state fingerprint and snapshot policy.
+                self.maybe_auto_snapshot();
+                result
+            }
             "resources/list" => Ok(self.resources_list()),
             "resources/read" => self.resources_read(&message.params),
             "shutdown" => {
@@ -184,6 +200,27 @@ impl ExternalMcpServer {
             }
             other => Err(rc_agent::RpcError::method_not_found(other)),
         }
+    }
+
+    fn maybe_auto_snapshot(&self) {
+        let now = chrono::Local::now().timestamp();
+        {
+            let mut last = self
+                .last_auto_tick
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(value) = *last
+                && now.saturating_sub(value) < 60
+            {
+                return;
+            }
+            *last = Some(now);
+        }
+        let _ = rc_runtime::household::snapshot::automatic_tick(
+            &self._household,
+            &self.profile_dir,
+            now,
+        );
     }
 
     fn initialize_result(&self) -> Value {
@@ -324,6 +361,16 @@ impl ExternalMcpServer {
             );
             return Ok(tool_result(payload, true));
         };
+        if !self._household.lease_is_current() {
+            let payload = error_envelope(
+                name,
+                &ExternalSessionError::new(
+                    "household_lease_lost",
+                    "The household lease was closed or invalidated by another session (for example after hibernation or another boot). Restart or recover the household before continuing; existing data was preserved.",
+                ),
+            );
+            return Ok(tool_result(payload, true));
+        }
         let now = now_unix();
         let outcome = self.call_operation(operation, &arguments, now);
         match outcome {
@@ -1666,7 +1713,7 @@ pub fn server_for_profile_dir(profile_dir: &std::path::Path) -> Result<ExternalM
     let service = ExternalSessionService::new(store, profile_dir.join("task-evidence"), profile_id)
         .with_observer(true)
         .with_audit(Some(audit));
-    Ok(ExternalMcpServer::new(service))
+    ExternalMcpServer::new(service)
 }
 
 /// Keep the GUI model import used for documentation examples without coupling the adapter to the

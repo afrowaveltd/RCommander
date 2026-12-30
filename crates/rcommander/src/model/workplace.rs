@@ -274,11 +274,15 @@ impl Model {
         Ok(AgentConsultationService::new(store, external).with_audit(Some(audit)))
     }
 
-    /// Open the profile-bound durable personal mailbox service (Milestone 2E.9).
+    /// Open the active household's durable personal mailbox service (Milestone 2E.9/2E.11).
+    /// The mailbox data store follows the active household storage location; external-session
+    /// authentication stays on the host profile store.
     pub fn mailbox_service(&self) -> Result<MailboxService, StorageFailure> {
+        let runtime = self.household_runtime().map_err(|error| StorageFailure {
+            code: error.code().to_string(),
+        })?;
         let external = self.external_session_service()?;
-        let store = external.store().clone();
-        Ok(MailboxService::new(store, external))
+        Ok(runtime.mailbox_service(&external))
     }
 
     pub fn workplace_mailboxes(

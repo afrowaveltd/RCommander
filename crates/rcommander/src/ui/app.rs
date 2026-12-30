@@ -1815,6 +1815,12 @@ impl eframe::App for RCommanderApp {
         if self.model.task_wait_tick_in_flight() {
             ctx.request_repaint_after(std::time::Duration::from_millis(120));
         }
+        // Household preservation: a calm periodic check creates an automatic snapshot only when
+        // persistent state changed and the configured interval elapsed; failures keep the last
+        // verified recovery point and surface a visible warning.
+        if self.model.poll_household_snapshots() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(60));
+        }
         if let Some(due) = self.model.next_task_wait_due_at() {
             let now = chrono::Local::now().timestamp();
             let delay = (due - now).clamp(1, 3600) as u64;

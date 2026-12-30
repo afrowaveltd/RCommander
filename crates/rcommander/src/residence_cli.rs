@@ -8,15 +8,14 @@
 //! is the local owner's administration and recovery surface.
 
 use rc_core::config::config_dir;
-use rc_runtime::durable_tasks::SqliteTaskStore;
 use rc_runtime::external_sessions::ExternalSessionService;
+use rc_runtime::household::HouseholdRuntime;
 use rc_runtime::mailbox::MailboxOwnerKind;
 use rc_runtime::residence::{
     CreateResidentRequest, DoorSettings, DoorState, RESIDENCE_SCHEMA_VERSION, ResidenceError,
     ResidenceService, ResidentState, RoomUpdateRequest, SetSignRequest, SignAlignment,
     SignVisibility, StorageContentEncoding, WindowAudience, WindowDurability, WindowUpdate,
 };
-use rc_runtime::session_store::{SESSION_DATABASE_FILE, profile_identity};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -228,18 +227,16 @@ fn map_residence_error(error: ResidenceError) -> CliError {
     }
 }
 
-fn open_service() -> Result<ResidenceService, CliError> {
+fn open_service() -> Result<(HouseholdRuntime, ExternalSessionService, ResidenceService), CliError>
+{
     let config_dir = config_dir();
-    std::fs::create_dir_all(&config_dir).map_err(|_| {
-        CliError::failed("profile_unavailable", "Profile directory is unavailable.")
-    })?;
-    let profile_id = profile_identity(&config_dir);
-    let store =
-        SqliteTaskStore::open_for_profile(config_dir.join(SESSION_DATABASE_FILE), &profile_id)
-            .map_err(|error| CliError::failed(error.code(), "Session database is unavailable."))?;
-    let external =
-        ExternalSessionService::new(store.clone(), config_dir.join("task-evidence"), profile_id);
-    Ok(ResidenceService::new(store, external, config_dir))
+    let (store, profile_id) = crate::household_runtime::open_host_store(&config_dir)
+        .map_err(|error| CliError::failed(error.code(), error.message()))?;
+    let external = crate::household_runtime::host_external(&store, &config_dir, &profile_id);
+    let runtime = crate::household_runtime::resolve_runtime(&config_dir, &store, false)
+        .map_err(|error| CliError::failed(error.code(), error.message()))?;
+    let service = runtime.residence_service(&external);
+    Ok((runtime, external, service))
 }
 
 fn print_error(error: &CliError, json_output: bool) -> i32 {
@@ -302,15 +299,37 @@ pub fn run(args: &[String]) -> Option<i32> {
         );
         return Some(EXIT_OK);
     }
-    let service = match open_service() {
+    let (runtime, _external, service) = match open_service() {
         Ok(service) => service,
         Err(error) => return Some(print_error(&error, json_output)),
     };
     let result = execute(&service, command, &options);
+    if result.is_ok() && is_mutating_command(command) {
+        // Preserve changed household state automatically (bounded by the configured interval).
+        let _ = rc_runtime::household::snapshot::automatic_tick(
+            &runtime,
+            &config_dir(),
+            chrono::Local::now().timestamp(),
+        );
+    }
     match result {
         Ok(value) => Some(emit(value, json_output)),
         Err(error) => Some(print_error(&error, json_output)),
     }
+}
+
+fn is_mutating_command(command: &str) -> bool {
+    !matches!(
+        command,
+        "help"
+            | "list"
+            | "show"
+            | "storage-status"
+            | "storage-list"
+            | "storage-read"
+            | "household"
+            | "audit"
+    )
 }
 
 fn parse_preferences(options: &Options) -> Result<BTreeMap<String, String>, CliError> {

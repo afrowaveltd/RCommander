@@ -50,6 +50,7 @@ pub mod hf_scenario;
 pub mod hf_storage;
 pub mod hf_transport;
 pub mod home;
+pub mod household;
 pub mod install;
 pub mod local_service;
 pub mod mcpservers;
@@ -869,6 +870,9 @@ pub struct Model {
     /// Token House corridor/room view state (Milestone 2E.10); view state only.
     pub home: home::HomeUi,
     pub(crate) home_residence_service: Option<rc_runtime::residence::ResidenceService>,
+    /// Cached active household runtime (holds the portable-storage lease while the app runs).
+    pub(crate) household_runtime_cache:
+        std::sync::Mutex<Option<rc_runtime::household::HouseholdRuntime>>,
     /// Test seam for isolated residence fixtures; never set in production.
     #[cfg(test)]
     pub home_residence_override: Option<rc_runtime::residence::ResidenceService>,
@@ -1321,6 +1325,7 @@ impl Model {
             workplace: workplace::WorkplaceState::default(),
             home: home::HomeUi::default(),
             home_residence_service: None,
+            household_runtime_cache: std::sync::Mutex::new(None),
             #[cfg(test)]
             home_residence_override: None,
             durable_recovery_status: None,

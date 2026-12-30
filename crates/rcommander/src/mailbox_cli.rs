@@ -7,15 +7,14 @@
 //! surface inside one profile.
 
 use rc_core::config::config_dir;
-use rc_runtime::durable_tasks::SqliteTaskStore;
 use rc_runtime::external_sessions::ExternalSessionService;
+use rc_runtime::household::HouseholdRuntime;
 use rc_runtime::mailbox::{
     CreateMailboxRequest, MAILBOX_SCHEMA_VERSION, MailboxDraftRequest, MailboxFolder,
     MailboxListQuery, MailboxOwnerKind, MailboxPreferencesUpdate, MailboxPriority,
     MailboxReference, MailboxReferenceKind, MailboxSendRequest, MailboxService, MailboxSort,
     MailboxState,
 };
-use rc_runtime::session_store::{SESSION_DATABASE_FILE, profile_identity};
 use serde_json::{Value, json};
 
 const EXIT_OK: i32 = 0;
@@ -252,18 +251,15 @@ fn require_confirm(options: &Options, action: &str) -> Result<(), CliError> {
     }
 }
 
-fn open_service() -> Result<MailboxService, CliError> {
+fn open_service() -> Result<(HouseholdRuntime, ExternalSessionService, MailboxService), CliError> {
     let config_dir = config_dir();
-    std::fs::create_dir_all(&config_dir).map_err(|_| {
-        CliError::failed("profile_unavailable", "Profile directory is unavailable.")
-    })?;
-    let profile_id = profile_identity(&config_dir);
-    let store =
-        SqliteTaskStore::open_for_profile(config_dir.join(SESSION_DATABASE_FILE), &profile_id)
-            .map_err(|error| CliError::failed(error.code(), "Session database is unavailable."))?;
-    let external =
-        ExternalSessionService::new(store.clone(), config_dir.join("task-evidence"), profile_id);
-    Ok(MailboxService::new(store, external))
+    let (store, profile_id) = crate::household_runtime::open_host_store(&config_dir)
+        .map_err(|error| CliError::failed(error.code(), error.message()))?;
+    let external = crate::household_runtime::host_external(&store, &config_dir, &profile_id);
+    let runtime = crate::household_runtime::resolve_runtime(&config_dir, &store, false)
+        .map_err(|error| CliError::failed(error.code(), error.message()))?;
+    let service = runtime.mailbox_service(&external);
+    Ok((runtime, external, service))
 }
 
 fn map_mailbox_error(error: rc_runtime::mailbox::MailboxError) -> CliError {
@@ -344,15 +340,39 @@ pub fn run(args: &[String]) -> Option<i32> {
         );
         return Some(EXIT_OK);
     }
-    let service = match open_service() {
+    let (runtime, _external, service) = match open_service() {
         Ok(service) => service,
         Err(error) => return Some(print_error(&error, json_output)),
     };
     let result = execute(&service, command, &mut options);
+    if result.is_ok() && is_mutating_command(command) {
+        // Preserve changed household state automatically (bounded by the configured interval).
+        let _ = rc_runtime::household::snapshot::automatic_tick(
+            &runtime,
+            &config_dir(),
+            chrono::Local::now().timestamp(),
+        );
+    }
     match result {
         Ok(value) => Some(emit(value, json_output)),
         Err(error) => Some(print_error(&error, json_output)),
     }
+}
+
+fn is_mutating_command(command: &str) -> bool {
+    !matches!(
+        command,
+        "help"
+            | "list"
+            | "show"
+            | "folders"
+            | "storage"
+            | "status"
+            | "list-messages"
+            | "read"
+            | "thread"
+            | "export"
+    )
 }
 
 fn execute(
