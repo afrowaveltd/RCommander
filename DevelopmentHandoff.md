@@ -12,8 +12,10 @@ AM.5/AM.6 was integrated into `main` (head at session start `68f00274`); working
 `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` were preserved and not
 committed.
 
-**Branch/commits.** Branch `feat/ord1-orders` (from integrated `main` `68f00274`); exact commits
-and PR link are recorded in `ImplementationStatus.md` and the PR after push. Documentation:
+**Branch/commits.** Branch `feat/ord1-orders` (from integrated `main` `68f00274`), commit
+`5397a20b` (ORD.1 runtime domain, schema v14, MCP `rc_order`, owner CLI, Workplace UI, locales,
+acceptance tests and documentation); PR [#104](https://github.com/afrowaveltd/RCommander/pull/104)
+(hosted checks recorded in `ImplementationStatus.md`). Documentation:
 `Docs/Orders-ORD1-2026-12-30.md` (new), `ImplementationPlan.md`, `ImplementationStatus.md`,
 `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
 `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/TokenHouseFutureArchitecture-2026-12-30.md`,
@@ -89,8 +91,10 @@ and PR link are recorded in `ImplementationStatus.md` and the PR after push. Doc
   passed, 0 failed, 45 ignored (exit 0). Both runs recorded honestly.
 - `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` — exit 0.
 - `cargo build --locked --offline --workspace --release` — exit 0 (6m 24s).
-- WSL Debian focused validation: PENDING/RECORDED in `ImplementationStatus.md` (running at handoff
-  write time; see status for final evidence).
+- WSL Debian focused validation (same revision `5397a20b`, `--locked --offline`, exit 0):
+  `rc-runtime orders::tests` 5/5, `rc-runtime household::tests` 18/18,
+  `rcommander model::orders::tests` 1/1, `ui::orders_view::tests` 1/1, `orders_cli` 1/1,
+  `external_sessions_mcp separate_process_order_workspace...` 1/1.
 
 **Deliverables / limitations.** Implemented as above; `Docs/Orders-ORD1-2026-12-30.md` records
 coverage and deferred work (ORD.2/ORD.3/KIT/CORE.UX not implemented; binary artifacts, full UI

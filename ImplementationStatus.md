@@ -22573,7 +22573,12 @@ private profile was accessed).
   / 4 880 passed / 1 failed / 45 ignored (existing unrelated `model::hf_scenario::library_moved...`
   timing timeout under parallel load), isolated rerun 1/1 pass, full second run 82 suites / 4 881
   passed / 0 failed / 45 ignored; clippy `--workspace --all-targets -- -D warnings` exit 0;
-  release build exit 0 (6m 24s). WSL Debian focused validation pending/recorded below.
+  release build exit 0 (6m 24s). WSL Debian focused validation on the same revision `5397a20b`
+  (`--locked --offline`, exit 0): `orders::tests` 5/5, `household::tests` 18/18,
+  `model::orders::tests` 1/1, `ui::orders_view::tests` 1/1, `orders_cli` 1/1,
+  `external_sessions_mcp separate_process_order_workspace...` 1/1.
+- PR [#104](https://github.com/afrowaveltd/RCommander/pull/104) opened on `feat/ord1-orders`;
+  hosted checks/merge status recorded when complete.
 - Documentation: `Docs/Orders-ORD1-2026-12-30.md` (new); updates to
   `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
   `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/AgentPermissionsAndRecovery-2026-12-27.md`,
