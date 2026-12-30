@@ -22242,7 +22242,11 @@ Delivered:
   `rc-i18n` doctests pass; `rc-core agent_tools` 9/9; `external_sessions::tests` 13/13.
 - WSL Debian targeted Linux validation (same revision; dynamic system OpenSSL 3.5):
   `mailbox::tests` 11/11; separate-process mailbox MCP/CLI flow 1/1; Workplace mailbox model
-  test 1/1. Hosted CI result is recorded after push.
+  test 1/1.
+- Hosted GitHub CI on revision `c6771ad3` (2026-12-29): **Quality gates** run `52641176392`
+  — success (Linux workspace tests, Clippy, release build, Windows authentication guard) and
+  **Linux UI regressions** run `52641176372` — success. Optional opt-in snapshot/SFTP jobs were
+  skipped as expected.
 - Optional live validation with already-installed local Ollama `granite4.1:8b`
 (temporary profile, synthetic `owner` and `agent.alpha`, real stdio MCP + CLI processes) passed:
 human letter delivered while the resident had no process/session, activation discovered
@@ -22252,4 +22256,4 @@ had 2 entries and portable export contained 2 messages without credentials. Reco
 [Docs/PersonalMailboxes-2E9-LiveValidation-2026-12-29.md](Docs/PersonalMailboxes-2E9-LiveValidation-2026-12-29.md).
 Known gaps: no external mail transport, no attachment content transfer, no UI reply-all draft,
 no custom folders (labels cover organization), no live GUI click test; release not published.
-Hosted CI is added after push/merge; final CI status will be recorded in the handoff.
+Hosted CI on the code/docs revision is green (see above).

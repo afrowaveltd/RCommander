@@ -48,7 +48,8 @@ validation with local Ollama `granite4.1:8b` through real MCP/CLI processes pass
 `Docs/PersonalMailboxes-2E9-LiveValidation-2026-12-29.md` (offline delivery, activation
 discovery, headers-only unread, explicit read, real local-model voluntary reply preserving the
 thread, durable thread after shutdown, export without credentials; no paid/cloud inference).
-Hosted GitHub CI recorded after push/merge.
+Hosted GitHub CI on `c6771ad3`: Quality gates `52641176392` success and Linux UI regressions
+`52641176372` success (opt-in snapshot/SFTP jobs skipped as expected).
 
 **Known risks / unverified.** No external mail transport, attachment content transfer or live
 GUI click/pixel test; UI covered by model/locale tests. Local privacy is not cryptographic
