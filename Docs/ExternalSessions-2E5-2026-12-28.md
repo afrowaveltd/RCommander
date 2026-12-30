@@ -1,5 +1,10 @@
 # Milestone 2E.5 — External agent sessions and typed task interoperability (2026-12-28)
 
+> **Update 30 December 2026 (AM.5/AM.6):** external MCP now also exposes `rc_memory` (29 tools
+> total, 23 external-grantable permissions including `external.memory.read/write/forget/share`).
+> The 20-operation / 2E.5 counts below describe that historical milestone; see
+> [PersonalMemory-AM5-AM6-2026-12-30.md](PersonalMemory-AM5-AM6-2026-12-30.md).
+
 Status: implemented and fixture-verified in isolated profiles; no live Hermes session, paid
 provider, model download or owner-profile modification was used. English documentation; the
 Czech handoff summary is provided in the conversation/DevelopmentHandoff.

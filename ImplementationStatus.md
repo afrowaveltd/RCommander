@@ -22437,3 +22437,103 @@ processes are active; external scheduler can call `household snapshot auto --con
 locking against external non-RCommander writers during export; no AM.5/AM.6 memory backend to
 export (documented unsupported); parcel box/memory offering/hierarchical addressing/security
 federation documented only, no listener; no manual GUI pixel click-through; no release published.
+
+## 2026-12-30 — Milestone AM.5 / AM.6 — Personal memory, Chronicle and Memory Album
+
+Implemented and verified on Windows 11 and WSL Debian; see
+[Docs/PersonalMemory-AM5-AM6-2026-12-30.md](Docs/PersonalMemory-AM5-AM6-2026-12-30.md).
+This is the first production-usable slice of AM.5/AM.6, inserted after 2E.11 at the owner's
+direction. Fundamental principle honored: capabilities, not obligations; residents decide
+whether, when and how to journal, remember, share, set aside or forget. Nothing ranks the
+personal value of experiences and no inference is triggered by memory operations. Repository
+contracts are English; owner communication is Czech.
+
+Delivered:
+- `crates/rc-runtime/src/memory.rs` plus `memory/tests.rs`: one typed storage-independent
+  `MemoryService<B: MemoryBackend>` with explicit `MemoryBackend` adapter contract and bundled
+  `SqliteMemoryBackend` over the shared session database. Schema **v13** adds
+  `memory_entries`, `memory_versions`, `memory_offers`, `memory_albums`, `memory_links`,
+  `memory_shares`, `memory_tombstones` (additive migration; existing 2E.9/2E.10 data intact).
+  Records embed SHA-256 `record_digest` seals; loaders verify binding/digests; optimistic
+  `record_revision` checks return `memory_revision_conflict`; batches are atomic.
+- AM.5: stable `mem:/ofr:/alb:/itm:/lnk:/shr:` ids, logical resident ownership from authenticated
+  actor, provenance (author/model/provider/session/source refs), versions, links, bounded
+  summaries/search by stable reference, explicit scope enum (personal implemented; project,
+  team, community, owner-instruction, operational-evidence, conversation-record documented only;
+  non-personal writes return `memory_scope_not_supported`), content always `data_only`, no raw SQL
+  or credentials exposed.
+- AM.6: voluntary journal and memories, offers (pending/deferred/accepted/declined, edit/accept/
+  decline/defer), revisions, owner-attributed corrections that retire the old entry and link
+  `corrects`, retirement, typed links, authorized revision history, explicit confirmation-gated
+  forget with live content/versions/links/shares removal and non-content tombstone + documented
+  backup/snapshot retention implications, JSON/Markdown export with optional history, independent
+  interpretations never auto-merged.
+- `put_to_backend` (owner-directed concept; API `put_to_backend`/`browse_backend`/
+  `restore_from_backend`/`forget_memory`; CLI `backend-put/backend-list/backend-restore/forget`):
+  reversible set-aside with optional reminder/note, excluded from ordinary search and active
+  album references, no expiry/auto-restore/waiting period/justification; explicit archive browse
+  and restore; forget remains separate.
+- Memory Album (owner proposal — grandfather's photo album): resident-owned optional albums,
+  descriptions, tags, chronological/custom ordering, annotations, reference items to active
+  memories and explicit artifact references (photograph/document/conversation/mailbox message/
+  personal file/other), stable references with explicit `available`/`unavailable`/`forgotten`/
+  `reference_only`/`not_granted` availability, multiple albums referencing one memory without
+  duplication, item removal distinct from memory deletion, no mandatory categorization.
+- Evolving memories/compression: summary/reconstruction kinds, source refs, `supersedes`/
+  `derived_from` links and provenance preserve originals separately; no paid inference or
+  background consolidation.
+- Shared reminiscence: scoped revocable shares (whole memory with optional version, exact
+  fragment excerpt, or album with artifact references redacted) addressed to active residents;
+  expiry; revocation scrubs fragment text and blocks reads immediately; flags distinguish
+  revocable view vs delivered copy; no archive access grant, no merging, no inference trigger.
+- Time facts: event/recorded/revision timestamps and elapsed seconds; resident history from
+  resident creation/room/audit/mailbox/external session/memory timestamps and observed
+  inactivity gaps; active runtime duration explicitly `None` (no reliable telemetry, nothing
+  fabricated); no simulated perception/emotion.
+- 2E.11 integration: memory tables in `HOUSEHOLD_TABLES`; `HOUSEHOLD_PACKAGE_VERSION` 2 with
+  minimum accepted format 1; older 2E.11 packages omitting memory tables accepted only when
+  migrated current counts are zero in those tables (`tables_compatible`); restore verifies sealed
+  digests/counts/schema and preserves ids/tombstones; portable adoption rebinds sealed memory
+  records including nested sealed version snapshots; snapshots include memory automatically.
+- Interfaces: `HouseholdRuntime::memory_service()`; compact MCP tool `rc_memory` (29 tools total,
+  action-discriminated: status/stats/search/get/history/backend_list/offer_list/album_list/
+  album_show/share_received/share_read/export/time/create/journal/offer/offer_edit/offer_accept/
+  offer_decline/offer_defer/revise/correct/retire/link/backend_put/backend_restore/forget/
+  album_create/album_update/album_add/album_remove/album_reorder/share_create/share_revoke) with
+  identity derived only from authenticated session + residence; four permissions
+  (`external.memory.read/write/forget/share`; 31 total agent permissions, 30 grantable, 23
+  external-grantable); owner CLI `rcommander memory --resident <res_id> ...` with `--json`,
+  `--confirm`, `--as-owner`, automatic snapshot tick on mutations; Token House window button +
+  native `Personal Memory & Album` window (Memories, Albums, Backend archive, Offers, Sharing,
+  Personal history) for the profile's own human resident only; 132 `memory.*` + 8
+  `agent.tools.permission.external_memory*` keys per EN/CS/AR in both byte-identical locale trees
+  (RTL Arabic compatible).
+- Documentation: `Docs/PersonalMemory-AM5-AM6-2026-12-30.md`, updates to
+  `Docs/PersonalChronicle-2026-12-28.md`, `Docs/TokenHouseFutureArchitecture-2026-12-30.md`,
+  `Docs/HouseholdPreservation-2E11-2026-12-30.md`, `Docs/TokenHouseResidence-2E10-2026-12-30.md`,
+  `Docs/ExternalSessions-2E5-2026-12-28.md`, `ImplementationPlan.md`, this section,
+  `DevelopmentHandoff.md`.
+
+Tests:
+- `memory::tests` 7; `household::tests` 18 (including memory adoption/package/restore and older
+  2E.11 package compatibility); `model::memory::tests` 1; `ui::memory_view::tests` 1;
+  `memory_portability` separate-process CLI 1; `external_sessions_mcp` 9 (new separate-process
+  `rc_memory` permission/isolation/share/revoke test); `rc-core agent_tools` 9; `external_sessions`
+  13; `i18n_keys` 5.
+
+**Verification (local Windows 11, 2026-12-30; `--locked --offline`, `RCOMMANDER_CONFIG_DIR` unset).**
+- `cargo fmt --all --check` — exit 0.
+- `cargo test --locked --offline --workspace --no-fail-fast` — 95 suites, 4 895 passed, 0 failed,
+  45 ignored (exit 0).
+- `cargo test --locked --offline --workspace --all-targets --no-fail-fast` — 81 suites, 4 872
+  passed, 0 failed, 45 ignored (exit 0).
+- `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo build --locked --offline --workspace --release` — exit 0 (6m 24s / 385 s).
+- WSL Debian focused validation (same revision, `--locked --offline`, exit 0): `memory::tests` 7/7, `household::tests` 18/18, `model::memory::tests` 1/1, `ui::memory_view::tests` 1/1, `memory_portability` 1/1, `external_sessions_mcp separate_process_memory_mcp` 1/1.
+
+Deferred/limitations: non-personal scopes, PostgreSQL/shared adapters, semantic/vector retrieval,
+automatic context/consolidation, delivered-copy mailbox workflow, active runtime telemetry, and
+physical erasure from older snapshots/packages remain future work as documented; UI adds whole/
+fragment shares for the own resident (album sharing and version pinning via CLI/MCP/service);
+no release published. Local Ollama live validation was not performed (optional; no inference or
+private profile was accessed).

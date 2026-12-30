@@ -5,6 +5,13 @@ this document opens network listeners, adds external mail transport, consumes pa
 changes current permissions. Future implementations require their own approved scope, tests and
 security review.
 
+
+> **Update 30 December 2026:** the AM.5/AM.6 personal memory, Personal Chronicle, Memory Album and
+> `put_to_backend` foundations are now implemented ([PersonalMemory-AM5-AM6-2026-12-30.md](PersonalMemory-AM5-AM6-2026-12-30.md)).
+> Parcel box, memory offering, hierarchical addressing, federation and the security review below
+> remain future work; nothing here was implemented by that milestone and no listener was opened.
+
+
 ## 1. Parcel Box
 
 An optional, per-resident (or per-household) filesystem-based parcel delivery folder, separate

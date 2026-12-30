@@ -832,7 +832,7 @@ Retrieved content remains data, not authority. Preserve user-controlled
 inspection, correction and deletion. Report measured baseline comparisons and
 limitations. Experimental ranking coefficients in #92 are not fixed contracts.
 
-- **AM.5 — Pluggable agent memory and knowledge storage (owner direction, 2026-12-27 — Planned, not implemented).**
+- **AM.5 — Pluggable agent memory and knowledge storage (owner direction, 2026-12-27; first production slice implemented 2026-12-30: typed personal memory service, bundled SQLite adapter, schema v13, provenance/versions/links, `put_to_backend`, MCP/CLI/UI and 2E.11 portability; see [PersonalMemory-AM5-AM6-2026-12-30.md](Docs/PersonalMemory-AM5-AM6-2026-12-30.md)).** Remaining planned scope (project/team/community knowledge, PostgreSQL/shared adapters, semantic retrieval, automatic context/consolidation, delivered-copy workflows):
   Extend AM.1–AM.4, CHAT.2a.3, the RCHarness shared SQL memory plan below and
   Phase 31; do not build a parallel memory authority or duplicate store. Provide
   one storage-independent typed memory service behind explicit adapters:
@@ -854,7 +854,9 @@ limitations. Experimental ranking coefficients in #92 are not fixed contracts.
   conflicting writable authorities for shared project state. Evaluate future
   memory result lifetimes as ephemeral / step / task / pinned.
 
-- **AM.6 — Personal Chronicle and memory governance (planned, 2026-12-28).**
+- **AM.5/AM.6 implemented slice: Personal memory, Chronicle, Memory Album and `put_to_backend` (owner-directed decisions, 2026-12-30).** Personal memory is implemented fully for the personal scope: voluntary journal and memories, offers and decisions, revisions/corrections/links/retirement, authorized history, explicit forget with non-content tombstones and backup note, export, factual time history, optional albums with references and explicit availability, scoped revocable sharing, and household snapshot/package portability (package format v2, older v1 packages without memory tables accepted). Design, state/erasure distinctions, interfaces, evidence and deferred items: [PersonalMemory-AM5-AM6-2026-12-30.md](Docs/PersonalMemory-AM5-AM6-2026-12-30.md).
+
+- **AM.6 — Personal Chronicle and memory governance (planned 2026-12-28; Chronicle/Album/put_to_backend first slice implemented 2026-12-30).**
   Extend AM.5 with optional, agent-curated interpretations linked to permitted
   sources. Preserve attribution across corrections and model changes. Keep
   private entries separate from instructions, shared knowledge and work

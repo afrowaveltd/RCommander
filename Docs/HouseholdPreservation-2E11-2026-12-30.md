@@ -131,6 +131,19 @@ symlink/special Unix modes, manifest digest, format/schema compatibility (newer 
 binding identity, `quick_check`, household table counts, empty non-household tables, and every
 sealed record's digest/binding.
 
+## 4a. Personal memory integration (AM.5/AM.6, 30 December 2026)
+
+The household package and snapshot tables now include `memory_entries`, `memory_versions`,
+`memory_offers`, `memory_albums`, `memory_links`, `memory_shares` and `memory_tombstones`
+(session schema 13). `HOUSEHOLD_PACKAGE_VERSION` is **2**; package format **1** remains accepted.
+An older 2E.11 package manifest may omit the newer memory tables only while the migrated current
+household has zero rows in them (`tables_compatible`), so older packages restore safely and a
+crafted old package cannot hide memory rows. Portable adoption rebinds sealed memory records and
+tombstones and the nested sealed snapshot inside `memory_versions`. Restoration stages next to
+the destination, verifies all sealed digests/table counts/schema compatibility and activates by
+atomic rename; it preserves resident/memory ids and non-content tombstones, excludes credentials
+and workplace/session data as before. Details: [PersonalMemory-AM5-AM6-2026-12-30.md](PersonalMemory-AM5-AM6-2026-12-30.md).
+
 ## 5. Move House Out / Move House In
 
 **Move House Out** (`household move-out <package> --confirm`, window button, model

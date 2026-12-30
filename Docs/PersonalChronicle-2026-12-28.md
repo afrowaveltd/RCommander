@@ -1,6 +1,6 @@
 # Personal Chronicle and memory governance
 
-**28 December 2026 · AM.6 and related planning follow-ups · Design only**
+**28 December 2026 · AM.6 and related planning follow-ups · Design, plus first implementation slice 30 December 2026 (AM.5/AM.6 personal memory, Chronicle, Album, `put_to_backend`)**
 
 **Design contributor — Qwen (Qwen4-35B-A3B, running locally through LocalMaxxer).**
 Qwen reviewed the repository as a prospective user of RCommander. His central
@@ -19,6 +19,20 @@ These are additions to the [plan](../ImplementationPlan.md). They leave the
 delivery order intact. No personal transcript, memory entry or profile is
 distributed with this document. The [small TOML index](AgentPlanning-2026-12-28.toml)
 covers just this review and its task baseline.
+
+## Implementation status (30 December 2026)
+
+The first production-usable AM.5/AM.6 slice is implemented on top of this design: one typed,
+storage-independent memory service over explicit adapters (`MemoryBackend`, bundled SQLite
+adapter in session schema v13), personal memory and voluntary Chronicle with version history,
+independent interpretations, provenance, offers, the optional Memory Album, `put_to_backend`
+reversible set-aside, scoped revocable sharing, factual time history, MCP/CLI/Token House UI
+interfaces and 2E.11 household package/snapshot integration (package format v2, compatible with
+v1 packages that contain no memory tables). See
+[PersonalMemory-AM5-AM6-2026-12-30.md](PersonalMemory-AM5-AM6-2026-12-30.md) for contracts,
+owner decisions (`put_to_backend`, Memory Album), state/erasure distinctions, validation
+evidence and deferred scopes/adapters. Remaining non-personal scopes, PostgreSQL/shared adapters,
+automatic context/consolidation and delivered-copy mailbox workflows are still planned only.
 
 ## AM.6 Personal Chronicle
 
