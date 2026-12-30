@@ -22577,8 +22577,12 @@ private profile was accessed).
   (`--locked --offline`, exit 0): `orders::tests` 5/5, `household::tests` 18/18,
   `model::orders::tests` 1/1, `ui::orders_view::tests` 1/1, `orders_cli` 1/1,
   `external_sessions_mcp separate_process_order_workspace...` 1/1.
-- PR [#104](https://github.com/afrowaveltd/RCommander/pull/104) opened on `feat/ord1-orders`;
-  hosted checks/merge status recorded when complete.
+- Hosted GitHub CI (2026-12-30): PR [#104](https://github.com/afrowaveltd/RCommander/pull/104)
+  **Quality gates** run `52855106968` success on head `afb4dec6` (Linux workspace and Windows
+  authentication guard success; optional SFTP/UI snapshots/Windows test build jobs skipped;
+  Wallet regressions not triggered by path filter). PR #104 merged fast-forward into `main` at
+  `afb4dec6`; branch `feat/ord1-orders` deleted locally and on the remote. A post-merge
+  documentation record commit follows on `main`.
 - Documentation: `Docs/Orders-ORD1-2026-12-30.md` (new); updates to
   `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
   `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/AgentPermissionsAndRecovery-2026-12-27.md`,

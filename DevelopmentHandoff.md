@@ -14,8 +14,11 @@ committed.
 
 **Branch/commits.** Branch `feat/ord1-orders` (from integrated `main` `68f00274`), commit
 `5397a20b` (ORD.1 runtime domain, schema v14, MCP `rc_order`, owner CLI, Workplace UI, locales,
-acceptance tests and documentation); PR [#104](https://github.com/afrowaveltd/RCommander/pull/104)
-(hosted checks recorded in `ImplementationStatus.md`). Documentation:
+acceptance tests and documentation); PR [#104](https://github.com/afrowaveltd/RCommander/pull/104),
+hosted **Quality gates** run `52855106968` success on `afb4dec6` (Linux workspace and Windows
+authentication guard success; optional SFTP/UI snapshots/Windows artifact jobs and path-filtered
+Wallet regressions not triggered), merged fast-forward into `main` at `afb4dec6`; branch
+`feat/ord1-orders` deleted locally and on the remote. Documentation:
 `Docs/Orders-ORD1-2026-12-30.md` (new), `ImplementationPlan.md`, `ImplementationStatus.md`,
 `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
 `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/TokenHouseFutureArchitecture-2026-12-30.md`,
