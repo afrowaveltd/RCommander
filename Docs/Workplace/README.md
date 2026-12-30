@@ -187,3 +187,9 @@ presentation/organization surface over the same schema-v11 profile database used
 `rc_mailbox` tool and the `rcommander mailbox` owner CLI; mailbox identities themselves are
 created/managed through the confirm-gated CLI so a running process cannot self-provision its
 own mailbox.
+
+## Planned follow-up after the first habitable TokenHouse slice
+
+[Shared orders and tools on demand](Orders-and-Tooling-2026-12-30.md) covers live requester
+participation, revisioned documents and change handling, scoped activity kits and shared
+panels. Personal mail remains private and data-only. These are future acceptance cases.

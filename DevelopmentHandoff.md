@@ -1,3 +1,10 @@
+## 2026-12-30 — Planning handoff after 2E.9
+
+[Shared orders and tools on demand](Docs/Workplace/Orders-and-Tooling-2026-12-30.md) and the ImplementationPlan entry capture the shared-order
+and toolkit direction. Keep the residential sequence first. When starting ORD.1, map
+workload grants and event replay, then test cross-order isolation and stale revisions.
+Planning only. See ImplementationStatus for scope and the 2E.9 handoff below for runtime evidence.
+
 ## 2026-12-29 — Milestone 2E.9 handoff (personal mailboxes and asynchronous communication)
 
 **Goal.** Give human and AI participants durable personal correspondence whose identity belongs

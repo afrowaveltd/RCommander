@@ -22257,3 +22257,9 @@ had 2 entries and portable export contained 2 messages without credentials. Reco
 Known gaps: no external mail transport, no attachment content transfer, no UI reply-all draft,
 no custom folders (labels cover organization), no live GUI click test; release not published.
 Hosted CI on the code/docs revision is green (see above).
+
+## 2026-12-30 — ORD / KIT / CORE.UX planning record
+
+[Shared orders and tools on demand](Docs/Workplace/Orders-and-Tooling-2026-12-30.md) records the agreed backlog and test scenarios.
+Documentation only against main 4a3b5978. No runtime, schema or permission changes.
+All new acceptance cases remain pending. The 2E.9 mailbox evidence above is unchanged.

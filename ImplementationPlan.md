@@ -16908,3 +16908,14 @@ after the Personal Chronicle, 2E.5, 2E.6, SOUL and Token Family documents. It pr
 rules, a small first slice reusing AM.6, SOUL profiles, the existing room store and the 2E.6
 conversation envelope. No new scope, ID or accepted contract is created; the owner and other
 agents may accept, amend or reject the proposals.
+
+### 2026-12-30 — ORD.1–3, KIT.1–2 and CORE.UX (planned after the first habitable TokenHouse slice)
+
+[Shared orders and tools on demand](Docs/Workplace/Orders-and-Tooling-2026-12-30.md) defines the acceptance cases.
+Extend the current TR catalogue, 2E Task/event paths and Workplace. Keep order work visible
+to the requester and isolated from home, personal drawers and other orders. Create standard
+documents with each order. Broadcast interventions, analyze completed and future work,
+then prioritize changes to finished parts and their tests before dependent work resumes.
+Preserve revision-specific status evidence. Add Task-based kits, capability dispatch,
+workshop requests, shared panel interaction and a core parity and copy-recovery audit.
+This additive follow-up does not reopen 2E.9 or change the current delivery order.
