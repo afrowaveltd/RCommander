@@ -22530,6 +22530,7 @@ Tests:
 - `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` — exit 0.
 - `cargo build --locked --offline --workspace --release` — exit 0 (6m 24s / 385 s).
 - WSL Debian focused validation (same revision, `--locked --offline`, exit 0): `memory::tests` 7/7, `household::tests` 18/18, `model::memory::tests` 1/1, `ui::memory_view::tests` 1/1, `memory_portability` 1/1, `external_sessions_mcp separate_process_memory_mcp` 1/1.
+- Hosted GitHub CI (2026-12-30): PR #103 **Quality gates** run `52834367950` success on head `9f170c4a` (Linux workspace and Windows authentication guard success; optional SFTP/UI snapshots/Windows artifact jobs skipped). Wallet regressions were not triggered by path filter (no wallet/Cargo changes in this PR). PR #103 merged (rebase) into `main` at `1d12db0e`; branch `feat/am5-am6-memory` deleted locally and on the remote.
 
 Deferred/limitations: non-personal scopes, PostgreSQL/shared adapters, semantic/vector retrieval,
 automatic context/consolidation, delivered-copy mailbox workflow, active runtime telemetry, and

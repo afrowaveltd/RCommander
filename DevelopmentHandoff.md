@@ -10,8 +10,7 @@ localization. Step 0 completed first: 2E.11 PR #102 checks `52796057430`/`527960
 and 2E.11 was integrated into `main` at `271bdf87`; branch `feat/2e11-household` was removed;
 new branch `feat/am5-am6-memory` was created from integrated main.
 
-**Branch/commits.** Branch `feat/am5-am6-memory` (from integrated `main` at `db2526ae`). Commits:
-`53ff5c40` (typed memory service, schema v13, household portability), `c1fe70a1` (MCP, owner CLI, Token House UI, locales, tests), and this documentation commit. PR: PENDING_PR. Preserved unrelated untracked
+**Branch/commits.** Branch `feat/am5-am6-memory` (from integrated `main` at `db2526ae`), rebased on merge into `main`: `77610683` (typed memory service, schema v13, household portability), `29666315` (MCP, owner CLI, Token House UI, locales, tests), `1d12db0e` (documentation/validation); plus a post-merge documentation record commit on `main`. PR [#103](https://github.com/afrowaveltd/RCommander/pull/103) (head `9f170c4a` on the feature branch) passed hosted **Quality gates** run `52834367950` (Linux workspace and Windows authentication guard success, 2026-12-30) and was merged (rebase) into `main` at `1d12db0e`; `feat/am5-am6-memory` is deleted locally and on the remote. Preserved unrelated untracked
 `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` (not committed).
 
 **Changed files.**
@@ -95,14 +94,14 @@ adapters, semantic retrieval, automatic context/consolidation, delivered-copy ma
 and active runtime telemetry remain deferred as documented. UI share creation covers whole/
 fragment memories for the owner resident; album sharing and version pinning are CLI/MCP/service
 only. Forgetting does not rewrite older snapshots/packages (explicit operator deletion needed for
-physical erasure from backups). Optional live Ollama validation not performed. Hosted CI for the
-new PR is pending push/PR opening at handoff update time; see final integration state below.
+physical erasure from backups). Optional live Ollama validation not performed. Wallet regressions
+did not run for PR #103 because its path filter did not match (no wallet/Cargo files changed);
+required Quality gates passed and integration is complete.
 
-**Next recommended step.** Push `feat/am5-am6-memory`, open PR, monitor required hosted CI to
-completion (Windows authentication guard, Linux workspace, wallet regressions), then integrate
-into `main` and delete the short-lived branch when green; continue with the next approved
-roadmap slice (ORD.1 and remaining Token House/AM follow-ups) with non-personal memory scopes
-and additional adapters only under separately approved scope.
+**Next recommended step.** Continue with the next approved roadmap slice (ORD.1 and remaining
+Token House/AM follow-ups) with non-personal memory scopes and additional adapters only under
+separately approved scope; keep the personal memory contracts stable and extend adapters behind
+`MemoryBackend`.
 
 ---
 
