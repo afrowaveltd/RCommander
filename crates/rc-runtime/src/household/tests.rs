@@ -13,6 +13,10 @@ use crate::mailbox::{
     CreateMailboxRequest, MailboxDraftRequest, MailboxFolder, MailboxListQuery, MailboxOwnerKind,
     MailboxSendRequest, MailboxService,
 };
+use crate::memory::{
+    AddAlbumItemRequest, AlbumItemKind, CreateAlbumRequest, MemoryAuthor, MemoryDraft, MemoryKind,
+    MemoryNature, MemoryProvenance, MemoryScope, MemorySearchQuery,
+};
 use crate::residence::{CreateResidentRequest, ResidenceService, ResidentKind, RoomUpdateRequest};
 use crate::session_store::{SESSION_DATABASE_FILE, profile_identity};
 use std::path::PathBuf;
@@ -1048,6 +1052,299 @@ fn active_profile_and_existing_household_target_refuse_restore_without_overwrite
     assert_eq!(
         std::fs::read(occupied.join(HOUSEHOLD_MANIFEST_FILE)).unwrap(),
         other_before
+    );
+}
+
+#[test]
+fn personal_memory_versions_albums_and_tombstones_survive_adoption_package_and_restore() {
+    let host = HostFixture::new();
+    let residence = host.residence();
+    let resident = residence
+        .create_resident(
+            CreateResidentRequest {
+                owner_kind: ResidentKind::Agent,
+                owner_id: "agent.alpha".into(),
+                display_name: "Alpha".into(),
+                room_name: Some("Alpha".into()),
+                storage_quota_bytes: None,
+                create_default_folders: false,
+            },
+            1_700_000_000,
+        )
+        .unwrap();
+    let author = MemoryAuthor::resident(resident.resident_id.clone());
+    let legacy_runtime = host.runtime();
+    let memory = legacy_runtime.memory_service();
+    let entry = memory
+        .create_memory(
+            &resident.resident_id,
+            &author,
+            MemoryScope::Personal,
+            MemoryDraft {
+                kind: MemoryKind::Memory,
+                nature: MemoryNature::Observation,
+                title: "First keep".into(),
+                body: "A memory that must survive adoption, backup and restore.".into(),
+                tags: vec!["keepsake".into()],
+                event_time: Some(1_700_000_000),
+                source_refs: Vec::new(),
+                provenance: MemoryProvenance {
+                    model: Some("synthetic".into()),
+                    ..Default::default()
+                },
+            },
+            1_700_000_100,
+        )
+        .unwrap();
+    memory
+        .revise_memory(
+            &resident.resident_id,
+            &author,
+            &entry.id,
+            Some(1),
+            MemoryDraft {
+                kind: MemoryKind::Memory,
+                nature: MemoryNature::Interpretation,
+                title: "First keep (revised)".into(),
+                body: "A later interpretation still tied to the original.".into(),
+                tags: vec!["keepsake".into()],
+                event_time: Some(1_700_000_000),
+                source_refs: Vec::new(),
+                provenance: MemoryProvenance::default(),
+            },
+            crate::memory::MemoryChangeKind::Revised,
+            "reconsidered",
+            1_700_000_200,
+        )
+        .unwrap();
+    let album = memory
+        .create_album(
+            &resident.resident_id,
+            &author,
+            CreateAlbumRequest {
+                title: "Keepsake album".into(),
+                description: Some("Portable memories".into()),
+                tags: vec![],
+                order: None,
+            },
+            1_700_000_210,
+        )
+        .unwrap();
+    memory
+        .add_album_item(
+            &resident.resident_id,
+            &album.id,
+            None,
+            AddAlbumItemRequest {
+                item: AlbumItemKind::Memory {
+                    memory_id: entry.id.clone(),
+                },
+                annotation: Some("first page".into()),
+                position: None,
+            },
+            1_700_000_211,
+        )
+        .unwrap();
+    let forgotten = memory
+        .create_memory(
+            &resident.resident_id,
+            &author,
+            MemoryScope::Personal,
+            MemoryDraft {
+                kind: MemoryKind::Journal,
+                nature: MemoryNature::Interpretation,
+                title: "Forgotten".into(),
+                body: "This must not travel as content.".into(),
+                tags: vec![],
+                event_time: None,
+                source_refs: Vec::new(),
+                provenance: MemoryProvenance::default(),
+            },
+            1_700_000_220,
+        )
+        .unwrap();
+    memory
+        .forget_memory(
+            &resident.resident_id,
+            &author,
+            &forgotten.id,
+            Some(1),
+            Some("test forgetting".into()),
+            1_700_000_221,
+        )
+        .unwrap();
+    drop(legacy_runtime);
+
+    // Adopt the profile into portable household storage: copies and rebinds sealed memory
+    // records (including the nested version snapshot) while preserving the profile copy.
+    let storage = host.dir.path().join("memory-household");
+    configure_storage(
+        &host.profile_dir,
+        &host.store,
+        &storage,
+        ConfigureStorageOptions {
+            adopt_profile: true,
+            confirm: true,
+            recover_unclean: false,
+            now: 1_700_000_300,
+        },
+    )
+    .unwrap();
+    let portable = HouseholdRuntime::open_portable(&storage, false, 1_700_000_310).unwrap();
+    let portable_memory = portable.memory_service();
+    let restored_entry = portable_memory
+        .get_memory(&resident.resident_id, &entry.id)
+        .unwrap();
+    assert_eq!(restored_entry.entry.record_revision, 2);
+    assert_eq!(restored_entry.entry.title, "First keep (revised)");
+    assert_eq!(restored_entry.version_count, 2);
+    assert_eq!(
+        portable_memory
+            .list_versions(&resident.resident_id, &entry.id)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        portable_memory
+            .list_albums(&resident.resident_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        portable_memory
+            .stats(&resident.resident_id)
+            .unwrap()
+            .forgotten,
+        1
+    );
+    assert_eq!(
+        portable_memory
+            .get_memory(&resident.resident_id, &forgotten.id)
+            .unwrap_err()
+            .code(),
+        "memory_not_found"
+    );
+    assert_eq!(
+        portable_memory
+            .search_memories(&resident.resident_id, &MemorySearchQuery::default())
+            .unwrap()
+            .total,
+        1
+    );
+    drop(portable);
+
+    // Package and restore into a clean profile: memory, versions, album and tombstone survive.
+    let package = host.dir.path().join("memory-household.rchh");
+    let runtime = HouseholdRuntime::resolve(&host.profile_dir, host.store.clone(), false).unwrap();
+    let verification = export_package(&runtime, &package, None, 1_700_000_400).unwrap();
+    assert!(verification.valid);
+    assert_eq!(verification.tables["memory_entries"], 1);
+    assert_eq!(verification.tables["memory_versions"], 2);
+    assert_eq!(verification.tables["memory_tombstones"], 1);
+    drop(runtime);
+    let clean = HostFixture::new();
+    let receipt = restore_package(
+        &clean.profile_dir,
+        &clean.store,
+        &package,
+        RestoreOptions {
+            target_storage: None,
+            confirm: true,
+            now: 1_700_000_500,
+            available_bytes_override: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        receipt.household_id,
+        read_manifest(&storage).unwrap().household_id
+    );
+    let restored_runtime =
+        HouseholdRuntime::resolve(&clean.profile_dir, clean.store.clone(), false).unwrap();
+    let restored_memory = restored_runtime.memory_service();
+    let detail = restored_memory
+        .get_memory(&resident.resident_id, &entry.id)
+        .unwrap();
+    assert_eq!(detail.entry.title, "First keep (revised)");
+    assert_eq!(detail.version_count, 2);
+    assert!(detail.entry.verify_digest());
+    assert_eq!(
+        restored_memory
+            .browse_album(&resident.resident_id, &album.id)
+            .unwrap()
+            .items[0]
+            .availability,
+        "available"
+    );
+    assert_eq!(
+        restored_memory
+            .stats(&resident.resident_id)
+            .unwrap()
+            .forgotten,
+        1
+    );
+    assert_eq!(
+        restored_memory
+            .get_memory(&resident.resident_id, &forgotten.id)
+            .unwrap_err()
+            .code(),
+        "memory_not_found"
+    );
+}
+
+#[test]
+fn older_2e11_household_packages_without_memory_tables_remain_restorable() {
+    let host = HostFixture::new();
+    let (_, agent_id) = seed_profile_household(&host);
+    let runtime = host.runtime();
+    let package = host.dir.path().join("old-2e11.rchh");
+    export_package(&runtime, &package, None, 1_700_000_600).unwrap();
+    drop(runtime);
+    // Simulate an older 2E.11 package whose manifest did not know the memory tables and used
+    // package format version 1 / schema version 12. All memory tables are empty in this household.
+    test_only_rewrite_package_manifest(&package, |manifest| {
+        manifest.format_version = 1;
+        manifest.source_session_schema_version = 12;
+        manifest
+            .contents
+            .tables
+            .retain(|table, _| !table.starts_with("memory_"));
+    })
+    .unwrap();
+    let verification = verify_package(&package).unwrap();
+    assert!(verification.valid);
+    assert_eq!(verification.format_version, 1);
+    assert!(!verification.tables.contains_key("memory_entries"));
+    let clean = HostFixture::new();
+    let preview = preview_restore(&clean.profile_dir, &clean.store, &package, None).unwrap();
+    assert!(preview.can_restore, "{:?}", preview.conflicts);
+    restore_package(
+        &clean.profile_dir,
+        &clean.store,
+        &package,
+        RestoreOptions {
+            target_storage: None,
+            confirm: true,
+            now: 1_700_000_700,
+            available_bytes_override: None,
+        },
+    )
+    .unwrap();
+    let restored =
+        HouseholdRuntime::resolve(&clean.profile_dir, clean.store.clone(), false).unwrap();
+    let residence = ResidenceService::with_storage_boot_id(
+        restored.store.clone(),
+        clean.external.clone(),
+        restored.data_root.clone(),
+        restored.profile_id.clone(),
+        "boot-old-package",
+    );
+    assert_eq!(residence.resident(&agent_id).unwrap().display_name, "Alpha");
+    assert_eq!(
+        restored.memory_service().stats(&agent_id).unwrap().active,
+        0
     );
 }
 

@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 12;
+pub const SESSION_SCHEMA_VERSION: u32 = 13;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1141,6 +1141,153 @@ CREATE TABLE IF NOT EXISTS residence_audit (
 );
 CREATE INDEX IF NOT EXISTS idx_residence_audit_resident
     ON residence_audit(resident_id, id ASC);
+"#,
+    },
+    Migration {
+        version: 13,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS memory_entries (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    nature TEXT NOT NULL,
+    state TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    event_time INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(resident_id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_memory_entries_resident_state
+    ON memory_entries(resident_id, state, updated_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS memory_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    memory_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    version INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    author_kind TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    change_kind TEXT NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(memory_id) > 0),
+    CHECK (length(resident_id) > 0),
+    CHECK (version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json)),
+    UNIQUE (memory_id, version)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_versions_memory
+    ON memory_versions(memory_id, version ASC);
+CREATE INDEX IF NOT EXISTS idx_memory_versions_resident
+    ON memory_versions(resident_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS memory_offers (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(resident_id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_memory_offers_resident_status
+    ON memory_offers(resident_id, status, updated_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS memory_albums (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(resident_id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_memory_albums_resident
+    ON memory_albums(resident_id, updated_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS memory_links (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    from_memory_id TEXT NOT NULL,
+    to_memory_id TEXT NOT NULL,
+    relation TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(resident_id) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_memory_links_resident
+    ON memory_links(resident_id, from_memory_id, to_memory_id);
+CREATE TABLE IF NOT EXISTS memory_shares (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    profile_id TEXT NOT NULL,
+    owner_resident_id TEXT NOT NULL,
+    recipient_resident_id TEXT NOT NULL,
+    scope_kind TEXT NOT NULL,
+    scope_id TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    revoked_at INTEGER,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(owner_resident_id) > 0),
+    CHECK (length(recipient_resident_id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_memory_shares_owner
+    ON memory_shares(owner_resident_id, created_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_memory_shares_recipient
+    ON memory_shares(recipient_resident_id, created_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS memory_tombstones (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    resident_id TEXT NOT NULL,
+    forgotten_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(resident_id) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_memory_tombstones_resident
+    ON memory_tombstones(resident_id, forgotten_at DESC, id ASC);
 "#,
     },
 ];
