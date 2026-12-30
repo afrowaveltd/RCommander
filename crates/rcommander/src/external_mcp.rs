@@ -29,6 +29,10 @@ use rc_runtime::mailbox::{
     MailboxPreferencesUpdate, MailboxPriority, MailboxReference, MailboxReferenceKind,
     MailboxSendRequest, MailboxService, MailboxSort,
 };
+use rc_runtime::residence::{
+    DoorSettings, DoorState, ResidenceService, RoomUpdateRequest, SetSignRequest, SignAlignment,
+    SignVisibility, StorageContentEncoding, WindowAudience, WindowDurability, WindowUpdate,
+};
 use rc_runtime::session_store::{SESSION_DATABASE_FILE, profile_identity};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -45,6 +49,7 @@ pub struct ExternalMcpServer {
     service: ExternalSessionService,
     consultation: AgentConsultationService,
     mailbox: MailboxService,
+    residence: ResidenceService,
     touched_sessions: Mutex<BTreeSet<String>>,
     shutdown: AtomicBool,
 }
@@ -62,10 +67,21 @@ impl ExternalMcpServer {
     pub fn new(service: ExternalSessionService) -> Self {
         let consultation = AgentConsultationService::new(service.store().clone(), service.clone());
         let mailbox = MailboxService::new(service.store().clone(), service.clone());
+        // The evidence root is always <profile>/task-evidence; its parent is the profile directory
+        // that holds personal storage (`token-house/`). One residence service per MCP process gives
+        // transient window disclosures their boot identity.
+        let profile_dir = service
+            .evidence_root()
+            .parent()
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| service.evidence_root().clone());
+        let residence =
+            ResidenceService::new(service.store().clone(), service.clone(), profile_dir);
         Self {
             service,
             consultation,
             mailbox,
+            residence,
             touched_sessions: Mutex::new(BTreeSet::new()),
             shutdown: AtomicBool::new(false),
         }
@@ -1374,6 +1390,245 @@ impl ExternalMcpServer {
                     ))),
                 }
             }
+            ExternalOperation::Residence => {
+                let map = args_object(arguments)?;
+                check_keys(
+                    map,
+                    &[
+                        "session_id",
+                        "client_id",
+                        "client_instance_id",
+                        "client_secret",
+                        "action",
+                        "resident_id",
+                        "room_name",
+                        "description",
+                        "avatar_text",
+                        "preferences",
+                        "state",
+                        "selected_residents",
+                        "note",
+                        "expires_at",
+                        "durable",
+                        "text",
+                        "images",
+                        "text_color",
+                        "background_color",
+                        "alignment",
+                        "visibility",
+                        "path",
+                        "content",
+                        "encoding",
+                        "confirm",
+                        "expected_revision",
+                    ],
+                )?;
+                let credentials = parse_credentials(map)?;
+                let action = required_string(map, "action")?;
+                let invalid =
+                    |message: String| ExternalSessionError::new("invalid_arguments", message);
+                if action != "view_room" && map.contains_key("resident_id") {
+                    return Err(invalid(
+                        "`resident_id` is only accepted by view_room; the acting resident is derived from the authenticated session, never from a caller-supplied id.".to_string(),
+                    ));
+                }
+                let expected_revision = match opt_i64(map, "expected_revision")? {
+                    None => None,
+                    Some(value) if value >= 1 => Some(value as u64),
+                    Some(_) => {
+                        return Err(invalid(
+                            "`expected_revision` must be at least 1.".to_string(),
+                        ));
+                    }
+                };
+                let selected_residents = string_list(map, "selected_residents")?;
+                match action.as_str() {
+                    "own" | "inspect" => {
+                        residence_json(self.residence.session_own_view(&credentials, now)?)
+                    }
+                    "household" => {
+                        residence_json(self.residence.session_household_view(&credentials, now)?)
+                    }
+                    "view_room" => {
+                        let resident_id = required_string(map, "resident_id")?;
+                        residence_json(self.residence.session_view_room(
+                            &credentials,
+                            &resident_id,
+                            now,
+                        )?)
+                    }
+                    "set_room" => {
+                        let request = RoomUpdateRequest {
+                            room_name: opt_string(map, "room_name")?,
+                            description: optional_text_field(map, "description")?,
+                            avatar_text: optional_text_field(map, "avatar_text")?,
+                            expected_revision,
+                        };
+                        residence_json(self.residence.session_update_room(
+                            &credentials,
+                            request,
+                            now,
+                        )?)
+                    }
+                    "set_preferences" => {
+                        let value = map.get("preferences").ok_or_else(|| {
+                            invalid("`preferences` object is required.".to_string())
+                        })?;
+                        let object = value.as_object().ok_or_else(|| {
+                            invalid("`preferences` must be an object of text values.".to_string())
+                        })?;
+                        let mut preferences = std::collections::BTreeMap::new();
+                        for (key, value) in object {
+                            let Some(text) = value.as_str() else {
+                                return Err(invalid(
+                                    "Each preference value must be a string.".to_string(),
+                                ));
+                            };
+                            preferences.insert(key.clone(), text.to_string());
+                        }
+                        residence_json(self.residence.session_set_preferences(
+                            &credentials,
+                            preferences,
+                            expected_revision,
+                            now,
+                        )?)
+                    }
+                    "set_door" => {
+                        let state_code = required_string(map, "state")?;
+                        let state = DoorState::parse(&state_code)
+                            .ok_or_else(|| invalid(format!("unknown door state `{state_code}`")))?;
+                        let door = DoorSettings {
+                            state,
+                            selected_resident_ids: selected_residents,
+                        };
+                        residence_json(self.residence.session_set_door(
+                            &credentials,
+                            door,
+                            expected_revision,
+                            now,
+                        )?)
+                    }
+                    "set_window" => {
+                        let state_code = required_string(map, "state")?;
+                        let audience = WindowAudience::parse(&state_code).ok_or_else(|| {
+                            invalid(format!("unknown window state `{state_code}`"))
+                        })?;
+                        let durability = if opt_bool(map, "durable")?.unwrap_or(false) {
+                            WindowDurability::Durable
+                        } else {
+                            WindowDurability::Transient
+                        };
+                        let update = WindowUpdate {
+                            audience,
+                            selected_resident_ids: selected_residents,
+                            note: optional_text_field(map, "note")?,
+                            expires_at: opt_i64(map, "expires_at")?,
+                            durability,
+                            expected_revision,
+                        };
+                        residence_json(self.residence.session_set_window(
+                            &credentials,
+                            update,
+                            now,
+                        )?)
+                    }
+                    "set_sign" => {
+                        let alignment = match opt_string(map, "alignment")? {
+                            Some(code) => SignAlignment::parse(&code).ok_or_else(|| {
+                                invalid(format!("unknown sign alignment `{code}`"))
+                            })?,
+                            None => SignAlignment::default(),
+                        };
+                        let visibility = match opt_string(map, "visibility")? {
+                            Some(code) => SignVisibility::parse(&code).ok_or_else(|| {
+                                invalid(format!("unknown sign visibility `{code}`"))
+                            })?,
+                            None => SignVisibility::default(),
+                        };
+                        let request = SetSignRequest {
+                            text: optional_text_field(map, "text")?,
+                            images: string_list(map, "images")?,
+                            text_color: opt_string(map, "text_color")?,
+                            background_color: opt_string(map, "background_color")?,
+                            alignment: Some(alignment),
+                            visibility,
+                            selected_resident_ids: selected_residents,
+                            expires_at: opt_i64(map, "expires_at")?,
+                            expected_revision,
+                        };
+                        residence_json(self.residence.session_set_sign(
+                            &credentials,
+                            request,
+                            now,
+                        )?)
+                    }
+                    "clear_sign" => residence_json(self.residence.session_clear_sign(
+                        &credentials,
+                        expected_revision,
+                        now,
+                    )?),
+                    "storage_status" => {
+                        residence_json(self.residence.session_storage_status(&credentials, now)?)
+                    }
+                    "storage_list" => {
+                        let path = optional_text_field(map, "path")?;
+                        residence_json(self.residence.session_storage_list(
+                            &credentials,
+                            path.as_deref(),
+                            now,
+                        )?)
+                    }
+                    "storage_mkdir" => {
+                        let path = required_string(map, "path")?;
+                        residence_json(self.residence.session_storage_mkdir(
+                            &credentials,
+                            &path,
+                            now,
+                        )?)
+                    }
+                    "storage_read" => {
+                        let path = required_string(map, "path")?;
+                        self.residence
+                            .session_storage_read(&credentials, &path, now)
+                    }
+                    "storage_write" => {
+                        let path = required_string(map, "path")?;
+                        let content = map
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| invalid("`content` must be a string.".to_string()))?
+                            .to_string();
+                        let encoding = match opt_string(map, "encoding")? {
+                            Some(code) => {
+                                StorageContentEncoding::parse(&code).ok_or_else(|| {
+                                    invalid(format!("unknown storage encoding `{code}`"))
+                                })?
+                            }
+                            None => StorageContentEncoding::Utf8,
+                        };
+                        residence_json(self.residence.session_storage_write(
+                            &credentials,
+                            &path,
+                            &content,
+                            encoding,
+                            now,
+                        )?)
+                    }
+                    "storage_delete" => {
+                        let path = required_string(map, "path")?;
+                        let confirm = opt_bool(map, "confirm")?.unwrap_or(false);
+                        residence_json(self.residence.session_storage_delete(
+                            &credentials,
+                            &path,
+                            confirm,
+                            now,
+                        )?)
+                    }
+                    other => Err(invalid(format!(
+                        "unknown residence action `{other}`; expected own, household, view_room, set_room, set_preferences, set_door, set_window, set_sign, clear_sign, storage_status, storage_list, storage_mkdir, storage_read, storage_write or storage_delete"
+                    ))),
+                }
+            }
         }
     }
 
@@ -1558,6 +1813,28 @@ fn error_envelope(operation: &str, error: &ExternalSessionError) -> Value {
 fn args_object(value: &Value) -> Result<&Map<String, Value>, ExternalSessionError> {
     value.as_object().ok_or_else(|| {
         ExternalSessionError::new("invalid_arguments", "Tool arguments must be a JSON object.")
+    })
+}
+
+/// Optional resident-provided text where an empty string clears the field (unlike `opt_string`,
+/// which treats empty input as an argument error). `null`/absent leaves the field unchanged.
+fn optional_text_field(
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, ExternalSessionError> {
+    match map.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(ExternalSessionError::new(
+            "invalid_arguments",
+            format!("argument `{key}` must be a string."),
+        )),
+    }
+}
+
+fn residence_json<T: serde::Serialize>(value: T) -> Result<Value, ExternalSessionError> {
+    serde_json::to_value(value).map_err(|_| {
+        ExternalSessionError::new("storage_corrupt", "Residence view serialization failed.")
     })
 }
 

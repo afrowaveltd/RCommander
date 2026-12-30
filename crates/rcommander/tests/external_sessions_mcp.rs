@@ -697,11 +697,12 @@ fn separate_process_external_agent_handles_durable_consultations_and_work_reques
     for expected in ["rc_agent_inbox", "rc_agent_message_ack", "rc_agent_respond"] {
         assert!(names.contains(&expected.to_string()), "missing {expected}");
     }
-    assert_eq!(names.len(), 27);
+    assert_eq!(names.len(), 28);
     assert!(names.contains(&"rc_consultation_round".to_string()));
     assert!(names.contains(&"rc_consultation_round_message".to_string()));
     assert!(names.contains(&"rc_consultation_series".to_string()));
     assert!(names.contains(&"rc_mailbox".to_string()));
+    assert!(names.contains(&"rc_residence".to_string()));
 
     let (unauth, is_error) = client.tool("rc_handshake", json!({}));
     assert!(!is_error);
@@ -2149,6 +2150,595 @@ fn separate_process_mailboxes_deliver_to_sleeping_resident_and_keep_privacy() {
     assert_eq!(exported["messages"].as_array().unwrap().len(), 2);
     assert_eq!(exported["excludes"][0], "credentials");
     assert!(!exported.to_string().contains("client_secret"));
+
+    client.shutdown();
+}
+
+fn owner_residence(profile: &std::path::Path, args: &[&str]) -> (Value, i32) {
+    let output = Command::new(bin())
+        .arg("residence")
+        .args(args)
+        .arg("--json")
+        .env("RCOMMANDER_CONFIG_DIR", profile)
+        .output()
+        .expect("run residence CLI");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "non-JSON residence CLI output: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (value, output.status.code().unwrap_or(-1))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn request_and_approve_residence_session(
+    client: &mut McpProcess,
+    profile: &std::path::Path,
+    client_id: &str,
+    instance_id: &str,
+    logical_agent_id: &str,
+    display_name: &str,
+    serving_model_id: &str,
+    permissions: &[&str],
+) -> (String, Value) {
+    let (request, is_error) = client.tool(
+        "rc_session_request",
+        json!({
+            "client_id": client_id,
+            "client_instance_id": instance_id,
+            "display_name": display_name,
+            "transport": "stdio_mcp",
+            "logical_agent_id": logical_agent_id,
+            "serving_provider_id": "local-fixture-provider",
+            "serving_model_id": serving_model_id,
+            "requested_permissions": permissions,
+            "requested_task_types": [],
+            "requested_duration_seconds": 3600,
+            "note": "Milestone 2E.10 separate-process residence fixture"
+        }),
+    );
+    assert!(!is_error, "{request}");
+    let session_id = request["session_id"].as_str().unwrap().to_string();
+    let creds = credentials(&request, client_id, instance_id);
+    let (approved, code) = owner_cli(
+        profile,
+        &[
+            "approve",
+            &session_id,
+            "--permissions",
+            &permissions.join(","),
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{approved}");
+    (session_id, creds)
+}
+
+#[test]
+fn separate_process_residence_keeps_room_sign_and_mailbox_across_restart_without_inference() {
+    // A valid 1x1 PNG (a two-dimensional handbag is still two-dimensional at 1x1).
+    const ONE_PIXEL_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+
+    let tools = client.request("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<String> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names.len(), 28);
+    assert!(names.contains(&"rc_residence".to_string()));
+    let (handshake, is_error) = client.tool("rc_handshake", json!({"operation": "rc_residence"}));
+    assert!(!is_error, "{handshake}");
+    assert!(
+        handshake["requested_operation"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Token House")
+    );
+
+    // Create synthetic residents through the real owner CLI; an unconfirmed create is refused.
+    let (unconfirmed, code) = owner_residence(
+        profile.path(),
+        &[
+            "create",
+            "--owner-kind",
+            "agent",
+            "--owner-id",
+            "agent.alpha",
+            "--display-name",
+            "Alpha",
+        ],
+    );
+    assert_eq!(code, 2, "{unconfirmed}");
+    let mut resident_ids = std::collections::BTreeMap::new();
+    for (kind, owner, display) in [
+        ("human", "owner", "Slávek"),
+        ("agent", "agent.alpha", "Alpha"),
+        ("agent", "agent.beta", "Beta"),
+    ] {
+        let (created, code) = owner_residence(
+            profile.path(),
+            &[
+                "create",
+                "--owner-kind",
+                kind,
+                "--owner-id",
+                owner,
+                "--display-name",
+                display,
+                "--confirm",
+            ],
+        );
+        assert_eq!(code, 0, "{created}");
+        resident_ids.insert(
+            owner.to_string(),
+            created["data"]["resident_id"].as_str().unwrap().to_string(),
+        );
+    }
+    let alpha_id = resident_ids["agent.alpha"].clone();
+    let beta_id = resident_ids["agent.beta"].clone();
+    assert!(alpha_id.starts_with("res:"));
+    assert_ne!(alpha_id, beta_id);
+
+    // Prepare human and alpha mailboxes; deliver a letter while alpha has no process.
+    let (human_mailbox, code) = owner_mailbox(
+        profile.path(),
+        &[
+            "create",
+            "--owner-kind",
+            "human",
+            "--owner-id",
+            "owner",
+            "--display-name",
+            "Slávek",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{human_mailbox}");
+    let human_mailbox_id = human_mailbox["data"]["mailbox_id"].as_str().unwrap();
+    let (alpha_mailbox, code) = owner_mailbox(
+        profile.path(),
+        &[
+            "create",
+            "--owner-kind",
+            "agent",
+            "--owner-id",
+            "agent.alpha",
+            "--display-name",
+            "Alpha",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{alpha_mailbox}");
+    let (sent, code) = owner_mailbox(
+        profile.path(),
+        &[
+            "send",
+            "--from",
+            human_mailbox_id,
+            "--to",
+            "agent.alpha",
+            "--subject",
+            "Welcome to the house",
+            "--body",
+            "A private letter body that must never appear in room summaries.",
+            "--idempotency-key",
+            "residence-letter-1",
+            "--confirm",
+        ],
+    );
+    assert_eq!(code, 0, "{sent}");
+    let letter_id = sent["message_id"].as_str().unwrap().to_string();
+
+    // Alpha's first session/model. The resident identity comes from the authenticated session.
+    let all_residence = [
+        "external.residence.inspect",
+        "external.residence.room",
+        "external.residence.household",
+        "external.residence.storage",
+        "external.mailbox",
+    ];
+    let (_, alpha) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "residence-alpha-one",
+        "residence-alpha-one-1",
+        "agent.alpha",
+        "Alpha process one",
+        "model-one",
+        &all_residence,
+    );
+    let (own, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(json!({"action": "own"}), &alpha),
+    );
+    assert!(!is_error, "{own}");
+    assert_eq!(own["resident"]["resident_id"], alpha_id);
+    assert_eq!(own["resident"]["owner_id"], "agent.alpha");
+    assert_eq!(own["automatic_inference"], false);
+    assert_eq!(own["personal_files_in_model_context"], false);
+    assert_eq!(own["mailbox"]["unread_count"], 1);
+    assert_eq!(own["mailbox"]["body_loaded"], false);
+    assert!(!own.to_string().contains("private letter body"));
+    assert_eq!(own["room"]["door"]["state"], "closed");
+    assert_eq!(own["room"]["window"]["audience"], "closed");
+
+    // Alpha arranges its room, chooses a sign (text + a 2D image) and stores a personal file.
+    let (room, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({
+                "action": "set_room",
+                "room_name": "Alpha's study",
+                "description": "A quiet corner with a lamp",
+                "avatar_text": "A"
+            }),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{room}");
+    let (prefs, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "set_preferences", "preferences": {"lamp": "warm", "shelf": "poetry"}}),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{prefs}");
+    assert_eq!(prefs["preferences"]["lamp"], "warm");
+    let (written, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({
+                "action": "storage_write",
+                "path": "Personal/greeting.txt",
+                "content": "hello from alpha"
+            }),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{written}");
+    assert_eq!(written["path"], "Personal/greeting.txt");
+    let (image, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({
+                "action": "storage_write",
+                "path": "Pictures/handbag.png",
+                "content": ONE_PIXEL_PNG_BASE64,
+                "encoding": "base64"
+            }),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{image}");
+    let (door, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "set_door", "state": "open_to_selected", "selected_residents": [beta_id]}),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{door}");
+    assert_eq!(door["door"]["state"], "open_to_selected");
+    let (window, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({
+                "action": "set_window",
+                "state": "household",
+                "note": "Quiet evening",
+                "durable": false
+            }),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{window}");
+    let (sign, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({
+                "action": "set_sign",
+                "text": "A door sign chosen by Alpha",
+                "images": ["Pictures/handbag.png"],
+                "text_color": "#223344",
+                "background_color": "#ffffff",
+                "alignment": "center",
+                "visibility": "household"
+            }),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{sign}");
+    assert_eq!(sign["sign"]["dimensions"], 2);
+    assert_eq!(sign["sign"]["images"][0]["mime_type"], "image/png");
+    assert_eq!(sign["sign"]["images"][0]["width"], 1);
+    client.shutdown();
+
+    // Restart RCommander entirely and reconnect as the same logical resident with a different
+    // model and a brand-new session; nothing was inferred to preserve the room.
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+    let (_, alpha_two) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "residence-alpha-two",
+        "residence-alpha-two-1",
+        "agent.alpha",
+        "Alpha process two",
+        "model-two",
+        &all_residence,
+    );
+    let (own, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(json!({"action": "own"}), &alpha_two),
+    );
+    assert!(!is_error, "{own}");
+    assert_eq!(own["resident"]["resident_id"], alpha_id);
+    assert_eq!(own["room"]["room_name"], "Alpha's study");
+    assert_eq!(own["room"]["preferences"]["shelf"], "poetry");
+    assert_eq!(own["room"]["door"]["state"], "open_to_selected");
+    assert_eq!(own["room"]["sign"]["text"], "A door sign chosen by Alpha");
+    assert_eq!(own["room"]["sign"]["images"].as_array().unwrap().len(), 1);
+    assert_eq!(own["mailbox"]["unread_count"], 1);
+    assert!(!own.to_string().contains("private letter body"));
+    // The transient window disclosure ended with the previous process; conservative restoration.
+    assert_eq!(own["window_effective_open"], false);
+    assert_eq!(own["window_effective_reason"], "transient_session_ended");
+    let (read, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "storage_read", "path": "Personal/greeting.txt"}),
+            &alpha_two,
+        ),
+    );
+    assert!(!is_error, "{read}");
+    assert_eq!(read["content"], "hello from alpha");
+
+    // Beta (different resident) can see the voluntarily shared sign and open door, but cannot
+    // alter Alpha's room and sees no private storage, preferences or mailbox.
+    let residence_only = [
+        "external.residence.inspect",
+        "external.residence.room",
+        "external.residence.household",
+        "external.residence.storage",
+    ];
+    let (_, beta) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "residence-beta-one",
+        "residence-beta-one-1",
+        "agent.beta",
+        "Beta process",
+        "model-one",
+        &residence_only,
+    );
+    let (beta_own, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(json!({"action": "own"}), &beta),
+    );
+    assert!(!is_error, "{beta_own}");
+    assert_eq!(beta_own["resident"]["resident_id"], beta_id);
+    let (household, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(json!({"action": "household"}), &beta),
+    );
+    assert!(!is_error, "{household}");
+    let alpha_door = household["residents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|door| door["resident_id"] == alpha_id)
+        .unwrap();
+    assert_eq!(alpha_door["door_open_to_you"], true);
+    assert_eq!(alpha_door["sign"]["text"], "A door sign chosen by Alpha");
+    assert!(alpha_door["window"].is_null());
+    assert!(!household.to_string().contains("Quiet evening"));
+    assert!(!household.to_string().contains("poetry"));
+    assert!(!household.to_string().contains("hello from alpha"));
+    let (beta_read, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "storage_read", "path": "Personal/greeting.txt"}),
+            &beta,
+        ),
+    );
+    assert!(is_error, "{beta_read}");
+    assert_eq!(beta_read["error"]["code"], "storage_not_found");
+    // A caller-supplied resident id is never accepted on a mutation; beta only edits its own room.
+    let (impersonate, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "set_room", "resident_id": alpha_id, "room_name": "Taken over"}),
+            &beta,
+        ),
+    );
+    assert!(is_error, "{impersonate}");
+    assert_eq!(impersonate["error"]["code"], "invalid_arguments");
+    let (beta_room, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "set_room", "room_name": "Beta's attic"}),
+            &beta,
+        ),
+    );
+    assert!(!is_error, "{beta_room}");
+    assert_eq!(beta_room["resident_id"], beta_id);
+    let (alpha_still, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(json!({"action": "own"}), &alpha_two),
+    );
+    assert!(!is_error, "{alpha_still}");
+    assert_eq!(alpha_still["room"]["room_name"], "Alpha's study");
+
+    // Permission separation: an ordinary household-only session cannot inspect own state,
+    // manage a room or touch personal storage.
+    let (_, gamma) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "residence-gamma-one",
+        "residence-gamma-one-1",
+        "agent.beta",
+        "Beta household-only process",
+        "model-one",
+        &["external.residence.household"],
+    );
+    let (gamma_household, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(json!({"action": "household"}), &gamma),
+    );
+    assert!(!is_error, "{gamma_household}");
+    for (action, payload) in [
+        ("own", json!({})),
+        ("set_door", json!({"state": "closed"})),
+        ("storage_list", json!({})),
+    ] {
+        let mut arguments = payload;
+        arguments["action"] = json!(action);
+        let (denied, is_error) = client.tool("rc_residence", merge_credentials(arguments, &gamma));
+        assert!(is_error, "{denied}");
+        assert_eq!(denied["error"]["code"], "permission_required", "{denied}");
+        let expected = match action {
+            "own" => "external.residence.inspect",
+            "set_door" => "external.residence.room",
+            _ => "external.residence.storage",
+        };
+        assert_eq!(denied["error"]["required_permission"], expected);
+    }
+
+    // A durable window preference survives the restart, while expiry/revocation stay consistent.
+    let (durable, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({
+                "action": "set_window",
+                "state": "household",
+                "note": "Kept after restart",
+                "durable": true
+            }),
+            &alpha_two,
+        ),
+    );
+    assert!(!is_error, "{durable}");
+    let (draft, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "storage_write", "path": "Personal/temp.txt", "content": "remove me"}),
+            &beta,
+        ),
+    );
+    assert!(!is_error, "{draft}");
+    let (delete_refused, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "storage_delete", "path": "Personal/temp.txt"}),
+            &beta,
+        ),
+    );
+    assert!(is_error, "{delete_refused}");
+    assert_eq!(delete_refused["error"]["code"], "confirmation_required");
+    let (delete_ok, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "storage_delete", "path": "Personal/temp.txt", "confirm": true}),
+            &beta,
+        ),
+    );
+    assert!(!is_error, "{delete_ok}");
+    client.shutdown();
+
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+    let (reconnected, is_error) =
+        client.tool("rc_session_status", merge_credentials(json!({}), &beta));
+    assert!(!is_error, "{reconnected}");
+    let (alpha_reconnected, is_error) = client.tool(
+        "rc_session_status",
+        merge_credentials(json!({}), &alpha_two),
+    );
+    assert!(!is_error, "{alpha_reconnected}");
+    let (household, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(json!({"action": "household"}), &beta),
+    );
+    assert!(!is_error, "{household}");
+    let alpha_door = household["residents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|door| door["resident_id"] == alpha_id)
+        .unwrap();
+    assert_eq!(alpha_door["window"]["note"], "Kept after restart");
+    let (view, is_error) = client.tool(
+        "rc_residence",
+        merge_credentials(
+            json!({"action": "view_room", "resident_id": alpha_id}),
+            &beta,
+        ),
+    );
+    assert!(!is_error, "{view}");
+    assert_eq!(view["sign"]["text"], "A door sign chosen by Alpha");
+    assert!(!view.to_string().contains("poetry"));
+    assert!(!view.to_string().contains("mailbox"));
+
+    // The 2E.9 mailbox works through the same authenticated alpha session and letter body loads
+    // only on an explicit read; the room summary never loaded it.
+    let (inbox, is_error) = client.tool(
+        "rc_mailbox",
+        merge_credentials(json!({"action": "unread"}), &alpha_two),
+    );
+    assert!(!is_error, "{inbox}");
+    assert_eq!(inbox["total"], 1);
+    assert!(!inbox.to_string().contains("private letter body"));
+    let (letter, is_error) = client.tool(
+        "rc_mailbox",
+        merge_credentials(
+            json!({"action": "read", "message_id": letter_id}),
+            &alpha_two,
+        ),
+    );
+    assert!(!is_error, "{letter}");
+    assert!(
+        letter["body"]
+            .as_str()
+            .unwrap()
+            .contains("private letter body")
+    );
+    assert_eq!(letter["content_trust"], "data_only");
+
+    // Owner CLI administration: show is recorded as owner access; removal requires both explicit
+    // confirmations and preserves the mailbox.
+    let (shown, code) = owner_residence(profile.path(), &["show", &alpha_id]);
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown["administrative_view"], true);
+    assert!(
+        shown["audit_events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|event| event["action"] == "owner:show")
+    );
+    let (refused, code) = owner_residence(profile.path(), &["remove", &alpha_id, "--confirm"]);
+    assert_eq!(code, 1, "{refused}");
+    assert_eq!(
+        refused["error"]["code"],
+        "personal_files_confirmation_required"
+    );
+    assert!(
+        !refused["error"]["consequences"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let (listed, code) = owner_residence(profile.path(), &["list"]);
+    assert_eq!(code, 0, "{listed}");
+    assert_eq!(listed["residents"].as_array().unwrap().len(), 3);
 
     client.shutdown();
 }
