@@ -49,6 +49,7 @@ pub mod hf_register;
 pub mod hf_scenario;
 pub mod hf_storage;
 pub mod hf_transport;
+pub mod home;
 pub mod install;
 pub mod local_service;
 pub mod mcpservers;
@@ -620,6 +621,8 @@ pub struct Model {
     /// The Model Library window is open (Phase 39.3–39.5).
     pub show_library_window: bool,
     pub show_workplace_window: bool,
+    /// Token House residence window is open (Milestone 2E.10).
+    pub show_home_window: bool,
     /// Hugging Face model storage / onboarding window.
     pub show_hf_storage: bool,
     /// Hugging Face Hub search/detail window.
@@ -863,6 +866,12 @@ pub struct Model {
     pub task_evidence_root: Option<std::path::PathBuf>,
     /// Read-only selection and filter state of the native Workplace view.
     pub workplace: workplace::WorkplaceState,
+    /// Token House corridor/room view state (Milestone 2E.10); view state only.
+    pub home: home::HomeUi,
+    pub(crate) home_residence_service: Option<rc_runtime::residence::ResidenceService>,
+    /// Test seam for isolated residence fixtures; never set in production.
+    #[cfg(test)]
+    pub home_residence_override: Option<rc_runtime::residence::ResidenceService>,
     /// Read-only progress of the complete paginated startup proposal recovery run.
     pub durable_recovery_status: Option<durable_proposals::ProposalRecoveryStatus>,
     /// Keyset cursor inside the current recovery phase (session state; the durable copy lives in
@@ -1194,6 +1203,7 @@ impl Model {
             show_billing_window: false,
             show_library_window: false,
             show_workplace_window: false,
+            show_home_window: false,
             show_hf_storage: false,
             show_hf_browser: false,
             hf_browser: hf_browser::HfBrowserUi::default(),
@@ -1309,6 +1319,10 @@ impl Model {
             task_wait_next_due_at: None,
             task_evidence_root: None,
             workplace: workplace::WorkplaceState::default(),
+            home: home::HomeUi::default(),
+            home_residence_service: None,
+            #[cfg(test)]
+            home_residence_override: None,
             durable_recovery_status: None,
             durable_recovery_cursor: None,
             durable_recovery_errors: std::collections::BTreeMap::new(),

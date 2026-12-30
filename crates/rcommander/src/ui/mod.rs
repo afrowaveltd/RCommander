@@ -18,6 +18,7 @@ pub mod hf_download_view;
 pub mod hf_llama_view;
 pub mod hf_register_view;
 pub mod hf_storage_view;
+pub mod home_view;
 pub mod install_view;
 pub mod markdown_view;
 pub mod model_library_view;

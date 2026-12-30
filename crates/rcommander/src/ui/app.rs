@@ -2007,6 +2007,12 @@ impl eframe::App for RCommanderApp {
                 self.model.show_workplace_window = false;
             }
         }
+        if self.model.show_home_window {
+            let palette = self.palette.clone();
+            if crate::ui::home_view::show(ctx, &mut self.model, &palette) {
+                self.model.show_home_window = false;
+            }
+        }
         if self.model.show_billing_window {
             let palette = self.palette.clone();
             if crate::ui::billing_view::show(ctx, &mut self.model, &palette) {

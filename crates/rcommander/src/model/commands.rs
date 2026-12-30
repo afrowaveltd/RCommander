@@ -672,6 +672,7 @@ impl Model {
             // The read-only Workplace (Milestone 2E.2): same three hosts as every other surface.
             "cm_workplacepane" | "cm_workplacebesidefiles" => self.open_workplace_beside_files(),
             "cm_workplacewindow" => self.open_workplace_window(),
+            "cm_tokenhousewindow" | "cm_residencewindow" => self.open_home_window(),
             "cm_workplacefiles" | "cm_closeworkplacepane" => {
                 let mut outcome = CommandOutcome::None;
                 for side in [self.focus, self.focus.other()] {
