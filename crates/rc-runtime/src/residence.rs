@@ -750,8 +750,23 @@ impl ResidenceService {
         profile_dir: impl Into<PathBuf>,
         boot_id: impl Into<String>,
     ) -> Self {
-        let mailbox = MailboxService::new(store.clone(), external.clone());
         let profile_id = external.profile_id().to_string();
+        Self::with_storage_boot_id(store, external, profile_dir, profile_id, boot_id)
+    }
+
+    /// Residence data may live in a portable household database with its own stable binding
+    /// (`profile_id` = household id) while external-session authentication continues to use the
+    /// host profile store.
+    pub fn with_storage_boot_id(
+        store: SqliteTaskStore,
+        external: ExternalSessionService,
+        profile_dir: impl Into<PathBuf>,
+        profile_id: impl Into<String>,
+        boot_id: impl Into<String>,
+    ) -> Self {
+        let profile_id = profile_id.into();
+        let mailbox =
+            MailboxService::with_storage(store.clone(), external.clone(), profile_id.clone());
         Self {
             store,
             external,

@@ -8,6 +8,7 @@ description = "Headless execution boundary for RCommander: admitted, ledger-back
 
 [dependencies]
 rusqlite = { version = "0.32.1", features = ["bundled"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 rc-core = { path = "../rc-core" }
 rc-llm = { path = "../rc-llm" }
 rc-network = { path = "../rc-network" }

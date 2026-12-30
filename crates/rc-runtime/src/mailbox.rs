@@ -701,23 +701,43 @@ pub struct MailboxThreadView {
 pub struct MailboxService {
     store: SqliteTaskStore,
     external: ExternalSessionService,
+    profile_id: String,
 }
 
 impl std::fmt::Debug for MailboxService {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MailboxService")
-            .field("profile_id", &self.external.profile_id())
+            .field("profile_id", &self.profile_id)
             .finish()
     }
 }
 
 impl MailboxService {
     pub fn new(store: SqliteTaskStore, external: ExternalSessionService) -> Self {
-        Self { store, external }
+        let profile_id = external.profile_id().to_string();
+        Self {
+            store,
+            external,
+            profile_id,
+        }
+    }
+
+    /// Mailbox data may live in a portable household database with its own stable binding while
+    /// external-session authentication continues to use the host profile store.
+    pub fn with_storage(
+        store: SqliteTaskStore,
+        external: ExternalSessionService,
+        profile_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            store,
+            external,
+            profile_id: profile_id.into(),
+        }
     }
 
     pub fn profile_id(&self) -> &str {
-        self.external.profile_id()
+        &self.profile_id
     }
 
     /// Resolve the mailbox bound to an authenticated external session's durable logical agent

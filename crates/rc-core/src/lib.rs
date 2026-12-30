@@ -42,6 +42,7 @@ pub mod encode;
 pub mod entry;
 pub mod error;
 pub mod executor;
+pub mod file_lock;
 pub mod font;
 pub mod format;
 pub mod generation;
