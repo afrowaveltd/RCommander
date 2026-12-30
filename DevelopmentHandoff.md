@@ -1,3 +1,109 @@
+# 2026-12-30 — Milestone ORD.1 handoff (Transparent shared Order workspace)
+
+**Goal.** Introduce the first production-usable shared Order domain as a coordination and
+visibility layer over existing durable Tasks, events, identity/permissions, external sessions,
+storage and migration mechanisms: persistent sealed orders with revisioned assignments,
+participants/capabilities, per-order shared drawers with revision-aware artifacts and stale-aware
+comments, decisions, verification evidence, checkpoints/handoff/takeover, replayable authorized
+events, scoped export, and coherent Rust/MCP/owner-CLI/Workplace-UI surfaces with EN/CS/AR
+localization. Step 0: verified AM.5/AM.6 PR #103 **Quality gates** run `52834367950` succeeded and
+AM.5/AM.6 was integrated into `main` (head at session start `68f00274`); working branch
+`feat/ord1-orders` was created from integrated `main`. Unrelated untracked
+`hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` were preserved and not
+committed.
+
+**Branch/commits.** Branch `feat/ord1-orders` (from integrated `main` `68f00274`); exact commits
+and PR link are recorded in `ImplementationStatus.md` and the PR after push. Documentation:
+`Docs/Orders-ORD1-2026-12-30.md` (new), `ImplementationPlan.md`, `ImplementationStatus.md`,
+`Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
+`Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/TokenHouseFutureArchitecture-2026-12-30.md`,
+`Docs/AgentPermissionsAndRecovery-2026-12-27.md`, this file.
+
+**Changed files.**
+- New: `crates/rc-runtime/src/orders/{mod.rs,artifacts.rs,tasks.rs,tests.rs}`;
+  `crates/rcommander/src/orders_cli.rs`, `crates/rcommander/src/model/orders.rs`,
+  `crates/rcommander/src/ui/orders_view.rs`, `crates/rcommander/tests/orders_cli.rs`,
+  `Docs/Orders-ORD1-2026-12-30.md`.
+- Modified: `crates/rc-runtime/src/session_store.rs` (schema v14 order tables),
+  `crates/rc-runtime/src/lib.rs`, `crates/rc-runtime/src/mailbox/tests.rs` (schema 14),
+  `crates/rc-runtime/src/household/mod.rs` (exclusions wording; orders remain outside household
+  packages), `crates/rc-runtime/src/external_sessions.rs` (`rc_order` operation/permissions/schema),
+  `crates/rc-core/src/agent_tools.rs` (3 order permissions; 34 total / 33 grantable / 26
+  external-grantable), `crates/rcommander/src/{lib.rs,main.rs,external_mcp.rs}`
+  (`rc_order` dispatch/30 tools, CLI entry/help), `crates/rcommander/src/model/{mod.rs,workplace.rs}`
+  (`OrderUiState`, `WorkplaceSelection::Order`, refresh wiring), `crates/rcommander/src/ui/{mod.rs,workplace_view.rs,orders_view.rs}`
+  (Workplace Orders strip/detail), `crates/rcommander/tests/external_sessions_mcp.rs` (30 tools,
+  separate-process order test), EN/CS/AR locales in both byte-identical trees (78 order keys + 6
+  permission keys), documentation updates listed above.
+
+**Decisions.**
+- One typed `OrderService`; SQLite adapter over the existing session DB (schema v14; additive,
+  digest-sealed, revisioned records, atomic transactions). No second task/permission engine,
+  scheduler, messaging store or parallel database. Tasks are ordinary `DurableTaskRecord`s linked
+  by `order_tasks` with assignment revision; standalone tasks remain untouched.
+- Order identity `ord:<hex>`; owner CLI is trusted local admin, external actors only the active
+  authenticated external-session logical identity; order visibility checked at every retrieval/
+  mutation boundary before serialization. Unauthorized principals get `order_not_found` with no
+  order content. Order content is `data_only` and never grants permissions.
+- Shared drawer is separate under `<config>/orders/ord_<hex>/{drawer,objects}`: safe relative
+  paths, atomic working-copy materialization, content-addressed immutable revisions, 512 KiB UTF-8
+  text bound, optimistic `expected_revision` conflict detection (`order_artifact_conflict`) with no
+  silent overwrite, working-copy repair from committed object, stale comments preserved with
+  attribution and `current/artifact_changed/line_changed/artifact_missing/unanchored` status.
+- Lifecycle `created/active/paused/completed/cancelled`; business outcome distinct from
+  cancellation and from technical failure records/events (`technical_failure` never cancels).
+  Assignment change requests preserve original assignment and revisions; requester/manager
+  accepts (new revision) or rejects; stale expected order revision refused.
+- Events are append-only sealed `order_events` with monotonic per-DB `seq`, bounded replay
+  (`after_seq`/`limit ≤ 200`), `next_cursor`/`has_more`, per-participant acknowledgement; no
+  agent polling requirement and no `tools.status`; stable authorized event contract ready for a
+  future optional animated view (not built).
+- Orders are workplace data, excluded from residential household packages. Household exclusions
+  updated; no change to memory tables or residential privacy.
+- MCP `rc_order` uses 3 permissions (`external.orders.observe/participate/manage`), action-scoped
+  with identity from authenticated session; no requester impersonation or owner override.
+- UI is an owner-admin technical Workplace section: list/create/refresh, detail (assignment and
+  revision history, change accept/reject, participants invite/remove, drawer artifact read/edit,
+  comments/decisions, task submit/list, lifecycle/checkpoint/handoff/takeover, export preview,
+  event timeline); EN/CS/AR + RTL keys added in both trees.
+- Additional planning only (no ORD.1 implementation): resident individuality without modifying
+  underlying model weights (model identity/fingerprint/quantization/engine/chat template/sampling/
+  seed/effective instructions/SOUL/context/memory/social/tools/time/provider factors, known vs
+  configurable vs observable vs unknown), shared weights with independent histories, voluntary
+  privacy-preserving experiments, long-term model preservation manifests and distinct restoration/
+  migration/cloning concepts, optional household hardware chronicle. Recorded in
+  `Docs/TokenHouseFutureArchitecture-2026-12-30.md` and `ImplementationPlan.md`.
+
+**Tests and validation (local Windows 11, 2026-12-30; `--locked --offline`, `RCOMMANDER_CONFIG_DIR` unset).**
+- Focused: `rc-runtime orders::tests` 5/5; `rc-runtime household::tests` 18/18 (schema v14
+  upgrade compatibility); `rc-runtime external_sessions` 13/13; `rc-core agent_tools` 9/9;
+  `rc-i18n` 10 passed; `rcommander model::orders::tests` 1/1; `ui::orders_view::tests` 1/1;
+  `external_sessions_mcp separate_process_order_workspace...` 1/1; `orders_cli` 1/1.
+- `cargo fmt --all --check` — exit 0.
+- `cargo test --locked --offline --workspace --no-fail-fast` — 96 suites, 4 904 passed, 0 failed,
+  45 ignored (exit 0).
+- `cargo test --locked --offline --workspace --all-targets --no-fail-fast` — first run: 82 suites,
+  4 880 passed, **1 failed**, 45 ignored: existing unrelated timing test
+  `rcommander::model::hf_scenario::library_moved_to_a_new_path_is_reattached_and_resumed_without_rewriting_it`
+  timed out under parallel load. Isolated rerun passed (1/1); full second run: 82 suites, 4 881
+  passed, 0 failed, 45 ignored (exit 0). Both runs recorded honestly.
+- `cargo clippy --locked --offline --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo build --locked --offline --workspace --release` — exit 0 (6m 24s).
+- WSL Debian focused validation: PENDING/RECORDED in `ImplementationStatus.md` (running at handoff
+  write time; see status for final evidence).
+
+**Deliverables / limitations.** Implemented as above; `Docs/Orders-ORD1-2026-12-30.md` records
+coverage and deferred work (ORD.2/ORD.3/KIT/CORE.UX not implemented; binary artifacts, full UI
+change-request composer, billing, animated visualization deferred; UI owner-admin technical view;
+orders outside household packages). No release published. Local Ollama validation not performed
+(optional; no inference/private profile accessed).
+
+**Next recommended step.** After hosted PR checks pass, integrate `feat/ord1-orders` into `main`,
+delete the branch, record the hosted CI/merge evidence, then proceed to ORD.2 standard order
+documents/templates (idempotent creation, shared revision history, Markdown/structured sync).
+
+---
+
 # 2026-12-30 — Milestone AM.5 / AM.6 handoff (Personal Memory, Chronicle and Memory Album)
 
 **Goal.** Give Token House inhabitants the foundations of their own autobiographical memory,

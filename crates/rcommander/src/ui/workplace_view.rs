@@ -14,8 +14,11 @@ use rc_runtime::workplace_tasks::{WorkplaceAgentSummary, WorkplaceTaskCard};
 use rc_runtime::workplace_view::WorkplaceProposalItem;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum WorkplaceAction {
+pub(crate) enum WorkplaceAction {
     Refresh,
+    SelectOrder(String),
+    ToggleOrderCreate,
+    RefreshOrders,
     SelectAgent(String),
     SelectTask(String),
     SelectProposal(String),
@@ -158,6 +161,16 @@ fn apply_actions(ctx: &egui::Context, model: &mut Model, actions: Vec<WorkplaceA
     for action in actions {
         match action {
             WorkplaceAction::Refresh => model.refresh_workplace(),
+            WorkplaceAction::SelectOrder(id) => model.select_workplace_order(&id),
+            WorkplaceAction::ToggleOrderCreate => {
+                model.orders_toggle_create();
+                if model.orders_ui.create_open
+                    && !matches!(model.workplace.selection, WorkplaceSelection::Order(_))
+                {
+                    model.workplace.selection = WorkplaceSelection::Order(String::new());
+                }
+            }
+            WorkplaceAction::RefreshOrders => model.orders_refresh(),
             WorkplaceAction::SelectAgent(id) => model.select_workplace_agent(&id),
             WorkplaceAction::SelectTask(id) => model.select_workplace_task(&id),
             WorkplaceAction::SelectProposal(id) => model.select_workplace_proposal(&id),
@@ -686,6 +699,9 @@ fn draw_overview(
             }
         });
     }
+    let mut order_actions: Vec<WorkplaceAction> = Vec::new();
+    crate::ui::orders_view::draw_strip(ui, model, palette, &mut order_actions);
+    actions.extend(order_actions);
     let _ = now;
 }
 
@@ -958,6 +974,15 @@ fn draw_detail(
             });
         return;
     }
+    if matches!(model.workplace.selection, WorkplaceSelection::Order(_)) {
+        egui::ScrollArea::vertical()
+            .id_salt("workplace_detail_pane")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                crate::ui::orders_view::draw_detail(ui, model, palette);
+            });
+        return;
+    }
     let state = &model.workplace;
     egui::ScrollArea::vertical()
         .id_salt("workplace_detail_pane")
@@ -1008,7 +1033,8 @@ fn draw_detail(
             }
             WorkplaceSelection::Round(_)
             | WorkplaceSelection::Series(_)
-            | WorkplaceSelection::Mailbox(_) => draw_missing(ui, model, palette),
+            | WorkplaceSelection::Mailbox(_)
+            | WorkplaceSelection::Order(_) => draw_missing(ui, model, palette),
         });
 }
 

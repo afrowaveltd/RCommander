@@ -127,11 +127,21 @@ pub enum AgentToolPermission {
     /// Create and revoke scoped shared views of selected personal memories, fragments or albums.
     #[serde(rename = "external.memory.share")]
     ExternalMemoryShare,
+    /// Observe orders this external session participates in (read timeline, artifacts, comments,
+    /// export); revoked participants lose future reads immediately.
+    #[serde(rename = "external.orders.observe")]
+    ExternalOrdersObserve,
+    /// Participate in an order: comments, shared-drawer edits, task submission/evidence and handoff.
+    #[serde(rename = "external.orders.participate")]
+    ExternalOrdersParticipate,
+    /// Manage an order: create, invite/remove participants, lifecycle and assignment revisions.
+    #[serde(rename = "external.orders.manage")]
+    ExternalOrdersManage,
 }
 
 impl AgentToolPermission {
     /// Every defined permission, in the stable order used by the UI and tests.
-    pub const ALL: [AgentToolPermission; 31] = [
+    pub const ALL: [AgentToolPermission; 34] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -163,6 +173,9 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalMemoryWrite,
         AgentToolPermission::ExternalMemoryForget,
         AgentToolPermission::ExternalMemoryShare,
+        AgentToolPermission::ExternalOrdersObserve,
+        AgentToolPermission::ExternalOrdersParticipate,
+        AgentToolPermission::ExternalOrdersManage,
     ];
 
     /// The permissions a read-only inspection surface may expose for granting.
@@ -177,7 +190,7 @@ impl AgentToolPermission {
 
     /// The permissions the owner UI may grant. Active provider operations remain reserved and are
     /// never offered; waiting/continuation permissions are separate, least-privilege capabilities.
-    pub const GRANTABLE: [AgentToolPermission; 30] = [
+    pub const GRANTABLE: [AgentToolPermission; 33] = [
         AgentToolPermission::ProviderInventory,
         AgentToolPermission::ProviderInspect,
         AgentToolPermission::ProviderDiagnostics,
@@ -208,6 +221,9 @@ impl AgentToolPermission {
         AgentToolPermission::ExternalMemoryWrite,
         AgentToolPermission::ExternalMemoryForget,
         AgentToolPermission::ExternalMemoryShare,
+        AgentToolPermission::ExternalOrdersObserve,
+        AgentToolPermission::ExternalOrdersParticipate,
+        AgentToolPermission::ExternalOrdersManage,
     ];
 
     /// Stable machine-readable code (also used in audit notes and denial results).
@@ -244,6 +260,9 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalMemoryWrite => "external.memory.write",
             AgentToolPermission::ExternalMemoryForget => "external.memory.forget",
             AgentToolPermission::ExternalMemoryShare => "external.memory.share",
+            AgentToolPermission::ExternalOrdersObserve => "external.orders.observe",
+            AgentToolPermission::ExternalOrdersParticipate => "external.orders.participate",
+            AgentToolPermission::ExternalOrdersManage => "external.orders.manage",
         }
     }
 
@@ -318,6 +337,15 @@ impl AgentToolPermission {
             }
             AgentToolPermission::ExternalMemoryShare => {
                 "agent.tools.permission.external_memory_share"
+            }
+            AgentToolPermission::ExternalOrdersObserve => {
+                "agent.tools.permission.external_orders_observe"
+            }
+            AgentToolPermission::ExternalOrdersParticipate => {
+                "agent.tools.permission.external_orders_participate"
+            }
+            AgentToolPermission::ExternalOrdersManage => {
+                "agent.tools.permission.external_orders_manage"
             }
         }
     }
@@ -396,6 +424,15 @@ impl AgentToolPermission {
             AgentToolPermission::ExternalMemoryShare => {
                 "agent.tools.permission.external_memory_share.help"
             }
+            AgentToolPermission::ExternalOrdersObserve => {
+                "agent.tools.permission.external_orders_observe.help"
+            }
+            AgentToolPermission::ExternalOrdersParticipate => {
+                "agent.tools.permission.external_orders_participate.help"
+            }
+            AgentToolPermission::ExternalOrdersManage => {
+                "agent.tools.permission.external_orders_manage.help"
+            }
         }
     }
 
@@ -425,6 +462,8 @@ impl AgentToolPermission {
                 | AgentToolPermission::ExternalMemoryWrite
                 | AgentToolPermission::ExternalMemoryForget
                 | AgentToolPermission::ExternalMemoryShare
+                | AgentToolPermission::ExternalOrdersParticipate
+                | AgentToolPermission::ExternalOrdersManage
         )
     }
 }
@@ -1913,8 +1952,11 @@ mod tests {
         assert!(!AgentToolPermission::WaitObserveRegister.is_read_only());
         assert!(!AgentToolPermission::ContinuationEventAcknowledge.is_read_only());
         assert!(AgentToolPermission::WaitOwnInspect.is_read_only());
-        assert_eq!(AgentToolPermission::GRANTABLE.len(), 30);
-        assert_eq!(AgentToolPermission::ALL.len(), 31);
+        assert_eq!(AgentToolPermission::GRANTABLE.len(), 33);
+        assert_eq!(AgentToolPermission::ALL.len(), 34);
+        assert!(AgentToolPermission::ExternalOrdersObserve.is_read_only());
+        assert!(!AgentToolPermission::ExternalOrdersParticipate.is_read_only());
+        assert!(!AgentToolPermission::ExternalOrdersManage.is_read_only());
         assert!(AgentToolPermission::ExternalMemoryRead.is_read_only());
         assert!(!AgentToolPermission::ExternalMemoryWrite.is_read_only());
         assert!(!AgentToolPermission::ExternalMemoryForget.is_read_only());

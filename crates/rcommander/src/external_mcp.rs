@@ -21,6 +21,7 @@ use rc_runtime::agent_consultation::{
 };
 use rc_runtime::agent_provider_tools::SharedAuditSink;
 use rc_runtime::durable_tasks::SqliteTaskStore;
+use rc_runtime::durable_tasks::TaskState;
 use rc_runtime::external_sessions::{
     ExternalOperation, ExternalSessionCredentials, ExternalSessionError, ExternalSessionService,
     ExternalTaskType, SubmitExternalTaskRequest,
@@ -36,6 +37,12 @@ use rc_runtime::memory::{
     MemoryAlbumOrder, MemoryAuthor, MemoryDraft, MemoryError, MemoryExportFormat, MemoryKind,
     MemoryLinkRelation, MemoryNature, MemoryOfferStatus, MemoryScope, MemorySearchQuery,
     MemoryShareScope, OfferRequest, SqliteMemoryService, UpdateAlbumRequest,
+};
+use rc_runtime::orders::{
+    AddCommentRequest, AddDecisionRequest, AssignmentChangeRequest, CreateOrderRequest,
+    InviteParticipantRequest, OrderActor, OrderCapability, OrderError, OrderEventQuery,
+    OrderOutcome, OrderRole, OrderService, RecordTaskEvidenceRequest, SubmitTaskRequest,
+    WriteArtifactRequest,
 };
 use rc_runtime::residence::{
     DoorSettings, DoorState, ResidenceService, ResidentKind, ResidentState, RoomUpdateRequest,
@@ -60,6 +67,7 @@ pub struct ExternalMcpServer {
     mailbox: MailboxService,
     residence: ResidenceService,
     memory: SqliteMemoryService,
+    orders: OrderService,
     /// Keeps the household lease participant alive for the server lifetime and lets the
     /// household data store differ from the host profile store.
     _household: HouseholdRuntime,
@@ -94,12 +102,14 @@ impl ExternalMcpServer {
         let mailbox = household.mailbox_service(&service);
         let residence = household.residence_service(&service);
         let memory = household.memory_service();
+        let orders = OrderService::new(service.store().clone(), profile_dir.join("orders"));
         Ok(Self {
             service,
             consultation,
             mailbox,
             residence,
             memory,
+            orders,
             _household: household,
             profile_dir,
             last_auto_tick: Mutex::new(None),
@@ -1688,6 +1698,7 @@ impl ExternalMcpServer {
                 }
             }
             ExternalOperation::Memory => self.call_memory(arguments, now),
+            ExternalOperation::Orders => self.call_orders(arguments, now),
         }
     }
 
@@ -2192,6 +2203,450 @@ impl ExternalMcpServer {
         result
     }
 
+    fn order_actor(
+        &self,
+        credentials: &ExternalSessionCredentials,
+        permission: AgentToolPermission,
+        now: i64,
+    ) -> Result<OrderActor, ExternalSessionError> {
+        let identity = self
+            .service
+            .authorize_active_identity(credentials, permission, now)?;
+        OrderActor::external(identity.logical_agent_id).map_err(|error| {
+            ExternalSessionError::new(error.code(), error.message()).with_permission(permission)
+        })
+    }
+
+    fn call_orders(&self, arguments: &Value, now: i64) -> Result<Value, ExternalSessionError> {
+        let map = args_object(arguments)?;
+        check_keys(
+            map,
+            &[
+                "session_id",
+                "client_id",
+                "client_instance_id",
+                "client_secret",
+                "action",
+                "order_id",
+                "requester_id",
+                "title",
+                "description",
+                "assignment",
+                "acceptance_criteria",
+                "expected_revision",
+                "expected_order_revision",
+                "after_seq",
+                "limit",
+                "principal_id",
+                "role",
+                "capabilities",
+                "state",
+                "outcome",
+                "outcome_note",
+                "reason",
+                "note",
+                "pending_next_step",
+                "change_id",
+                "to_principal_id",
+                "summary",
+                "task_id",
+                "parent_task_id",
+                "responsible_worker_id",
+                "task_type",
+                "domain",
+                "objective",
+                "kind",
+                "label",
+                "location_ref",
+                "digest",
+                "size_bytes",
+                "artifact_id",
+                "artifact_path",
+                "artifact_revision",
+                "from_revision",
+                "to_revision",
+                "path",
+                "content",
+                "line",
+                "column",
+                "body",
+                "alternatives",
+                "unresolved",
+            ],
+        )?;
+        let credentials = parse_credentials(map)?;
+        let action = required_string(map, "action")?;
+        let invalid = |message: String| ExternalSessionError::new("invalid_arguments", message);
+        let observe = [
+            "list",
+            "get",
+            "events",
+            "ack_events",
+            "artifact_list",
+            "artifact_read",
+            "artifact_diff",
+            "comment_list",
+            "task_list",
+            "export",
+        ];
+        let manage = [
+            "create",
+            "activate",
+            "pause",
+            "resume",
+            "complete",
+            "cancel",
+            "invite",
+            "remove_participant",
+            "accept_change",
+            "reject_change",
+        ];
+        let permission = if observe.contains(&action.as_str()) {
+            AgentToolPermission::ExternalOrdersObserve
+        } else if manage.contains(&action.as_str()) {
+            AgentToolPermission::ExternalOrdersManage
+        } else if [
+            "record_technical_failure",
+            "request_change",
+            "artifact_write",
+            "comment_add",
+            "decision_add",
+            "task_submit",
+            "task_transition",
+            "task_evidence",
+            "checkpoint",
+            "handoff",
+            "takeover",
+        ]
+        .contains(&action.as_str())
+        {
+            AgentToolPermission::ExternalOrdersParticipate
+        } else {
+            return Err(invalid(format!(
+                "unknown orders action `{action}`; expected list, get, events, ack_events, create, activate, pause, resume, complete, cancel, record_technical_failure, invite, remove_participant, request_change, accept_change, reject_change, artifact_list, artifact_read, artifact_write, artifact_diff, comment_add, comment_list, decision_add, task_submit, task_list, task_transition, task_evidence, checkpoint, handoff, takeover or export"
+            )));
+        };
+        let actor = self.order_actor(&credentials, permission, now)?;
+        let order_id =
+            || -> Result<String, ExternalSessionError> { required_string(map, "order_id") };
+        let expected_order_revision = match opt_i64(map, "expected_order_revision")? {
+            None => None,
+            Some(value) if value >= 1 => Some(value as u64),
+            Some(_) => {
+                return Err(invalid(
+                    "`expected_order_revision` must be at least 1.".into(),
+                ));
+            }
+        };
+        let result: Result<Value, ExternalSessionError> = match action.as_str() {
+            "list" => order_result(self.orders.list_orders(&actor)),
+            "create" => {
+                let criteria = string_list(map, "acceptance_criteria")?;
+                order_result(self.orders.create_order(
+                    &actor,
+                    CreateOrderRequest {
+                        requester_id: opt_string(map, "requester_id")?,
+                        title: required_string(map, "title")?,
+                        description: opt_string(map, "description")?.unwrap_or_default(),
+                        assignment: required_string(map, "assignment")?,
+                        acceptance_criteria: criteria,
+                    },
+                    now,
+                ))
+            }
+            "get" => order_result(self.orders.get_order(&actor, &order_id()?)),
+            "events" => order_result(self.orders.events(
+                &actor,
+                &order_id()?,
+                &OrderEventQuery {
+                    after_seq: opt_i64(map, "after_seq")?.unwrap_or(0),
+                    limit: opt_i64(map, "limit")?.map(|value| value.max(1) as usize),
+                },
+            )),
+            "ack_events" => {
+                let seq = opt_i64(map, "after_seq")?
+                    .ok_or_else(|| invalid("`after_seq` is required for ack_events.".into()))?;
+                order_result(
+                    self.orders
+                        .acknowledge_events(&actor, &order_id()?, seq, now)
+                        .map(|value| serde_json::json!({"acknowledged_seq": value})),
+                )
+            }
+            "activate" => order_result(self.orders.activate_order(&actor, &order_id()?, now)),
+            "pause" => order_result(self.orders.pause_order(
+                &actor,
+                &order_id()?,
+                opt_string(map, "note")?,
+                now,
+            )),
+            "resume" => order_result(self.orders.resume_order(
+                &actor,
+                &order_id()?,
+                opt_string(map, "note")?,
+                now,
+            )),
+            "complete" => {
+                let outcome = OrderOutcome::parse(&required_string(map, "outcome")?)
+                    .ok_or_else(|| invalid("unknown order outcome.".into()))?;
+                order_result(self.orders.complete_order(
+                    &actor,
+                    &order_id()?,
+                    outcome,
+                    opt_string(map, "outcome_note")?.or(opt_string(map, "note")?),
+                    now,
+                ))
+            }
+            "cancel" => {
+                let reason =
+                    required_string(map, "reason").or_else(|_| required_string(map, "note"))?;
+                order_result(self.orders.cancel_order(&actor, &order_id()?, reason, now))
+            }
+            "record_technical_failure" => {
+                let summary =
+                    required_string(map, "summary").or_else(|_| required_string(map, "note"))?;
+                order_result(self.orders.record_technical_failure(
+                    &actor,
+                    &order_id()?,
+                    summary,
+                    opt_string(map, "task_id")?,
+                    now,
+                ))
+            }
+            "invite" => {
+                let role = OrderRole::parse(&required_string(map, "role")?)
+                    .ok_or_else(|| invalid("role must be requester, worker or observer.".into()))?;
+                let capabilities = match string_list(map, "capabilities")? {
+                    list if list.is_empty() => None,
+                    list => Some(
+                        list.into_iter()
+                            .map(|code| {
+                                OrderCapability::parse(&code)
+                                    .ok_or_else(|| invalid(format!("unknown capability `{code}`")))
+                            })
+                            .collect::<Result<Vec<_>, _>>()?,
+                    ),
+                };
+                order_result(self.orders.invite_participant(
+                    &actor,
+                    &order_id()?,
+                    InviteParticipantRequest {
+                        principal_id: required_string(map, "principal_id")?,
+                        role,
+                        capabilities,
+                    },
+                    now,
+                ))
+            }
+            "remove_participant" => {
+                let principal = required_string(map, "principal_id")?;
+                order_result(
+                    self.orders
+                        .remove_participant(&actor, &order_id()?, &principal, now),
+                )
+            }
+            "request_change" => {
+                let criteria = if map.contains_key("acceptance_criteria") {
+                    Some(string_list(map, "acceptance_criteria")?)
+                } else {
+                    None
+                };
+                order_result(self.orders.request_assignment_change(
+                    &actor,
+                    &order_id()?,
+                    AssignmentChangeRequest {
+                        title: required_string(map, "title")?,
+                        description: opt_string(map, "description")?.unwrap_or_default(),
+                        assignment: required_string(map, "assignment")?,
+                        reason: required_string(map, "reason")?,
+                        acceptance_criteria: criteria,
+                    },
+                    now,
+                ))
+            }
+            "accept_change" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.accept_assignment_change(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    expected_order_revision,
+                    now,
+                ))
+            }
+            "reject_change" => {
+                let change_id = required_string(map, "change_id")?;
+                order_result(self.orders.reject_assignment_change(
+                    &actor,
+                    &order_id()?,
+                    &change_id,
+                    opt_string(map, "note")?,
+                    now,
+                ))
+            }
+            "artifact_list" => order_result(self.orders.list_artifacts(&actor, &order_id()?)),
+            "artifact_read" => {
+                let reference = opt_string(map, "path")?
+                    .or(opt_string(map, "artifact_path")?)
+                    .or(opt_string(map, "artifact_id")?)
+                    .ok_or_else(|| invalid("`path` or `artifact_id` is required.".into()))?;
+                let revision = opt_i64(map, "artifact_revision")?.map(|value| value.max(1) as u32);
+                order_result(self.orders.read_artifact(
+                    &actor,
+                    &order_id()?,
+                    &reference,
+                    revision,
+                    now,
+                ))
+            }
+            "artifact_write" => {
+                let expected = opt_i64(map, "expected_revision")?.ok_or_else(|| {
+                    invalid("`expected_revision` is required (0 creates).".into())
+                })?;
+                if expected < 0 {
+                    return Err(invalid("`expected_revision` must not be negative.".into()));
+                }
+                order_result(self.orders.write_artifact(
+                    &actor,
+                    &order_id()?,
+                    WriteArtifactRequest {
+                        path: required_string(map, "path")?,
+                        content: required_string_or_empty(map, "content")?,
+                        expected_revision: expected as u64,
+                        summary: opt_string(map, "summary")?,
+                    },
+                    now,
+                ))
+            }
+            "artifact_diff" => {
+                let reference = opt_string(map, "artifact_id")?
+                    .or(opt_string(map, "path")?)
+                    .ok_or_else(|| invalid("`artifact_id` or `path` is required.".into()))?;
+                let from = opt_i64(map, "from_revision")?.map(|value| value.max(1) as u32);
+                let to = opt_i64(map, "to_revision")?.map(|value| value.max(1) as u32);
+                order_result(
+                    self.orders
+                        .diff_artifact(&actor, &order_id()?, &reference, from, to),
+                )
+            }
+            "comment_add" => {
+                let body = required_string(map, "body")?;
+                order_result(self.orders.add_comment(
+                    &actor,
+                    &order_id()?,
+                    AddCommentRequest {
+                        artifact_id: opt_string(map, "artifact_id")?,
+                        artifact_path:
+                            opt_string(map, "artifact_path")?.or(opt_string(map, "path")?),
+                        artifact_revision:
+                            opt_i64(map, "artifact_revision")?.map(|value| value.max(1) as u32),
+                        line: opt_i64(map, "line")?.map(|value| value.max(1) as u32),
+                        column: opt_i64(map, "column")?.map(|value| value.max(1) as u32),
+                        body,
+                    },
+                    now,
+                ))
+            }
+            "comment_list" => order_result(self.orders.list_comments(&actor, &order_id()?)),
+            "decision_add" => order_result(self.orders.add_decision(
+                &actor,
+                &order_id()?,
+                AddDecisionRequest {
+                    title: required_string(map, "title")?,
+                    body: required_string(map, "body")?,
+                    alternatives: opt_string(map, "alternatives")?,
+                    unresolved: opt_string(map, "unresolved")?,
+                },
+                now,
+            )),
+            "task_submit" => order_result(self.orders.submit_task(
+                &actor,
+                &order_id()?,
+                SubmitTaskRequest {
+                    title: required_string(map, "title")?,
+                    objective: required_string(map, "objective")?,
+                    task_type: opt_string(map, "task_type")?,
+                    domain: opt_string(map, "domain")?,
+                    responsible_worker_id: opt_string(map, "responsible_worker_id")?,
+                    parent_task_id: opt_string(map, "parent_task_id")?,
+                },
+                now,
+            )),
+            "task_list" => order_result(self.orders.list_tasks(&actor, &order_id()?)),
+            "task_transition" => {
+                let task_id = required_string(map, "task_id")?;
+                let expected = opt_i64(map, "expected_revision")?
+                    .or(opt_i64(map, "expected_order_revision")?)
+                    .ok_or_else(|| invalid("`expected_revision` is required.".into()))?;
+                if expected < 1 {
+                    return Err(invalid("`expected_revision` must be at least 1.".into()));
+                }
+                let state = TaskState::from_code(&required_string(map, "state")?)
+                    .ok_or_else(|| invalid("unknown task state.".into()))?;
+                order_result(self.orders.transition_task(
+                    &actor,
+                    &order_id()?,
+                    &task_id,
+                    expected as u64,
+                    state,
+                    opt_string(map, "note")?,
+                    now,
+                ))
+            }
+            "task_evidence" => {
+                let task_id = required_string(map, "task_id")?;
+                order_result(self.orders.record_task_evidence(
+                    &actor,
+                    &order_id()?,
+                    &task_id,
+                    RecordTaskEvidenceRequest {
+                        kind: required_string(map, "kind")?,
+                        label: required_string(map, "label")?,
+                        summary: opt_string(map, "summary")?,
+                        location_ref: opt_string(map, "location_ref")?,
+                        digest: opt_string(map, "digest")?,
+                        size_bytes: opt_i64(map, "size_bytes")?.map(|value| value.max(0) as u64),
+                    },
+                    now,
+                ))
+            }
+            "checkpoint" => {
+                let note = required_string(map, "note")?;
+                order_result(self.orders.checkpoint(
+                    &actor,
+                    &order_id()?,
+                    note,
+                    opt_string(map, "pending_next_step")?,
+                    now,
+                ))
+            }
+            "handoff" => {
+                let to = required_string(map, "to_principal_id")?;
+                let note = required_string(map, "note")?;
+                order_result(self.orders.handoff(
+                    &actor,
+                    &order_id()?,
+                    &to,
+                    note,
+                    opt_string(map, "pending_next_step")?,
+                    now,
+                ))
+            }
+            "takeover" => {
+                let note = required_string(map, "note")?;
+                order_result(self.orders.takeover(
+                    &actor,
+                    &order_id()?,
+                    note,
+                    opt_string(map, "pending_next_step")?,
+                    now,
+                ))
+            }
+            "export" => order_result(self.orders.export_order(&actor, &order_id()?, now)),
+            _ => unreachable!(),
+        };
+        result
+    }
+
     fn memory_actor(
         &self,
         credentials: &ExternalSessionCredentials,
@@ -2437,6 +2892,14 @@ impl<T: serde::Serialize> MemoryJsonResult<T> for Result<T, MemoryError> {
     }
 }
 
+fn order_result<T: serde::Serialize>(
+    result: Result<T, OrderError>,
+) -> Result<Value, ExternalSessionError> {
+    result
+        .map_err(|error| ExternalSessionError::new(error.code(), error.message()))
+        .and_then(residence_json)
+}
+
 fn residence_json<T: serde::Serialize>(value: T) -> Result<Value, ExternalSessionError> {
     serde_json::to_value(value).map_err(|_| {
         ExternalSessionError::new("storage_corrupt", "Residence view serialization failed.")
@@ -2460,6 +2923,23 @@ fn required_string(map: &Map<String, Value>, key: &str) -> Result<String, Extern
             "invalid_arguments",
             format!("argument `{key}` must not be empty."),
         )),
+        Some(_) => Err(ExternalSessionError::new(
+            "invalid_arguments",
+            format!("argument `{key}` must be a string."),
+        )),
+        None => Err(ExternalSessionError::new(
+            "invalid_arguments",
+            format!("argument `{key}` is required."),
+        )),
+    }
+}
+
+fn required_string_or_empty(
+    map: &Map<String, Value>,
+    key: &str,
+) -> Result<String, ExternalSessionError> {
+    match map.get(key) {
+        Some(Value::String(text)) => Ok(text.clone()),
         Some(_) => Err(ExternalSessionError::new(
             "invalid_arguments",
             format!("argument `{key}` must be a string."),

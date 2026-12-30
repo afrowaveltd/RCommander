@@ -22538,3 +22538,47 @@ physical erasure from older snapshots/packages remain future work as documented;
 fragment shares for the own resident (album sharing and version pinning via CLI/MCP/service);
 no release published. Local Ollama live validation was not performed (optional; no inference or
 private profile was accessed).
+
+## 2026-12-30 — ORD.1 Transparent shared Order workspace (implemented)
+
+- Domain `rc-runtime/src/orders/{mod,artifacts,tasks}.rs` over existing `SqliteTaskStore` schema
+  v14 (additive order tables) and `<config>/orders/ord_<hex>/{drawer,objects}`; sealed/revisioned
+  orders, assignment revisions, participants/capabilities, shared-drawer artifacts with immutable
+  revisions/diffs, stale-aware comments, decisions, task links/evidence, checkpoints/handoff/
+  takeover, replayable acknowledged events, scoped export. No second task engine/permission
+  authority/scheduler/messaging system/database.
+- Lifecycle created/active/paused/completed/cancelled; business outcome separate from cancellation
+  and technical failure records/events. Optimistic expected-revision checks on artifact writes and
+  order-level assignment decisions; no silent overwrite.
+- Visibility enforced before serialization at service/CLI/MCP/UI/export boundaries from the
+  authenticated actor and order capabilities; unauthorized principals receive `order_not_found`
+  without content; one order per scope; order content `data_only`; residential memory/mail/
+  residence/credentials/other customers' orders excluded. Shared drawer survives participant
+  removal/replacement.
+- Interfaces: `OrderService`; MCP `rc_order` (30 tools total; 34 agent permissions total / 33
+  grantable / 26 external-grantable incl. `external.orders.observe/participate/manage`); owner CLI
+  `rcommander orders ... --json --confirm`; native Workplace Orders strip/detail; EN/CS/AR keys in
+  both byte-identical locale trees; RTL Arabic preserved.
+- Acceptance evidence: `rc-runtime orders::tests` 5/5 (lifecycle/assignment revisions, two
+  customers/two orders shared worker, conflicts/comments/evidence/handoff/revocation/replay,
+  capabilities/path safety, drawer repair/restart, bounded replay/ack); `rcommander model::orders::tests`
+  1/1 and `ui::orders_view::tests` 1/1 (UI create/edit/comment/decision/task/export and no
+  residential memory leakage); separate-process CLI `orders_cli` 1/1 (two orders, seeded private
+  memory exclusion, conflict/diff/task failure/evidence/handoff/removal/replay/restart);
+  separate-process MCP `external_sessions_mcp separate_process_order_workspace...` 1/1 (four
+  authenticated sessions, cross-customer isolation, stale conflict, failed experiment evidence,
+  handoff/removal/revocation, restart reconnect, continued revocation).
+- Local Windows 11 validation (2026-12-30, `--locked --offline`): `cargo fmt --all --check` exit 0;
+  workspace tests 96 suites / 4 904 passed / 0 failed / 45 ignored; all-targets first run 82 suites
+  / 4 880 passed / 1 failed / 45 ignored (existing unrelated `model::hf_scenario::library_moved...`
+  timing timeout under parallel load), isolated rerun 1/1 pass, full second run 82 suites / 4 881
+  passed / 0 failed / 45 ignored; clippy `--workspace --all-targets -- -D warnings` exit 0;
+  release build exit 0 (6m 24s). WSL Debian focused validation pending/recorded below.
+- Documentation: `Docs/Orders-ORD1-2026-12-30.md` (new); updates to
+  `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
+  `Docs/ExternalSessions-2E5-2026-12-28.md`, `Docs/AgentPermissionsAndRecovery-2026-12-27.md`,
+  `Docs/TokenHouseFutureArchitecture-2026-12-30.md` (incl. resident individuality and long-term
+  model preservation planning only), `ImplementationPlan.md`, `DevelopmentHandoff.md`.
+- Deferred: ORD.2/ORD.3/KIT.1/KIT.2/CORE.UX; binary artifacts, full UI change composer, billing
+  ledger, animated visualization; orders excluded from household packages by design. No release
+  published.

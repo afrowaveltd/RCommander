@@ -25,6 +25,7 @@ pub mod mailbox_cli;
 pub mod memory_cli;
 pub mod model;
 pub mod ops_runner;
+pub mod orders_cli;
 pub mod paths;
 mod research_host;
 pub mod residence_cli;

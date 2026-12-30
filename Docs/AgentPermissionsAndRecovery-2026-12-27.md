@@ -1,3 +1,11 @@
+> **Update 30 December 2026 (ORD.1).** Agent tool permissions now total **34** (33 grantable,
+> 26 external-grantable) with three order permissions: `external.orders.observe` (read orders the
+> session participates in), `external.orders.participate` (comments, drawer edits, tasks/evidence,
+> handoff) and `external.orders.manage` (create, invite/remove, lifecycle, assignment decisions).
+> Order visibility additionally requires active order participation and is scoped per order; no
+> permission grants personal memory, mail, residence or another customer's order. See
+> [Docs/Orders-ORD1-2026-12-30.md](Orders-ORD1-2026-12-30.md).
+
 # Milestone 2C.1 — Scoped agent permissions, human repair review and independent configuration recovery
 
 Status: implemented and fixture-verified on 2026-12-27. No provider, engine, cloud service,

@@ -79,7 +79,7 @@ pub const HOUSEHOLD_EXCLUDED: &[&str] = &[
 ];
 
 pub const HOUSEHOLD_UNSUPPORTED: &[&str] = &[
-    "non-personal memory scopes, PostgreSQL/shared memory adapters and future federated knowledge sources (designed in AM.5, not implemented)",
+    "non-personal memory scopes, PostgreSQL/shared memory adapters, future federated knowledge sources (designed in AM.5, not implemented), and shared workplace order workspaces (ORD.1, stored separately under the profile orders directory and excluded from residential household packages)",
     "external network/mail transport and federation state",
 ];
 

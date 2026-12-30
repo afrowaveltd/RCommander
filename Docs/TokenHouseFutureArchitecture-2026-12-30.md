@@ -81,3 +81,36 @@ remote visits) must be preceded by a dedicated security review covering at least
 
 **Do not open external listeners during 2E.11 or as part of documenting these ideas.** The current
 milestone remains local-only and offline-first.
+
+## Resident individuality and long-term model preservation (owner direction, 2026-12-30 — planning only)
+
+This is future optional capability planning, not implemented in ORD.1. The owner wants to explore
+long-term resident individuality **without requiring modification of underlying model weights**,
+through reproducible and transparent resident environments. A resident environment may record and
+expose, where available:
+
+- exact model identity and version, model weight fingerprint where available, quantization;
+- inference engine and version, chat template, sampling configuration and random seed where
+  supported;
+- effective system and application instructions, SOUL configuration and versions, automatically
+  supplied context;
+- personal memory and its evolution, social interactions, available tools and permissions;
+- time and runtime observations; provider-controlled or unknown environmental factors.
+
+Clearly distinguish **known**, **configurable**, **observable** and **unknown** components. Never
+claim full control over a remote provider's runtime when this cannot be established. Several
+independent residents may share identical underlying model weights while developing independent
+histories and configurations; avoid duplicating model weights unnecessarily. Possible voluntary
+experiments may compare identical initial configurations exposed to different experiences. Do not
+prescribe personality, social behaviour, emotions, relationships or expected experimental outcomes;
+preserve voluntary participation and personal privacy.
+
+Long-term model preservation: an old or superseded model may remain useful and valued. Model
+replacement must not automatically destroy its resident identity, configuration, history or
+compatibility information. Consider optional preservation manifests for historical models,
+compatible inference environments and restoration requirements, respecting model licenses and
+storage policies. Keep **original resident restoration**, **identity migration** and **independent
+model cloning** conceptually distinct.
+
+Optional household hardware chronicle: residents may voluntarily remember the machines and
+devices on which their household developed. No implementation is required in ORD.1.

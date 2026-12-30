@@ -17034,3 +17034,29 @@ then prioritize changes to finished parts and their tests before dependent work 
 Preserve revision-specific status evidence. Add Task-based kits, capability dispatch,
 workshop requests, shared panel interaction and a core parity and copy-recovery audit.
 This additive follow-up does not reopen 2E.9 or change the current delivery order.
+
+#### 2026-12-30 — ORD.1 implemented; resident individuality planning
+
+ORD.1 (transparent shared Order workspace) is implemented as the first production-usable Order
+domain: sealed/revisioned orders and assignment history, capabilities, shared drawer artifacts with
+optimistic revisions and stale-aware comments, decisions, task links/evidence, checkpoints/handoff/
+takeover, replayable acknowledged events, scoped export, MCP `rc_order`, owner CLI `rcommander
+orders`, and the native Workplace Orders section; details and evidence in
+[Docs/Orders-ORD1-2026-12-30.md](Docs/Orders-ORD1-2026-12-30.md) and `ImplementationStatus.md`.
+ORD.2, ORD.3, KIT.1–2 and CORE.UX remain planned only; extension points (assignment revisions,
+event contract, typed documents/structured state, existing Task/broker/permission layers) are
+preserved.
+
+Owner direction (2026-12-30, planning only, no implementation required in ORD.1): explore
+long-term resident individuality without modifying underlying model weights, reproducible and
+transparent resident environments (exact model identity/version, weight fingerprint where
+available, quantization, inference engine/version, chat template, sampling, seed where supported,
+effective system/application instructions, SOUL configuration/versions, automatically supplied
+context, personal memory and evolution, social interactions, tools/permissions, time/runtime
+observations, provider-controlled/unknown factors; distinguish known, configurable, observable and
+unknown; never claim control over remote provider runtime; multiple residents sharing weights with
+independent histories; avoid duplicate weights; voluntary privacy-preserving comparisons; no
+prescribed personality/outcomes), long-term model preservation manifests/compatible inference
+environments/restoration requirements respecting licenses and storage policy, keeping resident
+restoration, identity migration and independent model cloning conceptually distinct, and an optional
+household hardware chronicle. See `Docs/TokenHouseFutureArchitecture-2026-12-30.md`.

@@ -697,7 +697,7 @@ fn separate_process_external_agent_handles_durable_consultations_and_work_reques
     for expected in ["rc_agent_inbox", "rc_agent_message_ack", "rc_agent_respond"] {
         assert!(names.contains(&expected.to_string()), "missing {expected}");
     }
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
     assert!(names.contains(&"rc_consultation_round".to_string()));
     assert!(names.contains(&"rc_consultation_round_message".to_string()));
     assert!(names.contains(&"rc_consultation_series".to_string()));
@@ -2231,7 +2231,7 @@ fn separate_process_residence_keeps_room_sign_and_mailbox_across_restart_without
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
     assert!(names.contains(&"rc_residence".to_string()));
     let (handshake, is_error) = client.tool("rc_handshake", json!({"operation": "rc_residence"}));
     assert!(!is_error, "{handshake}");
@@ -2773,8 +2773,18 @@ fn separate_process_memory_mcp_is_session_scoped_revocable_and_permission_gated(
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names.len(), 29);
+    assert_eq!(names.len(), 30);
     assert!(names.contains(&"rc_memory".to_string()));
+    assert!(names.contains(&"rc_order".to_string()));
+    let (order_handshake, order_error) =
+        client.tool("rc_handshake", json!({"operation": "rc_order"}));
+    assert!(!order_error, "{order_handshake}");
+    assert!(
+        order_handshake["requested_operation"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("shared transparent order workspace")
+    );
     let (handshake, is_error) = client.tool("rc_handshake", json!({"operation": "rc_memory"}));
     assert!(!is_error, "{handshake}");
     assert!(
@@ -2981,4 +2991,427 @@ fn separate_process_memory_mcp_is_session_scoped_revocable_and_permission_gated(
     assert_eq!(code, 0, "{shown}");
     assert_eq!(shown["data"]["entry"]["title"], "First kept memory");
     client.shutdown();
+}
+
+fn order_call(client: &mut McpProcess, creds: &Value, arguments: Value) -> (Value, bool) {
+    client.tool("rc_order", merge_credentials(arguments, creds))
+}
+
+#[test]
+fn separate_process_order_workspace_is_isolated_revocable_and_recovers_after_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+    let alpha_perms = [
+        "external.orders.observe",
+        "external.orders.participate",
+        "external.orders.manage",
+    ];
+    let beta_perms = [
+        "external.orders.observe",
+        "external.orders.participate",
+        "external.orders.manage",
+    ];
+    let worker_perms = ["external.orders.observe", "external.orders.participate"];
+    let (_, alpha) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "orders-alpha",
+        "orders-alpha-1",
+        "customer.alpha",
+        "Alpha customer",
+        "model-one",
+        &alpha_perms,
+    );
+    let (_, beta) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "orders-beta",
+        "orders-beta-1",
+        "customer.beta",
+        "Beta customer",
+        "model-one",
+        &beta_perms,
+    );
+    let (_, worker) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "orders-worker",
+        "orders-worker-1",
+        "agent.worker",
+        "Shared worker",
+        "model-one",
+        &worker_perms,
+    );
+    let (_, replacement) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "orders-replacement",
+        "orders-replacement-1",
+        "agent.replacement",
+        "Replacement worker",
+        "model-one",
+        &worker_perms,
+    );
+    // Two independent requester-created orders.
+    let (a, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "create", "title": "Alpha order", "description": "Alpha private work",
+            "assignment": "Produce the alpha draft"
+        }),
+    );
+    assert!(!err, "{a}");
+    let a_id = a["order"]["id"].as_str().unwrap().to_string();
+    assert_eq!(a["order"]["requester_id"], "customer.alpha");
+    let (b, err) = order_call(
+        &mut client,
+        &beta,
+        json!({
+            "action": "create", "title": "Beta order", "description": "Beta private work",
+            "assignment": "Produce the beta draft"
+        }),
+    );
+    assert!(!err, "{b}");
+    let b_id = b["order"]["id"].as_str().unwrap().to_string();
+    assert_eq!(b["order"]["requester_id"], "customer.beta");
+    // A worker cannot create a requester identity argument to impersonate an owner.
+    let (spoof, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "create", "requester_id": "customer.alpha",
+            "title": "Spoof", "description": "", "assignment": "Spoof"
+        }),
+    );
+    assert!(err);
+    assert!(
+        spoof.to_string().contains("external_permission_denied")
+            || spoof.to_string().contains("manage")
+    );
+    // Requester manages their own order; worker cannot.
+    for (creds, order_id) in [(&alpha, &a_id), (&beta, &b_id)] {
+        let (activated, err) = order_call(
+            &mut client,
+            creds,
+            json!({"action": "activate", "order_id": order_id}),
+        );
+        assert!(!err, "{activated}");
+        assert_eq!(activated["order"]["state"], "active");
+        for principal in ["agent.worker", "agent.replacement"] {
+            let (invited, err) = order_call(
+                &mut client,
+                creds,
+                json!({
+                    "action": "invite", "order_id": order_id, "principal_id": principal,
+                    "role": "worker"
+                }),
+            );
+            assert!(!err, "{invited}");
+        }
+    }
+    let (denied, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "invite", "order_id": a_id, "principal_id": "intruder", "role": "worker"
+        }),
+    );
+    assert!(err, "worker must not manage participants: {denied}");
+    // Worker drafts in both orders without bridging customers.
+    let (draft_a, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "artifact_write", "order_id": a_id, "path": "src/draft.rs",
+            "content": "fn alpha() {\n    \"alpha draft\"\n}\n", "expected_revision": 0,
+            "summary": "alpha v1"
+        }),
+    );
+    assert!(!err, "{draft_a}");
+    assert_eq!(draft_a["artifact"]["current_revision"], 1);
+    let (draft_b, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "artifact_write", "order_id": b_id, "path": "beta-secret.txt",
+            "content": "BETA_PRIVATE_DRAFT", "expected_revision": 0
+        }),
+    );
+    assert!(!err, "{draft_b}");
+    // Requester Alpha observes live changes in their order; Beta cannot see A at all.
+    let (seen, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "artifact_read", "order_id": a_id, "path": "src/draft.rs"
+        }),
+    );
+    assert!(!err, "{seen}");
+    assert!(seen["content"].as_str().unwrap().contains("alpha draft"));
+    let (cross, err) = order_call(
+        &mut client,
+        &beta,
+        json!({"action": "get", "order_id": a_id}),
+    );
+    assert!(err);
+    assert!(cross.to_string().contains("order_not_found"));
+    assert!(!cross.to_string().contains("Alpha private work"));
+    let (cross, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "events", "order_id": b_id}),
+    );
+    assert!(err);
+    assert!(!cross.to_string().contains("beta draft"));
+    let (listed, err) = order_call(&mut client, &beta, json!({"action": "list"}));
+    assert!(!err, "{listed}");
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"], b_id.as_str());
+    let (exported, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "export", "order_id": a_id}),
+    );
+    assert!(!err, "{exported}");
+    assert!(!exported.to_string().contains("BETA_PRIVATE_DRAFT"));
+    assert!(!exported.to_string().contains("Beta order"));
+    // Line comment attribution survives later edits and concurrently conflicting writes are refused.
+    let (comment, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "comment_add", "order_id": a_id, "path": "src/draft.rs",
+            "line": 2, "column": 5, "body": "Please make this configurable."
+        }),
+    );
+    assert!(!err, "{comment}");
+    assert_eq!(comment["location_status"], "current");
+    let (updated, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "artifact_write", "order_id": a_id, "path": "src/draft.rs",
+            "content": "fn alpha() {\n    \"alpha draft v2\"\n}\n", "expected_revision": 1,
+            "summary": "worker v2"
+        }),
+    );
+    assert!(!err, "{updated}");
+    let (conflict, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "artifact_write", "order_id": a_id, "path": "src/draft.rs",
+            "content": "must not overwrite", "expected_revision": 1, "summary": "stale requester write"
+        }),
+    );
+    assert!(err, "stale write must be refused: {conflict}");
+    assert!(conflict.to_string().contains("order_artifact_conflict"));
+    let (latest, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "artifact_read", "order_id": a_id, "path": "src/draft.rs"
+        }),
+    );
+    assert!(!err, "{latest}");
+    assert!(
+        latest["content"]
+            .as_str()
+            .unwrap()
+            .contains("alpha draft v2")
+    );
+    let (comments, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "comment_list", "order_id": a_id}),
+    );
+    assert!(!err, "{comments}");
+    assert_eq!(comments[0]["stale"], true);
+    assert_eq!(comments[0]["comment"]["author_id"], "customer.alpha");
+    // Failed experiment and verification evidence in A; the order remains active.
+    let (task, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_submit", "order_id": a_id, "title": "Translation experiment",
+            "objective": "Try the translation script and record evidence."
+        }),
+    );
+    assert!(!err, "{task}");
+    let task_id = task["task"]["id"].as_str().unwrap().to_string();
+    let (ready, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_transition", "order_id": a_id, "task_id": task_id,
+            "state": "ready", "expected_revision": task["task"]["record_revision"]
+        }),
+    );
+    assert!(!err, "{ready}");
+    let (running, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_transition", "order_id": a_id, "task_id": task_id,
+            "state": "running", "expected_revision": ready["task"]["record_revision"]
+        }),
+    );
+    assert!(!err, "{running}");
+    let (failed, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_transition", "order_id": a_id, "task_id": task_id,
+            "state": "failed", "expected_revision": running["task"]["record_revision"],
+            "note": "table 3 parse failure"
+        }),
+    );
+    assert!(!err, "{failed}");
+    assert_eq!(failed["task"]["state"], "failed");
+    let (evidence, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_evidence", "order_id": a_id, "task_id": task_id,
+            "kind": "test_output", "label": "Failed experiment", "summary": "table parse failure",
+            "location_ref": "artifact:evidence/test-output.txt"
+        }),
+    );
+    assert!(!err, "{evidence}");
+    let (failure, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "record_technical_failure", "order_id": a_id,
+            "summary": "translation tool crashed", "task_id": task_id
+        }),
+    );
+    assert!(!err, "{failure}");
+    assert_eq!(failure["order"]["state"], "active");
+    assert!(failure["order"]["outcome"].is_null());
+    // Worker on both orders cannot transition A's task from B's workspace.
+    let (wrong, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "task_transition", "order_id": b_id, "task_id": task_id,
+            "state": "cancelled", "expected_revision": failed["task"]["record_revision"]
+        }),
+    );
+    assert!(err, "{wrong}");
+    // Handoff to replacement; removing worker immediately revokes reads/events/writes.
+    let (handoff, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "handoff", "order_id": a_id, "to_principal_id": "agent.replacement",
+            "note": "Shift ended; shared drawer ready", "pending_next_step": "Resume from src/draft.rs"
+        }),
+    );
+    assert!(!err, "{handoff}");
+    assert_eq!(handoff["kind"], "handoff");
+    let (removed, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "remove_participant", "order_id": a_id, "principal_id": "agent.worker"
+        }),
+    );
+    assert!(!err, "{removed}");
+    let (revoked, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "get", "order_id": a_id}),
+    );
+    assert!(err, "removed worker must lose access: {revoked}");
+    assert!(revoked.to_string().contains("order_not_found"));
+    let (revoked, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "events", "order_id": a_id}),
+    );
+    assert!(err, "{revoked}");
+    let (revoked, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "artifact_read", "order_id": a_id, "path": "src/draft.rs"}),
+    );
+    assert!(err, "{revoked}");
+    // Replacement resumes from the shared drawer and takes over.
+    let (resumed, err) = order_call(
+        &mut client,
+        &replacement,
+        json!({
+            "action": "artifact_read", "order_id": a_id, "path": "src/draft.rs"
+        }),
+    );
+    assert!(!err, "{resumed}");
+    assert!(
+        resumed["content"]
+            .as_str()
+            .unwrap()
+            .contains("alpha draft v2")
+    );
+    let (takeover, err) = order_call(
+        &mut client,
+        &replacement,
+        json!({
+            "action": "takeover", "order_id": a_id, "note": "Replacement took over"
+        }),
+    );
+    assert!(!err, "{takeover}");
+    assert_eq!(takeover["kind"], "takeover");
+    // Replay cursor and acknowledgement through MCP.
+    let (events, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "events", "order_id": a_id, "after_seq": 0, "limit": 2
+        }),
+    );
+    assert!(!err, "{events}");
+    assert_eq!(events["events"].as_array().unwrap().len(), 2);
+    assert_eq!(events["has_more"], true);
+    let cursor = events["next_cursor"].as_i64().unwrap();
+    let (acked, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "ack_events", "order_id": a_id, "after_seq": cursor
+        }),
+    );
+    assert!(!err, "{acked}");
+    assert_eq!(acked["acknowledged_seq"], cursor);
+    // Restart the separate process with the same profile; order state and replacement access persist.
+    drop(client);
+    let mut restarted = McpProcess::start(profile.path());
+    restarted.initialize();
+    let (reconnected, err) = restarted.tool(
+        "rc_session_status",
+        merge_credentials(json!({}), &replacement),
+    );
+    assert!(!err, "{reconnected}");
+    let (worker_reconnected, err) =
+        restarted.tool("rc_session_status", merge_credentials(json!({}), &worker));
+    assert!(!err, "{worker_reconnected}");
+    let (after_restart, err) = order_call(
+        &mut restarted,
+        &replacement,
+        json!({
+            "action": "get", "order_id": a_id
+        }),
+    );
+    assert!(!err, "{after_restart}");
+    assert_eq!(after_restart["order"]["title"], "Alpha order");
+    assert_eq!(after_restart["artifacts"][0]["current_revision"], 2);
+    assert!(after_restart["tasks"][0]["task"]["state"] == "failed");
+    let (still_revoked, err) = order_call(
+        &mut restarted,
+        &worker,
+        json!({"action": "get", "order_id": a_id}),
+    );
+    assert!(err, "{still_revoked}");
 }

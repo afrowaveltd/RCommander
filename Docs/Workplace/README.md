@@ -1,3 +1,9 @@
+> **Milestone ORD.1 (30 December 2026): shared Order workspace implemented.** The native Workplace
+> now includes an Orders section (list/create/refresh, assignment and revision history, participant
+> overview, shared drawer artifacts with revision-aware read/edit, comments with stale markers,
+> decisions, tasks/evidence, lifecycle, checkpoint/handoff/takeover, export preview, event
+> timeline). See [Docs/Orders-ORD1-2026-12-30.md](../Orders-ORD1-2026-12-30.md).
+>
 # Workplace · interactive design reference
 
 > **Milestone 2E.5 (28 December 2026): external agent sessions.** The owner Workplace now lists

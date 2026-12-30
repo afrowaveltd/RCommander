@@ -1,3 +1,11 @@
+> **Update 30 December 2026 (ORD.1).** Added external MCP tool `rc_order` for the shared Order
+> workspace: **30 external tools total**, 3 new action-scoped permissions
+> (`external.orders.observe`, `.participate`, `.manage`), **34 agent permissions total / 33
+> grantable / 26 external-grantable**. Identity is derived only from the authenticated external
+> session; order participants are resolved per order and revocation/removal takes effect on future
+> reads, writes, events and exports immediately. Order content is data only. See
+> [Docs/Orders-ORD1-2026-12-30.md](Orders-ORD1-2026-12-30.md).
+
 # Milestone 2E.5 — External agent sessions and typed task interoperability (2026-12-28)
 
 > **Update 30 December 2026 (AM.5/AM.6):** external MCP now also exposes `rc_memory` (29 tools

@@ -50,6 +50,7 @@ pub enum WorkplaceSelection {
     Round(String),
     Series(String),
     Mailbox(String),
+    Order(String),
 }
 
 /// Cached presentation state of the Workplace view. Purely session state.
@@ -1527,6 +1528,7 @@ impl Model {
                 self.workplace.series = self.workplace_series().unwrap_or_default();
                 self.workplace.mailboxes = self.workplace_mailboxes().unwrap_or_default();
                 self.workplace.last_refresh_at = Some(now);
+                self.orders_refresh();
             }
             Err(error) => {
                 self.workplace.storage_failure = Some(StorageFailure {
@@ -1832,6 +1834,7 @@ impl Model {
         self.workplace.detail_missing = false;
         match self.workplace.selection.clone() {
             WorkplaceSelection::None => {}
+            WorkplaceSelection::Order(_) => self.orders_refresh(),
             WorkplaceSelection::Agent(agent_id) => match self.workplace_agent_detail(&agent_id) {
                 Ok(Some(detail)) => self.workplace.detail_agent = Some(detail),
                 Ok(None) => self.workplace.detail_missing = true,

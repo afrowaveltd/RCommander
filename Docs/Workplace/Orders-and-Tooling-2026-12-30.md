@@ -1,3 +1,9 @@
+> **Update 30 December 2026 (ORD.1 implemented).** The first production-usable shared Order
+> workspace is implemented and validated; see [Docs/Orders-ORD1-2026-12-30.md](../Orders-ORD1-2026-12-30.md).
+> ORD.2, ORD.3, KIT.1–2 and CORE.UX below remain planned only. Orders are workplace data and stay
+> outside residential household packages; the future animated view is not built (stable authorized
+> event contract is prepared).
+
 # Shared orders, change control and tools on demand
 
 Owner direction, 30 December 2026. **Planned**. This is an additive backlog after the first

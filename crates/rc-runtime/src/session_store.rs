@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 13;
+pub const SESSION_SCHEMA_VERSION: u32 = 14;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1288,6 +1288,199 @@ CREATE TABLE IF NOT EXISTS memory_tombstones (
 );
 CREATE INDEX IF NOT EXISTS idx_memory_tombstones_resident
     ON memory_tombstones(resident_id, forgotten_at DESC, id ASC);
+"#,
+    },
+    Migration {
+        version: 14,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS orders (
+    id TEXT PRIMARY KEY NOT NULL,
+    schema_version INTEGER NOT NULL,
+    requester_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    state TEXT NOT NULL,
+    current_assignment_revision INTEGER NOT NULL,
+    assigned_worker_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (schema_version > 0),
+    CHECK (current_assignment_revision > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_orders_requester
+    ON orders(requester_id, updated_at DESC, id ASC);
+CREATE INDEX IF NOT EXISTS idx_orders_state
+    ON orders(state, updated_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS order_assignment_revisions (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    revision INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (order_id, revision),
+    CHECK (revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE TABLE IF NOT EXISTS order_participants (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    principal_id TEXT NOT NULL,
+    role TEXT NOT NULL,
+    state TEXT NOT NULL,
+    joined_at INTEGER NOT NULL,
+    removed_at INTEGER,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (order_id, principal_id),
+    CHECK (length(principal_id) > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_participants_principal
+    ON order_participants(principal_id, state, order_id);
+CREATE TABLE IF NOT EXISTS order_tasks (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    task_id TEXT NOT NULL,
+    assignment_revision INTEGER NOT NULL,
+    relation TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (order_id, task_id),
+    CHECK (length(task_id) > 0)
+);
+CREATE INDEX IF NOT EXISTS idx_order_tasks_task
+    ON order_tasks(task_id, order_id);
+CREATE TABLE IF NOT EXISTS order_artifacts (
+    id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    path TEXT NOT NULL,
+    current_revision INTEGER NOT NULL,
+    current_sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    UNIQUE (order_id, path),
+    CHECK (length(path) > 0),
+    CHECK (current_revision > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE TABLE IF NOT EXISTS order_artifact_revisions (
+    artifact_id TEXT NOT NULL REFERENCES order_artifacts(id) ON DELETE RESTRICT,
+    order_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL,
+    author_id TEXT NOT NULL,
+    author_kind TEXT NOT NULL,
+    summary TEXT,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, revision),
+    CHECK (revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_artifact_revisions_order
+    ON order_artifact_revisions(order_id, artifact_id, revision);
+CREATE TABLE IF NOT EXISTS order_comments (
+    id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    author_kind TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    artifact_id TEXT,
+    artifact_revision INTEGER,
+    line INTEGER,
+    column_no INTEGER,
+    excerpt_digest TEXT,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(body) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_comments_order
+    ON order_comments(order_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS order_decisions (
+    id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    author_kind TEXT NOT NULL,
+    author_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(title) > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_decisions_order
+    ON order_decisions(order_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS order_change_requests (
+    id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    requested_by TEXT NOT NULL,
+    status TEXT NOT NULL,
+    base_revision INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    decided_at INTEGER,
+    decided_by TEXT,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_change_requests_order
+    ON order_change_requests(order_id, created_at ASC, id ASC);
+CREATE TABLE IF NOT EXISTS order_checkpoints (
+    id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    kind TEXT NOT NULL,
+    assignment_revision INTEGER NOT NULL,
+    created_by TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_checkpoints_order
+    ON order_checkpoints(order_id, created_at DESC, id ASC);
+CREATE TABLE IF NOT EXISTS order_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    kind TEXT NOT NULL,
+    actor_kind TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    assignment_revision INTEGER NOT NULL,
+    task_id TEXT,
+    artifact_id TEXT,
+    artifact_revision INTEGER,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_events_order
+    ON order_events(order_id, seq ASC);
+CREATE TABLE IF NOT EXISTS order_event_acks (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    principal_id TEXT NOT NULL,
+    acknowledged_seq INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (order_id, principal_id)
+);
 "#,
     },
 ];
