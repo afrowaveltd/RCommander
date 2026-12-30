@@ -55,6 +55,7 @@ pub mod install;
 pub mod local_service;
 pub mod mcpservers;
 pub mod mcptools;
+pub mod memory;
 pub mod panel_surfaces;
 pub mod plugins;
 pub mod policy;
@@ -869,6 +870,7 @@ pub struct Model {
     pub workplace: workplace::WorkplaceState,
     /// Token House corridor/room view state (Milestone 2E.10); view state only.
     pub home: home::HomeUi,
+    pub memory_ui: crate::model::memory::MemoryUiState,
     pub(crate) home_residence_service: Option<rc_runtime::residence::ResidenceService>,
     /// Cached active household runtime (holds the portable-storage lease while the app runs).
     pub(crate) household_runtime_cache:
@@ -1324,6 +1326,7 @@ impl Model {
             task_evidence_root: None,
             workplace: workplace::WorkplaceState::default(),
             home: home::HomeUi::default(),
+            memory_ui: crate::model::memory::MemoryUiState::default(),
             home_residence_service: None,
             household_runtime_cache: std::sync::Mutex::new(None),
             #[cfg(test)]

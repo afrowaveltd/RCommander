@@ -45,6 +45,7 @@ enum HomeAction {
     HouseholdSnapshotNow,
     HouseholdSavePolicy,
     HouseholdRecover,
+    OpenMemory,
 }
 
 pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
@@ -59,6 +60,9 @@ pub fn show(ctx: &egui::Context, model: &mut Model, palette: &Palette) -> bool {
             let rtl = model.direction().is_rtl();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 draw_header(ui, model, palette, &mut actions);
+                if ui.button(model.t("memory.open_button")).clicked() {
+                    actions.push(HomeAction::OpenMemory);
+                }
                 ui.separator();
                 draw_corridor(ui, model, palette, &mut actions);
                 ui.separator();
@@ -197,6 +201,9 @@ fn apply(model: &mut Model, actions: Vec<HomeAction>) {
             }
             HomeAction::HouseholdRecover => {
                 model.household_recover();
+            }
+            HomeAction::OpenMemory => {
+                model.memory_open_window();
             }
         }
     }

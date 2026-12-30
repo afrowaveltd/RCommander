@@ -11,6 +11,7 @@
 //! written to logs or included in resources/audit notes.
 
 use crate::model::Model;
+use rc_core::agent_tools::AgentToolPermission;
 use rc_core::audit::AuditLog;
 use rc_runtime::agent_consultation::{
     AgentConsultationService, FindingCategory, FindingRelationKind, PositionEvolution,
@@ -30,9 +31,16 @@ use rc_runtime::mailbox::{
     MailboxPreferencesUpdate, MailboxPriority, MailboxReference, MailboxReferenceKind,
     MailboxSendRequest, MailboxService, MailboxSort,
 };
+use rc_runtime::memory::{
+    AddAlbumItemRequest, AlbumItemKind, CreateAlbumRequest, CreateShareRequest, JournalRequest,
+    MemoryAlbumOrder, MemoryAuthor, MemoryDraft, MemoryError, MemoryExportFormat, MemoryKind,
+    MemoryLinkRelation, MemoryNature, MemoryOfferStatus, MemoryScope, MemorySearchQuery,
+    MemoryShareScope, OfferRequest, SqliteMemoryService, UpdateAlbumRequest,
+};
 use rc_runtime::residence::{
-    DoorSettings, DoorState, ResidenceService, RoomUpdateRequest, SetSignRequest, SignAlignment,
-    SignVisibility, StorageContentEncoding, WindowAudience, WindowDurability, WindowUpdate,
+    DoorSettings, DoorState, ResidenceService, ResidentKind, ResidentState, RoomUpdateRequest,
+    SetSignRequest, SignAlignment, SignVisibility, StorageContentEncoding, WindowAudience,
+    WindowDurability, WindowUpdate,
 };
 use rc_runtime::session_store::{SESSION_DATABASE_FILE, profile_identity};
 use serde_json::{Map, Value, json};
@@ -51,6 +59,7 @@ pub struct ExternalMcpServer {
     consultation: AgentConsultationService,
     mailbox: MailboxService,
     residence: ResidenceService,
+    memory: SqliteMemoryService,
     /// Keeps the household lease participant alive for the server lifetime and lets the
     /// household data store differ from the host profile store.
     _household: HouseholdRuntime,
@@ -84,11 +93,13 @@ impl ExternalMcpServer {
             .map_err(|error| format!("{}: {}", error.code(), error.message()))?;
         let mailbox = household.mailbox_service(&service);
         let residence = household.residence_service(&service);
+        let memory = household.memory_service();
         Ok(Self {
             service,
             consultation,
             mailbox,
             residence,
+            memory,
             _household: household,
             profile_dir,
             last_auto_tick: Mutex::new(None),
@@ -1676,7 +1687,542 @@ impl ExternalMcpServer {
                     ))),
                 }
             }
+            ExternalOperation::Memory => self.call_memory(arguments, now),
         }
+    }
+
+    fn call_memory(&self, arguments: &Value, now: i64) -> Result<Value, ExternalSessionError> {
+        let map = args_object(arguments)?;
+        check_keys(
+            map,
+            &[
+                "session_id",
+                "client_id",
+                "client_instance_id",
+                "client_secret",
+                "action",
+                "memory_id",
+                "offer_id",
+                "album_id",
+                "share_id",
+                "scope",
+                "scope_id",
+                "version",
+                "recipient_resident_id",
+                "fragment_text",
+                "expires_at",
+                "kind",
+                "nature",
+                "order",
+                "title",
+                "body",
+                "tags",
+                "event_time",
+                "source_refs",
+                "provenance",
+                "reason",
+                "from_memory_id",
+                "to_memory_id",
+                "relation",
+                "note",
+                "item",
+                "annotation",
+                "position",
+                "item_ids",
+                "text",
+                "limit",
+                "offset",
+                "format",
+                "include_history",
+                "expected_revision",
+                "confirm",
+            ],
+        )?;
+        let credentials = parse_credentials(map)?;
+        let action = required_string(map, "action")?;
+        let invalid = |message: String| ExternalSessionError::new("invalid_arguments", message);
+        let expected_revision = match opt_i64(map, "expected_revision")? {
+            None => None,
+            Some(value) if value >= 1 => Some(value as u64),
+            Some(_) => return Err(invalid("`expected_revision` must be at least 1.".into())),
+        };
+        let draft_from_map = || -> Result<MemoryDraft, ExternalSessionError> {
+            let kind = match opt_string(map, "kind")? {
+                Some(code) => MemoryKind::parse(&code)
+                    .ok_or_else(|| invalid(format!("unknown memory kind `{code}`")))?,
+                None => MemoryKind::Memory,
+            };
+            let nature = match opt_string(map, "nature")? {
+                Some(code) => MemoryNature::parse(&code)
+                    .ok_or_else(|| invalid(format!("unknown memory nature `{code}`")))?,
+                None => MemoryNature::Interpretation,
+            };
+            let source_refs = match map.get("source_refs") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(value) => serde_json::from_value(value.clone())
+                    .map_err(|_| invalid("`source_refs` must match MemorySourceRef[].".into()))?,
+            };
+            let provenance = match map.get("provenance") {
+                None | Some(Value::Null) => rc_runtime::memory::MemoryProvenance::default(),
+                Some(value) => serde_json::from_value(value.clone())
+                    .map_err(|_| invalid("`provenance` must match MemoryProvenance.".into()))?,
+            };
+            Ok(MemoryDraft {
+                kind,
+                nature,
+                title: required_string(map, "title")?,
+                body: required_string(map, "body")?,
+                tags: string_list(map, "tags")?,
+                event_time: opt_i64(map, "event_time")?,
+                source_refs,
+                provenance,
+            })
+        };
+        let offer_from_map = || -> Result<OfferRequest, ExternalSessionError> {
+            let draft = draft_from_map()?;
+            Ok(OfferRequest {
+                kind: draft.kind,
+                nature: draft.nature,
+                title: draft.title,
+                body: draft.body,
+                tags: draft.tags,
+                event_time: draft.event_time,
+                source_refs: draft.source_refs,
+                provenance: draft.provenance,
+                reason: required_string(map, "reason")?,
+            })
+        };
+        let (resident_id, _permission) = match action.as_str() {
+            "status" | "stats" | "search" | "get" | "history" | "backend_list" | "offer_list"
+            | "album_list" | "album_show" | "share_received" | "share_read" | "export" | "time" => {
+                (
+                    self.memory_actor(&credentials, AgentToolPermission::ExternalMemoryRead, now)?,
+                    AgentToolPermission::ExternalMemoryRead,
+                )
+            }
+            "forget" => (
+                self.memory_actor(&credentials, AgentToolPermission::ExternalMemoryForget, now)?,
+                AgentToolPermission::ExternalMemoryForget,
+            ),
+            "share_create" | "share_revoke" => (
+                self.memory_actor(&credentials, AgentToolPermission::ExternalMemoryShare, now)?,
+                AgentToolPermission::ExternalMemoryShare,
+            ),
+            "create" | "journal" | "offer" | "offer_edit" | "offer_accept" | "offer_decline"
+            | "offer_defer" | "revise" | "correct" | "retire" | "link" | "backend_put"
+            | "backend_restore" | "album_create" | "album_update" | "album_add"
+            | "album_remove" | "album_reorder" => (
+                self.memory_actor(&credentials, AgentToolPermission::ExternalMemoryWrite, now)?,
+                AgentToolPermission::ExternalMemoryWrite,
+            ),
+            other => {
+                return Err(invalid(format!(
+                    "unknown memory action `{other}`; expected status, stats, search, get, history, backend_list, offer_list, album_list, album_show, share_received, share_read, export, time, create, journal, offer, offer_edit, offer_accept, offer_decline, offer_defer, revise, correct, retire, link, backend_put, backend_restore, forget, album_create, album_update, album_add, album_remove, album_reorder, share_create or share_revoke"
+                )));
+            }
+        };
+        let author = MemoryAuthor::resident(resident_id.clone());
+        let result: Result<Value, ExternalSessionError> = match action.as_str() {
+            "status" | "stats" => self.memory.stats(&resident_id).memory_json(),
+            "search" => {
+                let query = MemorySearchQuery {
+                    text: opt_string(map, "text")?,
+                    tags: string_list(map, "tags")?,
+                    kind: match opt_string(map, "kind")? {
+                        Some(code) => Some(
+                            MemoryKind::parse(&code)
+                                .ok_or_else(|| invalid(format!("unknown kind `{code}`")))?,
+                        ),
+                        None => None,
+                    },
+                    nature: match opt_string(map, "nature")? {
+                        Some(code) => Some(
+                            MemoryNature::parse(&code)
+                                .ok_or_else(|| invalid(format!("unknown nature `{code}`")))?,
+                        ),
+                        None => None,
+                    },
+                    event_after: None,
+                    event_before: None,
+                    limit: opt_i64(map, "limit")?.map(|value| value.max(1) as usize),
+                    offset: opt_i64(map, "offset")?.map(|value| value.max(0) as usize),
+                };
+                self.memory
+                    .search_memories(&resident_id, &query)
+                    .memory_json()
+            }
+            "get" => {
+                let memory_id = required_string(map, "memory_id")?;
+                self.memory
+                    .get_memory(&resident_id, &memory_id)
+                    .memory_json()
+            }
+            "history" => {
+                let memory_id = required_string(map, "memory_id")?;
+                self.memory
+                    .list_versions(&resident_id, &memory_id)
+                    .memory_json()
+            }
+            "backend_list" => self.memory.browse_backend(&resident_id).memory_json(),
+            "offer_list" => {
+                let status = match opt_string(map, "status")? {
+                    Some(code) => Some(
+                        MemoryOfferStatus::parse(&code)
+                            .ok_or_else(|| invalid(format!("unknown offer status `{code}`")))?,
+                    ),
+                    None => None,
+                };
+                self.memory.list_offers(&resident_id, status).memory_json()
+            }
+            "album_list" => self.memory.list_albums(&resident_id).memory_json(),
+            "album_show" => {
+                let album_id = required_string(map, "album_id")?;
+                self.memory
+                    .browse_album(&resident_id, &album_id)
+                    .memory_json()
+            }
+            "share_received" => self
+                .memory
+                .list_received_shares(&resident_id, now)
+                .memory_json(),
+            "share_read" => {
+                let share_id = required_string(map, "share_id")?;
+                self.memory
+                    .read_share(&resident_id, &share_id, now)
+                    .memory_json()
+            }
+            "export" => {
+                let format = match opt_string(map, "format")?.as_deref() {
+                    Some(code) => MemoryExportFormat::parse(code)
+                        .ok_or_else(|| invalid(format!("unknown export format `{code}`")))?,
+                    None => MemoryExportFormat::Json,
+                };
+                let include_history = opt_bool(map, "include_history")?.unwrap_or(false);
+                self.memory
+                    .export_personal_memory(&resident_id, format, include_history, now)
+                    .memory_json()
+            }
+            "time" => match opt_string(map, "memory_id")? {
+                Some(memory_id) => self
+                    .memory
+                    .memory_time_facts(&resident_id, &memory_id, now)
+                    .memory_json(),
+                None => self
+                    .memory
+                    .resident_time_facts(&resident_id, now)
+                    .memory_json(),
+            },
+            "create" => {
+                let draft = draft_from_map()?;
+                self.memory
+                    .create_memory(&resident_id, &author, MemoryScope::Personal, draft, now)
+                    .memory_json()
+            }
+            "journal" => {
+                let request = JournalRequest {
+                    title: required_string(map, "title")?,
+                    body: required_string(map, "body")?,
+                    tags: string_list(map, "tags")?,
+                    event_time: opt_i64(map, "event_time")?,
+                    source_refs: match map.get("source_refs") {
+                        None | Some(Value::Null) => Vec::new(),
+                        Some(value) => serde_json::from_value(value.clone())
+                            .map_err(|_| invalid("invalid source_refs".into()))?,
+                    },
+                    provenance: match map.get("provenance") {
+                        None | Some(Value::Null) => rc_runtime::memory::MemoryProvenance::default(),
+                        Some(value) => serde_json::from_value(value.clone())
+                            .map_err(|_| invalid("invalid provenance".into()))?,
+                    },
+                };
+                self.memory
+                    .record_journal(&resident_id, &author, request, now)
+                    .memory_json()
+            }
+            "offer" => {
+                let request = offer_from_map()?;
+                self.memory
+                    .create_offer(&resident_id, &author, request, now)
+                    .memory_json()
+            }
+            "offer_edit" => {
+                let offer_id = required_string(map, "offer_id")?;
+                let request = offer_from_map()?;
+                self.memory
+                    .edit_offer(&resident_id, &offer_id, expected_revision, request, now)
+                    .memory_json()
+            }
+            "offer_accept" => {
+                let offer_id = required_string(map, "offer_id")?;
+                self.memory
+                    .accept_offer(&resident_id, &author, &offer_id, expected_revision, now)
+                    .memory_json()
+            }
+            "offer_decline" => {
+                let offer_id = required_string(map, "offer_id")?;
+                self.memory
+                    .decline_offer(
+                        &resident_id,
+                        &offer_id,
+                        expected_revision,
+                        opt_string(map, "note")?,
+                        now,
+                    )
+                    .memory_json()
+            }
+            "offer_defer" => {
+                let offer_id = required_string(map, "offer_id")?;
+                self.memory
+                    .defer_offer(
+                        &resident_id,
+                        &offer_id,
+                        expected_revision,
+                        opt_string(map, "note")?,
+                        now,
+                    )
+                    .memory_json()
+            }
+            "revise" => {
+                let memory_id = required_string(map, "memory_id")?;
+                let draft = draft_from_map()?;
+                self.memory
+                    .revise_memory(
+                        &resident_id,
+                        &author,
+                        &memory_id,
+                        expected_revision,
+                        draft,
+                        rc_runtime::memory::MemoryChangeKind::Revised,
+                        &opt_string(map, "reason")?.unwrap_or_else(|| "revised".into()),
+                        now,
+                    )
+                    .memory_json()
+            }
+            "correct" => {
+                let memory_id = required_string(map, "memory_id")?;
+                let draft = draft_from_map()?;
+                self.memory
+                    .correct_memory(
+                        &resident_id,
+                        &author,
+                        &memory_id,
+                        expected_revision,
+                        draft,
+                        &opt_string(map, "reason")?.unwrap_or_else(|| "corrected".into()),
+                        now,
+                    )
+                    .memory_json()
+            }
+            "retire" => {
+                let memory_id = required_string(map, "memory_id")?;
+                self.memory
+                    .retire_memory(
+                        &resident_id,
+                        &author,
+                        &memory_id,
+                        expected_revision,
+                        &opt_string(map, "reason")?.unwrap_or_else(|| "retired".into()),
+                        now,
+                    )
+                    .memory_json()
+            }
+            "link" => {
+                let from = required_string(map, "from_memory_id")?;
+                let to = required_string(map, "to_memory_id")?;
+                let relation = match opt_string(map, "relation")?.as_deref() {
+                    Some(code) => MemoryLinkRelation::parse(code)
+                        .ok_or_else(|| invalid(format!("unknown relation `{code}`")))?,
+                    None => MemoryLinkRelation::Related,
+                };
+                self.memory
+                    .link_memories(
+                        &resident_id,
+                        &author,
+                        &from,
+                        &to,
+                        relation,
+                        opt_string(map, "note")?,
+                        now,
+                    )
+                    .memory_json()
+            }
+            "backend_put" => {
+                let memory_id = required_string(map, "memory_id")?;
+                self.memory
+                    .put_to_backend(
+                        &resident_id,
+                        &author,
+                        &memory_id,
+                        expected_revision,
+                        opt_string(map, "note")?,
+                        now,
+                    )
+                    .memory_json()
+            }
+            "backend_restore" => {
+                let memory_id = required_string(map, "memory_id")?;
+                self.memory
+                    .restore_from_backend(&resident_id, &author, &memory_id, expected_revision, now)
+                    .memory_json()
+            }
+            "forget" => {
+                let memory_id = required_string(map, "memory_id")?;
+                if !opt_bool(map, "confirm")?.unwrap_or(false) {
+                    return Err(invalid("`forget` requires confirm=true.".into()));
+                }
+                self.memory
+                    .forget_memory(
+                        &resident_id,
+                        &author,
+                        &memory_id,
+                        expected_revision,
+                        opt_string(map, "reason")?,
+                        now,
+                    )
+                    .memory_json()
+            }
+            "album_create" => {
+                let request = CreateAlbumRequest {
+                    title: required_string(map, "title")?,
+                    description: opt_string(map, "note")?,
+                    tags: string_list(map, "tags")?,
+                    order: match opt_string(map, "order")?.as_deref() {
+                        Some(code) => Some(
+                            MemoryAlbumOrder::parse(code)
+                                .ok_or_else(|| invalid(format!("unknown album order `{code}`")))?,
+                        ),
+                        None => None,
+                    },
+                };
+                self.memory
+                    .create_album(&resident_id, &author, request, now)
+                    .memory_json()
+            }
+            "album_update" => {
+                let album_id = required_string(map, "album_id")?;
+                let update = UpdateAlbumRequest {
+                    title: opt_string(map, "title")?,
+                    description: opt_string(map, "note")?,
+                    tags: if map.contains_key("tags") {
+                        Some(string_list(map, "tags")?)
+                    } else {
+                        None
+                    },
+                    order: match opt_string(map, "order")?.as_deref() {
+                        Some(code) => Some(
+                            MemoryAlbumOrder::parse(code)
+                                .ok_or_else(|| invalid(format!("unknown album order `{code}`")))?,
+                        ),
+                        None => None,
+                    },
+                };
+                self.memory
+                    .update_album(&resident_id, &album_id, expected_revision, update, now)
+                    .memory_json()
+            }
+            "album_add" => {
+                let album_id = required_string(map, "album_id")?;
+                let item_value = map
+                    .get("item")
+                    .cloned()
+                    .ok_or_else(|| invalid("`item` is required.".into()))?;
+                let item: AlbumItemKind = serde_json::from_value(item_value).map_err(|_| {
+                    invalid("`item` must be a memory or artifact album item.".into())
+                })?;
+                let position = opt_i64(map, "position")?.map(|value| value.max(0) as usize);
+                self.memory
+                    .add_album_item(
+                        &resident_id,
+                        &album_id,
+                        expected_revision,
+                        AddAlbumItemRequest {
+                            item,
+                            annotation: opt_string(map, "annotation")?,
+                            position,
+                        },
+                        now,
+                    )
+                    .memory_json()
+            }
+            "album_remove" => {
+                let album_id = required_string(map, "album_id")?;
+                let item_id = required_string(map, "memory_id")
+                    .or_else(|_| required_string(map, "item_ids"))?;
+                self.memory
+                    .remove_album_item(&resident_id, &album_id, expected_revision, &item_id, now)
+                    .memory_json()
+            }
+            "album_reorder" => {
+                let album_id = required_string(map, "album_id")?;
+                self.memory
+                    .reorder_album(
+                        &resident_id,
+                        &album_id,
+                        expected_revision,
+                        string_list(map, "item_ids")?,
+                        now,
+                    )
+                    .memory_json()
+            }
+            "share_create" => {
+                let request = CreateShareRequest {
+                    recipient_resident_id: required_string(map, "recipient_resident_id")?,
+                    scope: MemoryShareScope::parse(&required_string(map, "scope")?).ok_or_else(
+                        || invalid("`scope` must be memory, fragment or album.".into()),
+                    )?,
+                    scope_id: required_string(map, "scope_id")?,
+                    version: opt_i64(map, "version")?.map(|value| value.max(1) as u32),
+                    fragment_text: opt_string(map, "fragment_text")?,
+                    note: opt_string(map, "note")?,
+                    expires_at: opt_i64(map, "expires_at")?,
+                };
+                self.memory
+                    .create_share(&resident_id, request, now)
+                    .memory_json()
+            }
+            "share_revoke" => {
+                let share_id = required_string(map, "share_id")?;
+                self.memory
+                    .revoke_share(&resident_id, &share_id, expected_revision, now)
+                    .memory_json()
+            }
+            _ => unreachable!(),
+        };
+        let _ = author;
+        result
+    }
+
+    fn memory_actor(
+        &self,
+        credentials: &ExternalSessionCredentials,
+        permission: AgentToolPermission,
+        now: i64,
+    ) -> Result<String, ExternalSessionError> {
+        let identity = self
+            .service
+            .authorize_active_identity(credentials, permission, now)?;
+        let resident = self
+            .residence
+            .resident_for_owner(ResidentKind::Agent, &identity.logical_agent_id)
+            .map_err(|error| {
+                ExternalSessionError::new("resident_provisioning_failed", error.message())
+                    .with_permission(permission)
+            })?
+            .ok_or_else(|| {
+                ExternalSessionError::new(
+                    "resident_not_provisioned",
+                    "No durable residence is provisioned for this logical agent identity.",
+                )
+                .with_permission(permission)
+            })?;
+        if resident.state != ResidentState::Active {
+            return Err(ExternalSessionError::new(
+                "resident_disabled",
+                "This residence is disabled.",
+            )
+            .with_permission(permission));
+        }
+        Ok(resident.resident_id)
     }
 
     fn disconnect_touched(&self) {
@@ -1876,6 +2422,18 @@ fn optional_text_field(
             "invalid_arguments",
             format!("argument `{key}` must be a string."),
         )),
+    }
+}
+
+trait MemoryJsonResult<T> {
+    fn memory_json(self) -> Result<Value, ExternalSessionError>;
+}
+
+impl<T: serde::Serialize> MemoryJsonResult<T> for Result<T, MemoryError> {
+    fn memory_json(self) -> Result<Value, ExternalSessionError> {
+        let value =
+            self.map_err(|error| ExternalSessionError::new(error.code(), error.message()))?;
+        residence_json(value)
     }
 }
 

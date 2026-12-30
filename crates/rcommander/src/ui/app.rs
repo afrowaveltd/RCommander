@@ -2019,6 +2019,10 @@ impl eframe::App for RCommanderApp {
                 self.model.show_home_window = false;
             }
         }
+        if self.model.memory_ui.open {
+            let palette = self.palette.clone();
+            crate::ui::memory_view::show(ctx, &mut self.model, &palette);
+        }
         if self.model.show_billing_window {
             let palette = self.palette.clone();
             if crate::ui::billing_view::show(ctx, &mut self.model, &palette) {

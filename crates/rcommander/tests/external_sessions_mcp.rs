@@ -697,7 +697,7 @@ fn separate_process_external_agent_handles_durable_consultations_and_work_reques
     for expected in ["rc_agent_inbox", "rc_agent_message_ack", "rc_agent_respond"] {
         assert!(names.contains(&expected.to_string()), "missing {expected}");
     }
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 29);
     assert!(names.contains(&"rc_consultation_round".to_string()));
     assert!(names.contains(&"rc_consultation_round_message".to_string()));
     assert!(names.contains(&"rc_consultation_series".to_string()));
@@ -2231,7 +2231,7 @@ fn separate_process_residence_keeps_room_sign_and_mailbox_across_restart_without
         .iter()
         .map(|tool| tool["name"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 29);
     assert!(names.contains(&"rc_residence".to_string()));
     let (handshake, is_error) = client.tool("rc_handshake", json!({"operation": "rc_residence"}));
     assert!(!is_error, "{handshake}");
@@ -2740,5 +2740,245 @@ fn separate_process_residence_keeps_room_sign_and_mailbox_across_restart_without
     assert_eq!(code, 0, "{listed}");
     assert_eq!(listed["residents"].as_array().unwrap().len(), 3);
 
+    client.shutdown();
+}
+
+fn owner_memory(profile: &std::path::Path, args: &[&str]) -> (Value, i32) {
+    let output = Command::new(bin())
+        .arg("memory")
+        .args(args)
+        .arg("--json")
+        .env("RCOMMANDER_CONFIG_DIR", profile)
+        .output()
+        .expect("run memory CLI");
+    let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "non-JSON memory CLI output: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    (value, output.status.code().unwrap_or(-1))
+}
+
+#[test]
+fn separate_process_memory_mcp_is_session_scoped_revocable_and_permission_gated() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+    let tools = client.request("tools/list", json!({}))["result"]["tools"].clone();
+    let names: Vec<String> = tools
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(names.len(), 29);
+    assert!(names.contains(&"rc_memory".to_string()));
+    let (handshake, is_error) = client.tool("rc_handshake", json!({"operation": "rc_memory"}));
+    assert!(!is_error, "{handshake}");
+    assert!(
+        handshake["requested_operation"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("personal memory")
+    );
+    let mut resident_ids = std::collections::BTreeMap::new();
+    for (owner, display) in [("agent.alpha", "Alpha"), ("agent.beta", "Beta")] {
+        let (created, code) = owner_residence(
+            profile.path(),
+            &[
+                "create",
+                "--owner-kind",
+                "agent",
+                "--owner-id",
+                owner,
+                "--display-name",
+                display,
+                "--confirm",
+            ],
+        );
+        assert_eq!(code, 0, "{created}");
+        resident_ids.insert(
+            owner.to_string(),
+            created["data"]["resident_id"].as_str().unwrap().to_string(),
+        );
+    }
+    let beta_id = resident_ids["agent.beta"].clone();
+    let alpha_perms = [
+        "external.memory.read",
+        "external.memory.write",
+        "external.memory.share",
+    ];
+    let (_session, alpha) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "memory-alpha",
+        "memory-alpha-1",
+        "agent.alpha",
+        "Alpha memory",
+        "model-one",
+        &alpha_perms,
+    );
+    let (created, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(
+            json!({
+                "action": "create",
+                "kind": "memory",
+                "nature": "observation",
+                "title": "First kept memory",
+                "body": "A small moment I chose to remember.",
+                "tags": ["quiet"],
+                "provenance": {"model": "model-one", "provider": "local-fixture-provider"}
+            }),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{created}");
+    let memory_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["author"]["id"], resident_ids["agent.alpha"]);
+    let (searched, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "search", "text": "moment"}), &alpha),
+    );
+    assert!(!is_error, "{searched}");
+    assert_eq!(searched["total"], 1);
+    assert_eq!(searched["content_trust"], "data_only");
+    let (archived, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(
+            json!({"action": "backend_put", "memory_id": memory_id, "note": "later", "expected_revision": 1}),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{archived}");
+    assert_eq!(archived["state"], "backend");
+    let (searched, _) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "search"}), &alpha),
+    );
+    assert_eq!(searched["total"], 0);
+    let (backend, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "backend_list"}), &alpha),
+    );
+    assert!(!is_error, "{backend}");
+    assert_eq!(backend[0]["backend_note"], "later");
+    let (restored, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(
+            json!({"action": "backend_restore", "memory_id": memory_id, "expected_revision": 2}),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{restored}");
+    assert_eq!(restored["state"], "active");
+    // Scoped fragment share to Beta; Beta's read-only session can read only that fragment.
+    let (share, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(
+            json!({
+                "action": "share_create",
+                "recipient_resident_id": beta_id,
+                "scope": "fragment",
+                "scope_id": memory_id,
+                "fragment_text": "chose to remember"
+            }),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{share}");
+    let share_id = share["id"].as_str().unwrap().to_string();
+    let (_beta_session, beta) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "memory-beta",
+        "memory-beta-1",
+        "agent.beta",
+        "Beta memory",
+        "model-one",
+        &["external.memory.read"],
+    );
+    let (received, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "share_received"}), &beta),
+    );
+    assert!(!is_error, "{received}");
+    assert_eq!(received.as_array().unwrap().len(), 1);
+    let (view, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "share_read", "share_id": share_id}), &beta),
+    );
+    assert!(!is_error, "{view}");
+    assert_eq!(view["fragment"], "chose to remember");
+    assert!(view["body"].is_null());
+    // Beta cannot read Alpha's archive directly, nor write with read-only permission.
+    let (denied_read, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "get", "memory_id": memory_id}), &beta),
+    );
+    assert!(is_error, "{denied_read}");
+    assert_eq!(denied_read["error"]["code"], "memory_not_found");
+    let (denied_write, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(
+            json!({"action": "create", "title": "x", "body": "y"}),
+            &beta,
+        ),
+    );
+    assert!(is_error, "{denied_write}");
+    assert_eq!(denied_write["error"]["code"], "permission_required");
+    assert_eq!(
+        denied_write["error"]["required_permission"],
+        "external.memory.write"
+    );
+    // Alpha was not granted forget permission; destructive forget is refused with no side effect.
+    let (denied_forget, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(
+            json!({"action": "forget", "memory_id": memory_id, "confirm": true}),
+            &alpha,
+        ),
+    );
+    assert!(is_error, "{denied_forget}");
+    assert_eq!(denied_forget["error"]["code"], "permission_required");
+    assert_eq!(
+        denied_forget["error"]["required_permission"],
+        "external.memory.forget"
+    );
+    let (still, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "get", "memory_id": memory_id}), &alpha),
+    );
+    assert!(!is_error, "{still}");
+    assert_eq!(still["entry"]["state"], "active");
+    // Revoke blocks Beta's shared view immediately.
+    let (revoked, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(
+            json!({"action": "share_revoke", "share_id": share_id}),
+            &alpha,
+        ),
+    );
+    assert!(!is_error, "{revoked}");
+    let (blocked, is_error) = client.tool(
+        "rc_memory",
+        merge_credentials(json!({"action": "share_read", "share_id": share_id}), &beta),
+    );
+    assert!(is_error, "{blocked}");
+    assert_eq!(blocked["error"]["code"], "memory_share_unavailable");
+    // Owner CLI sees the same memory; no second authority exists.
+    let (shown, code) = owner_memory(
+        profile.path(),
+        &[
+            "--resident",
+            &resident_ids["agent.alpha"],
+            "show",
+            &memory_id,
+        ],
+    );
+    assert_eq!(code, 0, "{shown}");
+    assert_eq!(shown["data"]["entry"]["title"], "First kept memory");
     client.shutdown();
 }
