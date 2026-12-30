@@ -22430,7 +22430,7 @@ Delivered:
   resident id, room, personal file, mailbox message, SOUL, verified snapshot) and Linux-created
   package restored back on Windows clean profile with the same state; recorded in
   `Docs/HouseholdPreservation-2E11-LiveValidation-2026-12-30.md`.
-- Hosted GitHub CI: **pending external queue** — PR #102 opened at commit `23be0bb6`; Quality gates run `52790228272`, Wallet regressions run `52790228257` and a manual Quality gates dispatch run `52795703541` remained `queued` with no runner assigned (checked repeatedly over ~45 minutes on 2026-12-30; repository Actions enabled, repository public, GitHub status operational). Branch `feat/2e11-household` and PR #102 remain open; not merged into `main` pending required hosted checks. Re-run CI / merge when GitHub assigns runners.
+- Hosted GitHub CI (2026-12-30): PR #102 **Quality gates** run `52796057430` success and **Wallet regressions** run `52796057465` success on head `271bdf87` (the earlier queued runs started once GitHub assigned runners). PR #102 merged fast-forward into `main` at `271bdf87`; branch `feat/2e11-household` deleted locally and on the remote.
 
 Known gaps: no always-on OS snapshot service (snapshots run while RCommander desktop/MCP/CLI
 processes are active; external scheduler can call `household snapshot auto --confirm`); no per-file
