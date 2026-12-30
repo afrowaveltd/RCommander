@@ -22263,3 +22263,84 @@ Hosted CI on the code/docs revision is green (see above).
 [Shared orders and tools on demand](Docs/Workplace/Orders-and-Tooling-2026-12-30.md) records the agreed backlog and test scenarios.
 Documentation only against main 4a3b5978. No runtime, schema or permission changes.
 All new acceptance cases remain pending. The 2E.9 mailbox evidence above is unchanged.
+
+## 2026-12-30 — Milestone 2E.10 — Token House residential foundations and personal rooms
+
+Implemented and fixture/separate-process MCP verified. Authoritative architecture, contracts,
+limits, test map and entry guide:
+[Docs/TokenHouseResidence-2E10-2026-12-30.md](Docs/TokenHouseResidence-2E10-2026-12-30.md).
+
+Residential slice after 2E.9: the home stays separate from the Workplace and a resident never has
+to justify existence through work, conversation, activity or metrics. Additive schema **v12** in
+the shared profile session database (`residents`, `resident_rooms`, `residence_audit`;
+`SESSION_SCHEMA_VERSION = 12`; earlier records remain compatible). Durable resident identity
+`res:<24 hex>` is bound uniquely to stable `(owner_kind human|agent, owner_id)` and independent of
+model, provider, process, session and restart; display names never merge residents. Disabling
+preserves personal data; removal requires `--confirm` plus separate `--remove-personal-files` with
+explicit consequences while preserving the 2E.9 mailbox and work records.
+
+Delivered:
+- `crates/rc-runtime/src/residence.rs` (+ `residence/tests.rs`, 14 focused tests): rooms,
+  preferences, door (`closed`/`invitations_welcome`/`open_to_selected`/`open_to_household`),
+  window (`closed`/`selected`/`household`, note, expiry, transient/durable conservative restore),
+  door signs (text + up to 8 bounded 2-D PNG/JPEG/GIF/WebP/BMP images, colours, alignment,
+  visibility, expiry; SVG/oversized/pixel-bomb refused; copied into `signs/`; removal cleans only
+  copied files), personal storage (`<profile>/token-house/residents/<id>/`, optional default
+  folders, safe path/symlink/root checks, quota 1 KiB–4 GiB default 64 MiB, 64 KiB text + 1 MiB
+  Base64 binary byte-writer, receipts, confirmation-gated delete, no silent cleanup),
+  mailbox summary/reuse, isolated corridor projection, owner audit, concurrency/recovery.
+- Schema v12 migration in `crates/rc-runtime/src/session_store.rs`; `SESSION_SCHEMA_VERSION = 12`;
+  `RESIDENCE_SCHEMA_VERSION = 1`.
+- Permission variants in `crates/rc-core/src/agent_tools.rs`: `ExternalResidenceInspect`
+  (`external.residence.inspect`, read-only), `ExternalResidenceRoom`
+  (`external.residence.room`), `ExternalResidenceHousehold` (read-only),
+  `ExternalResidenceStorage` (`external.residence.storage`); `ALL = 27`, `GRANTABLE = 26`;
+  `EXTERNAL_GRANTABLE_PERMISSIONS` extended.
+- `ExternalOperation::Residence` (`rc_residence`, 28 total tools) + schema in
+  `crates/rc-runtime/src/external_sessions.rs`; MCP handler in `crates/rcommander/src/external_mcp.rs`
+  (identity from authenticated active session; `resident_id` only accepted by read-only
+  `view_room`, rejected on mutations).
+- Confirm-gated owner CLI `crates/rcommander/src/residence_cli.rs`
+  (`residence create|list|show|rename|set-room|set-preferences|set-door|set-window|set-sign|
+  clear-sign|enable|disable|remove|set-quota|storage-status|storage-list|storage-mkdir|
+  storage-read|storage-write|storage-delete|household|audit`, `--json`, `--confirm`, separate
+  `--remove-personal-files`).
+- Native Token House window: `crates/rcommander/src/model/home.rs` (UI state/actions over the
+  shared service; deliberate mailbox read/reply; private drawers; owner admin) and
+  `crates/rcommander/src/ui/home_view.rs` (corridor door cards with authorized sign/window,
+  viewer selector, own room editors, sign preview, storage browser, mailbox panel, owner admin).
+  Entry: menu **Show → Token House** or **Agent → Token House** (`cm_TokenHouseWindow` /
+  `cm_ResidenceWindow`). EN/CS/AR keys in both byte-identical locale trees (139 new keys plus
+  permission labels); Arabic RTL covered by a headless render test.
+- Tests: `residence::tests` 14/14; `model::home::tests` 2/2; `ui::home_view::tests` 2/2;
+  `external_sessions_mcp` now 8 tests including
+  `separate_process_residence_keeps_room_sign_and_mailbox_across_restart_without_inference`;
+  existing `mailbox::tests` 11/11 updated only for schema v12.
+- Documentation: `Docs/TokenHouseResidence-2E10-2026-12-30.md`,
+  `Docs/TokenHouseResidence-2E10-LiveValidation-2026-12-30.md`, `ImplementationPlan.md`,
+  this section, `DevelopmentHandoff.md`.
+
+**Verification (local Windows 11, 2026-12-30; `--locked`).**
+- `cargo fmt --all --check` — exit 0.
+- `cargo test --locked --workspace --no-fail-fast` — 93 suites, 4 861 passed, 0 failed,
+  45 ignored (exit 0).
+- `cargo test --locked --workspace --all-targets --no-fail-fast` — 79 suites, 4 838 passed,
+  0 failed, 45 ignored (exit 0).
+- `cargo clippy --locked --workspace --all-targets -- -D warnings` — exit 0.
+- `cargo build --locked --workspace --release` — exit 0 (5m 46s).
+- Focused: `residence::tests` 14/14; `external_sessions_mcp` 8/8;
+  `model::home::tests` 2/2; `ui::home_view::tests` 2/2; `mailbox::tests` 11/11;
+  `rc-core agent_tools` 9/9; `rc-i18n` 68+5+10 passed.
+- WSL Debian targeted Linux validation (same revision): `residence::tests` 14/14; separate-process residence MCP/CLI test 1/1; `model::home::tests` 2/2; `ui::home_view::tests` 2/2.
+- Optional live validation with already-installed local Ollama `granite4.1:8b` through real
+  separate-process MCP + CLI (temporary profile, synthetic alpha/beta residents): local model
+  chose sign text; Alpha saved room/sign/file via `rc_residence`, process terminated and
+  restarted, reconnect kept resident id/room/sign/storage, Beta's cross-edit rejected
+  (`invalid_arguments`) and only household-shared sign visible, owner `show` audited; no provider
+  configured and no inference needed for persistence. Record:
+  [Docs/TokenHouseResidence-2E10-LiveValidation-2026-12-30.md](Docs/TokenHouseResidence-2E10-LiveValidation-2026-12-30.md).
+Known gaps: no manual GUI pixel click-through (headless EN/CS/AR render + UI-model tests only);
+local model supplied sign text only, not a full model tool-calling loop; no manual OS
+accessibility audit; no 3-D/richer graphical house; no autonomous scheduling/wake-up; no external
+mail, public listener, SSH visit, shared social room, economic transactions, training or
+ORD.1+/KIT/CORE.UX. Release not published.

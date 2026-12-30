@@ -1,3 +1,82 @@
+## 2026-12-30 — Milestone 2E.10 handoff (Token House residential foundations and personal rooms)
+
+**Goal.** Make the first part of Token House habitable: durable resident identity for human and AI
+residents, personal rooms, personal storage/drawers, door and window contracts, resident-authored
+2-D door signs, a lightweight native corridor/own-room window, 2E.9 mailbox integration, a
+resident-facing action-discriminated MCP tool with explicit permissions, and an owner
+administration/recovery CLI — with home and workplace kept distinct and without adding a parallel
+identity, task, messaging, scheduler, permission, session, memory or network service.
+
+**Branch/commits.** `feat/2e10-residence` (fast-forward into `main` and push after gates):
+- `9f3c1053` — residence domain, schema v12, permissions, focused domain tests.
+- `0f77244a` — `rc_residence` MCP tool, owner CLI, separate-process MCP test.
+- `3c4beff6` — native Token House window, UI model, EN/CS/AR locales, render/localization tests.
+- Documentation/handoff commit follows this file (tip of the branch).
+
+**Changed files.**
+- New: `crates/rc-runtime/src/residence.rs` (+ `residence/tests.rs`),
+  `crates/rcommander/src/residence_cli.rs`, `crates/rcommander/src/model/home.rs`,
+  `crates/rcommander/src/ui/home_view.rs`, `Docs/TokenHouseResidence-2E10-2026-12-30.md`,
+  `Docs/TokenHouseResidence-2E10-LiveValidation-2026-12-30.md`.
+- Modified: `crates/rc-runtime/src/session_store.rs` (schema v12 `residents`, `resident_rooms`,
+  `residence_audit`; `SESSION_SCHEMA_VERSION = 12`), `crates/rc-runtime/src/lib.rs`,
+  `crates/rc-runtime/Cargo.toml` (`base64`), `Cargo.lock`,
+  `crates/rc-runtime/src/external_sessions.rs` (`ExternalOperation::Residence`, `rc_residence`,
+  28 tools total, grantable permissions), `crates/rc-core/src/agent_tools.rs` (four residence
+  permissions; ALL 27 / GRANTABLE 26), `crates/rcommander/src/external_mcp.rs`,
+  `crates/rcommander/src/{lib.rs,main.rs}`, `crates/rcommander/src/model/{mod.rs,actions.rs,commands.rs}`,
+  `crates/rcommander/src/ui/{mod.rs,app.rs}`, `crates/rcommander/tests/external_sessions_mcp.rs`,
+  `crates/rc-runtime/src/mailbox/tests.rs` (schema literal 12 only), EN/CS/AR locales in both
+  byte-identical `crates/rc-i18n/locales/` and `locales/` trees (139 keys each + permission
+  labels), `ImplementationPlan.md`, `ImplementationStatus.md`, `DevelopmentHandoff.md`.
+- Preserved unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and
+  `package-lock.json` (not committed).
+
+**Decisions.** Resident identity `res:<24 hex>` is durable and uniquely bound to stable
+`(owner_kind human|agent, owner_id)`; display names never merge people. Schema v12 adds only
+additive tables sealed with digests and monotonic revisions; concurrent create/update races are
+transactional with stale-revision conflicts. Personal storage reuses safe path/symlink/root/quota
+checks, atomic temp-file writes and receipts; text (64 KiB) and Base64 binary (1 MiB) share one
+byte-writer; no silent cleanup/dedup. Door and window are presentation-only; window transient
+disclosure expires conservatively with the service boot, durable preference survives restart;
+expiry/revocation checked on all paths. Door signs accept only bounded 2-D raster images
+(PNG/JPEG/GIF/WebP/BMP, 8 max, 1 MiB/image, 4 MiB total, 4096 px/4 Mpixels) copied into `signs/`;
+SVG/executable/unbounded content refused; absence is not interpreted. External sessions derive
+residency only from the authenticated active identity; `resident_id` accepted only for read-only
+`view_room`; mutations require specific `external.residence.*` permissions. Owner administration
+is CLI/UI-only, audited, with `--confirm` plus separate `--remove-personal-files`; removal keeps
+the 2E.9 mailbox and work records. Mailbox integration uses `MailboxService` and loads bodies only
+on explicit read; no wake-up, task, memory or inference. UI is a separate native window (Show/Agent
+→ Token House) layered on the same service; no second backend.
+
+**Verification.** Local Windows 11 gates all green (exit 0): `cargo fmt --all --check`;
+`cargo test --locked --workspace --no-fail-fast` (93 suites, 4 861 passed, 0 failed, 45 ignored);
+`cargo test --locked --workspace --all-targets --no-fail-fast` (79 suites, 4 838 passed, 0 failed,
+45 ignored); `cargo clippy --locked --workspace --all-targets -- -D warnings`;
+`cargo build --locked --workspace --release` (5m 46s). Focused: `residence::tests` 14/14;
+`external_sessions_mcp` 8/8 including
+`separate_process_residence_keeps_room_sign_and_mailbox_across_restart_without_inference`;
+`model::home::tests` 2/2; `ui::home_view::tests` 2/2; `mailbox::tests` 11/11; `rc-core
+agent_tools` 9/9; `rc-i18n` 68+5+10. Live local validation with installed Ollama `granite4.1:8b`
+and a temporary profile through real separate-process MCP + CLI passed (local model chose door
+sign text; room/sign/file persisted across process restart/reconnect; Beta cross-edit rejected;
+owner show audited; no provider configured; no inference for persistence):
+`Docs/TokenHouseResidence-2E10-LiveValidation-2026-12-30.md`. WSL Debian targeted validation (same revision): `residence::tests` 14/14; separate-process residence MCP/CLI test 1/1; `model::home::tests` 2/2; `ui::home_view::tests` 2/2.
+
+**Deliverables.** Durable residents/rooms/door/window/sign/storage/audit; 4 permissions; 1 MCP tool
+(15 actions); owner CLI; native Token House window with corridor, own room editors, sign preview,
+drawers, mailbox panel and owner admin; EN/CS/AR localization; docs and test map.
+
+**Known risks / unverified.** No manual GUI pixel click-through or OS accessibility audit (headless
+EN/CS/AR RTL render + UI-model tests only); local model chose sign text only, not a model-driven
+tool-calling loop; no richer 3-D/graphical house; no autonomous scheduling/wake-up, external mail,
+public listener, SSH visit, shared social rooms, economic transactions, training or ORD.1+/KIT/
+CORE.UX; release not published. Hosted CI for this branch is recorded after push.
+
+**Next recommended step.** Keep the planned order: ORD.1+/KIT/CORE.UX remain after this first
+habitable Token House slice. Review the merged residence contracts, then continue the accepted
+roadmap with ORD.1 shared orders while preserving home/work separation.
+
 ## 2026-12-30 — Planning handoff after 2E.9
 
 [Shared orders and tools on demand](Docs/Workplace/Orders-and-Tooling-2026-12-30.md) and the ImplementationPlan entry capture the shared-order

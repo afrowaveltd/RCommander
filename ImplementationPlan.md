@@ -16892,6 +16892,68 @@ Contracts and decisions:
 
 Authoritative doc: `Docs/PersonalMailboxes-2E9-2026-12-29.md`.
 
+## Milestone 2E.10 — Token House residential foundations and personal rooms (implemented 2026-12-30)
+
+First habitable residential slice following 2E.9. The home stays distinct from the Workplace: a
+resident never has to justify existence through work, conversation, activity or metrics. Reuses
+external-session identity/approval/permissions, the profile session database, SOUL/mailbox bindings
+and existing filesystem/UI/image facilities; adds no parallel identity, task, messaging, scheduler,
+permission, session, memory or network service.
+
+Contracts:
+- Additive schema **v12** (`SESSION_SCHEMA_VERSION = 12`): `residents`, `resident_rooms`,
+  `residence_audit` (sealed canonical JSON + SHA-256, monotonic revisions; earlier records remain
+  loadable).
+- Durable resident identity: `res:<24 hex>` bound uniquely to stable `(owner_kind human|agent,
+  owner_id)`; independent of model/provider/process/session/restart; display names never merge
+  residents. Lifecycle create/inspect/rename/modify/disable/reactivate/remove; disabling preserves
+  data; removal requires `--confirm` plus separate `--remove-personal-files` and explains
+  consequences while preserving the 2E.9 mailbox and work records. Local privacy is not claimed as
+  cryptographic protection against the machine administrator.
+- Personal room: room name, optional description/avatar, preferences, door, window, door sign and
+  storage usage; corridor projection exposes presentation only (no preferences/storage/mailbox/
+  owner ids/selected lists); resident edits require authenticated identity; administrative access
+  is distinct and audit-recorded.
+- Personal storage: `<profile>/token-house/residents/<id>/` with optional default folders
+  Documents/Pictures/Audio/Video/Library/Projects/Personal; shared safe relative path validation,
+  symlink refusal, root protection, quota (min 1 KiB, default 64 MiB, max 4 GiB), disk-space
+  pre-check, atomic writes, receipts, explicit confirmation-gated deletion, no silent cleanup.
+  Bounded text 64 KiB and Base64 binary write 1 MiB share one byte-writer path. Personal files
+  never automatically enter model context, training, indexes, Workplace evidence, shared orders or
+  other residents' workspaces; no AM.5/AM.6 memory backend introduced.
+- Door: `closed` default / `invitations_welcome` / `open_to_selected` (existing active ids) /
+  `open_to_household`. Social presentation only; never grants filesystem, mailbox, task, credential
+  or tool permissions; closing carries no penalty, counter, notification or automatic
+  interpretation.
+- Window: `closed` default / `selected` / `household`, optional note/expiry, transient default and
+  durable preference; transient disclosure ends with the service boot; expiry/revocation/audience
+  changes consistent on every access path; never a mood/presence/productivity/health/engagement
+  signal.
+- Door sign: resident-provided 2-D text (≤600 chars), up to 8 images (≤1 MiB each, 4 MiB total,
+  4096 px/4 Mpixels, 64 MiB allocation, PNG/JPEG/GIF/WebP/BMP only), colours, alignment,
+  visibility (private default/selected/household), expiry; images copied safely into `signs/`;
+  SVG/executable content refused; no automatic generation/modification; presentation only, never
+  an instruction or permission grant; absence communicates nothing.
+- Interfaces: one new stdio MCP tool `rc_residence` (28 operations total) with action discrimination
+  own/household/view_room/set_room/set_preferences/set_door/set_window/set_sign/clear_sign/
+  storage_status/list/mkdir/read/write/delete; four grantable permissions
+  `external.residence.inspect` (read-only), `external.residence.room` (state-changing),
+  `external.residence.household` (read-only), `external.residence.storage` (state-changing);
+  `AgentToolPermission::ALL = 27`, `GRANTABLE = 26`, external grantable list extended; identity
+  derived from the authenticated active session; `resident_id` accepted only for read-only
+  `view_room`; confirm-gated owner CLI `rcommander residence ...` for administration/recovery;
+  native Token House window in **Show → Token House** / **Agent → Token House** with corridor,
+  own room, sign editor/preview, drawers, mailbox panel, owner administration, EN/CS/AR in both
+  byte-identical locale trees.
+- Mailbox integration reuses 2E.9 (`MailboxService`): summary headers/unread only, deliberate
+  explicit read, reply/compose via idempotent send/threading; no duplicated storage/messaging and
+  no automatic inference, wake-up, forced reading, letter→task or memory creation.
+- Out of scope unchanged: autonomous residential scheduling, automatic wake-up, external mail
+  transport, public listeners, remote SSH visits, shared social rooms, economic transactions,
+  automatic personality change, training, 3-D environment, ORD.1+/KIT/CORE.UX.
+
+Authoritative doc: `Docs/TokenHouseResidence-2E10-2026-12-30.md`.
+
 ### 2026-12-28 — [CHAT.UX.1](Docs/ChatRecoveryUX-2026-12-28.md) — Interrupted chat and transcript clarity (planned)
 
 Extend [chat continuity](Docs/ChatContinuity-2026-12-18.md) and the [CHAT.3b indicator](Docs/Chat3bContextIndicator-2026-12-22.md).
