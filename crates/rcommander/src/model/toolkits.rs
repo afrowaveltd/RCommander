@@ -84,6 +84,26 @@ impl Model {
         }
     }
 
+    /// Read-only active toolkit view plus compact provider fragment for the current owner
+    /// activity. Returns `None` when no toolkit is active or it has no usable tools, preserving
+    /// the original production chat behavior for sessions without a prepared toolkit.
+    pub fn active_toolkit_provider_context(
+        &self,
+    ) -> Option<(
+        rc_runtime::toolkits::ToolkitView,
+        rc_runtime::toolkits::ToolkitProviderContext,
+    )> {
+        let store = self.durable_task_store.clone()?;
+        let service = ToolkitService::new(store, self.toolkit_catalogue());
+        let context = self.toolkit_context();
+        let view = service.current_view(&context, unix_now()).ok().flatten()?;
+        let provider = service.render_provider_context(
+            &view,
+            &rc_runtime::toolkits::ToolkitContextOptions::default(),
+        );
+        Some((view, provider))
+    }
+
     /// Execute one typed toolkit operation from the native owner surface.
     pub fn toolkit_execute_request(&mut self, mut request: ToolkitTaskRequest) {
         let Some(store) = self.durable_task_store.clone() else {

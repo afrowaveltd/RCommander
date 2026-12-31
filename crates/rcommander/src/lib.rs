@@ -8,6 +8,7 @@
 pub mod agent_host;
 pub mod archive_bridge;
 pub mod build_info;
+pub mod capability_cli;
 pub mod consultation_cli;
 pub mod consultation_round_cli;
 pub mod consultation_series_cli;

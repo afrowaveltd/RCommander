@@ -47,6 +47,8 @@ pub mod browser_egress;
 pub mod browser_evidence;
 pub mod browser_sessions;
 pub mod browser_tool;
+pub mod capability_routing;
+pub mod capability_workshop;
 pub mod capacity;
 pub mod chat_context;
 pub mod configuration;

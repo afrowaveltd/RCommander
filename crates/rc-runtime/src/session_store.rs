@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 17;
+pub const SESSION_SCHEMA_VERSION: u32 = 18;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1683,6 +1683,98 @@ CREATE TABLE IF NOT EXISTS toolkit_metrics (
     rejected INTEGER NOT NULL DEFAULT 0,
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (profile_id, principal_id, tool_id)
+);
+"#,
+    },
+    Migration {
+        version: 18,
+        sql: r#"
+CREATE TABLE toolkit_metrics_v18 (
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    tool_id TEXT NOT NULL,
+    offered INTEGER NOT NULL DEFAULT 0,
+    selected INTEGER NOT NULL DEFAULT 0,
+    used INTEGER NOT NULL DEFAULT 0,
+    explicit_requested INTEGER NOT NULL DEFAULT 0,
+    invocation_attempted INTEGER NOT NULL DEFAULT 0,
+    invocation_authorized INTEGER NOT NULL DEFAULT 0,
+    executed INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    missed INTEGER NOT NULL DEFAULT 0,
+    expired INTEGER NOT NULL DEFAULT 0,
+    rejected INTEGER NOT NULL DEFAULT 0,
+    cancelled INTEGER NOT NULL DEFAULT 0,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, principal_id, tool_id)
+);
+INSERT INTO toolkit_metrics_v18(profile_id, principal_id, tool_id, offered, selected, used, missed, expired, rejected, updated_at)
+    SELECT profile_id, principal_id, tool_id, offered, selected, used, missed, expired, rejected, updated_at FROM toolkit_metrics;
+DROP TABLE toolkit_metrics;
+ALTER TABLE toolkit_metrics_v18 RENAME TO toolkit_metrics;
+CREATE TABLE IF NOT EXISTS capability_workshops (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    owner_principal TEXT NOT NULL,
+    order_id TEXT,
+    assignment_revision INTEGER,
+    origin_task_id TEXT,
+    capability_id TEXT NOT NULL,
+    state TEXT NOT NULL,
+    distribution_scope TEXT NOT NULL,
+    record_revision INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_capability_workshops_owner
+    ON capability_workshops(profile_id, owner_principal, updated_at DESC);
+CREATE TABLE IF NOT EXISTS capability_registrations (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    owner_principal TEXT NOT NULL,
+    distribution_scope TEXT NOT NULL,
+    order_id TEXT,
+    capability_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    lifecycle_state TEXT NOT NULL,
+    artifact_digest TEXT NOT NULL,
+    record_revision INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_capability_registrations_scope
+    ON capability_registrations(profile_id, capability_id, lifecycle_state);
+CREATE TABLE IF NOT EXISTS capability_decisions (
+    id TEXT PRIMARY KEY NOT NULL,
+    profile_id TEXT NOT NULL,
+    principal_id TEXT NOT NULL,
+    order_id TEXT,
+    assignment_revision INTEGER,
+    capability_id TEXT NOT NULL,
+    provider_id TEXT,
+    outcome TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_capability_decisions_owner
+    ON capability_decisions(profile_id, principal_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS capability_provider_outcomes (
+    profile_id TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    capability_id TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    successes INTEGER NOT NULL DEFAULT 0,
+    failures INTEGER NOT NULL DEFAULT 0,
+    uncertain INTEGER NOT NULL DEFAULT 0,
+    last_latency_ms INTEGER,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (profile_id, provider_id, capability_id)
 );
 "#,
     },

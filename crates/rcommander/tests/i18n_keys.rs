@@ -271,3 +271,33 @@ fn toolkit_keys_exist_in_czech_arabic_both_trees_and_arabic_is_rtl() {
     assert!(rc_i18n::direction_for_code("ar").is_rtl());
     assert!(!rc_i18n::direction_for_code("cs").is_rtl());
 }
+
+#[test]
+fn capability_keys_exist_in_czech_arabic_both_trees() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |relative: &str| -> toml::Value {
+        toml::from_str(&std::fs::read_to_string(root.join(relative)).unwrap()).unwrap()
+    };
+    for tree in ["locales", "crates/rc-i18n/locales"] {
+        let en = read(&format!("{tree}/en.toml"));
+        let cs = read(&format!("{tree}/cs.toml"));
+        let ar = read(&format!("{tree}/ar.toml"));
+        let en_strings = en["strings"].as_table().unwrap();
+        let cs_strings = cs["strings"].as_table().unwrap();
+        let ar_strings = ar["strings"].as_table().unwrap();
+        let capability_keys: Vec<&String> = en_strings
+            .keys()
+            .filter(|key| key.starts_with("capability."))
+            .collect();
+        assert!(
+            capability_keys.len() >= 120,
+            "{tree}: expected capability vocabulary"
+        );
+        for key in capability_keys {
+            assert!(cs_strings.contains_key(key), "{tree}: cs missing {key}");
+            assert!(ar_strings.contains_key(key), "{tree}: ar missing {key}");
+            assert!(!ar_strings[key].as_str().unwrap().trim().is_empty());
+            assert!(!cs_strings[key].as_str().unwrap().trim().is_empty());
+        }
+    }
+}

@@ -620,3 +620,305 @@ fn capability_kinds_are_reported_as_stable_codes() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// KIT.2 production provider-context measurements (isolated recording provider; no network).
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct AnswerProvider {
+    requests: Arc<Mutex<Vec<ChatRequest>>>,
+}
+
+impl Provider for AnswerProvider {
+    fn kind(&self) -> &'static str {
+        "ollama"
+    }
+    fn base_url(&self) -> &str {
+        "http://127.0.0.1:11434"
+    }
+    fn list_models(&self) -> Result<Vec<LlmModel>, LlmError> {
+        Ok(vec![LlmModel {
+            id: "stub:1b".into(),
+            size: None,
+            digest: None,
+            parameters: None,
+            capabilities: vec!["completion".into(), "tools".into()],
+            context_tokens: None,
+        }])
+    }
+    fn model_details(&self, _model: &str) -> Result<Option<rc_llm::ModelDetails>, LlmError> {
+        Ok(Some(rc_llm::ModelDetails {
+            capabilities: vec!["completion".into(), "tools".into()],
+            local_weights: true,
+        }))
+    }
+    fn model_context_tokens(&self, _model: &str) -> Result<Option<u64>, LlmError> {
+        Ok(Some(16_384))
+    }
+    fn chat(&self, request: &ChatRequest) -> Result<ChatReply, LlmError> {
+        Ok(ChatReply {
+            content: "measured".into(),
+            model: request.model.clone(),
+            done_reason: Some("stop".into()),
+            prompt_tokens: Some(9),
+            answer_tokens: Some(1),
+            reasoning: None,
+            tool_calls: Vec::new(),
+        })
+    }
+    fn chat_stream(
+        &self,
+        request: &ChatRequest,
+        on_chunk: &mut dyn FnMut(&str),
+    ) -> Result<ChatReply, LlmError> {
+        self.requests.lock().unwrap().push(request.clone());
+        let reply = self.chat(request)?;
+        on_chunk(&reply.content);
+        Ok(reply)
+    }
+}
+
+fn measurement_fixture(
+    server_tool_count: usize,
+    selected: Vec<usize>,
+    leave_empty: bool,
+) -> (tempfile::TempDir, Model, Arc<Mutex<Vec<ChatRequest>>>) {
+    let dir = tempfile::tempdir().unwrap();
+    let locale_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../rc-i18n/locales");
+    let mut model = Model::boot(
+        Settings::default(),
+        Box::new(crate::i18n::TranslatorStrings::discover(&locale_dir, "en")),
+        Location::local(dir.path()),
+        Location::local(dir.path()),
+    );
+    model.config_dir_override = Some(dir.path().to_path_buf());
+    model.settings.agent.audit = true;
+    model.set_audit(rc_core::audit::AuditLog::new(
+        dir.path().join("audit.log"),
+        true,
+    ));
+    model.settings.agent.model = "stub:1b".into();
+    model.settings.agent.profile = "user".into();
+    model.chat_session.context_free = true;
+    model.settings.agent.clients = vec![rc_core::config::McpServerConfig {
+        name: "fixture".into(),
+        transport: "stdio".into(),
+        command: "fixture-mcp".into(),
+        args: Vec::new(),
+        url: String::new(),
+        egress_zone: None,
+        env: Default::default(),
+    }];
+    model.settings.agent.mcp_servers = vec![rc_core::mcptools::ServerRecord {
+        server: "fixture".into(),
+        tools: (0..server_tool_count)
+            .map(|index| rc_core::mcptools::ToolRecord {
+                name: format!("fixture_tool_{index:03}"),
+                description: format!(
+                    "Fixture capability {index} for deterministic production context measurement with a bounded typed schema."
+                ),
+                danger: rc_core::mcptools::Danger::ReadOnly,
+                trust: rc_core::mcptools::ToolTrust::Allow,
+                definition: Some(ToolDefinition {
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "target": {"type": "string", "description": "Fixture target path or identifier for tool fixture_tool_000"},
+                            "limit": {"type": "integer", "minimum": 1},
+                            "options": {"type": "array", "items": {"type": "string"}}
+                        },
+                        "required": ["target"],
+                        "additionalProperties": false
+                    })
+                    .to_string(),
+                    fingerprint: format!("fixture-tool-{index}-v1"),
+                }),
+                owner_answer: None,
+                reason: "declared read-only fixture".into(),
+                requires_review: false,
+            })
+            .collect(),
+        ..Default::default()
+    }];
+    model.refresh_policy();
+    let profile_dir = dir.path();
+    let profile_id = rc_runtime::session_store::profile_identity(profile_dir);
+    let store = rc_runtime::durable_tasks::SqliteTaskStore::open_for_profile(
+        profile_dir.join(rc_runtime::session_store::SESSION_DATABASE_FILE),
+        &profile_id,
+    )
+    .unwrap();
+    model.durable_task_store = Some(store.clone());
+    if !selected.is_empty() {
+        let service =
+            rc_runtime::toolkits::ToolkitService::new(store.clone(), model.toolkit_catalogue());
+        let ctx = rc_runtime::toolkits::ToolkitContext::new(
+            rc_runtime::toolkits::ToolkitScope::new(profile_id.clone(), "owner"),
+            "default",
+        );
+        let request = rc_runtime::toolkits::ToolkitTaskRequest {
+            operation: Some(rc_runtime::toolkits::ToolkitTaskOperation::Prepare),
+            tools: selected
+                .iter()
+                .map(|index| format!("fixture__fixture_tool_{index:03}"))
+                .collect(),
+            ..Default::default()
+        };
+        service.execute(&ctx, &request, 1_900_000_000).unwrap();
+        if leave_empty {
+            let returned = rc_runtime::toolkits::ToolkitTaskRequest {
+                operation: Some(rc_runtime::toolkits::ToolkitTaskOperation::Return),
+                tools: selected
+                    .iter()
+                    .map(|index| format!("fixture__fixture_tool_{index:03}"))
+                    .collect(),
+                ..Default::default()
+            };
+            service.execute(&ctx, &returned, 1_900_000_001).unwrap();
+        }
+    }
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    model.set_ai_provider(Some(Arc::new(AnswerProvider {
+        requests: requests.clone(),
+    })));
+    (dir, model, requests)
+}
+
+fn serialized_provider_request_bytes(request: &ChatRequest) -> usize {
+    let wire = json!({
+        "model": request.model,
+        "messages": request.messages,
+        "tools": request.tools.iter().map(|tool| json!({
+            "type": "function",
+            "function": {
+                "name": tool.name,
+                "description": tool.description,
+                "parameters": tool.parameters,
+            }
+        })).collect::<Vec<_>>(),
+    });
+    serde_json::to_vec(&wire)
+        .map(|bytes| bytes.len())
+        .unwrap_or(0)
+}
+
+fn measure_one(
+    label: &str,
+    server_tool_count: usize,
+    selected: Vec<usize>,
+    leave_empty: bool,
+) -> Value {
+    let (_dir, mut model, requests) = measurement_fixture(server_tool_count, selected, leave_empty);
+    model.chat_session.input = "Measure the serialized provider request for this turn.".into();
+    assert_eq!(model.chat_send(), CommandOutcome::Ok, "label={label}");
+    settle(&mut model);
+    let guard = requests.lock().unwrap();
+    let request = guard.first().expect("captured provider request");
+    let bytes = serialized_provider_request_bytes(request);
+    let estimated = rc_runtime::context_budget::estimate_text_tokens(&"x".repeat(bytes));
+    let has_toolkit_context = request
+        .messages
+        .iter()
+        .any(|message| message.content.contains("<toolkit_context"));
+    json!({
+        "label": label,
+        "measured_request_bytes": bytes,
+        "estimated_tokens": estimated,
+        "provider_reported_prompt_tokens_mock": 9,
+        "provider_reported_note": "mock provider reports fixed fixture count, not a real tokenizer",
+        "offered_tools": request.tools.len(),
+        "offered_names": request.tools.iter().map(|tool| tool.name.clone()).collect::<Vec<_>>(),
+        "has_compact_toolkit_context": has_toolkit_context,
+        "toolkit_context_count": request.messages.iter().filter(|m| m.content.contains("<toolkit_context")).count(),
+    })
+}
+
+#[test]
+fn kit2_production_provider_requests_use_compact_active_toolkit_without_full_catalogue() {
+    let baseline = measure_one(
+        "existing_production_behavior_large_catalogue",
+        200,
+        vec![],
+        false,
+    );
+    let empty = measure_one("empty_active_toolkit", 200, vec![0], true);
+    let five = measure_one(
+        "five_selected_tools_large_catalogue",
+        200,
+        vec![0, 1, 2, 3, 4],
+        false,
+    );
+    let eight = measure_one(
+        "eight_selected_tools_large_catalogue",
+        200,
+        vec![0, 1, 2, 3, 4, 5, 6, 7],
+        false,
+    );
+    let small = measure_one(
+        "eight_selected_tools_small_catalogue",
+        8,
+        vec![0, 1, 2, 3, 4, 5, 6, 7],
+        false,
+    );
+    let measurements = json!({
+        "baseline": baseline,
+        "empty_toolkit": empty,
+        "five_selected": five,
+        "eight_selected": eight,
+        "small_catalogue_eight": small,
+        "discovery_preserved": "both explicit schema discovery and exact binding tests exercise discovery -> describe -> invoke through the existing broker",
+    });
+    println!(
+        "KIT2_PROVIDER_REQUEST_MEASUREMENTS={}",
+        serde_json::to_string_pretty(&measurements).unwrap()
+    );
+    let baseline_bytes = baseline["measured_request_bytes"].as_u64().unwrap();
+    let five_bytes = five["measured_request_bytes"].as_u64().unwrap();
+    let eight_bytes = eight["measured_request_bytes"].as_u64().unwrap();
+    let empty_bytes = empty["measured_request_bytes"].as_u64().unwrap();
+    assert!(
+        five_bytes < baseline_bytes,
+        "five={five_bytes} baseline={baseline_bytes}"
+    );
+    assert!(
+        eight_bytes < baseline_bytes,
+        "eight={eight_bytes} baseline={baseline_bytes}"
+    );
+    assert!(
+        empty_bytes < five_bytes,
+        "empty={empty_bytes} five={five_bytes}"
+    );
+    for selected in [&five, &eight] {
+        assert_eq!(selected["has_compact_toolkit_context"], true);
+        assert_eq!(
+            selected["toolkit_context_count"], 1,
+            "never inject both complete and compact toolkit"
+        );
+        let names = selected["offered_names"].as_array().unwrap();
+        assert!(
+            names
+                .iter()
+                .any(|name| name.as_str().unwrap().contains("find_capabilities"))
+        );
+        assert!(
+            names
+                .iter()
+                .any(|name| name.as_str().unwrap().contains("describe_capability"))
+        );
+    }
+    assert_eq!(
+        five["offered_tools"], 7,
+        "five selected + two discovery + built-in system tool"
+    );
+    assert_eq!(eight["offered_tools"], 10, "eight selected + two discovery");
+    assert_eq!(empty["has_compact_toolkit_context"], true);
+    assert_eq!(baseline["has_compact_toolkit_context"], false);
+    assert!(baseline["offered_tools"].as_u64().unwrap() >= 30);
+    // Large and small catalogues with the same active toolkit expose identical compact context,
+    // so request size does not grow with the installed catalogue.
+    assert_eq!(
+        eight["measured_request_bytes"],
+        small["measured_request_bytes"]
+    );
+}

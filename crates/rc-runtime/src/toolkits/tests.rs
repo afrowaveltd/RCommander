@@ -233,6 +233,7 @@ fn submit_toolkit(
             project_ref: None,
             workspace_ref: None,
             toolkit: Some(toolkit),
+            capability: None,
         },
         at,
     )
@@ -880,7 +881,8 @@ fn discovery_context_efficiency_read_only_negation_missing_and_zero_side_effects
         compact_again.context_fingerprint
     );
     assert_eq!(compact.measured_bytes, compact_again.measured_bytes);
-    assert!(compact.cache_reusable_if_fingerprint_unchanged);
+    assert!(!compact.cache_reusable_if_fingerprint_unchanged);
+    assert!(compact.context_fingerprint_stable);
     let with_schema = service.render_provider_context(
         &view,
         &ToolkitContextOptions {
@@ -1082,24 +1084,103 @@ fn recommendations_selection_rejection_expiry_catalogue_change_and_metrics() {
             .unwrap();
         assert!(row.expired >= 1);
     }
-    // Actual use is tracked separately and refused for non-members.
+    // `use` is metadata-only: it validates membership and never claims an execution.
     let mut use_member = request(ToolkitTaskOperation::Use);
     use_member.tool_id = Some(chosen.clone());
-    service.execute(&ctx, &use_member, at + 10).unwrap();
+    let used = service.execute(&ctx, &use_member, at + 10).unwrap();
+    assert!(!used.executed_tools);
     let metrics = service
         .execute(&ctx, &request(ToolkitTaskOperation::Metrics), at + 11)
         .unwrap()
         .metrics
         .unwrap();
+    let row = metrics
+        .rows
+        .iter()
+        .find(|row| row.tool_id == chosen)
+        .unwrap();
+    assert_eq!(row.used, 0, "metadata-only use never increments execution");
+    assert_eq!(row.executed, 0);
+    assert_eq!(row.invocation_attempted, 0);
+    // Authoritative broker-receipt accounting: executed/failed require a receipt id.
     assert_eq!(
-        metrics
-            .rows
-            .iter()
-            .find(|row| row.tool_id == chosen)
-            .unwrap()
-            .used,
-        1
+        service
+            .record_invocation_stage(&ctx.scope, &chosen, rc_runtime_stage(), None, at + 11,)
+            .unwrap_err()
+            .code(),
+        "toolkit_broker_receipt_required"
     );
+    service
+        .record_invocation_stage(
+            &ctx.scope,
+            &chosen,
+            crate::toolkits::ToolkitInvocationStage::InvocationAttempted,
+            None,
+            at + 11,
+        )
+        .unwrap();
+    service
+        .record_invocation_stage(
+            &ctx.scope,
+            &chosen,
+            crate::toolkits::ToolkitInvocationStage::InvocationAuthorized,
+            Some("receipt-1"),
+            at + 11,
+        )
+        .unwrap();
+    service
+        .record_invocation_stage(
+            &ctx.scope,
+            &chosen,
+            crate::toolkits::ToolkitInvocationStage::Executed,
+            Some("receipt-1"),
+            at + 11,
+        )
+        .unwrap();
+    let metrics = service
+        .execute(&ctx, &request(ToolkitTaskOperation::Metrics), at + 11)
+        .unwrap()
+        .metrics
+        .unwrap();
+    let row = metrics
+        .rows
+        .iter()
+        .find(|row| row.tool_id == chosen)
+        .unwrap();
+    assert_eq!(row.invocation_attempted, 1);
+    assert_eq!(row.invocation_authorized, 1);
+    assert_eq!(row.executed, 1);
+    assert_eq!(row.used, 1, "legacy used aliases executed receipts");
+    service
+        .record_invocation_stage(
+            &ctx.scope,
+            &chosen,
+            crate::toolkits::ToolkitInvocationStage::Failed,
+            Some("receipt-2"),
+            at + 11,
+        )
+        .unwrap();
+    service
+        .record_invocation_stage(
+            &ctx.scope,
+            &chosen,
+            crate::toolkits::ToolkitInvocationStage::Cancelled,
+            None,
+            at + 11,
+        )
+        .unwrap();
+    let metrics = service
+        .execute(&ctx, &request(ToolkitTaskOperation::Metrics), at + 11)
+        .unwrap()
+        .metrics
+        .unwrap();
+    let row = metrics
+        .rows
+        .iter()
+        .find(|row| row.tool_id == chosen)
+        .unwrap();
+    assert_eq!(row.failed, 1);
+    assert_eq!(row.cancelled, 1);
     let mut use_other = request(ToolkitTaskOperation::Use);
     use_other.tool_id = Some("file_manager_mcp__git_log".into());
     assert_eq!(
@@ -1628,7 +1709,14 @@ fn benchmark_deterministic_baseline_reproducible_across_catalogue_sizes() {
     assert_eq!(baseline.correct_abstention_rate, 1.0);
     assert_eq!(baseline.total_inference_calls, 0);
     assert_eq!(baseline.model_retries, 0);
-    assert!(baseline.cache_reusable);
+    assert!(baseline.context_fingerprint_stable);
+    assert!(
+        !baseline.cache_reusable,
+        "fingerprints never claim real prompt-cache hits"
+    );
+    assert!(baseline.prompt_cache_hits_measured.is_none());
+    assert_eq!(baseline.recommendation_batch_limit, 4);
+    assert!(baseline.top5_bounded_by_batch);
     assert!(baseline.activity_switch_isolated);
     assert!(baseline.parallel_orders_isolated);
     assert!(
@@ -1662,10 +1750,64 @@ fn benchmark_deterministic_baseline_reproducible_across_catalogue_sizes() {
             "report={}",
             serde_json::to_string_pretty(report).unwrap()
         );
-        assert!(report.cache_reusable);
+        assert!(report.context_fingerprint_stable);
+        assert!(!report.cache_reusable);
     }
     println!(
         "KIT1_BENCHMARK_REPORTS={}",
         serde_json::to_string_pretty(&reports).unwrap()
     );
+}
+
+#[test]
+fn kit2_fresh_heldout_benchmark_reports_exact_binding_multi_coverage_effects_and_clarification() {
+    let fixture = Fixture::new();
+    let catalogue = fixture.catalogue_with(false, None, None);
+    let cases = benchmark::fresh_heldout_cases();
+    let report = benchmark::benchmark_deterministic(
+        &fixture.store,
+        &catalogue,
+        "kit2_fresh",
+        &cases,
+        1_951_000_000,
+    );
+    println!(
+        "KIT2_FRESH_BENCHMARK={}",
+        serde_json::to_string_pretty(&report).unwrap()
+    );
+    assert_eq!(report.exact_binding_cases, 2);
+    assert_eq!(report.exact_binding_accuracy, 1.0);
+    assert!(report.multi_capability_cases >= 2);
+    assert!(report.complete_multi_capability_cases < report.multi_capability_cases);
+    assert!(report.complete_multi_capability_coverage_rate < 1.0);
+    let doc_translate = report
+        .results
+        .iter()
+        .find(|row| row.id == "kx_multi_document_translation")
+        .unwrap();
+    assert!(!doc_translate.family_coverage_complete);
+    assert!(
+        doc_translate
+            .missing_families
+            .contains(&"translation".to_string())
+    );
+    let git_log = report
+        .results
+        .iter()
+        .find(|row| row.id == "kx_git_log_exact_mention")
+        .unwrap();
+    assert_eq!(
+        git_log.recommended.first().map(String::as_str),
+        Some("file_manager_mcp__git_log")
+    );
+    assert!(git_log.top1);
+    assert!(git_log.effect_class_ok);
+    assert_eq!(report.incorrect_effect_class_recommendations, 0);
+    assert!(report.quality_clarification_rate >= 0.0);
+    assert!(report.correct_abstention_rate >= 0.75);
+    assert_eq!(report.total_inference_calls, 0);
+}
+
+fn rc_runtime_stage() -> crate::toolkits::ToolkitInvocationStage {
+    crate::toolkits::ToolkitInvocationStage::Executed
 }

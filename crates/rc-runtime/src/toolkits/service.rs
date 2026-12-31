@@ -627,7 +627,10 @@ pub struct ToolkitProviderContext {
     pub estimated_tokens: u64,
     pub token_budget: Option<u64>,
     pub budget_exhausted: bool,
+    /// Always false: fingerprint equality proves deterministic stability, not a real provider
+    /// prompt-cache hit. Kept for wire compatibility with KIT.1 clients.
     pub cache_reusable_if_fingerprint_unchanged: bool,
+    pub context_fingerprint_stable: bool,
     pub content_trust: String,
 }
 
@@ -636,10 +639,17 @@ pub struct ToolkitMetricRow {
     pub tool_id: String,
     pub offered: u64,
     pub selected: u64,
+    /// Legacy compatibility alias: actual successful executions (broker receipt required).
     pub used: u64,
+    pub explicit_requested: u64,
+    pub invocation_attempted: u64,
+    pub invocation_authorized: u64,
+    pub executed: u64,
+    pub failed: u64,
     pub missed: u64,
     pub expired: u64,
     pub rejected: u64,
+    pub cancelled: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -847,6 +857,82 @@ impl ToolkitService {
         }
     }
 
+    /// Read-only view of the current activity toolkit, without creating/pruning state and
+    /// without any side effects. Used by production provider-context assembly.
+    pub fn current_view(
+        &self,
+        context: &ToolkitContext,
+        now: i64,
+    ) -> Result<Option<ToolkitView>, ToolkitError> {
+        let _ = now;
+        self.with_read(|conn| {
+            let activity = Self::resolve_activity(conn, context, &ToolkitTaskRequest::default())?;
+            let Some(state) = Self::load_state_conn(conn, &context.scope, &activity)? else {
+                return Ok(None);
+            };
+            let pins = Self::load_pins_conn(conn, &context.scope)?;
+            let view = self.build_view(
+                conn,
+                &state,
+                &pins,
+                &[],
+                context.granted_permissions.as_ref(),
+            );
+            Ok(Some(view))
+        })
+    }
+
+    /// Compact provider fragment for the current activity toolkit, or `None` when no toolkit is
+    /// active/has usable tools. Schemas are not included by default.
+    pub fn provider_context_for_current(
+        &self,
+        context: &ToolkitContext,
+        options: &ToolkitContextOptions,
+        now: i64,
+    ) -> Result<Option<ToolkitProviderContext>, ToolkitError> {
+        let Some(view) = self.current_view(context, now)? else {
+            return Ok(None);
+        };
+        Ok(Some(self.render_provider_context(&view, options)))
+    }
+
+    /// Authoritative invocation accounting from the shared broker path. `Executed` and `Failed`
+    /// require a non-empty broker receipt id; a metadata-only toolkit operation can never call
+    /// this to claim an execution.
+    pub fn record_invocation_stage(
+        &self,
+        scope: &ToolkitScope,
+        tool_id: &str,
+        stage: ToolkitInvocationStage,
+        broker_receipt_id: Option<&str>,
+        now: i64,
+    ) -> Result<(), ToolkitError> {
+        scope.validate()?;
+        validate_token("tool_id", tool_id)?;
+        if matches!(
+            stage,
+            ToolkitInvocationStage::Executed | ToolkitInvocationStage::Failed
+        ) && broker_receipt_id.is_none_or(|id| id.trim().is_empty())
+        {
+            return Err(ToolkitError::new(
+                "toolkit_broker_receipt_required",
+                "Execution or failure accounting requires a broker receipt id.",
+            ));
+        }
+        let counter = match stage {
+            ToolkitInvocationStage::InvocationAttempted => MetricCounter::InvocationAttempted,
+            ToolkitInvocationStage::InvocationAuthorized => MetricCounter::InvocationAuthorized,
+            ToolkitInvocationStage::Executed => MetricCounter::Executed,
+            ToolkitInvocationStage::Failed => MetricCounter::Failed,
+            ToolkitInvocationStage::Rejected => MetricCounter::Rejected,
+            ToolkitInvocationStage::Cancelled => MetricCounter::Cancelled,
+        };
+        self.with_write(|tx| {
+            Self::bump_metric_tx(tx, scope, tool_id, counter, 1, now)?;
+            Ok(())
+        })
+    }
+
     /// Render a compact provider fragment. Unchanged toolkit/catalogue/availability state yields
     /// the same fingerprint so a provider prompt cache can be reused; schemas are included only
     /// when explicitly requested and within the byte/token budget.
@@ -938,7 +1024,8 @@ impl ToolkitService {
             estimated_tokens,
             token_budget: budget,
             budget_exhausted,
-            cache_reusable_if_fingerprint_unchanged: true,
+            cache_reusable_if_fingerprint_unchanged: false,
+            context_fingerprint_stable: true,
             content_trust: "data_only".to_string(),
         }
     }
@@ -1366,19 +1453,37 @@ impl ToolkitService {
         amount: i64,
         now: i64,
     ) -> Result<(), ToolkitError> {
-        let (offered, selected, used, missed, expired, rejected) = match counter {
-            MetricCounter::Offered => (amount, 0, 0, 0, 0, 0),
-            MetricCounter::Selected => (0, amount, 0, 0, 0, 0),
-            MetricCounter::Used => (0, 0, amount, 0, 0, 0),
-            MetricCounter::Missed => (0, 0, 0, amount, 0, 0),
-            MetricCounter::Expired => (0, 0, 0, 0, amount, 0),
-            MetricCounter::Rejected => (0, 0, 0, 0, 0, amount),
+        let (
+            offered,
+            selected,
+            explicit_requested,
+            invocation_attempted,
+            invocation_authorized,
+            executed,
+            used,
+            failed,
+            missed,
+            expired,
+            rejected,
+            cancelled,
+        ) = match counter {
+            MetricCounter::Offered => (amount, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            MetricCounter::Selected => (0, amount, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            MetricCounter::ExplicitRequested => (0, 0, amount, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            MetricCounter::InvocationAttempted => (0, 0, 0, amount, 0, 0, 0, 0, 0, 0, 0, 0),
+            MetricCounter::InvocationAuthorized => (0, 0, 0, 0, amount, 0, 0, 0, 0, 0, 0, 0),
+            MetricCounter::Executed => (0, 0, 0, 0, 0, amount, amount, 0, 0, 0, 0, 0),
+            MetricCounter::Failed => (0, 0, 0, 0, 0, 0, 0, amount, 0, 0, 0, 0),
+            MetricCounter::Missed => (0, 0, 0, 0, 0, 0, 0, 0, amount, 0, 0, 0),
+            MetricCounter::Expired => (0, 0, 0, 0, 0, 0, 0, 0, 0, amount, 0, 0),
+            MetricCounter::Rejected => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, amount, 0),
+            MetricCounter::Cancelled => (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, amount),
         };
         tx.execute(
-            "INSERT INTO toolkit_metrics(profile_id, principal_id, tool_id, offered, selected, used, missed, expired, rejected, updated_at) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) \
+            "INSERT INTO toolkit_metrics(profile_id, principal_id, tool_id, offered, selected, used, explicit_requested, invocation_attempted, invocation_authorized, executed, failed, missed, expired, rejected, cancelled, updated_at) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16) \
              ON CONFLICT(profile_id, principal_id, tool_id) DO UPDATE SET \
-               offered = offered + excluded.offered, selected = selected + excluded.selected, used = used + excluded.used, missed = missed + excluded.missed, expired = expired + excluded.expired, rejected = rejected + excluded.rejected, updated_at = excluded.updated_at",
+               offered = offered + excluded.offered, selected = selected + excluded.selected, used = used + excluded.used, explicit_requested = explicit_requested + excluded.explicit_requested, invocation_attempted = invocation_attempted + excluded.invocation_attempted, invocation_authorized = invocation_authorized + excluded.invocation_authorized, executed = executed + excluded.executed, failed = failed + excluded.failed, missed = missed + excluded.missed, expired = expired + excluded.expired, rejected = rejected + excluded.rejected, cancelled = cancelled + excluded.cancelled, updated_at = excluded.updated_at",
             params![
                 scope.profile_id,
                 scope.principal_id,
@@ -1386,9 +1491,15 @@ impl ToolkitService {
                 offered,
                 selected,
                 used,
+                explicit_requested,
+                invocation_attempted,
+                invocation_authorized,
+                executed,
+                failed,
                 missed,
                 expired,
                 rejected,
+                cancelled,
                 now,
             ],
         )
@@ -1422,7 +1533,7 @@ impl ToolkitService {
         scope: &ToolkitScope,
     ) -> Result<ToolkitMetricsView, ToolkitError> {
         let mut statement = conn
-            .prepare("SELECT tool_id, offered, selected, used, missed, expired, rejected FROM toolkit_metrics WHERE profile_id = ?1 AND principal_id = ?2 ORDER BY tool_id ASC")
+            .prepare("SELECT tool_id, offered, selected, used, explicit_requested, invocation_attempted, invocation_authorized, executed, failed, missed, expired, rejected, cancelled FROM toolkit_metrics WHERE profile_id = ?1 AND principal_id = ?2 ORDER BY tool_id ASC")
             .map_err(map_sql_error)?;
         let rows = statement
             .query_map(params![scope.profile_id, scope.principal_id], |row| {
@@ -1431,9 +1542,15 @@ impl ToolkitService {
                     offered: row.get::<_, i64>(1)? as u64,
                     selected: row.get::<_, i64>(2)? as u64,
                     used: row.get::<_, i64>(3)? as u64,
-                    missed: row.get::<_, i64>(4)? as u64,
-                    expired: row.get::<_, i64>(5)? as u64,
-                    rejected: row.get::<_, i64>(6)? as u64,
+                    explicit_requested: row.get::<_, i64>(4)? as u64,
+                    invocation_attempted: row.get::<_, i64>(5)? as u64,
+                    invocation_authorized: row.get::<_, i64>(6)? as u64,
+                    executed: row.get::<_, i64>(7)? as u64,
+                    failed: row.get::<_, i64>(8)? as u64,
+                    missed: row.get::<_, i64>(9)? as u64,
+                    expired: row.get::<_, i64>(10)? as u64,
+                    rejected: row.get::<_, i64>(11)? as u64,
+                    cancelled: row.get::<_, i64>(12)? as u64,
                 })
             })
             .map_err(map_sql_error)?;
@@ -1703,6 +1820,8 @@ impl ToolkitService {
         result.activity_id = Some(view.activity_id.clone());
         result.activity_revision = Some(view.activity_revision);
         result.pruned = pruned.to_vec();
+        result.provider_context =
+            Some(self.render_provider_context(&view, &ToolkitContextOptions::default()));
         result.toolkit = Some(view.clone());
         Ok((result, view))
     }
@@ -1992,6 +2111,16 @@ impl ToolkitService {
                 Self::save_state_tx(tx, &mut state)?;
             }
             Self::set_current_tx(tx, &context.scope, &activity, now)?;
+            for tool_id in &added {
+                Self::bump_metric_tx(
+                    tx,
+                    &context.scope,
+                    tool_id,
+                    MetricCounter::ExplicitRequested,
+                    1,
+                    now,
+                )?;
+            }
             for miss in &parsed.missed_metrics {
                 Self::bump_metric_tx(tx, &context.scope, miss, MetricCounter::Missed, 1, now)?;
             }
@@ -2067,6 +2196,16 @@ impl ToolkitService {
                     state.last_catalogue_revision = self.catalogue.revision().to_string();
                 }
                 Self::save_state_tx(tx, &mut state)?;
+            }
+            for tool_id in &added {
+                Self::bump_metric_tx(
+                    tx,
+                    &context.scope,
+                    tool_id,
+                    MetricCounter::ExplicitRequested,
+                    1,
+                    now,
+                )?;
             }
             for miss in &parsed.missed_metrics {
                 Self::bump_metric_tx(tx, &context.scope, miss, MetricCounter::Missed, 1, now)?;
@@ -2368,7 +2507,9 @@ impl ToolkitService {
                     ),
                 ));
             }
-            Self::bump_metric_tx(tx, &context.scope, &tool_id, MetricCounter::Used, 1, now)?;
+            // `use` preserves the historical metadata-only operation contract: it checks
+            // membership/availability and never claims an execution. Only a real broker receipt
+            // through `record_invocation_stage` increments attempted/authorized/executed/failed.
             let (result, _) =
                 self.result_with_view(ToolkitTaskOperation::Use, tx, &state, context, &pruned)?;
             Ok(result)
@@ -3191,6 +3332,32 @@ impl ToolkitService {
             self.resolve_explicit_tokens(context, &request.tools, read_only, now)
         };
         let mut resolved = explicit.clone();
+        // Explicit exact tool mentions in natural-language text take precedence over family
+        // expansion and keyword fallback. Negated mentions were already excluded by the helper.
+        for entry in self.catalogue.exact_tool_mentions(request_text) {
+            if read_only && entry.record.danger != Danger::ReadOnly {
+                continue;
+            }
+            let (availability, reason) =
+                entry.availability_for(context.granted_permissions.as_ref());
+            match availability {
+                ToolkitAvailability::Available => resolved.bindings.push(ToolkitBinding {
+                    tool_id: entry.id(),
+                    revision: entry.record.revision.clone(),
+                    added_at: now,
+                }),
+                ToolkitAvailability::Unauthorized => {
+                    resolved
+                        .unauthorized
+                        .push(missing_from_entry(entry, availability, reason));
+                }
+                _ => {
+                    resolved
+                        .missing
+                        .push(missing_from_entry(entry, availability, reason));
+                }
+            }
+        }
         let positive_families: Vec<String> = families_in_text(request_text)
             .into_iter()
             .filter(|family| !negative.contains(family))
@@ -3484,6 +3651,37 @@ impl ToolkitService {
             .into_iter()
             .filter(|family| !negative.contains(family))
             .collect();
+        let effective_for_mentions: BTreeSet<String> = state
+            .explicit_bindings
+            .iter()
+            .chain(state.recommended_bindings.iter())
+            .map(|binding| binding.tool_id.clone())
+            .collect();
+        let exact_bindings: Vec<ToolkitBinding> = self
+            .catalogue
+            .exact_tool_mentions(request_text)
+            .into_iter()
+            .filter(|entry| !effective_for_mentions.contains(&entry.id()))
+            .filter(|entry| !(read_only && entry.record.danger != Danger::ReadOnly))
+            .filter(|entry| {
+                !entry
+                    .families
+                    .iter()
+                    .any(|family| negative.contains(family))
+            })
+            .filter(|entry| {
+                entry
+                    .availability_for(context.granted_permissions.as_ref())
+                    .0
+                    == ToolkitAvailability::Available
+            })
+            .take(batch)
+            .map(|entry| ToolkitBinding {
+                tool_id: entry.id(),
+                revision: entry.record.revision.clone(),
+                added_at: now,
+            })
+            .collect();
         let keyword_page = if families.is_empty() {
             meaningful_keyword_query(request_text).and_then(|query| {
                 self.catalogue
@@ -3507,7 +3705,7 @@ impl ToolkitService {
                 .chain(state.recommended_bindings.iter())
                 .map(|binding| binding.tool_id.clone())
                 .collect();
-            let mut candidates = Vec::new();
+            let mut candidates = exact_bindings.clone();
             for candidate in page.matches {
                 let Some(entry) = self.catalogue.entry_by_id(&candidate.id) else {
                     continue;
@@ -3579,9 +3777,14 @@ impl ToolkitService {
             .chain(state.recommended_bindings.iter())
             .map(|binding| binding.tool_id.clone())
             .collect();
-        let mut candidates = Vec::new();
+        let mut candidates = exact_bindings.clone();
         let mut missing = Vec::new();
         let lower_text = request_text.to_ascii_lowercase();
+        let mutation_allowed = intent_allows_mutation(&lower_text);
+        // Build an eligible queue per requested family, then interleave families so a bounded
+        // batch covers every requested capability family before adding extra members. A read-only
+        // request never recommends a state-modifying operation.
+        let mut family_queues: Vec<Vec<&ToolkitEntry>> = Vec::new();
         for family in &families {
             let mut entries = self.catalogue.entries_in_family(family);
             entries.sort_by(|left, right| {
@@ -3589,7 +3792,8 @@ impl ToolkitService {
                     let tool = entry.record.tool.to_ascii_lowercase();
                     let phrase = tool.replace('_', " ");
                     let exact = lower_text.contains(&tool) || lower_text.contains(&phrase);
-                    (u8::from(!exact), entry.id())
+                    let effect = u8::from(entry.record.danger != Danger::ReadOnly);
+                    (u8::from(!exact), effect, entry.id())
                 };
                 score(left).cmp(&score(right))
             });
@@ -3603,11 +3807,16 @@ impl ToolkitService {
                 });
                 continue;
             }
+            let mut queue = Vec::new();
             for entry in entries {
-                if candidates.len() >= batch {
-                    break;
-                }
-                if effective.contains(&entry.id()) {
+                if effective.contains(&entry.id())
+                    || candidates
+                        .iter()
+                        .any(|binding| binding.tool_id == entry.id())
+                    || queue
+                        .iter()
+                        .any(|held: &&ToolkitEntry| held.id() == entry.id())
+                {
                     continue;
                 }
                 if entry
@@ -3617,7 +3826,7 @@ impl ToolkitService {
                 {
                     continue;
                 }
-                if read_only && entry.record.danger != Danger::ReadOnly {
+                if (read_only || !mutation_allowed) && entry.record.danger != Danger::ReadOnly {
                     continue;
                 }
                 if entry
@@ -3625,13 +3834,54 @@ impl ToolkitService {
                     .0
                     == ToolkitAvailability::Available
                 {
-                    candidates.push(ToolkitBinding {
-                        tool_id: entry.id(),
-                        revision: entry.record.revision.clone(),
-                        added_at: now,
-                    });
+                    queue.push(entry);
                 }
             }
+            if queue.is_empty() {
+                missing.push(ToolkitMissing {
+                    token: family.clone(),
+                    availability: ToolkitAvailability::Unavailable,
+                    reason: if entries_has_mutating_family(&self.catalogue, family) {
+                        "Only mutating operations exist for this family; read-only intent excludes them."
+                            .to_string()
+                    } else {
+                        "No available tool satisfies the current constraints.".to_string()
+                    },
+                    family: Some(family.clone()),
+                    required_permissions: Vec::new(),
+                });
+            }
+            family_queues.push(queue);
+        }
+        let mut cursor = 0usize;
+        loop {
+            let mut progressed = false;
+            for queue in &family_queues {
+                if candidates.len() >= batch {
+                    break;
+                }
+                if let Some(entry) = queue.get(cursor) {
+                    progressed = true;
+                    if !candidates
+                        .iter()
+                        .any(|binding| binding.tool_id == entry.id())
+                        && entry
+                            .availability_for(context.granted_permissions.as_ref())
+                            .0
+                            == ToolkitAvailability::Available
+                    {
+                        candidates.push(ToolkitBinding {
+                            tool_id: entry.id(),
+                            revision: entry.record.revision.clone(),
+                            added_at: now,
+                        });
+                    }
+                }
+            }
+            if !progressed || candidates.len() >= batch {
+                break;
+            }
+            cursor += 1;
         }
         let missed_metrics = if candidates.is_empty() && missing.is_empty() {
             families
@@ -3659,7 +3909,10 @@ impl ToolkitService {
                 Vec::new()
             },
             unauthorized: Vec::new(),
-            reason: if families.is_empty() {
+            reason: if !exact_bindings.is_empty() {
+                "exact tool mention takes precedence; deterministic family/keyword fallback fills remaining bounded candidates"
+                    .to_string()
+            } else if families.is_empty() {
                 "no family matched; clarification requested without changing the toolkit"
                     .to_string()
             } else {
@@ -3676,10 +3929,28 @@ impl ToolkitService {
 enum MetricCounter {
     Offered,
     Selected,
-    Used,
+    ExplicitRequested,
+    InvocationAttempted,
+    InvocationAuthorized,
+    Executed,
+    Failed,
+    Cancelled,
     Missed,
     Expired,
     Rejected,
+}
+
+/// Authoritative invocation-accounting stage. `Executed` and `Failed` require a broker receipt
+/// id: toolkit selection or a UI click is never counted as an actual tool execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolkitInvocationStage {
+    InvocationAttempted,
+    InvocationAuthorized,
+    Executed,
+    Failed,
+    Rejected,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, Default)]

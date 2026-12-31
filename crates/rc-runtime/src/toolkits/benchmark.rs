@@ -40,6 +40,8 @@ pub struct BenchmarkCase {
     pub expected_tool: Option<&'static str>,
     pub expected_any_families: &'static [&'static str],
     pub excluded_families: &'static [&'static str],
+    /// Expected declared effect class for recommendations: `read_only` or `mutating`.
+    pub expected_effect_class: Option<&'static str>,
 }
 
 impl BenchmarkCase {
@@ -65,6 +67,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: Some("file_manager_mcp__git_status"),
             expected_any_families: &["git"],
             excluded_families: &[],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "exact_read_text",
@@ -73,6 +76,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: Some("file_manager_mcp__read_text_file"),
             expected_any_families: &["filesystem", "document"],
             excluded_families: &[],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "nl_git_history",
@@ -81,6 +85,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &["git"],
             excluded_families: &[],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "nl_rust_compile",
@@ -89,6 +94,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &["rust_development"],
             excluded_families: &[],
+            expected_effect_class: None,
         },
         BenchmarkCase {
             id: "multi_files_git",
@@ -97,6 +103,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &["filesystem", "git"],
             excluded_families: &[],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "multi_doc_translate",
@@ -105,6 +112,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &["document"],
             excluded_families: &[],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "ambiguous_generic",
@@ -113,6 +121,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &[],
             excluded_families: &[],
+            expected_effect_class: None,
         },
         BenchmarkCase {
             id: "negation_filesystem_no_network",
@@ -121,6 +130,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &["filesystem"],
             excluded_families: &["network"],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "no_action_postgres",
@@ -129,6 +139,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &[],
             excluded_families: &["database"],
+            expected_effect_class: None,
         },
         BenchmarkCase {
             id: "unavailable_translation",
@@ -137,6 +148,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &["translation"],
             excluded_families: &[],
+            expected_effect_class: None,
         },
         BenchmarkCase {
             id: "similar_git_status",
@@ -145,6 +157,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: Some("file_manager_mcp__git_status"),
             expected_any_families: &["git"],
             excluded_families: &[],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "similar_git_log",
@@ -153,6 +166,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: Some("file_manager_mcp__git_log"),
             expected_any_families: &["git"],
             excluded_families: &[],
+            expected_effect_class: Some("read_only"),
         },
         BenchmarkCase {
             id: "conditional_orders",
@@ -161,6 +175,7 @@ pub fn default_heldout_cases() -> Vec<BenchmarkCase> {
             expected_tool: None,
             expected_any_families: &["orders"],
             excluded_families: &[],
+            expected_effect_class: None,
         },
     ]
 }
@@ -171,6 +186,15 @@ pub struct BenchmarkCaseResult {
     pub kind: BenchmarkCaseKind,
     pub latency_micros: u64,
     pub recommended: Vec<String>,
+    pub expected_tool: Option<String>,
+    pub expected_families: Vec<String>,
+    pub covered_families: Vec<String>,
+    pub missing_families: Vec<String>,
+    pub family_coverage_complete: bool,
+    pub expected_effect_class: Option<String>,
+    pub effect_class_ok: bool,
+    pub incorrect_effect_class: bool,
+    pub clarification_option_count: usize,
     pub top1: bool,
     pub top3: bool,
     pub top5: bool,
@@ -221,6 +245,17 @@ pub struct BenchmarkReport {
     pub top1_rate: f64,
     pub top3_rate: f64,
     pub top5_rate: f64,
+    pub exact_binding_cases: usize,
+    pub exact_binding_accuracy: f64,
+    pub family_coverage_rate: f64,
+    pub multi_capability_cases: usize,
+    pub complete_multi_capability_cases: usize,
+    pub complete_multi_capability_coverage_rate: f64,
+    pub incorrect_effect_class_recommendations: u64,
+    pub clarification_option_cases: usize,
+    pub quality_clarification_rate: f64,
+    pub recommendation_batch_limit: usize,
+    pub top5_bounded_by_batch: bool,
     pub correct_abstention_rate: f64,
     pub incorrect_recommendations: u64,
     pub missed_capabilities: u64,
@@ -230,7 +265,10 @@ pub struct BenchmarkReport {
     pub p95_latency_micros: u64,
     pub total_inference_calls: u64,
     pub model_retries: u64,
+    pub context_fingerprint_stable: bool,
     pub cache_reusable: bool,
+    pub prompt_cache_hits_measured: Option<u64>,
+    pub cache_note: String,
     pub activity_switch_isolated: bool,
     pub parallel_orders_isolated: bool,
     pub context: ContextComparison,
@@ -410,6 +448,15 @@ pub fn benchmark_deterministic(
     let mut incorrect_recommendations = 0u64;
     let mut missed_capabilities = 0u64;
     let mut clarifications = 0u64;
+    let mut exact_binding_cases = 0usize;
+    let mut exact_binding_hits = 0usize;
+    let mut coverage_ratio_sum = 0.0f64;
+    let mut coverage_cases = 0usize;
+    let mut multi_capability_cases = 0usize;
+    let mut complete_multi_cases = 0usize;
+    let mut incorrect_effect_class_recommendations = 0u64;
+    let mut clarification_option_cases = 0usize;
+    let mut quality_clarification_hits = 0usize;
     let mut provider_context_bytes = 0usize;
     let mut provider_context_tokens = 0u64;
     let mut toolkit_view_bytes = 0usize;
@@ -466,10 +513,12 @@ pub fn benchmark_deterministic(
         let mut compact_toolkit_bytes = 0usize;
         let mut estimated_tokens = 0u64;
         let mut missing_for_case = false;
+        let mut clarification_option_count = 0usize;
         match outcome {
             Ok(result) => {
                 needs_clarification = result.needs_clarification;
                 no_action = result.no_action;
+                clarification_option_count = result.clarification_options.len();
                 if case.kind == BenchmarkCaseKind::ExactTool {
                     if let Some(description) = &result.description {
                         recommended.push(description.id.clone());
@@ -498,6 +547,7 @@ pub fn benchmark_deterministic(
                 }
                 if let Some(rec) = &result.recommendation {
                     recommended = rec.tools.iter().map(|tool| tool.tool_id.clone()).collect();
+
                     let rec_bytes = serde_json::to_vec(rec)
                         .map(|bytes| bytes.len())
                         .unwrap_or(0);
@@ -522,19 +572,9 @@ pub fn benchmark_deterministic(
         } else if case.expects_abstention() {
             None
         } else if let Some(expected_tool) = case.expected_tool {
-            recommended
-                .iter()
-                .position(|tool| tool == expected_tool)
-                .or_else(|| {
-                    recommended.iter().position(|tool| {
-                        catalogue.entry_by_id(tool).is_some_and(|entry| {
-                            entry
-                                .families
-                                .iter()
-                                .any(|family| case.expected_any_families.contains(&family.as_str()))
-                        })
-                    })
-                })
+            // An explicitly required binding is evaluated strictly; another member of the same
+            // family is never substituted for it.
+            recommended.iter().position(|tool| tool == expected_tool)
         } else {
             recommended.iter().position(|tool| {
                 catalogue.entry_by_id(tool).is_some_and(|entry| {
@@ -589,14 +629,87 @@ pub fn benchmark_deterministic(
         if excluded_hit {
             incorrect_recommendations += 1;
         }
-        if !case.expects_abstention() && recommended.is_empty() {
-            incorrect_recommendations += 0;
+        let expected_families: Vec<String> = case
+            .expected_any_families
+            .iter()
+            .map(|family| family.to_string())
+            .collect();
+        let covered_families: Vec<String> = expected_families
+            .iter()
+            .filter(|family| {
+                recommended.iter().any(|tool| {
+                    catalogue.entry_by_id(tool).is_some_and(|entry| {
+                        entry.families.iter().any(|held| held == family.as_str())
+                    })
+                })
+            })
+            .cloned()
+            .collect();
+        let missing_families: Vec<String> = expected_families
+            .iter()
+            .filter(|family| !covered_families.contains(family))
+            .cloned()
+            .collect();
+        let family_coverage_complete = !expected_families.is_empty() && missing_families.is_empty();
+        if !case.expects_abstention() && !expected_families.is_empty() {
+            coverage_cases += 1;
+            coverage_ratio_sum += covered_families.len() as f64 / expected_families.len() as f64;
+        }
+        if !case.expects_abstention() && expected_families.len() > 1 {
+            multi_capability_cases += 1;
+            if family_coverage_complete {
+                complete_multi_cases += 1;
+            }
+        }
+        if let Some(expected_tool) = case.expected_tool {
+            exact_binding_cases += 1;
+            if recommended
+                .first()
+                .is_some_and(|tool| tool == expected_tool)
+            {
+                exact_binding_hits += 1;
+            }
+        }
+        let effect_class_ok = match case.expected_effect_class {
+            None => true,
+            Some(expected) => {
+                !recommended.is_empty()
+                    && recommended.iter().all(|tool| {
+                        catalogue.entry_by_id(tool).is_some_and(|entry| {
+                            let actual = if entry.record.danger == Danger::ReadOnly {
+                                "read_only"
+                            } else {
+                                "mutating"
+                            };
+                            actual == expected
+                        })
+                    })
+            }
+        };
+        let incorrect_effect_class = case.expected_effect_class.is_some() && !effect_class_ok;
+        if incorrect_effect_class {
+            incorrect_effect_class_recommendations += 1;
+        }
+        if case.kind == BenchmarkCaseKind::Ambiguous {
+            clarification_option_cases += 1;
+            if correct_abstention && clarification_option_count > 0 {
+                quality_clarification_hits += 1;
+            }
         }
         results.push(BenchmarkCaseResult {
             id: case.id.to_string(),
             kind: case.kind,
             latency_micros,
             recommended,
+            expected_tool: case.expected_tool.map(str::to_string),
+            expected_families,
+            covered_families,
+            missing_families,
+            family_coverage_complete,
+            expected_effect_class: case.expected_effect_class.map(str::to_string),
+            effect_class_ok,
+            incorrect_effect_class,
+            clarification_option_count,
             top1,
             top3,
             top5,
@@ -675,20 +788,20 @@ pub fn benchmark_deterministic(
         request_text: Some("Please prepare filesystem tools.".into()),
         ..ToolkitTaskRequest::default()
     };
-    let cache_reusable;
+    let context_fingerprint_stable;
     if let Ok(prepared) = service.execute(&cache_context, &cache_prepare, now + 105)
         && let Some(view) = prepared.toolkit.as_ref()
     {
         let first = service.render_provider_context(view, &ToolkitContextOptions::default());
         let second = service.render_provider_context(view, &ToolkitContextOptions::default());
-        cache_reusable = first.context_fingerprint == second.context_fingerprint
+        context_fingerprint_stable = first.context_fingerprint == second.context_fingerprint
             && first.measured_bytes == second.measured_bytes;
         toolkit_view_bytes = view.context.compact_view_bytes;
         toolkit_view_tokens = view.context.toolkit_estimated_tokens;
         provider_context_bytes = first.measured_bytes;
         provider_context_tokens = first.estimated_tokens;
     } else {
-        cache_reusable = false;
+        context_fingerprint_stable = false;
     }
     let _ = &mut cache_prepare;
     let full_bytes = serialized_catalogue_bytes(catalogue);
@@ -738,6 +851,21 @@ pub fn benchmark_deterministic(
         top1_rate: ratio(top1_hits, expected_answer_cases),
         top3_rate: ratio(top3_hits, expected_answer_cases),
         top5_rate: ratio(top5_hits, expected_answer_cases),
+        exact_binding_cases,
+        exact_binding_accuracy: ratio(exact_binding_hits, exact_binding_cases),
+        family_coverage_rate: if coverage_cases == 0 {
+            0.0
+        } else {
+            coverage_ratio_sum / coverage_cases as f64
+        },
+        multi_capability_cases,
+        complete_multi_capability_cases: complete_multi_cases,
+        complete_multi_capability_coverage_rate: ratio(complete_multi_cases, multi_capability_cases),
+        incorrect_effect_class_recommendations,
+        clarification_option_cases,
+        quality_clarification_rate: ratio(quality_clarification_hits, clarification_option_cases),
+        recommendation_batch_limit: 4,
+        top5_bounded_by_batch: true,
         correct_abstention_rate: ratio(correct_abstentions, abstention_cases),
         incorrect_recommendations,
         missed_capabilities,
@@ -747,7 +875,11 @@ pub fn benchmark_deterministic(
         p95_latency_micros: p95,
         total_inference_calls: 0,
         model_retries: 0,
-        cache_reusable,
+        context_fingerprint_stable,
+        // Fingerprint equality proves stable deterministic rendering, not real provider cache hits.
+        cache_reusable: false,
+        prompt_cache_hits_measured: None,
+        cache_note: "fingerprint equality proves deterministic stability only; real prompt-cache hits are not measured and not claimed".to_string(),
         activity_switch_isolated,
         parallel_orders_isolated,
         context: ContextComparison {
@@ -808,4 +940,92 @@ pub fn benchmark_deterministic_suite(
         ));
     }
     reports
+}
+
+/// Fresh held-out cases added for KIT.2 evaluation. They are independent of the original
+/// `default_heldout_cases()` set, which is preserved unchanged for comparison.
+pub fn fresh_heldout_cases() -> Vec<BenchmarkCase> {
+    vec![
+        BenchmarkCase {
+            id: "kx_exact_read_text",
+            text: "file_manager_mcp__read_text_file",
+            kind: BenchmarkCaseKind::ExactTool,
+            expected_tool: Some("file_manager_mcp__read_text_file"),
+            expected_any_families: &["filesystem"],
+            excluded_families: &[],
+            expected_effect_class: Some("read_only"),
+        },
+        BenchmarkCase {
+            id: "kx_git_diff_readonly",
+            text: "Please review the git diff of my working tree.",
+            kind: BenchmarkCaseKind::NaturalLanguage,
+            expected_tool: None,
+            expected_any_families: &["git"],
+            excluded_families: &[],
+            expected_effect_class: Some("read_only"),
+        },
+        BenchmarkCase {
+            id: "kx_multi_filesystem_git",
+            text: "Prepare filesystem and Git tools for this project.",
+            kind: BenchmarkCaseKind::MultipleCapabilities,
+            expected_tool: None,
+            expected_any_families: &["filesystem", "git"],
+            excluded_families: &[],
+            expected_effect_class: Some("read_only"),
+        },
+        BenchmarkCase {
+            id: "kx_multi_document_translation",
+            text: "Prepare document and translation tools.",
+            kind: BenchmarkCaseKind::MultipleCapabilities,
+            expected_tool: None,
+            expected_any_families: &["document", "translation"],
+            excluded_families: &[],
+            expected_effect_class: Some("read_only"),
+        },
+        BenchmarkCase {
+            id: "kx_negated_network",
+            text: "Prepare Rust development tools without network tools.",
+            kind: BenchmarkCaseKind::Negation,
+            expected_tool: None,
+            expected_any_families: &["rust_development"],
+            excluded_families: &["network"],
+            expected_effect_class: None,
+        },
+        BenchmarkCase {
+            id: "kx_no_action_chat",
+            text: "Just discussing Kubernetes architecture. Do not prepare any tools.",
+            kind: BenchmarkCaseKind::NoAction,
+            expected_tool: None,
+            expected_any_families: &[],
+            excluded_families: &["network"],
+            expected_effect_class: None,
+        },
+        BenchmarkCase {
+            id: "kx_ambiguous_useful",
+            text: "Set up whatever seems useful.",
+            kind: BenchmarkCaseKind::Ambiguous,
+            expected_tool: None,
+            expected_any_families: &[],
+            excluded_families: &[],
+            expected_effect_class: None,
+        },
+        BenchmarkCase {
+            id: "kx_git_log_exact_mention",
+            text: "Use git_log to inspect recent history.",
+            kind: BenchmarkCaseKind::SimilarNames,
+            expected_tool: Some("file_manager_mcp__git_log"),
+            expected_any_families: &["git"],
+            excluded_families: &[],
+            expected_effect_class: Some("read_only"),
+        },
+        BenchmarkCase {
+            id: "kx_unavailable_orders",
+            text: "I need order participation tools.",
+            kind: BenchmarkCaseKind::ConditionalAvailability,
+            expected_tool: None,
+            expected_any_families: &["orders"],
+            excluded_families: &[],
+            expected_effect_class: None,
+        },
+    ]
 }

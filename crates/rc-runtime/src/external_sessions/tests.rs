@@ -118,6 +118,7 @@ fn submit(
             project_ref: None,
             workspace_ref: None,
             toolkit: None,
+            capability: None,
         },
         at,
     )
@@ -735,6 +736,7 @@ fn cross_agent_task_and_project_scope_isolation_holds() {
                 project_ref: Some("project-beta".into()),
                 workspace_ref: None,
                 toolkit: None,
+                capability: None,
             },
             at,
         )
@@ -752,6 +754,7 @@ fn cross_agent_task_and_project_scope_isolation_holds() {
                 project_ref: None,
                 workspace_ref: None,
                 toolkit: None,
+                capability: None,
             },
             at,
         )
@@ -1562,5 +1565,122 @@ fn concurrent_revocation_during_pending_wait_refuses_publication_and_preserves_t
     assert_eq!(
         service.store().load_task(&task_id).unwrap().unwrap().state,
         TaskState::Completed
+    );
+}
+
+#[test]
+fn capability_task_is_typed_idempotent_local_private_and_verifies_order_scope() {
+    let fixture = Fixture::new();
+    let service = fixture.service();
+    let at = now() + 2_000;
+    let credentials = approved_session(
+        &service,
+        "cap-client",
+        "cap-agent",
+        &all_external_permissions(),
+        at,
+    );
+    let request = crate::capability_workshop::CapabilityTaskRequest {
+        operation: Some(crate::capability_workshop::CapabilityTaskOperation::Execute),
+        capability_id: Some(crate::capability_routing::CAPABILITY_TRANSLATE_TEXT.into()),
+        input: Some(json!({
+            "text": "Welcome to the workspace.",
+            "source_language": "en",
+            "target_language": "cs"
+        })),
+        source_language: Some("en".into()),
+        target_language: Some("cs".into()),
+        locality: Some("local".into()),
+        input_is_private: true,
+        allow_fallback: true,
+        ..Default::default()
+    };
+    let submit_once =
+        |key: &str, capability: crate::capability_workshop::CapabilityTaskRequest, t: i64| {
+            service.submit_task(
+                &credentials,
+                SubmitExternalTaskRequest {
+                    idempotency_key: key.into(),
+                    correlation_id: None,
+                    task_type: ExternalTaskType::Capability,
+                    title: "Capability execution".into(),
+                    text: None,
+                    project_ref: None,
+                    workspace_ref: None,
+                    toolkit: None,
+                    capability: Some(capability),
+                },
+                t,
+            )
+        };
+    let first = submit_once("cap-local-1", request.clone(), at + 1).unwrap();
+    let task_id = first["receipt"]["task_id"].as_str().unwrap().to_string();
+    let duplicate = submit_once("cap-local-1", request.clone(), at + 1).unwrap();
+    assert_eq!(duplicate["receipt"]["task_id"], task_id);
+    let report = service.execute_queued_tasks(10, at + 2).unwrap();
+    assert_eq!(report.completed, 1, "report={report:?}");
+    let result = service
+        .inspect_result(&credentials, &task_id, at + 3)
+        .unwrap();
+    let evidence_id = result["result"]["evidence_refs"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let evidence = service
+        .retrieve_evidence(&credentials, &evidence_id, 0, Some(16_384), at + 3)
+        .unwrap();
+    let excerpt = evidence["evidence"]["excerpt"].as_str().unwrap();
+    assert!(
+        excerpt.contains("Vítejte v pracovním prostoru."),
+        "excerpt={excerpt}"
+    );
+    let parsed: Value = serde_json::from_str(excerpt).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["inference_used"], false);
+    assert_eq!(parsed["execution"]["status"], "executed");
+    // Refusal with no eligible provider preserves private text: no output, no input echo.
+    let mut refused_request = request.clone();
+    refused_request.excluded_provider_ids =
+        vec![crate::capability_routing::LOCAL_LEXICON_PROVIDER_ID.into()];
+    let refused_submit = submit_once("cap-refused-1", refused_request, at + 4).unwrap();
+    let refused_id = refused_submit["receipt"]["task_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    service.execute_queued_tasks(10, at + 5).unwrap();
+    let refused_result = service
+        .inspect_result(&credentials, &refused_id, at + 6)
+        .unwrap();
+    let refused_evidence_id = refused_result["result"]["evidence_refs"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let refused_evidence = service
+        .retrieve_evidence(&credentials, &refused_evidence_id, 0, Some(16_384), at + 6)
+        .unwrap();
+    let refused_excerpt = refused_evidence["evidence"]["excerpt"].as_str().unwrap();
+    assert!(!refused_excerpt.contains("Welcome to the workspace."));
+    let refused_parsed: Value = serde_json::from_str(refused_excerpt).unwrap();
+    assert_eq!(refused_parsed["ok"], false);
+    assert_eq!(refused_parsed["execution"]["status"], "unavailable");
+    assert!(refused_parsed["execution"]["output"].is_null());
+    // Caller-supplied unauthorized Order scope is refused before execution.
+    let mut unauthorized = request.clone();
+    unauthorized.order_id = Some("ord:00000000000000000000".into());
+    unauthorized.assignment_revision = Some(1);
+    let order_submit = submit_once("cap-order-1", unauthorized, at + 7).unwrap();
+    let order_submission_id = order_submit["receipt"]["submission_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    service.execute_queued_tasks(10, at + 8).unwrap();
+    let submission = service
+        .load_submission(&order_submission_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(submission.state, ExternalSubmissionState::Failed);
+    assert_eq!(
+        submission.failure_code.as_deref(),
+        Some("order_scope_not_authorized")
     );
 }

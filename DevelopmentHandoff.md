@@ -1,3 +1,43 @@
+# 2026-12-31 — Milestone KIT.2 handoff (Capability routing, responsible fallback and missing-tool commissioning)
+
+**Goal.** Add deterministic provider-neutral capability routing and privacy-preserving fallback
+on top of KIT.1 toolkits, close the focused KIT.1 integration review findings, resolve missing
+capabilities through existing solutions or reviewed acquisition offers, and enable consent-gated
+Workshop Tasks with verified registration/redistribution without a second registry, broker,
+permission engine, scheduler or task database. Branch `feat/kit2-capability-routing` from `main`
+`b29dd066`; unrelated untracked `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and
+`package-lock.json` preserved and not committed.
+
+**Changed files.** New: `crates/rc-runtime/src/capability_routing.rs`,
+`crates/rc-runtime/src/capability_routing/tests.rs`, `crates/rc-runtime/src/capability_workshop.rs`,
+`crates/rcommander/src/capability_cli.rs`, `crates/rcommander/src/model/capability.rs`,
+`crates/rcommander/src/ui/capability_view.rs`, `crates/rcommander/tests/capability_cli.rs`,
+`Docs/CapabilityRouting-KIT2-2026-12-31.md`. Modified: KIT.1 toolkit runtime/benchmark/tests/
+UI/model, `external_sessions.rs`/tests (Capability task type, `capability_request`, Order scope
+verification for toolkit and capability), `session_store.rs` (schema v18 capability tables and
+metrics columns), `mailbox/tests.rs` (v18 assertion), `acquisition.rs` (PhotoCraft image edit
+offer), `external_mcp.rs`, `main.rs`/`lib.rs`, toolchat production context integration,
+`toolchat_native_tests.rs` measurement test, locale trees, and associated docs.
+
+**Decisions.** Capability providers are adapters; routing checks eligibility before ranking and
+executes only via the existing broker with receipt-backed accounting. Private/local-only input
+never escalates to remote; fallback is a fresh constraint-checked route; uncertain outcomes stop
+without blind retries. Workshop creation is consent-gated and only declared read-only transforms
+are executed; artifacts are digest-verified and approval binds the exact reviewed artifact;
+public distribution is explicit metadata only and never external publication.
+
+**Verification.** Windows 11, stable Rust 1.99, isolated temporary profiles: `cargo fmt --all --check` exit 0; `cargo clippy --offline --locked --workspace --all-targets -- -D warnings` exit 0; `cargo test --offline --locked --workspace` exit 0 (100 suites, 4 956 passed, 0 failed, 45 ignored, including doc tests); `cargo test --offline --workspace --all-targets` exit 0 (86 suites, 4 933 passed, 0 failed, 45 ignored); Windows GNU cross-check `cargo check --offline --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0; `cargo build --offline --locked --workspace --release` exit 0 (8m33s). Focused on final tree: capability_routing 11/11, toolkits 7/7, external capability task 1/1, capability_cli 1/1, i18n_keys 7/7, migration 1/1; provider-request measurement test passed (baseline 16 505 B / ~4 127 tokens; empty 3 143 B / ~786; five selected 6 018 B / ~1 505; eight selected 7 743 B / ~1 936).
+
+**Known risks / unverified.** Built-in translation is a bounded lexicon (quality null, not a
+general MT engine); Argos/LibreTranslate/AfuTrans/colleague integrations are not installed or
+integrated; public distribution is profile-local only; no Laya/Tev1 measurements, no paid/cloud
+inference, no release publish. Workspace UI has compile/localization coverage; no new pixel
+snapshot or manual GUI session. Hosted CI: __DELIVERY_PENDING__.
+
+**Next recommended step.** Owner review of the Workplace Capability panel and localization,
+then the owner's next approved Token House slice; do not begin CORE.UX or publish a release
+without explicit direction.
+
 # 2026-12-31 — Milestone KIT.1 handoff (Activity toolkits, on-demand tool discovery and task-based preparation)
 
 **Goal.** Let an authorized resident or external agent request tools once through an ordinary

@@ -26,6 +26,7 @@ pub mod bootstrap_backend;
 pub mod bootstrap_runtime;
 pub mod browser_board;
 pub mod capabilities;
+pub mod capability;
 pub mod chat;
 pub mod chat_recovery;
 pub mod chatpane;
@@ -872,6 +873,7 @@ pub struct Model {
     pub workplace: workplace::WorkplaceState,
     /// KIT.1 native activity-toolkit panel state.
     pub toolkit: toolkits::ToolkitUiState,
+    pub capability: capability::CapabilityUiState,
     /// Token House corridor/room view state (Milestone 2E.10); view state only.
     pub home: home::HomeUi,
     pub memory_ui: crate::model::memory::MemoryUiState,
@@ -1331,6 +1333,12 @@ impl Model {
             task_evidence_root: None,
             workplace: workplace::WorkplaceState::default(),
             toolkit: toolkits::ToolkitUiState::default(),
+            capability: capability::CapabilityUiState {
+                allow_fallback: true,
+                distribution: "personal".into(),
+                transform: "reverse_words".into(),
+                ..Default::default()
+            },
             home: home::HomeUi::default(),
             memory_ui: crate::model::memory::MemoryUiState::default(),
             orders_ui: crate::model::orders::OrderUiState::default(),

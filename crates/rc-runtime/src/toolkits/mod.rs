@@ -21,10 +21,11 @@ mod tests;
 pub use service::{
     DEFAULT_RECOMMENDATION_BATCH, MAX_RECOMMENDATION_BATCH, MAX_TOOLKIT_TOOL_TEXT_CHARS,
     RECOMMENDATION_TTL_SECONDS, TOOLKIT_STATE_SCHEMA_VERSION, ToolkitBindingView, ToolkitContext,
-    ToolkitContextOptions, ToolkitContextSummary, ToolkitMetricRow, ToolkitMetricsView,
-    ToolkitMissing, ToolkitOperationResult, ToolkitPresetView, ToolkitProviderContext,
-    ToolkitRecommendationState, ToolkitRecommendationTool, ToolkitRecommendationView, ToolkitScope,
-    ToolkitService, ToolkitTaskOperation, ToolkitTaskRequest, ToolkitToolView, ToolkitView,
+    ToolkitContextOptions, ToolkitContextSummary, ToolkitInvocationStage, ToolkitMetricRow,
+    ToolkitMetricsView, ToolkitMissing, ToolkitOperationResult, ToolkitPresetView,
+    ToolkitProviderContext, ToolkitRecommendationState, ToolkitRecommendationTool,
+    ToolkitRecommendationView, ToolkitScope, ToolkitService, ToolkitTaskOperation,
+    ToolkitTaskRequest, ToolkitToolView, ToolkitView,
 };
 
 /// Stable toolkit schema version.
@@ -542,6 +543,34 @@ impl ToolkitCatalogue {
         }
     }
 
+    /// Explicit exact tool mentions embedded in natural-language request text. Qualified ids
+    /// (`server__tool`) and underscore tool names are matched on token boundaries; negative
+    /// clauses are excluded so "do not give me git_log" stays a restriction.
+    pub fn exact_tool_mentions(&self, text: &str) -> Vec<&ToolkitEntry> {
+        let lower = text.to_ascii_lowercase();
+        let mut mentions = Vec::new();
+        for entry in &self.entries {
+            let tool = entry.record.tool.to_ascii_lowercase();
+            let identity = entry.record.id().to_ascii_lowercase();
+            let qualified = lower.contains(&identity);
+            let bare = (tool.contains('_') || tool.chars().count() >= 6)
+                && lower
+                    .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .any(|word| word == tool);
+            if !qualified && !bare {
+                continue;
+            }
+            if token_in_negative_clause(&lower, &tool)
+                || token_in_negative_clause(&lower, &identity)
+            {
+                continue;
+            }
+            mentions.push(entry);
+        }
+        mentions.sort_by_key(|entry| entry.id());
+        mentions
+    }
+
     /// Resolve a token that is either an exact tool identity/name or a known toolkit family.
     pub fn resolve_family_or_tool<'a>(
         &'a self,
@@ -870,6 +899,38 @@ pub fn normalise_id(id: &str) -> String {
 }
 
 /// Canonical family for an alias token or phrase, if known. No inference is involved.
+fn token_in_negative_clause(lower_text: &str, token: &str) -> bool {
+    for clause in lower_text.split(['.', ';', ',', '!', '?', '\n']) {
+        let clause = clause.trim();
+        if clause.is_empty() || !clause.contains(token) {
+            continue;
+        }
+        if [
+            "do not give me",
+            "don't give me",
+            "do not include",
+            "don't include",
+            "do not add",
+            "don't add",
+            "do not prepare",
+            "don't prepare",
+            "without ",
+            "but not ",
+            "not ",
+            "no ",
+            "avoid ",
+            "except ",
+            "exclude ",
+        ]
+        .iter()
+        .any(|phrase| clause.contains(phrase))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn canonical_family(text: &str) -> Option<String> {
     let lower = text.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -891,6 +952,35 @@ pub fn canonical_family(text: &str) -> Option<String> {
 }
 
 /// Families matched inside a free-text request, in stable canonical order.
+pub(crate) fn intent_allows_mutation(lower_text: &str) -> bool {
+    let words: Vec<&str> = lower_text
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.windows(2).any(|pair| {
+        matches!(
+            pair,
+            ["git", "commit"] | ["create", "commit"] | ["make", "commit"] | ["new", "commit"]
+        )
+    }) {
+        return true;
+    }
+    [
+        "write", "save", "edit", "modify", "create", "delete", "remove", "rename", "move", "copy",
+        "replace", "apply", "build", "compile", "test", "run", "install", "publish", "send",
+        "upload", "push", "merge", "revert", "reset", "fix", "patch",
+    ]
+    .iter()
+    .any(|verb| words.iter().any(|word| word == verb))
+}
+
+pub(crate) fn entries_has_mutating_family(catalogue: &ToolkitCatalogue, family: &str) -> bool {
+    catalogue
+        .entries_in_family(family)
+        .iter()
+        .any(|entry| entry.record.danger != Danger::ReadOnly)
+}
+
 pub fn families_in_text(text: &str) -> Vec<String> {
     let lower = text.to_ascii_lowercase();
     let mut matched = Vec::new();

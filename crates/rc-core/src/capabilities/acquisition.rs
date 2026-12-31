@@ -8,14 +8,17 @@ use serde::Serialize;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapabilityGoal {
     PdfOcr,
+    ImageEdit,
 }
 
 impl CapabilityGoal {
     pub const PDF_OCR_KEY: &str = "pdf.ocr";
+    pub const IMAGE_EDIT_KEY: &str = "image.edit";
 
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
             Self::PDF_OCR_KEY => Some(Self::PdfOcr),
+            Self::IMAGE_EDIT_KEY => Some(Self::ImageEdit),
             _ => None,
         }
     }
@@ -27,6 +30,7 @@ impl CapabilityGoal {
     fn offer_for(self, os: &str, arch: &str) -> Option<AcquisitionOffer> {
         match self {
             Self::PdfOcr => craft_app("pdfcraft")?.offer_for(os, arch),
+            Self::ImageEdit => craft_app("photocraft")?.offer_for(os, arch),
         }
     }
 }
@@ -142,5 +146,15 @@ mod tests {
         assert_eq!(linux.release_url, windows.release_url);
         assert!(goal.offer_for("linux", "aarch64").is_none());
         assert!(goal.offer_for("macos", "x86_64").is_none());
+        let image = CapabilityGoal::ImageEdit
+            .offer_for("windows", "x86_64")
+            .unwrap();
+        assert_eq!(image.name, "PhotoCraft");
+        assert_eq!(image.author, CRAFT_AUTHOR);
+        assert!(image.release_url.contains("photocraft"));
+        assert_eq!(
+            CapabilityGoal::from_key(CapabilityGoal::IMAGE_EDIT_KEY),
+            Some(CapabilityGoal::ImageEdit)
+        );
     }
 }

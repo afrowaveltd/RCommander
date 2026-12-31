@@ -17109,3 +17109,16 @@ prescribed personality/outcomes), long-term model preservation manifests/compati
 environments/restoration requirements respecting licenses and storage policy, keeping resident
 restoration, identity migration and independent model cloning conceptually distinct, and an optional
 household hardware chronicle. See `Docs/TokenHouseFutureArchitecture-2026-12-30.md`.
+#### 2026-12-31 — KIT.2 implemented
+
+KIT.2 capability routing, responsible fallback and missing-tool commissioning are implemented
+and locally verified per [Docs/CapabilityRouting-KIT2-2026-12-31.md](Docs/CapabilityRouting-KIT2-2026-12-31.md):
+provider-neutral capability contracts, deterministic eligibility/ranking, privacy-preserving
+fallback, broker-receipt-backed execution accounting, real local lexicon translation binding,
+missing-capability resolution with reviewed acquisition proposals, consent-gated Workshop Tasks
+with digest-bound verification/registration and distribution scope isolation, typed external
+capability Task, owner CLI and localized Workplace capability panel. The KIT.1 production
+integration review corrections (real compact provider context, accurate Use/metrics accounting,
+benchmark accuracy/effects/coverage and localization/Order scope) are included. Extension points
+remain additive and reuse existing Tasks, broker, policy, Order and toolkit infrastructure.
+CORE.UX remains planned only; no release was published.

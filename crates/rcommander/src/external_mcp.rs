@@ -573,6 +573,7 @@ impl ExternalMcpServer {
                         "project_ref",
                         "workspace_ref",
                         "toolkit_request",
+                        "capability_request",
                     ],
                 )?;
                 let credentials = parse_credentials(map)?;
@@ -601,6 +602,20 @@ impl ExternalMcpServer {
                                 ExternalSessionError::new(
                                     "invalid_arguments",
                                     "toolkit_request contains invalid or unknown fields.",
+                                )
+                            })?,
+                        ),
+                    },
+                    capability: match map.get("capability_request") {
+                        None => None,
+                        Some(value) => Some(
+                            serde_json::from_value::<
+                                rc_runtime::capability_workshop::CapabilityTaskRequest,
+                            >(value.clone())
+                            .map_err(|_| {
+                                ExternalSessionError::new(
+                                    "invalid_arguments",
+                                    "capability_request contains invalid or unknown fields.",
                                 )
                             })?,
                         ),

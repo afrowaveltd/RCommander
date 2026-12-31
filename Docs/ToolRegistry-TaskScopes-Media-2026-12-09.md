@@ -370,3 +370,12 @@ Owner intent: maximal useful breadth through cooperation and optional
 extensions; minimal resource requirements; no artificial friction or
 commercial dependency. Capability breadth is a direction, not a promise of
 unlimited technical ability.
+## KIT.2 capability contracts (2026-12-31)
+
+`CapabilityIndex`/toolkit discovery remains the single tool catalogue. KIT.2 adds semantic
+capability contracts and provider adapters in `rc-runtime::capability_routing` plus registered
+workshop capabilities emitted as ordinary catalogue records (`workshop_capability__...`); there
+is no second registry. Provider declarations include schemas/revisions, readiness, locality and
+verified-local-only, effects, permissions, network/cost/resource metadata, provenance/licence and
+compatibility; unknown values remain unknown. See
+[CapabilityRouting-KIT2-2026-12-31.md](CapabilityRouting-KIT2-2026-12-31.md).
