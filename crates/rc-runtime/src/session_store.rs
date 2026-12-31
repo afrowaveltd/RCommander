@@ -28,7 +28,7 @@ use std::time::Duration;
 pub const SESSION_DATABASE_FILE: &str = "session.sqlite3";
 
 /// Schema version written and understood by this build.
-pub const SESSION_SCHEMA_VERSION: u32 = 14;
+pub const SESSION_SCHEMA_VERSION: u32 = 15;
 
 /// Maximum number of records returned by one bounded page query.
 pub const MAX_PAGE_LIMIT: usize = 200;
@@ -1481,6 +1481,54 @@ CREATE TABLE IF NOT EXISTS order_event_acks (
     updated_at INTEGER NOT NULL,
     PRIMARY KEY (order_id, principal_id)
 );
+"#,
+    },
+    Migration {
+        version: 15,
+        sql: r#"
+CREATE TABLE IF NOT EXISTS order_documents (
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    doc_key TEXT NOT NULL,
+    doc_id TEXT NOT NULL UNIQUE,
+    path TEXT NOT NULL,
+    template_version INTEGER NOT NULL,
+    template_variant TEXT NOT NULL,
+    state TEXT NOT NULL,
+    artifact_id TEXT,
+    updated_at INTEGER NOT NULL,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    PRIMARY KEY (order_id, doc_key),
+    UNIQUE (order_id, path),
+    CHECK (length(doc_key) > 0),
+    CHECK (length(path) > 0),
+    CHECK (template_version >= 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_documents_order
+    ON order_documents(order_id, doc_key ASC);
+CREATE TABLE IF NOT EXISTS order_issues (
+    id TEXT PRIMARY KEY NOT NULL,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+    kind TEXT NOT NULL,
+    status TEXT NOT NULL,
+    title TEXT NOT NULL,
+    owner_id TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    resolved_at INTEGER,
+    record_revision INTEGER NOT NULL,
+    record_digest TEXT NOT NULL,
+    record_json TEXT NOT NULL,
+    CHECK (length(id) > 0),
+    CHECK (length(title) > 0),
+    CHECK (record_revision > 0),
+    CHECK (json_valid(record_json))
+);
+CREATE INDEX IF NOT EXISTS idx_order_issues_order
+    ON order_issues(order_id, kind, status, created_at ASC, id ASC);
 "#,
     },
 ];

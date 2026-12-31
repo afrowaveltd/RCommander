@@ -39,10 +39,11 @@ use rc_runtime::memory::{
     MemoryShareScope, OfferRequest, SqliteMemoryService, UpdateAlbumRequest,
 };
 use rc_runtime::orders::{
-    AddCommentRequest, AddDecisionRequest, AssignmentChangeRequest, CreateOrderRequest,
+    AddCommentRequest, AddDecisionRequest, AddIssueRequest, AssignmentChangeRequest,
+    CreateOrderRequest, DocumentConflictResolution, DocumentTemplateVariant,
     InviteParticipantRequest, OrderActor, OrderCapability, OrderError, OrderEventQuery,
-    OrderOutcome, OrderRole, OrderService, RecordTaskEvidenceRequest, SubmitTaskRequest,
-    WriteArtifactRequest,
+    OrderIssueKind, OrderIssueStatus, OrderOutcome, OrderRole, OrderService,
+    RecordTaskEvidenceRequest, SubmitTaskRequest, UpdateIssueRequest, WriteArtifactRequest,
 };
 use rc_runtime::residence::{
     DoorSettings, DoorState, ResidenceService, ResidentKind, ResidentState, RoomUpdateRequest,
@@ -2272,6 +2273,22 @@ impl ExternalMcpServer {
                 "body",
                 "alternatives",
                 "unresolved",
+                "document_key",
+                "section",
+                "conflict_id",
+                "resolution",
+                "template_variant",
+                "block_id",
+                "max_bytes",
+                "issue_id",
+                "owner_id",
+                "what_attempted",
+                "prevents_progress",
+                "evidence",
+                "assistance_needed",
+                "clear_owner",
+                "status",
+                "resolution_note",
             ],
         )?;
         let credentials = parse_credentials(map)?;
@@ -2288,6 +2305,10 @@ impl ExternalMcpServer {
             "comment_list",
             "task_list",
             "export",
+            "document_list",
+            "document_read",
+            "document_handover",
+            "issue_list",
         ];
         let manage = [
             "create",
@@ -2317,13 +2338,24 @@ impl ExternalMcpServer {
             "checkpoint",
             "handoff",
             "takeover",
+            "document_create",
+            "document_write",
+            "document_sync",
+            "document_sync_all",
+            "document_remove",
+            "document_resolve_conflict",
+            "document_reset_block",
+            "document_upgrade_template",
+            "issue_add",
+            "issue_update",
+            "issue_set_status",
         ]
         .contains(&action.as_str())
         {
             AgentToolPermission::ExternalOrdersParticipate
         } else {
             return Err(invalid(format!(
-                "unknown orders action `{action}`; expected list, get, events, ack_events, create, activate, pause, resume, complete, cancel, record_technical_failure, invite, remove_participant, request_change, accept_change, reject_change, artifact_list, artifact_read, artifact_write, artifact_diff, comment_add, comment_list, decision_add, task_submit, task_list, task_transition, task_evidence, checkpoint, handoff, takeover or export"
+                "unknown orders action `{action}`; expected list, get, events, ack_events, create, activate, pause, resume, complete, cancel, record_technical_failure, invite, remove_participant, request_change, accept_change, reject_change, artifact_list, artifact_read, artifact_write, artifact_diff, comment_add, comment_list, decision_add, task_submit, task_list, task_transition, task_evidence, checkpoint, handoff, takeover, export, document_list, document_read, document_handover, document_create, document_write, document_sync, document_sync_all, document_remove, document_resolve_conflict, document_reset_block, document_upgrade_template, issue_list, issue_add, issue_update or issue_set_status"
             )));
         };
         let actor = self.order_actor(&credentials, permission, now)?;
@@ -2638,6 +2670,193 @@ impl ExternalMcpServer {
                     &order_id()?,
                     note,
                     opt_string(map, "pending_next_step")?,
+                    now,
+                ))
+            }
+            "document_list" => order_result(self.orders.list_documents(&actor, &order_id()?)),
+            "document_read" => {
+                let key = required_string(map, "document_key")?;
+                let section = opt_string(map, "section")?;
+                order_result(self.orders.read_document(
+                    &actor,
+                    &order_id()?,
+                    &key,
+                    section.as_deref(),
+                    now,
+                ))
+            }
+            "document_handover" => {
+                let max_bytes = opt_i64(map, "max_bytes")?.map(|value| value.max(0) as usize);
+                order_result(self.orders.document_handover_brief(
+                    &actor,
+                    &order_id()?,
+                    max_bytes,
+                    now,
+                ))
+            }
+            "document_create" => {
+                let key = required_string(map, "document_key")?;
+                let variant = match opt_string(map, "template_variant")? {
+                    Some(value) => Some(
+                        DocumentTemplateVariant::parse(&value)
+                            .ok_or_else(|| invalid("unknown template_variant".into()))?,
+                    ),
+                    None => None,
+                };
+                order_result(
+                    self.orders
+                        .create_document(&actor, &order_id()?, &key, variant, now),
+                )
+            }
+            "document_write" => {
+                let key = required_string(map, "document_key")?;
+                let expected = opt_i64(map, "expected_revision")?.ok_or_else(|| {
+                    invalid("`expected_revision` is required for document_write.".into())
+                })?;
+                if expected < 0 {
+                    return Err(invalid("`expected_revision` must not be negative.".into()));
+                }
+                let content = required_string_or_empty(map, "content")?;
+                order_result(self.orders.write_document(
+                    &actor,
+                    &order_id()?,
+                    &key,
+                    &content,
+                    expected as u64,
+                    opt_string(map, "summary")?,
+                    now,
+                ))
+            }
+            "document_sync" => {
+                let key = required_string(map, "document_key")?;
+                order_result(self.orders.sync_document(&actor, &order_id()?, &key, now))
+            }
+            "document_sync_all" => {
+                order_result(self.orders.sync_documents(&actor, &order_id()?, now))
+            }
+            "document_remove" => {
+                let key = required_string(map, "document_key")?;
+                order_result(self.orders.remove_document(
+                    &actor,
+                    &order_id()?,
+                    &key,
+                    opt_string(map, "reason")?,
+                    now,
+                ))
+            }
+            "document_resolve_conflict" => {
+                let key = required_string(map, "document_key")?;
+                let conflict_id = required_string(map, "conflict_id")?;
+                let resolution =
+                    DocumentConflictResolution::parse(&required_string(map, "resolution")?)
+                        .ok_or_else(|| {
+                            invalid("resolution must be accept_generated or keep_manual".into())
+                        })?;
+                order_result(self.orders.resolve_document_conflict(
+                    &actor,
+                    &order_id()?,
+                    &key,
+                    &conflict_id,
+                    resolution,
+                    now,
+                ))
+            }
+            "document_reset_block" => {
+                let key = required_string(map, "document_key")?;
+                let block_id = required_string(map, "block_id")?;
+                let expected = opt_i64(map, "expected_revision")?
+                    .ok_or_else(|| invalid("`expected_revision` is required.".into()))?;
+                if expected < 0 {
+                    return Err(invalid("`expected_revision` must not be negative.".into()));
+                }
+                order_result(self.orders.reset_document_block(
+                    &actor,
+                    &order_id()?,
+                    &key,
+                    &block_id,
+                    expected as u64,
+                    now,
+                ))
+            }
+            "document_upgrade_template" => {
+                let key = required_string(map, "document_key")?;
+                let expected = opt_i64(map, "expected_revision")?
+                    .ok_or_else(|| invalid("`expected_revision` is required.".into()))?;
+                if expected < 0 {
+                    return Err(invalid("`expected_revision` must not be negative.".into()));
+                }
+                order_result(self.orders.upgrade_document_template(
+                    &actor,
+                    &order_id()?,
+                    &key,
+                    expected as u64,
+                    now,
+                ))
+            }
+            "issue_list" => order_result(self.orders.list_issues(&actor, &order_id()?)),
+            "issue_add" => {
+                let kind = OrderIssueKind::parse(&required_string(map, "kind")?)
+                    .ok_or_else(|| invalid("issue kind must be question or blocker".into()))?;
+                order_result(self.orders.add_issue(
+                    &actor,
+                    &order_id()?,
+                    AddIssueRequest {
+                        kind,
+                        title: required_string(map, "title")?,
+                        body: required_string(map, "body")?,
+                        what_attempted: opt_string(map, "what_attempted")?,
+                        prevents_progress: opt_string(map, "prevents_progress")?,
+                        evidence: opt_string(map, "evidence")?,
+                        assistance_needed: opt_string(map, "assistance_needed")?,
+                        alternatives: opt_string(map, "alternatives")?,
+                        owner_id: opt_string(map, "owner_id")?,
+                    },
+                    now,
+                ))
+            }
+            "issue_update" => {
+                let issue_id = required_string(map, "issue_id")?;
+                let expected = opt_i64(map, "expected_revision")?
+                    .ok_or_else(|| invalid("`expected_revision` is required.".into()))?;
+                if expected < 1 {
+                    return Err(invalid("`expected_revision` must be at least 1.".into()));
+                }
+                order_result(self.orders.update_issue(
+                    &actor,
+                    &order_id()?,
+                    &issue_id,
+                    expected as u64,
+                    UpdateIssueRequest {
+                        title: opt_string(map, "title")?,
+                        body: opt_string(map, "body")?,
+                        what_attempted: opt_string(map, "what_attempted")?,
+                        prevents_progress: opt_string(map, "prevents_progress")?,
+                        evidence: opt_string(map, "evidence")?,
+                        assistance_needed: opt_string(map, "assistance_needed")?,
+                        alternatives: opt_string(map, "alternatives")?,
+                        owner_id: opt_string(map, "owner_id")?,
+                        clear_owner: opt_bool(map, "clear_owner")?.unwrap_or(false),
+                    },
+                    now,
+                ))
+            }
+            "issue_set_status" => {
+                let issue_id = required_string(map, "issue_id")?;
+                let expected = opt_i64(map, "expected_revision")?
+                    .ok_or_else(|| invalid("`expected_revision` is required.".into()))?;
+                if expected < 1 {
+                    return Err(invalid("`expected_revision` must be at least 1.".into()));
+                }
+                let status = OrderIssueStatus::parse(&required_string(map, "status")?)
+                    .ok_or_else(|| invalid("unknown issue status".into()))?;
+                let note = opt_string(map, "resolution_note")?.or(opt_string(map, "note")?);
+                order_result(self.orders.set_issue_status(
+                    &actor,
+                    &order_id()?,
+                    &issue_id,
+                    expected as u64,
+                    status,
+                    note,
                     now,
                 ))
             }

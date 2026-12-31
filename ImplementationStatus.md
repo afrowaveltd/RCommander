@@ -22591,3 +22591,59 @@ private profile was accessed).
 - Deferred: ORD.2/ORD.3/KIT.1/KIT.2/CORE.UX; binary artifacts, full UI change composer, billing
   ledger, animated visualization; orders excluded from household packages by design. No release
   published.
+
+## 2026-12-31 — ORD.2 Standard Order documents, templates and durable documentation (implemented)
+
+- Domain `rc-runtime/src/orders/docs/{mod,markdown,render,tests}.rs` and
+  `orders/issues.rs` over the ORD.1 shared drawer and session database schema v15 (additive
+  `order_documents` rows; unique `(order_id, doc_key)`); no second editor/task engine/permission
+  authority/database/inference path. Ten standard documents: essential `Assignment.md`,
+  `ImplementationPlan.md`, `ImplementationStatus.md`, `Decisions.md`, `Issues.md`,
+  `DevelopmentHandoff.md`; optional `README.md`, `ChangeLog.md`, `ImpactAnalysis.md`,
+  `TestPlan.md`. Deterministic template variants software/translation/general, template version 1,
+  additive upgrades, essential/optional requirement metadata, and availability states
+  available/not_created/removed_intentionally. STATUS/TASKS/RESULTS responsibilities are projected
+  into `ImplementationStatus.md` and `Decisions.md`; no duplicate files.
+- Idempotent initialization (repeated, partial, concurrent, restart-safe), explicit recovery of
+  missing standard documents, intentional-removal tracking without automatic recreation, manual
+  and user-created content preservation, optimistic expected-revision writes, safe relative paths,
+  Unicode/RTL and 512 KiB text bounds.
+- Authoritative state and synchronization contract: structured order state (lifecycle, assignment,
+  participants, tasks/evidence, decisions, structured issues, checkpoints) is authoritative;
+  participant-authored Markdown outside managed blocks is authoritative for narrative notes;
+  managed blocks delimited by `<!-- rcommander:managed:begin block="…" -->` /
+  `<!-- rcommander:managed:end -->` are generated projections. Clean blocks refresh in place;
+  external edits create explicit conflicts and are never silently overwritten.
+  `accept_generated` regenerates and moves manual content into `## Reconciled manual notes`;
+  `keep_manual` freezes an explicit override; `reset_block` with expected revision returns to the
+  projection. Synchronization triggered by structured mutations and explicit sync operations;
+  artifact writes reuse ORD.1 `write_artifact_inner` (atomic temp-file + verified object) and
+  sealed metadata transactions; crash between artifact commit and metadata update heals the
+  block baseline without a false conflict (verified by an interrupted-sync test).
+- Structured contributions: `OrderIssue` with stable `iss:` ids, kinds question/blocker, statuses
+  open/answered/resolved/closed, blocker fields (what_attempted, prevents_progress, evidence,
+  assistance_needed, alternatives), optional owner identity, resolution/answer and closure notes
+  retained as history, attribution/time and record revisions; blockers never fail/cancel an
+  order. `OrderService` typed methods; owner CLI `orders docs…`, `doc-*`, `handover-brief`,
+  `issues`, `issue-*` (mutations confirm-gated); MCP `rc_order` document/issue actions under the
+  existing 30 tools / unchanged permission catalog and action-scoped observe/participate checks;
+  native Workplace document list/editor/conflict/template/override/handover/issue UI with
+  EN/CS/AR keys in both byte-identical locale trees. Document/issue content remains `data_only`;
+  unauthorized actors get `order_not_found`; order scope excludes residence/mail/personal
+  memory/credentials/other customers; no inference or automatic agent wake-up.
+- Acceptance evidence: `rc-runtime orders::docs::tests` 9/9 and `orders::tests` 5/5 (including the
+  updated event-count assertion for additive document events; household 18/18); `rcommander`
+  `model::orders::tests` 2/2, `ui::orders_view::tests` 1/1, `i18n_keys` 5/5, `orders_cli` 1/1,
+  `orders_docs_cli` 1/1 (separate-process owner CLI end-to-end), and
+  `external_sessions_mcp` order tests 2/2 (ORD.1 workspace + ORD.2
+  documents/issues/conflicts/restart with four remote sessions); locale trees byte-identical.
+- Local Windows 11 validation (2026-12-31, `--locked --offline`): `cargo fmt --all --check` exit 0; clippy `--locked --offline --workspace --all-targets -- -D warnings` exit 0; workspace tests 97 suites / 4 916 passed / 0 failed / 45 ignored; all-targets 83 suites / 4 893 passed / 0 failed / 45 ignored; `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0 (cross-check only; the first `--offline` attempt needed the missing `windows_x86_64_gnu` std crate fetched with an unchanged `Cargo.lock`); release build exit 0 (5m 46s). Focused runs: `rc-runtime orders::docs::tests` 9/9, `orders::tests` 5/5, `household::tests` 18/18; `rcommander model::orders::tests` 2/2, `ui::orders_view::tests` 1/1, `i18n_keys` 5/5, `orders_cli` 1/1, `orders_docs_cli` 1/1, `external_sessions_mcp` order tests 2/2; locale trees byte-identical.
+- Hosted GitHub CI and PR/merge record: Pending hosted Quality gates on the ORD.2 PR; recorded after the run.
+- Documentation: `Docs/Orders-ORD2-2026-12-31.md` (new); updates to
+  `Docs/Workplace/Orders-and-Tooling-2026-12-30.md`, `Docs/Workplace/README.md`,
+  `Docs/ExternalSessions-2E5-2026-12-28.md`, `ImplementationPlan.md`,
+  `DevelopmentHandoff.md`. No release published.
+- Deferred/known limitations: additive template upgrades only; whole-document bounded Workplace
+  editor (section-scoped reads via service/CLI/MCP); no automatic summarization, autonomous
+  assignment, publication, federation, postal/Parcel Box, billing/rewards, personal-memory
+  ingestion or paid inference. Orders stay outside household packages by design.

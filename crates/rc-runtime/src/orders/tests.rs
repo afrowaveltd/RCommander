@@ -1139,7 +1139,14 @@ fn order_event_replay_is_bounded_and_acknowledgement_is_monotonic() {
             },
         )
         .unwrap();
-    assert_eq!(full.events.len(), 6);
+    assert_eq!(
+        full.events
+            .iter()
+            .filter(|event| event.kind == "comment_added")
+            .count(),
+        4
+    );
+    assert!(full.events.len() >= 6);
     assert!(!full.has_more);
     assert_eq!(
         fx.service

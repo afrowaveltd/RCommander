@@ -3415,3 +3415,514 @@ fn separate_process_order_workspace_is_isolated_revocable_and_recovers_after_res
     );
     assert!(err, "{still_revoked}");
 }
+fn tamper_managed_block_for_mcp(content: &str, block_id: &str, new_inner: &str) -> String {
+    let begin = format!("<!-- rcommander:managed:begin block=\"{block_id}\" -->");
+    let start = content.find(&begin).expect("managed begin marker");
+    let inner_start = start + begin.len() + 1;
+    let end_marker = "<!-- rcommander:managed:end -->";
+    let end_rel = content[inner_start..]
+        .find(end_marker)
+        .expect("managed end marker");
+    let end = inner_start + end_rel;
+    format!(
+        "{}{}\n{}\n{}",
+        &content[..start],
+        begin,
+        new_inner.trim_end_matches('\n'),
+        &content[end..]
+    )
+}
+
+#[test]
+fn separate_process_order_documents_issues_sync_conflicts_and_restart() {
+    let profile = tempfile::tempdir().unwrap();
+    let mut client = McpProcess::start(profile.path());
+    client.initialize();
+    let alpha_perms = [
+        "external.orders.observe",
+        "external.orders.participate",
+        "external.orders.manage",
+    ];
+    let worker_perms = ["external.orders.observe", "external.orders.participate"];
+    let (_, alpha) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "doc-alpha",
+        "doc-alpha-1",
+        "customer.alpha",
+        "Alpha requester",
+        "model-one",
+        &alpha_perms,
+    );
+    let (_, worker) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "doc-worker",
+        "doc-worker-1",
+        "agent.worker",
+        "Worker",
+        "model-one",
+        &worker_perms,
+    );
+    let (_, beta) = request_and_approve_residence_session(
+        &mut client,
+        profile.path(),
+        "doc-beta",
+        "doc-beta-1",
+        "customer.beta",
+        "Beta requester",
+        "model-two",
+        &alpha_perms,
+    );
+    let (order, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "create",
+            "title": "Překlad příručky — ترجمة الدليل",
+            "description": "Czech and Arabic translation with glossary.",
+            "assignment": "Translate the handbook into Czech and Arabic; keep terminology consistent.",
+            "acceptance_criteria": ["Terminology reviewed"]
+        }),
+    );
+    assert!(!err, "{order}");
+    let a_id = order["order"]["id"].as_str().unwrap().to_string();
+    let (activated, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "activate", "order_id": a_id}),
+    );
+    assert!(!err, "{activated}");
+    let (invited, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "invite", "order_id": a_id, "principal_id": "agent.worker", "role": "worker"}),
+    );
+    assert!(!err, "{invited}");
+    // First initialization: essentials exist, optional documents are not cluttered into a small
+    // order, and the translation template is selected deterministically.
+    let (docs, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_list", "order_id": a_id}),
+    );
+    assert!(!err, "{docs}");
+    let docs = docs.as_array().unwrap();
+    assert_eq!(docs.len(), 10);
+    let assignment = docs
+        .iter()
+        .find(|doc| doc["doc_key"] == "assignment")
+        .unwrap();
+    assert_eq!(assignment["availability"], "available");
+    assert_eq!(assignment["template_version"], 1);
+    assert_eq!(assignment["template_variant"], "translation");
+    assert_eq!(
+        docs.iter()
+            .find(|doc| doc["doc_key"] == "test_plan")
+            .unwrap()["availability"],
+        "not_created"
+    );
+    assert_eq!(
+        docs.iter().find(|doc| doc["doc_key"] == "readme").unwrap()["availability"],
+        "not_created"
+    );
+    let (plan, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "implementation_plan"}),
+    );
+    assert!(!err, "{plan}");
+    assert!(
+        plan["content"]
+            .as_str()
+            .unwrap()
+            .contains("Glossary and terminology")
+    );
+    let (section, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "assignment", "section": "assignment"}),
+    );
+    assert!(!err, "{section}");
+    assert_eq!(section["section"], "assignment");
+    assert!(
+        section["content"]
+            .as_str()
+            .unwrap()
+            .contains("Překlad příručky")
+    );
+    // Stale write revision is refused; valid write preserves Unicode/RTL editable content.
+    let (view, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "assignment"}),
+    );
+    assert!(!err, "{view}");
+    let rev = view["summary"]["artifact_revision"].as_u64().unwrap();
+    let (stale, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "document_write", "order_id": a_id, "document_key": "assignment",
+            "content": view["content"].as_str().unwrap(), "expected_revision": rev + 50
+        }),
+    );
+    assert!(err, "stale document write must be refused: {stale}");
+    assert!(stale.to_string().contains("order_artifact_conflict"));
+    let edited = format!(
+        "{}\n## Poznámky\n\nČeský text — العربية ترجمة — 中文 — 😀\n",
+        view["content"].as_str().unwrap()
+    );
+    let (written, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "document_write", "order_id": a_id, "document_key": "assignment",
+            "content": edited, "expected_revision": rev, "summary": "unicode notes"
+        }),
+    );
+    assert!(!err, "{written}");
+    assert!(written["content"].as_str().unwrap().contains("العربية"));
+    // Structured question and blocker are contributed by the worker, visible in Issues.md, and
+    // never fail/cancel the order.
+    let (question, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "issue_add", "order_id": a_id, "kind": "question",
+            "title": "Which date format is canonical?", "body": "ISO or local dates?",
+            "what_attempted": "Compared sample rows", "evidence": "artifact:notes/samples.txt",
+            "assistance_needed": "Requester decision", "owner_id": "customer.alpha"
+        }),
+    );
+    assert!(!err, "{question}");
+    let q_id = question["id"].as_str().unwrap().to_string();
+    let (issues_doc, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "issues"}),
+    );
+    assert!(!err, "{issues_doc}");
+    assert!(issues_doc["content"].as_str().unwrap().contains(&q_id));
+    assert!(
+        issues_doc["content"]
+            .as_str()
+            .unwrap()
+            .contains("Which date format is canonical?")
+    );
+    let (updated, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "issue_update", "order_id": a_id, "issue_id": q_id,
+            "expected_revision": 1, "body": "ISO-8601 or local dates in legacy rows?"
+        }),
+    );
+    assert!(!err, "{updated}");
+    assert_eq!(updated["record_revision"], 2);
+    let (answered, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "issue_set_status", "order_id": a_id, "issue_id": q_id,
+            "expected_revision": 2, "status": "answered", "resolution_note": "ISO-8601 UTC is canonical"
+        }),
+    );
+    assert!(!err, "{answered}");
+    assert_eq!(answered["status"], "answered");
+    let (blocker, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "issue_add", "order_id": a_id, "kind": "blocker",
+            "title": "Reference glossary is missing", "body": "No glossary was supplied.",
+            "what_attempted": "Searched the shared drawer", "prevents_progress": "Cannot finalize terminology",
+            "evidence": "artifact:notes/search.txt", "assistance_needed": "Requester glossary or approval to propose one",
+            "alternatives": "Draft a glossary for review"
+        }),
+    );
+    assert!(!err, "{blocker}");
+    let b_id = blocker["id"].as_str().unwrap().to_string();
+    let (resolved, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "issue_set_status", "order_id": a_id, "issue_id": b_id,
+            "expected_revision": 1, "status": "resolved", "resolution_note": "Glossary supplied"
+        }),
+    );
+    assert!(!err, "{resolved}");
+    let (issues_doc, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "issues"}),
+    );
+    assert!(!err, "{issues_doc}");
+    assert!(
+        issues_doc["content"]
+            .as_str()
+            .unwrap()
+            .contains("ISO-8601 UTC is canonical")
+    );
+    assert!(
+        issues_doc["content"]
+            .as_str()
+            .unwrap()
+            .contains("What was attempted")
+    );
+    assert!(
+        issues_doc["content"]
+            .as_str()
+            .unwrap()
+            .contains("Glossary supplied")
+    );
+    let (order_now, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "get", "order_id": a_id}),
+    );
+    assert!(!err, "{order_now}");
+    assert_eq!(order_now["order"]["state"], "active");
+    assert!(order_now["order"]["outcome"].is_null());
+    // External edit inside a managed block is detected, preserved, frozen as explicit override,
+    // never silently overwritten on later synchronization, and recoverable by explicit reset.
+    let (view, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "assignment"}),
+    );
+    assert!(!err, "{view}");
+    let rev = view["summary"]["artifact_revision"].as_u64().unwrap();
+    let tampered = tamper_managed_block_for_mcp(
+        view["content"].as_str().unwrap(),
+        "assignment",
+        "MANUAL MCP OVERRIDE",
+    );
+    let (raw, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "artifact_write", "order_id": a_id, "path": "Assignment.md",
+            "content": tampered, "expected_revision": rev, "summary": "external editor"
+        }),
+    );
+    assert!(!err, "{raw}");
+    let (sync, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "document_sync", "order_id": a_id, "document_key": "assignment"}),
+    );
+    assert!(!err, "{sync}");
+    assert_eq!(sync["changed"], false);
+    assert_eq!(sync["open_conflicts"], 1);
+    assert!(
+        sync["preserved_blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "assignment")
+    );
+    let (conflicted, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "assignment"}),
+    );
+    assert!(!err, "{conflicted}");
+    let conflict_id = conflicted["conflicts"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        conflicted["content"]
+            .as_str()
+            .unwrap()
+            .contains("MANUAL MCP OVERRIDE")
+    );
+    let (kept, err) = order_call(
+        &mut client,
+        &worker,
+        json!({
+            "action": "document_resolve_conflict", "order_id": a_id, "document_key": "assignment",
+            "conflict_id": conflict_id, "resolution": "keep_manual"
+        }),
+    );
+    assert!(!err, "{kept}");
+    assert!(
+        kept["summary"]["overridden_blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "assignment")
+    );
+    let (paused, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "pause", "order_id": a_id, "note": "review"}),
+    );
+    assert!(!err, "{paused}");
+    let (after_pause, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "assignment"}),
+    );
+    assert!(!err, "{after_pause}");
+    assert!(
+        after_pause["content"]
+            .as_str()
+            .unwrap()
+            .contains("MANUAL MCP OVERRIDE")
+    );
+    let reset_rev = after_pause["summary"]["artifact_revision"]
+        .as_u64()
+        .unwrap();
+    let (reset, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({
+            "action": "document_reset_block", "order_id": a_id, "document_key": "assignment",
+            "block_id": "assignment", "expected_revision": reset_rev
+        }),
+    );
+    assert!(!err, "{reset}");
+    assert!(
+        reset["content"]
+            .as_str()
+            .unwrap()
+            .contains("Překlad příručky")
+    );
+    assert!(
+        !reset["content"]
+            .as_str()
+            .unwrap()
+            .contains("MANUAL MCP OVERRIDE")
+    );
+    assert!(
+        reset["summary"]["overridden_blocks"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    // Optional document lifecycle: create, intentional remove, no automatic recreation, explicit restore.
+    let (readme, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_create", "order_id": a_id, "document_key": "readme"}),
+    );
+    assert!(!err, "{readme}");
+    let (removed, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_remove", "order_id": a_id, "document_key": "readme", "reason": "small order"}),
+    );
+    assert!(!err, "{removed}");
+    assert_eq!(removed["availability"], "removed_intentionally");
+    let (sync_all, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_sync_all", "order_id": a_id}),
+    );
+    assert!(!err, "{sync_all}");
+    let (docs, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_list", "order_id": a_id}),
+    );
+    assert!(!err, "{docs}");
+    assert_eq!(
+        docs.as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["doc_key"] == "readme")
+            .unwrap()["availability"],
+        "removed_intentionally"
+    );
+    let (restored, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "document_create", "order_id": a_id, "document_key": "readme"}),
+    );
+    assert!(!err, "{restored}");
+    // Cross-order isolation: beta's private order and its documents are invisible to alpha/worker.
+    let (beta_order, err) = order_call(
+        &mut client,
+        &beta,
+        json!({
+            "action": "create", "title": "Beta secret order",
+            "description": "BETA_DOCUMENT_SECRET", "assignment": "Private beta work."
+        }),
+    );
+    assert!(!err, "{beta_order}");
+    let b_order_id = beta_order["order"]["id"].as_str().unwrap().to_string();
+    for (creds, name) in [(&alpha, "alpha"), (&worker, "worker")] {
+        let (denied, err) = order_call(
+            &mut client,
+            creds,
+            json!({"action": "document_list", "order_id": b_order_id}),
+        );
+        assert!(err, "{name} must not see beta documents: {denied}");
+        assert!(denied.to_string().contains("order_not_found"));
+        assert!(!denied.to_string().contains("BETA_DOCUMENT_SECRET"));
+    }
+    // Handover brief and export carry documentation and issues, bounded and scoped.
+    let (brief, err) = order_call(
+        &mut client,
+        &worker,
+        json!({"action": "document_handover", "order_id": a_id, "max_bytes": 1500}),
+    );
+    assert!(!err, "{brief}");
+    assert!(brief["content"].as_str().unwrap().contains(&a_id));
+    assert!(brief["content"].as_str().unwrap().len() <= 1800);
+    let (exported, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "export", "order_id": a_id}),
+    );
+    assert!(!err, "{exported}");
+    let export_text = exported.to_string();
+    assert_eq!(exported["documents"].as_array().unwrap().len(), 10);
+    assert!(export_text.contains("Překlad příručky"));
+    assert!(export_text.contains("العربية"));
+    assert!(export_text.contains(&q_id));
+    assert!(!export_text.contains("BETA_DOCUMENT_SECRET"));
+    // Document/issue operations created no tasks and did not wake any inference provider.
+    let (tasks, err) = order_call(
+        &mut client,
+        &alpha,
+        json!({"action": "task_list", "order_id": a_id}),
+    );
+    assert!(!err, "{tasks}");
+    assert!(tasks.as_array().unwrap().is_empty());
+    // Restart the separate process: documents, conflicts/overrides, issues and isolation persist.
+    drop(client);
+    let mut restarted = McpProcess::start(profile.path());
+    restarted.initialize();
+    let (reconnected, err) =
+        restarted.tool("rc_session_status", merge_credentials(json!({}), &worker));
+    assert!(!err, "{reconnected}");
+    let (after_restart, err) = order_call(
+        &mut restarted,
+        &worker,
+        json!({"action": "document_read", "order_id": a_id, "document_key": "issues"}),
+    );
+    assert!(!err, "{after_restart}");
+    assert!(
+        after_restart["content"]
+            .as_str()
+            .unwrap()
+            .contains("ISO-8601 UTC is canonical")
+    );
+    let (docs_after, err) = order_call(
+        &mut restarted,
+        &worker,
+        json!({"action": "document_list", "order_id": a_id}),
+    );
+    assert!(!err, "{docs_after}");
+    assert_eq!(docs_after.as_array().unwrap().len(), 10);
+    let (still_denied, err) = order_call(
+        &mut restarted,
+        &worker,
+        json!({"action": "document_read", "order_id": b_order_id, "document_key": "assignment"}),
+    );
+    assert!(err, "{still_denied}");
+    assert!(still_denied.to_string().contains("order_not_found"));
+}

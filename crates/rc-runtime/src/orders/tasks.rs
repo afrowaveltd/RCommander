@@ -247,6 +247,7 @@ impl OrderService {
             let _ = self.store.delete_task(&task_id);
             return Err(error);
         }
+        self.sync_documents_best_effort(actor, order_id, now);
         self.load_order_task_view(actor, order_id, &task_id)
     }
 
@@ -337,6 +338,7 @@ impl OrderService {
             Ok(())
         })?;
         let _ = order;
+        self.sync_documents_best_effort(actor, order_id, now);
         self.load_order_task_view(actor, order_id, task_id)
     }
 
@@ -423,6 +425,7 @@ impl OrderService {
             )?;
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         Ok(OrderEvidenceReceipt {
             evidence,
             order_id: order_id.to_string(),

@@ -8,9 +8,11 @@ use crate::household_runtime;
 use rc_core::config::config_dir;
 use rc_runtime::durable_tasks::TaskState;
 use rc_runtime::orders::{
-    AddCommentRequest, AddDecisionRequest, AssignmentChangeRequest, CreateOrderRequest,
-    InviteParticipantRequest, OrderActor, OrderEventQuery, OrderOutcome, OrderRole, OrderService,
-    SubmitTaskRequest, WriteArtifactRequest,
+    AddCommentRequest, AddDecisionRequest, AddIssueRequest, AssignmentChangeRequest,
+    CreateOrderRequest, DocumentConflictResolution, DocumentTemplateVariant,
+    InviteParticipantRequest, OrderActor, OrderEventQuery, OrderIssueKind, OrderIssueStatus,
+    OrderOutcome, OrderRole, OrderService, SubmitTaskRequest, UpdateIssueRequest,
+    WriteArtifactRequest,
 };
 use serde_json::{Value, json};
 
@@ -91,6 +93,20 @@ struct Options {
     after_seq: i64,
     limit: Option<usize>,
     size_bytes: Option<u64>,
+    document_key: Option<String>,
+    section: Option<String>,
+    conflict_id: Option<String>,
+    resolution: Option<String>,
+    template_variant: Option<String>,
+    block_id: Option<String>,
+    max_bytes: Option<usize>,
+    issue_id: Option<String>,
+    owner_id: Option<String>,
+    what_attempted: Option<String>,
+    prevents_progress: Option<String>,
+    evidence: Option<String>,
+    assistance_needed: Option<String>,
+    clear_owner: bool,
     positional: Vec<String>,
 }
 
@@ -214,6 +230,26 @@ fn parse(args: &[String]) -> Result<Options, CliError> {
                         .map_err(|_| CliError::usage("integer"))?,
                 )
             }
+            "--doc-key" | "--document-key" => o.document_key = Some(v("--doc-key")?),
+            "--section" => o.section = Some(v("--section")?),
+            "--conflict-id" => o.conflict_id = Some(v("--conflict-id")?),
+            "--resolution" => o.resolution = Some(v("--resolution")?),
+            "--template-variant" => o.template_variant = Some(v("--template-variant")?),
+            "--block-id" => o.block_id = Some(v("--block-id")?),
+            "--max-bytes" => {
+                o.max_bytes = Some(
+                    v("--max-bytes")?
+                        .parse()
+                        .map_err(|_| CliError::usage("integer"))?,
+                )
+            }
+            "--issue-id" => o.issue_id = Some(v("--issue-id")?),
+            "--owner-id" => o.owner_id = Some(v("--owner-id")?),
+            "--what-attempted" => o.what_attempted = Some(v("--what-attempted")?),
+            "--prevents-progress" => o.prevents_progress = Some(v("--prevents-progress")?),
+            "--evidence" => o.evidence = Some(v("--evidence")?),
+            "--assistance-needed" => o.assistance_needed = Some(v("--assistance-needed")?),
+            "--clear-owner" => o.clear_owner = true,
             other if other.starts_with("--") => {
                 return Err(CliError::usage(format!("unknown option `{other}`")));
             }
@@ -273,7 +309,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         return None;
     }
     let rest = &args[1..];
-    let flags = ["--json", "--confirm"];
+    let flags = ["--json", "--confirm", "--clear-owner"];
     let mut command: Option<String> = None;
     let mut tokens: Vec<String> = Vec::new();
     let mut index = 0;
@@ -300,7 +336,7 @@ pub fn run(args: &[String]) -> Option<i32> {
     let json_output = options.json;
     if matches!(command.as_str(), "help" | "--help" | "-h") {
         println!(
-            "usage: rcommander orders [--json] [--confirm] <command>\n  list | create | show <order> | events <order> | ack <order> <seq> | export <order>\n  activate|pause|resume|complete|cancel <order> | technical-failure <order>\n  invite <order> --principal <id> --role worker|observer|requester | remove <order> --principal <id>\n  request-change <order> | accept-change <order> <change-id> | reject-change <order> <change-id>\n  artifacts <order> | read <order> <path|art:id> [--revision N] | write <order> <path> --content ... --expected-revision N\n  diff <order> <artifact> [--from N --to N] | comment <order> --body ... | comments <order> | decision <order>\n  tasks <order> | task-submit <order> | task-transition <order> <task-id> --state S --expected-task-revision N\n  task-evidence <order> <task-id> | checkpoint|handoff|takeover <order>\nMutations require --confirm. JSON output is always used."
+            "usage: rcommander orders [--json] [--confirm] <command>\n  list | create | show <order> | events <order> | ack <order> <seq> | export <order>\n  activate|pause|resume|complete|cancel <order> | technical-failure <order>\n  invite <order> --principal <id> --role worker|observer|requester | remove <order> --principal <id>\n  request-change <order> | accept-change <order> <change-id> | reject-change <order> <change-id>\n  artifacts <order> | read <order> <path|art:id> [--revision N] | write <order> <path> --content ... --expected-revision N\n  diff <order> <artifact> [--from N --to N] | comment <order> --body ... | comments <order> | decision <order>\n  tasks <order> | task-submit <order> | task-transition <order> <task-id> --state S --expected-task-revision N\n  task-evidence <order> <task-id> | checkpoint|handoff|takeover <order>\n  docs <order> | doc-read <order> <doc-key> [--section S] | doc-create <order> <doc-key> [--template-variant V]\n  doc-write <order> <doc-key> --content ... --expected-revision N | doc-sync <order> [doc-key]\n  doc-remove <order> <doc-key> | doc-resolve <order> <doc-key> <conflict-id> --resolution accept_generated|keep_manual\n  doc-reset-block <order> <doc-key> <block-id> --expected-revision N | doc-upgrade <order> <doc-key> --expected-revision N\n  handover-brief <order> [--max-bytes N] | issues <order> | issue-add <order> --kind question|blocker --title ... --body ...\n  issue-update <order> <issue-id> --expected-revision N ... | issue-status <order> <issue-id> --state S --expected-revision N [--note ...]\nMutations require --confirm. JSON output is always used."
         );
         return Some(0);
     }
@@ -635,6 +671,206 @@ fn execute(service: &OrderService, command: &str, o: &Options) -> Result<Value, 
                 .clone()
                 .ok_or_else(|| CliError::usage("--note is required"))?;
             json!({"ok": true, "data": service.takeover(&actor, &order_id_of(o)?, note, o.pending_next_step.clone(), now)?})
+        }
+        "docs" | "doc-list" | "document-list" => {
+            json!({"ok": true, "data": service.list_documents(&actor, &order_id_of(o)?)?})
+        }
+        "doc-read" | "document-read" => {
+            let id = order_id_of(o)?;
+            let key = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("document key is required"))?;
+            json!({"ok": true, "data": service.read_document(&actor, &id, &key, o.section.as_deref(), now)?})
+        }
+        "doc-create" | "document-create" => {
+            need_confirm(o, "orders doc-create")?;
+            let id = order_id_of(o)?;
+            let key = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("document key is required"))?;
+            let variant = match o.template_variant.as_deref() {
+                Some(value) => Some(
+                    DocumentTemplateVariant::parse(value)
+                        .ok_or_else(|| CliError::usage("unknown template variant"))?,
+                ),
+                None => None,
+            };
+            json!({"ok": true, "data": service.create_document(&actor, &id, &key, variant, now)?})
+        }
+        "doc-write" | "document-write" => {
+            need_confirm(o, "orders doc-write")?;
+            let id = order_id_of(o)?;
+            let key = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("document key is required"))?;
+            let content = if let Some(file) = &o.content_file {
+                let metadata = std::fs::metadata(file)
+                    .map_err(|_| CliError::usage("content file is unavailable"))?;
+                if metadata.len() > 512 * 1024 {
+                    return Err(CliError::usage(
+                        "content file exceeds the 512 KiB document text limit",
+                    ));
+                }
+                std::fs::read_to_string(file)
+                    .map_err(|_| CliError::usage("content file must be UTF-8 text"))?
+            } else {
+                o.content
+                    .clone()
+                    .ok_or_else(|| CliError::usage("--content or --content-file is required"))?
+            };
+            let expected = o
+                .expected_revision
+                .ok_or_else(|| CliError::usage("--expected-revision is required"))?;
+            json!({"ok": true, "data": service.write_document(&actor, &id, &key, &content, expected, o.summary.clone(), now)?})
+        }
+        "doc-sync" | "document-sync" => {
+            need_confirm(o, "orders doc-sync")?;
+            let id = order_id_of(o)?;
+            if let Some(key) = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+            {
+                json!({"ok": true, "data": service.sync_document(&actor, &id, &key, now)?})
+            } else {
+                json!({"ok": true, "data": service.sync_documents(&actor, &id, now)?})
+            }
+        }
+        "doc-remove" | "document-remove" => {
+            need_confirm(o, "orders doc-remove")?;
+            let id = order_id_of(o)?;
+            let key = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("document key is required"))?;
+            json!({"ok": true, "data": service.remove_document(&actor, &id, &key, o.reason.clone(), now)?})
+        }
+        "doc-resolve" | "document-resolve-conflict" => {
+            need_confirm(o, "orders doc-resolve")?;
+            let id = order_id_of(o)?;
+            let key = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("document key is required"))?;
+            let conflict_id = o
+                .conflict_id
+                .clone()
+                .or_else(|| o.positional.get(2).cloned())
+                .ok_or_else(|| CliError::usage("conflict id is required"))?;
+            let resolution = DocumentConflictResolution::parse(
+                o.resolution
+                    .as_deref()
+                    .ok_or_else(|| CliError::usage("--resolution is required"))?,
+            )
+            .ok_or_else(|| CliError::usage("resolution must be accept_generated or keep_manual"))?;
+            json!({"ok": true, "data": service.resolve_document_conflict(&actor, &id, &key, &conflict_id, resolution, now)?})
+        }
+        "doc-reset-block" | "document-reset-block" => {
+            need_confirm(o, "orders doc-reset-block")?;
+            let id = order_id_of(o)?;
+            let key = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("document key is required"))?;
+            let block_id = o
+                .block_id
+                .clone()
+                .or_else(|| o.positional.get(2).cloned())
+                .ok_or_else(|| CliError::usage("block id is required"))?;
+            let expected = o
+                .expected_revision
+                .ok_or_else(|| CliError::usage("--expected-revision is required"))?;
+            json!({"ok": true, "data": service.reset_document_block(&actor, &id, &key, &block_id, expected, now)?})
+        }
+        "doc-upgrade" | "document-upgrade-template" => {
+            need_confirm(o, "orders doc-upgrade")?;
+            let id = order_id_of(o)?;
+            let key = o
+                .document_key
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("document key is required"))?;
+            let expected = o
+                .expected_revision
+                .ok_or_else(|| CliError::usage("--expected-revision is required"))?;
+            json!({"ok": true, "data": service.upgrade_document_template(&actor, &id, &key, expected, now)?})
+        }
+        "handover-brief" | "document-handover" => {
+            let id = order_id_of(o)?;
+            json!({"ok": true, "data": service.document_handover_brief(&actor, &id, o.max_bytes, now)?})
+        }
+        "issues" | "issue-list" => {
+            json!({"ok": true, "data": service.list_issues(&actor, &order_id_of(o)?)?})
+        }
+        "issue-add" => {
+            need_confirm(o, "orders issue-add")?;
+            let id = order_id_of(o)?;
+            let kind = OrderIssueKind::parse(
+                o.kind
+                    .as_deref()
+                    .ok_or_else(|| CliError::usage("--kind question|blocker is required"))?,
+            )
+            .ok_or_else(|| CliError::usage("kind must be question or blocker"))?;
+            json!({"ok": true, "data": service.add_issue(&actor, &id, AddIssueRequest {
+                kind,
+                title: o.title.clone().ok_or_else(|| CliError::usage("--title is required"))?,
+                body: o.body.clone().ok_or_else(|| CliError::usage("--body is required"))?,
+                what_attempted: o.what_attempted.clone(),
+                prevents_progress: o.prevents_progress.clone(),
+                evidence: o.evidence.clone(),
+                assistance_needed: o.assistance_needed.clone(),
+                alternatives: o.alternatives.clone(),
+                owner_id: o.owner_id.clone(),
+            }, now)?})
+        }
+        "issue-update" => {
+            need_confirm(o, "orders issue-update")?;
+            let id = order_id_of(o)?;
+            let issue_id = o
+                .issue_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("issue id is required"))?;
+            let expected = o
+                .expected_revision
+                .ok_or_else(|| CliError::usage("--expected-revision is required"))?;
+            json!({"ok": true, "data": service.update_issue(&actor, &id, &issue_id, expected, UpdateIssueRequest {
+                title: o.title.clone(),
+                body: o.body.clone(),
+                what_attempted: o.what_attempted.clone(),
+                prevents_progress: o.prevents_progress.clone(),
+                evidence: o.evidence.clone(),
+                assistance_needed: o.assistance_needed.clone(),
+                alternatives: o.alternatives.clone(),
+                owner_id: o.owner_id.clone(),
+                clear_owner: o.clear_owner,
+            }, now)?})
+        }
+        "issue-status" | "issue-set-status" => {
+            need_confirm(o, "orders issue-status")?;
+            let id = order_id_of(o)?;
+            let issue_id = o
+                .issue_id
+                .clone()
+                .or_else(|| o.positional.get(1).cloned())
+                .ok_or_else(|| CliError::usage("issue id is required"))?;
+            let expected = o
+                .expected_revision
+                .ok_or_else(|| CliError::usage("--expected-revision is required"))?;
+            let status = OrderIssueStatus::parse(o.state.as_deref().ok_or_else(|| {
+                CliError::usage("--state <open|answered|resolved|closed> is required")
+            })?)
+            .ok_or_else(|| CliError::usage("unknown issue status"))?;
+            json!({"ok": true, "data": service.set_issue_status(&actor, &id, &issue_id, expected, status, o.note.clone(), now)?})
         }
         other => return Err(CliError::usage(format!("unknown orders command `{other}`"))),
     };

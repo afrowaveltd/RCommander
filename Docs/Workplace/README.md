@@ -1,3 +1,10 @@
+> **Milestone ORD.2 (31 December 2026): standard Order documents and templates implemented.** The
+> native Workplace Orders section now includes a versioned document inventory with availability,
+> managed-block status, conflict reconciliation, template upgrades, handover brief and a structured
+> questions/blockers panel with notes. Essential documents are created idempotently; optional
+> documents stay optional and intentional removal is respected. See
+> [Docs/Orders-ORD2-2026-12-31.md](../Orders-ORD2-2026-12-31.md).
+>
 > **Milestone ORD.1 (30 December 2026): shared Order workspace implemented.** The native Workplace
 > now includes an Orders section (list/create/refresh, assignment and revision history, participant
 > overview, shared drawer artifacts with revision-aware read/edit, comments with stale markers,

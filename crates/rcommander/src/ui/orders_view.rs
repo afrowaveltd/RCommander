@@ -30,6 +30,32 @@ enum OrderUiAction {
     Checkpoint,
     AcceptChange(String),
     RejectChange(String),
+    ReadDocument(String),
+    CreateDocument(String),
+    RemoveDocument(String),
+    SaveDocument,
+    SyncDocuments,
+    SyncDocument(String),
+    ResolveAccept {
+        doc_key: String,
+        conflict_id: String,
+    },
+    ResolveKeep {
+        doc_key: String,
+        conflict_id: String,
+    },
+    ResetDocumentBlock {
+        doc_key: String,
+        block_id: String,
+    },
+    UpgradeDocumentTemplate(String),
+    HandoverBrief,
+    AddIssue,
+    IssueStatus {
+        issue_id: String,
+        revision: u64,
+        status: rc_runtime::orders::OrderIssueStatus,
+    },
 }
 
 pub(crate) fn draw_strip(
@@ -356,6 +382,402 @@ pub fn draw_detail(ui: &mut egui::Ui, model: &mut Model, palette: &Palette) {
         }
     });
     ui.separator();
+    ui.label(egui::RichText::new(model.t("workplace.order.documents")).strong());
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(model.t("workplace.order.doc.sync_all")).clicked() {
+            actions.push(OrderUiAction::SyncDocuments);
+        }
+        if ui.button(model.t("workplace.order.doc.handover")).clicked() {
+            actions.push(OrderUiAction::HandoverBrief);
+        }
+    });
+    let documents = model.orders_ui.documents.clone();
+    for doc in &documents {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} · {}",
+                        model.t(&format!("workplace.order.doc.title.{}", doc.doc_key)),
+                        doc.path
+                    ))
+                    .strong(),
+                );
+                ui.label(
+                    egui::RichText::new(model.t(&format!(
+                        "workplace.order.doc.availability.{}",
+                        doc.availability.code()
+                    )))
+                    .small()
+                    .color(palette.hidden),
+                );
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} · v{}",
+                        model.t("workplace.order.doc.template_meta"),
+                        doc.template_version
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|| "—".into())
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+                if !doc.stale_blocks.is_empty() {
+                    ui.label(
+                        egui::RichText::new(model.t("workplace.order.doc.marked_stale"))
+                            .color(palette.warning),
+                    );
+                }
+                if !doc.overridden_blocks.is_empty() {
+                    ui.label(
+                        egui::RichText::new(model.t("workplace.order.doc.overridden"))
+                            .color(palette.warning),
+                    );
+                }
+                if doc.open_conflicts > 0 {
+                    ui.label(
+                        egui::RichText::new(model.t("workplace.order.doc.conflict"))
+                            .color(palette.warning),
+                    );
+                }
+                if doc.template_update_available {
+                    ui.label(
+                        egui::RichText::new(model.t("workplace.order.doc.template_update"))
+                            .color(palette.warning),
+                    );
+                }
+            });
+            ui.label(
+                egui::RichText::new(&doc.purpose)
+                    .small()
+                    .color(palette.hidden),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if doc.availability == rc_runtime::orders::DocumentAvailability::Available
+                    && ui.button(model.t("workplace.order.doc.read")).clicked()
+                {
+                    actions.push(OrderUiAction::ReadDocument(doc.doc_key.clone()));
+                }
+                if matches!(
+                    doc.availability,
+                    rc_runtime::orders::DocumentAvailability::NotCreated
+                        | rc_runtime::orders::DocumentAvailability::RemovedIntentionally
+                ) && doc.editable
+                    && ui.button(model.t("workplace.order.doc.create")).clicked()
+                {
+                    actions.push(OrderUiAction::CreateDocument(doc.doc_key.clone()));
+                }
+                if doc.availability == rc_runtime::orders::DocumentAvailability::Available
+                    && doc.editable
+                    && !doc.essential_for_variant
+                    && ui.button(model.t("workplace.order.doc.remove")).clicked()
+                {
+                    actions.push(OrderUiAction::RemoveDocument(doc.doc_key.clone()));
+                }
+                if doc.availability == rc_runtime::orders::DocumentAvailability::Available
+                    && doc.editable
+                    && ui.button(model.t("workplace.order.doc.sync")).clicked()
+                {
+                    actions.push(OrderUiAction::SyncDocument(doc.doc_key.clone()));
+                }
+            });
+        });
+    }
+    if let Some(view) = model.orders_ui.selected_document.clone() {
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(format!(
+                    "{} · {}",
+                    model.t("workplace.order.doc.editor"),
+                    view.summary.path
+                ))
+                .strong()
+                .color(palette.accent),
+            );
+            ui.label(
+                egui::RichText::new(
+                    model.tf(
+                        "workplace.order.doc.revision_meta",
+                        &[
+                            (
+                                "revision",
+                                &view
+                                    .summary
+                                    .artifact_revision
+                                    .map(|v| v.to_string())
+                                    .unwrap_or_else(|| "—".into()),
+                            ),
+                            ("expected", &model.orders_ui.document_expected_revision),
+                        ],
+                    ),
+                )
+                .small()
+                .color(palette.hidden),
+            );
+            if let Some(error) = &view.markers_error {
+                ui.label(
+                    egui::RichText::new(
+                        model.tf("workplace.order.doc.markers_error", &[("error", error)]),
+                    )
+                    .color(palette.warning),
+                );
+            }
+            for block in &view.blocks {
+                ui.label(format!(
+                    "{} `{}`{}{}{}",
+                    model.t("workplace.order.doc.block"),
+                    block.id,
+                    if block.stale {
+                        format!(" · {}", model.t("workplace.order.doc.stale"))
+                    } else {
+                        String::new()
+                    },
+                    if block.overridden {
+                        format!(" · {}", model.t("workplace.order.doc.overridden_block"))
+                    } else {
+                        String::new()
+                    },
+                    if block.conflicted {
+                        format!(" · {}", model.t("workplace.order.doc.conflict"))
+                    } else {
+                        String::new()
+                    },
+                ));
+            }
+            if view.summary.template_update_available
+                && view.summary.editable
+                && ui.button(model.t("workplace.order.doc.upgrade")).clicked()
+            {
+                actions.push(OrderUiAction::UpgradeDocumentTemplate(
+                    view.summary.doc_key.clone(),
+                ));
+            }
+            for conflict in view.conflicts.iter().filter(|conflict| !conflict.resolved) {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(model.tf(
+                            "workplace.order.doc.conflict_block",
+                            &[("block", &conflict.block_id)],
+                        ))
+                        .color(palette.warning),
+                    );
+                    ui.label(
+                        egui::RichText::new(clip(&conflict.manual_content, 400))
+                            .small()
+                            .monospace(),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .button(model.t("workplace.order.doc.resolve_accept"))
+                            .clicked()
+                        {
+                            actions.push(OrderUiAction::ResolveAccept {
+                                doc_key: view.summary.doc_key.clone(),
+                                conflict_id: conflict.id.clone(),
+                            });
+                        }
+                        if ui
+                            .button(model.t("workplace.order.doc.resolve_keep"))
+                            .clicked()
+                        {
+                            actions.push(OrderUiAction::ResolveKeep {
+                                doc_key: view.summary.doc_key.clone(),
+                                conflict_id: conflict.id.clone(),
+                            });
+                        }
+                    });
+                });
+            }
+            if view.summary.editable {
+                let response = ui.add(
+                    egui::TextEdit::multiline(&mut model.orders_ui.document_editor)
+                        .desired_rows(8)
+                        .code_editor(),
+                );
+                if response.changed() {
+                    model.orders_ui.document_dirty = true;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(model.t("workplace.order.doc.save")).clicked() {
+                        actions.push(OrderUiAction::SaveDocument);
+                    }
+                    if !view.summary.overridden_blocks.is_empty()
+                        && ui
+                            .button(model.t("workplace.order.doc.reset_block"))
+                            .clicked()
+                        && let Some(block_id) = view.summary.overridden_blocks.first()
+                    {
+                        actions.push(OrderUiAction::ResetDocumentBlock {
+                            doc_key: view.summary.doc_key.clone(),
+                            block_id: block_id.clone(),
+                        });
+                    }
+                });
+            } else {
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        ui.monospace(clip(&view.content, 8000));
+                    });
+            }
+        });
+    }
+    if let Some(brief) = model.orders_ui.handover_brief.clone() {
+        egui::CollapsingHeader::new(model.t("workplace.order.doc.handover_brief"))
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(model.tf(
+                        "workplace.order.doc.handover_meta",
+                        &[
+                            ("revision", &brief.assignment_revision.to_string()),
+                            ("bytes", &brief.content.len().to_string()),
+                        ],
+                    ))
+                    .small()
+                    .color(palette.hidden),
+                );
+                egui::ScrollArea::vertical()
+                    .max_height(200.0)
+                    .show(ui, |ui| {
+                        ui.monospace(brief.content);
+                    });
+            });
+    }
+    ui.separator();
+    ui.label(egui::RichText::new(model.t("workplace.order.issues")).strong());
+    if let Some(list) = model.orders_ui.issues.clone() {
+        ui.label(
+            egui::RichText::new(model.tf(
+                "workplace.order.issue.open_counts",
+                &[
+                    ("questions", &list.open_questions.to_string()),
+                    ("blockers", &list.open_blockers.to_string()),
+                ],
+            ))
+            .small()
+            .color(palette.hidden),
+        );
+        ui.horizontal(|ui| {
+            ui.label(model.t("workplace.order.issue.note"));
+            ui.text_edit_singleline(&mut model.orders_ui.issue_note);
+        });
+        for issue in &list.issues {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} `{}` · {} · {} · {}",
+                        model.t(&format!("workplace.order.issue.kind.{}", issue.kind.code())),
+                        issue.id,
+                        model.t(&format!(
+                            "workplace.order.issue.status.{}",
+                            issue.status.code()
+                        )),
+                        issue.title,
+                        issue.owner_id.as_deref().unwrap_or("—"),
+                    ))
+                    .strong(),
+                );
+                ui.label(&issue.body);
+                if let Some(note) = &issue.resolution_note {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}: {}",
+                            model.t("workplace.order.issue.resolution"),
+                            note
+                        ))
+                        .small(),
+                    );
+                }
+                if let Some(note) = &issue.closure_note {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}: {}",
+                            model.t("workplace.order.issue.closure"),
+                            note
+                        ))
+                        .small(),
+                    );
+                }
+                ui.horizontal_wrapped(|ui| {
+                    if issue.status == rc_runtime::orders::OrderIssueStatus::Open {
+                        match issue.kind {
+                            rc_runtime::orders::OrderIssueKind::Question => {
+                                if ui.button(model.t("workplace.order.issue.answer")).clicked() {
+                                    actions.push(OrderUiAction::IssueStatus {
+                                        issue_id: issue.id.clone(),
+                                        revision: issue.record_revision,
+                                        status: rc_runtime::orders::OrderIssueStatus::Answered,
+                                    });
+                                }
+                            }
+                            rc_runtime::orders::OrderIssueKind::Blocker => {
+                                if ui
+                                    .button(model.t("workplace.order.issue.resolve"))
+                                    .clicked()
+                                {
+                                    actions.push(OrderUiAction::IssueStatus {
+                                        issue_id: issue.id.clone(),
+                                        revision: issue.record_revision,
+                                        status: rc_runtime::orders::OrderIssueStatus::Resolved,
+                                    });
+                                }
+                            }
+                        }
+                        if ui.button(model.t("workplace.order.issue.close")).clicked() {
+                            actions.push(OrderUiAction::IssueStatus {
+                                issue_id: issue.id.clone(),
+                                revision: issue.record_revision,
+                                status: rc_runtime::orders::OrderIssueStatus::Closed,
+                            });
+                        }
+                    } else if ui.button(model.t("workplace.order.issue.reopen")).clicked() {
+                        actions.push(OrderUiAction::IssueStatus {
+                            issue_id: issue.id.clone(),
+                            revision: issue.record_revision,
+                            status: rc_runtime::orders::OrderIssueStatus::Open,
+                        });
+                    }
+                });
+            });
+        }
+        if view_editable(model) {
+            ui.horizontal(|ui| {
+                ui.label(model.t("workplace.order.issue.kind"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_kind);
+                ui.label(model.t("workplace.order.issue.owner_input"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_owner);
+            });
+            ui.horizontal(|ui| {
+                ui.label(model.t("workplace.order.issue.title"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_title);
+            });
+            ui.horizontal(|ui| {
+                ui.label(model.t("workplace.order.issue.body"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_body);
+            });
+            ui.horizontal(|ui| {
+                ui.label(model.t("workplace.order.issue.what_attempted"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_what_attempted);
+            });
+            ui.horizontal(|ui| {
+                ui.label(model.t("workplace.order.issue.prevents_progress"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_prevents_progress);
+            });
+            ui.horizontal(|ui| {
+                ui.label(model.t("workplace.order.issue.evidence"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_evidence);
+            });
+            ui.horizontal(|ui| {
+                ui.label(model.t("workplace.order.issue.assistance"));
+                ui.text_edit_singleline(&mut model.orders_ui.issue_assistance_needed);
+            });
+            if ui.button(model.t("workplace.order.issue.add")).clicked() {
+                actions.push(OrderUiAction::AddIssue);
+            }
+        }
+    }
+    ui.separator();
     ui.label(egui::RichText::new(model.t("workplace.order.comments")).strong());
     for comment in &detail.comments {
         ui.label(format!(
@@ -478,6 +900,16 @@ fn draw_create_form(
     ui.separator();
 }
 
+fn view_editable(model: &Model) -> bool {
+    model
+        .orders_ui
+        .selected_detail
+        .as_ref()
+        .is_some_and(|detail| {
+            detail.owner_admin || detail.order.state != rc_runtime::orders::OrderState::Cancelled
+        })
+}
+
 fn apply(model: &mut Model, actions: Vec<OrderUiAction>) {
     for action in actions {
         match action {
@@ -502,6 +934,41 @@ fn apply(model: &mut Model, actions: Vec<OrderUiAction>) {
             OrderUiAction::Checkpoint => model.order_checkpoint(),
             OrderUiAction::AcceptChange(id) => model.order_accept_change(&id),
             OrderUiAction::RejectChange(id) => model.order_reject_change(&id),
+            OrderUiAction::ReadDocument(key) => model.order_open_document(&key),
+            OrderUiAction::CreateDocument(key) => model.order_create_document(&key),
+            OrderUiAction::RemoveDocument(key) => model.order_remove_document(&key),
+            OrderUiAction::SaveDocument => model.order_save_document(),
+            OrderUiAction::SyncDocuments => model.order_sync_documents(),
+            OrderUiAction::SyncDocument(key) => model.order_sync_document(&key),
+            OrderUiAction::ResolveAccept {
+                doc_key,
+                conflict_id,
+            } => model.order_resolve_document_conflict(
+                &doc_key,
+                &conflict_id,
+                rc_runtime::orders::DocumentConflictResolution::AcceptGenerated,
+            ),
+            OrderUiAction::ResolveKeep {
+                doc_key,
+                conflict_id,
+            } => model.order_resolve_document_conflict(
+                &doc_key,
+                &conflict_id,
+                rc_runtime::orders::DocumentConflictResolution::KeepManual,
+            ),
+            OrderUiAction::ResetDocumentBlock { doc_key, block_id } => {
+                model.order_reset_document_block(&doc_key, &block_id)
+            }
+            OrderUiAction::UpgradeDocumentTemplate(key) => {
+                model.order_upgrade_document_template(&key)
+            }
+            OrderUiAction::HandoverBrief => model.order_handover_brief(),
+            OrderUiAction::AddIssue => model.order_add_issue(),
+            OrderUiAction::IssueStatus {
+                issue_id,
+                revision,
+                status,
+            } => model.order_set_issue_status(&issue_id, revision, status),
         }
     }
 }

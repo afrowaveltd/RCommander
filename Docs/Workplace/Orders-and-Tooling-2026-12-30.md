@@ -1,8 +1,9 @@
-> **Update 30 December 2026 (ORD.1 implemented).** The first production-usable shared Order
-> workspace is implemented and validated; see [Docs/Orders-ORD1-2026-12-30.md](../Orders-ORD1-2026-12-30.md).
-> ORD.2, ORD.3, KIT.1–2 and CORE.UX below remain planned only. Orders are workplace data and stay
-> outside residential household packages; the future animated view is not built (stable authorized
-> event contract is prepared).
+> **Update 31 December 2026 (ORD.2 implemented).** Standard versioned Order documents, managed
+> Markdown projections, conflict-safe editing, structured questions/blockers, handover brief and
+> export are implemented; see [Docs/Orders-ORD2-2026-12-31.md](../Orders-ORD2-2026-12-31.md).
+> ORD.1 remains validated; ORD.3, KIT.1–2 and CORE.UX below remain planned only. Orders are
+> workplace data and stay outside residential household packages; the future animated view is
+> not built (stable authorized event contract is prepared).
 
 # Shared orders, change control and tools on demand
 
@@ -41,6 +42,15 @@ comments and edits concurrently without silent overwrite. A replacement worker r
 the shared drawer. Test isolation across every view, including after grant revocation.
 
 ## ORD.2 — Standard documents created with the order
+
+**Implemented 31 December 2026.** The final set adapts the responsibilities below into the ORD.1
+drawer: essential `Assignment.md`, `ImplementationPlan.md`, `ImplementationStatus.md`,
+`Decisions.md`, `Issues.md`, `DevelopmentHandoff.md`; optional `README.md`, `ChangeLog.md`,
+`ImpactAnalysis.md`, `TestPlan.md` (STATUS and RESULTS are projected into
+`ImplementationStatus.md`; TASKS into its tasks/evidence section). See
+[Docs/Orders-ORD2-2026-12-31.md](../Orders-ORD2-2026-12-31.md) for the authoritative-state and
+managed-block synchronization contract, conflict reconciliation, template versioning, structured
+issues and validation evidence.
 
 Instantiate a template appropriate to the work, including non-code work such as translation.
 Use the same revision history for structured state and editable Markdown views. Import edits

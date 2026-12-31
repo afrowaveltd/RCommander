@@ -501,7 +501,7 @@ impl OrderService {
         json.map(|json| parse_artifact(&json)).transpose()
     }
 
-    fn load_artifact_by_path_conn(
+    pub(crate) fn load_artifact_by_path_conn(
         &self,
         conn: &rusqlite::Connection,
         order_id: &str,
@@ -561,7 +561,10 @@ impl OrderService {
     ) -> Result<Vec<OrderArtifactRecord>, OrderError> {
         self.with_read(|conn| {
             self.authorize_conn(conn, actor, order_id, OrderCapability::View)?;
-            load_artifacts_conn(conn, order_id)
+            Ok(load_artifacts_conn(conn, order_id)?
+                .into_iter()
+                .filter(|artifact| super::docs::definition_for_path(&artifact.path).is_none())
+                .collect())
         })
     }
 
@@ -638,6 +641,21 @@ impl OrderService {
         request: WriteArtifactRequest,
         now: i64,
     ) -> Result<OrderArtifactWriteReceipt, OrderError> {
+        self.write_artifact_inner(actor, order_id, request, now, true, true)
+    }
+
+    /// Shared drawer write used by both ordinary artifacts (active orders only) and standard
+    /// Order documents, which may be initialized while the order is still being created and edited
+    /// while paused. Capability checks, optimistic revisions, object storage and events are identical.
+    pub(crate) fn write_artifact_inner(
+        &self,
+        actor: &OrderActor,
+        order_id: &str,
+        request: WriteArtifactRequest,
+        now: i64,
+        require_active: bool,
+        emit_artifact_event: bool,
+    ) -> Result<OrderArtifactWriteReceipt, OrderError> {
         let path = validate_relative_path(&request.path)?;
         validate_text(
             "artifact content",
@@ -657,10 +675,25 @@ impl OrderService {
             let artifact = self.load_artifact_by_path_conn(conn, order_id, &path)?;
             Ok((artifact, order.state, ()))
         })?;
-        if order_state != OrderState::Active {
+        let state_allowed = if require_active {
+            order_state == OrderState::Active
+        } else {
+            matches!(
+                order_state,
+                OrderState::Created
+                    | OrderState::Active
+                    | OrderState::Paused
+                    | OrderState::Completed
+            )
+        };
+        if !state_allowed {
             return Err(OrderError::new(
                 "order_not_active",
-                "Files can be written only while the order is active.",
+                if require_active {
+                    "Files can be written only while the order is active."
+                } else {
+                    "Documents can be written only while the order is created, active or paused."
+                },
             ));
         }
         let current_revision = previous.as_ref().map(|a| a.current_revision).unwrap_or(0);
@@ -711,10 +744,25 @@ impl OrderService {
         self.store_object(order_id, bytes, &sha)?;
         let (artifact, revision_record) = self.with_write(|tx| {
             let (order, _) = self.authorize_tx(tx, actor, order_id, OrderCapability::EditFiles)?;
-            if order.state != OrderState::Active {
+            let state_allowed = if require_active {
+                order.state == OrderState::Active
+            } else {
+                matches!(
+                    order.state,
+                    OrderState::Created
+                        | OrderState::Active
+                        | OrderState::Paused
+                        | OrderState::Completed
+                )
+            };
+            if !state_allowed {
                 return Err(OrderError::new(
                     "order_not_active",
-                    "Files can be written only while the order is active.",
+                    if require_active {
+                        "Files can be written only while the order is active."
+                    } else {
+                        "Documents can be written only while the order is created, active or paused."
+                    },
                 ));
             }
             let existing = self.load_artifact_tx(tx, order_id, &path)?;
@@ -779,32 +827,34 @@ impl OrderService {
             } else {
                 "artifact_updated"
             };
-            append_event_tx(
-                tx,
-                &order,
-                actor,
-                kind,
-                &bounded(
-                    &format!("{} {} (rev {})", kind, path, revision.revision),
-                    200,
-                ),
-                serde_json::json!({
-                    "artifact_id": now_artifact.id,
-                    "path": path,
-                    "revision": revision.revision,
-                    "sha256": sha,
-                    "size_bytes": size,
-                    "summary": request.summary,
-                    "diff_summary": diff_summary,
-                    "added_lines": diff.added,
-                    "removed_lines": diff.removed,
-                    "diff_preview": preview,
-                }),
-                None,
-                Some(&now_artifact.id),
-                Some(revision.revision),
-                now,
-            )?;
+            if emit_artifact_event {
+                append_event_tx(
+                    tx,
+                    &order,
+                    actor,
+                    kind,
+                    &bounded(
+                        &format!("{} {} (rev {})", kind, path, revision.revision),
+                        200,
+                    ),
+                    serde_json::json!({
+                        "artifact_id": now_artifact.id,
+                        "path": path,
+                        "revision": revision.revision,
+                        "sha256": sha,
+                        "size_bytes": size,
+                        "summary": request.summary,
+                        "diff_summary": diff_summary,
+                        "added_lines": diff.added,
+                        "removed_lines": diff.removed,
+                        "diff_preview": preview,
+                    }),
+                    None,
+                    Some(&now_artifact.id),
+                    Some(revision.revision),
+                    now,
+                )?;
+            }
             Ok((now_artifact, revision))
         })?;
         // Materialize the latest revision into the shared drawer only after the metadata commit.
@@ -1202,6 +1252,7 @@ impl OrderService {
             created = Some(decision);
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         Ok(created.expect("decision created"))
     }
 }

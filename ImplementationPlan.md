@@ -17047,6 +17047,19 @@ ORD.2, ORD.3, KIT.1–2 and CORE.UX remain planned only; extension points (assig
 event contract, typed documents/structured state, existing Task/broker/permission layers) are
 preserved.
 
+#### 2026-12-31 — ORD.2 implemented
+
+ORD.2 (standard Order documents, templates and durable documentation) is implemented on the ORD.1
+drawer and session database (schema v15, additive `order_documents` rows): essential and optional
+standard Markdown documents with deterministic template variant/versioning, idempotent and
+partially-recoverable initialization, managed blocks that project authoritative structured state
+with explicit override/conflict reconciliation and crash-heal semantics, structured
+questions/blockers (`OrderIssue`) with resolution/closure history, concise handover brief, MCP
+`rc_order` and owner CLI operations, native Workplace document/issue UI, EN/CS/AR localization and
+export/restart coverage. Details and evidence are in
+[Docs/Orders-ORD2-2026-12-31.md](Docs/Orders-ORD2-2026-12-31.md) and `ImplementationStatus.md`.
+ORD.3, KIT.1–2 and CORE.UX remain planned only; no release was published as part of ORD.2.
+
 Owner direction (2026-12-30, planning only, no implementation required in ORD.1): explore
 long-term resident individuality without modifying underlying model weights, reproducible and
 transparent resident environments (exact model identity/version, weight fingerprint where

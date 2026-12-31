@@ -8,9 +8,11 @@ use super::Model;
 use super::workplace::WorkplaceSelection;
 use rc_runtime::durable_tasks::TaskState;
 use rc_runtime::orders::{
-    AddCommentRequest, AddDecisionRequest, CreateOrderRequest, InviteParticipantRequest,
-    OrderActor, OrderEventQuery, OrderEventRecord, OrderOutcome, OrderRole, OrderService,
-    OrderSummary, OrderTaskView, SubmitTaskRequest, WriteArtifactRequest,
+    AddCommentRequest, AddDecisionRequest, AddIssueRequest, CreateOrderRequest,
+    DocumentConflictResolution, DocumentHandoverBrief, InviteParticipantRequest, OrderActor,
+    OrderEventQuery, OrderEventRecord, OrderIssueKind, OrderIssueList, OrderIssueStatus,
+    OrderOutcome, OrderRole, OrderService, OrderSummary, OrderTaskView, SubmitTaskRequest,
+    WriteArtifactRequest,
 };
 
 fn now() -> i64 {
@@ -55,6 +57,23 @@ pub struct OrderUiState {
     pub cancel_reason: String,
     pub outcome: String,
     pub export_preview: Option<String>,
+    pub documents: Vec<rc_runtime::orders::OrderDocumentSummary>,
+    pub selected_document: Option<rc_runtime::orders::OrderDocumentView>,
+    pub document_editor: String,
+    pub document_expected_revision: String,
+    pub document_dirty: bool,
+    pub handover_brief: Option<DocumentHandoverBrief>,
+    pub issues: Option<OrderIssueList>,
+    pub issue_kind: String,
+    pub issue_title: String,
+    pub issue_body: String,
+    pub issue_what_attempted: String,
+    pub issue_prevents_progress: String,
+    pub issue_evidence: String,
+    pub issue_assistance_needed: String,
+    pub issue_alternatives: String,
+    pub issue_owner: String,
+    pub issue_note: String,
 }
 
 impl Model {
@@ -137,6 +156,7 @@ impl Model {
                 self.orders_ui.events = snapshot.events;
                 self.orders_ui.event_cursor = snapshot.cursor;
                 self.orders_ui.error = None;
+                self.order_docs_and_issues_refresh();
             }
             Err((code, message)) => self.order_set_error(&code, &message),
         }
@@ -676,6 +696,453 @@ impl Model {
         }
     }
 
+    pub fn order_docs_and_issues_refresh(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            self.orders_ui.documents.clear();
+            self.orders_ui.selected_document = None;
+            self.orders_ui.issues = None;
+            return;
+        };
+        let order_id = detail.order.id.clone();
+        let result = self.orders_service().and_then(|service| {
+            let actor = Self::orders_actor();
+            let documents = service
+                .list_documents(&actor, &order_id)
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))?;
+            let issues = service
+                .list_issues(&actor, &order_id)
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))?;
+            let selected = match &self.orders_ui.selected_document {
+                Some(view) if !self.orders_ui.document_dirty => {
+                    let key = view.summary.doc_key.clone();
+                    service
+                        .read_document(&actor, &order_id, &key, None, now())
+                        .ok()
+                }
+                Some(view) => Some(view.clone()),
+                None => None,
+            };
+            Ok((documents, issues, selected))
+        });
+        match result {
+            Ok((documents, issues, selected)) => {
+                self.orders_ui.documents = documents;
+                self.orders_ui.issues = Some(issues);
+                if let Some(view) = selected {
+                    if !self.orders_ui.document_dirty {
+                        self.orders_ui.document_editor = view.content.clone();
+                        self.orders_ui.document_expected_revision = view
+                            .summary
+                            .artifact_revision
+                            .map(|revision| revision.to_string())
+                            .unwrap_or_default();
+                    }
+                    self.orders_ui.selected_document = Some(view);
+                }
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    fn order_apply_document_view(
+        &mut self,
+        view: rc_runtime::orders::OrderDocumentView,
+        message: &str,
+    ) {
+        self.orders_ui.document_editor = view.content.clone();
+        self.orders_ui.document_expected_revision = view
+            .summary
+            .artifact_revision
+            .map(|revision| revision.to_string())
+            .unwrap_or_default();
+        self.orders_ui.document_dirty = false;
+        self.orders_ui.selected_document = Some(view);
+        self.order_set_status(message);
+        self.order_docs_and_issues_refresh();
+    }
+
+    pub fn order_open_document(&mut self, doc_key: &str) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .read_document(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    doc_key,
+                    None,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(view) => {
+                self.orders_ui.document_editor = view.content.clone();
+                self.orders_ui.document_expected_revision = view
+                    .summary
+                    .artifact_revision
+                    .map(|revision| revision.to_string())
+                    .unwrap_or_default();
+                self.orders_ui.document_dirty = false;
+                self.orders_ui.selected_document = Some(view);
+                self.orders_ui.error = None;
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_create_document(&mut self, doc_key: &str) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .create_document(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    doc_key,
+                    None,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(view) => self.order_apply_document_view(view, "Document created."),
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_save_document(&mut self) {
+        let (Some(view), Some(detail)) = (
+            self.orders_ui.selected_document.clone(),
+            self.orders_ui.selected_detail.clone(),
+        ) else {
+            return;
+        };
+        let expected = match self
+            .orders_ui
+            .document_expected_revision
+            .trim()
+            .parse::<u64>()
+        {
+            Ok(value) => value,
+            Err(_) => {
+                self.order_set_error(
+                    "order_invalid_arguments",
+                    "Expected document revision is not an integer.",
+                );
+                return;
+            }
+        };
+        let key = view.summary.doc_key.clone();
+        let content = self.orders_ui.document_editor.clone();
+        let result = self.orders_service().and_then(|service| {
+            service
+                .write_document(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    &key,
+                    &content,
+                    expected,
+                    Some("Workplace document edit".into()),
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(updated) => self.order_apply_document_view(updated, "Document saved."),
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_sync_documents(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .sync_documents(&Self::orders_actor(), &detail.order.id, now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(report) => {
+                let message = format!(
+                    "Synchronized documents: {} changed, {} open conflict(s).",
+                    report.changed_documents, report.total_open_conflicts
+                );
+                self.orders_ui.document_dirty = false;
+                self.order_set_status(message);
+                self.order_docs_and_issues_refresh();
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_sync_document(&mut self, doc_key: &str) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .sync_document(&Self::orders_actor(), &detail.order.id, doc_key, now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(outcome) => {
+                let message = if outcome.open_conflicts > 0 {
+                    format!(
+                        "Document synchronized with {} preserved conflict(s).",
+                        outcome.open_conflicts
+                    )
+                } else if outcome.changed {
+                    "Document synchronized.".to_string()
+                } else {
+                    "Document is already up to date.".to_string()
+                };
+                self.orders_ui.document_dirty = false;
+                self.order_set_status(message);
+                self.order_docs_and_issues_refresh();
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_remove_document(&mut self, doc_key: &str) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .remove_document(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    doc_key,
+                    Some("Removed by an authorized participant".into()),
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(_) => {
+                if self
+                    .orders_ui
+                    .selected_document
+                    .as_ref()
+                    .is_some_and(|view| view.summary.doc_key == doc_key)
+                {
+                    self.orders_ui.selected_document = None;
+                    self.orders_ui.document_dirty = false;
+                }
+                self.order_set_status("Optional document removed intentionally.");
+                self.order_docs_and_issues_refresh();
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_resolve_document_conflict(
+        &mut self,
+        doc_key: &str,
+        conflict_id: &str,
+        resolution: DocumentConflictResolution,
+    ) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .resolve_document_conflict(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    doc_key,
+                    conflict_id,
+                    resolution,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(view) => self.order_apply_document_view(view, "Document conflict resolved."),
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_reset_document_block(&mut self, doc_key: &str, block_id: &str) {
+        let (Some(detail), Some(view)) = (
+            self.orders_ui.selected_detail.clone(),
+            self.orders_ui.selected_document.clone(),
+        ) else {
+            return;
+        };
+        let Some(revision) = view.summary.artifact_revision else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .reset_document_block(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    doc_key,
+                    block_id,
+                    revision as u64,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(view) => self
+                .order_apply_document_view(view, "Managed block reset to structured projection."),
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_upgrade_document_template(&mut self, doc_key: &str) {
+        let (Some(detail), Some(view)) = (
+            self.orders_ui.selected_detail.clone(),
+            self.orders_ui.selected_document.clone(),
+        ) else {
+            return;
+        };
+        let Some(revision) = view.summary.artifact_revision else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .upgrade_document_template(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    doc_key,
+                    revision as u64,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(view) => self.order_apply_document_view(
+                view,
+                "Document template upgraded without replacing existing content.",
+            ),
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_handover_brief(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .document_handover_brief(&Self::orders_actor(), &detail.order.id, None, now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(brief) => {
+                self.orders_ui.handover_brief = Some(brief);
+                self.orders_ui.error = None;
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_add_issue(&mut self) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let raw_kind = if self.orders_ui.issue_kind.trim().is_empty() {
+            "question"
+        } else {
+            self.orders_ui.issue_kind.as_str()
+        };
+        let Some(kind) = OrderIssueKind::parse(raw_kind) else {
+            self.order_set_error(
+                "order_invalid_arguments",
+                "Issue kind must be question or blocker.",
+            );
+            return;
+        };
+        let optional = |text: &str| {
+            if text.trim().is_empty() {
+                None
+            } else {
+                Some(text.to_string())
+            }
+        };
+        let request = AddIssueRequest {
+            kind,
+            title: self.orders_ui.issue_title.trim().to_string(),
+            body: self.orders_ui.issue_body.clone(),
+            what_attempted: optional(&self.orders_ui.issue_what_attempted),
+            prevents_progress: optional(&self.orders_ui.issue_prevents_progress),
+            evidence: optional(&self.orders_ui.issue_evidence),
+            assistance_needed: optional(&self.orders_ui.issue_assistance_needed),
+            alternatives: optional(&self.orders_ui.issue_alternatives),
+            owner_id: optional(&self.orders_ui.issue_owner),
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .add_issue(&Self::orders_actor(), &detail.order.id, request, now())
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(issue) => {
+                self.orders_ui.issue_title.clear();
+                self.orders_ui.issue_body.clear();
+                self.orders_ui.issue_what_attempted.clear();
+                self.orders_ui.issue_prevents_progress.clear();
+                self.orders_ui.issue_evidence.clear();
+                self.orders_ui.issue_assistance_needed.clear();
+                self.orders_ui.issue_alternatives.clear();
+                self.orders_ui.issue_owner.clear();
+                self.order_set_status(format!("Recorded {} {}.", issue.kind.code(), issue.id));
+                self.order_docs_and_issues_refresh();
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
+    pub fn order_set_issue_status(
+        &mut self,
+        issue_id: &str,
+        expected_revision: u64,
+        status: OrderIssueStatus,
+    ) {
+        let Some(detail) = self.orders_ui.selected_detail.clone() else {
+            return;
+        };
+        let note = if self.orders_ui.issue_note.trim().is_empty() {
+            None
+        } else {
+            Some(self.orders_ui.issue_note.clone())
+        };
+        let result = self.orders_service().and_then(|service| {
+            service
+                .set_issue_status(
+                    &Self::orders_actor(),
+                    &detail.order.id,
+                    issue_id,
+                    expected_revision,
+                    status,
+                    note,
+                    now(),
+                )
+                .map_err(|error| (error.code().to_string(), error.message().to_string()))
+        });
+        match result {
+            Ok(issue) => {
+                self.orders_ui.issue_note.clear();
+                self.order_set_status(format!(
+                    "{} {} is now {}.",
+                    issue.kind.label(),
+                    issue.id,
+                    issue.status.code()
+                ));
+                self.order_docs_and_issues_refresh();
+            }
+            Err((code, message)) => self.order_set_error(&code, &message),
+        }
+    }
+
     /// Test/seed helper used by UI model tests to submit a task transition through the same
     /// service contract, without adding a permanent extra UI control.
     pub fn order_transition_task_for_test(
@@ -941,5 +1408,108 @@ mod tests {
                 .iter()
                 .any(|event| event.kind == "comment_added")
         );
+    }
+    #[test]
+    fn workplace_orders_model_reads_syncs_documents_and_records_structured_issues() {
+        let fixture = Fixture::new();
+        let mut model = fixture.model();
+        model.orders_refresh();
+        model.orders_toggle_create();
+        model.orders_ui.create_title = "Translate handbook".into();
+        model.orders_ui.create_description = "Czech translation with glossary".into();
+        model.orders_ui.create_assignment =
+            "Translate the handbook into Czech and keep terminology.".into();
+        model.create_order_from_form();
+        let order_id = model.orders_ui.orders[0].id.clone();
+        assert!(!model.orders_ui.documents.is_empty());
+        let assignment = model
+            .orders_ui
+            .documents
+            .iter()
+            .find(|doc| doc.doc_key == "assignment")
+            .unwrap();
+        assert_eq!(
+            assignment.availability,
+            rc_runtime::orders::DocumentAvailability::Available
+        );
+        assert_eq!(
+            assignment.template_variant,
+            Some(rc_runtime::orders::DocumentTemplateVariant::Translation)
+        );
+        model.order_open_document("assignment");
+        assert!(
+            model
+                .orders_ui
+                .document_editor
+                .contains("Translate handbook")
+        );
+        model
+            .orders_ui
+            .document_editor
+            .push_str("\nMODEL_UI_EDIT\n");
+        model.orders_ui.document_dirty = true;
+        model.order_save_document();
+        assert!(model.orders_ui.document_editor.contains("MODEL_UI_EDIT"));
+        assert!(!model.orders_ui.document_dirty);
+        // Create optional document, edit, remove, restore.
+        model.order_create_document("readme");
+        assert!(
+            model
+                .orders_ui
+                .selected_document
+                .as_ref()
+                .unwrap()
+                .summary
+                .path
+                == "README.md"
+        );
+        model.order_remove_document("readme");
+        let readme = model
+            .orders_ui
+            .documents
+            .iter()
+            .find(|doc| doc.doc_key == "readme")
+            .unwrap();
+        assert_eq!(
+            readme.availability,
+            rc_runtime::orders::DocumentAvailability::RemovedIntentionally
+        );
+        model.order_create_document("readme");
+        assert!(model.orders_ui.selected_document.is_some());
+        // Structured issues through the model.
+        model.orders_ui.issue_kind = "question".into();
+        model.orders_ui.issue_title = "Which date format?".into();
+        model.orders_ui.issue_body = "ISO or local?".into();
+        model.order_add_issue();
+        let issues = model.orders_ui.issues.clone().unwrap();
+        assert_eq!(issues.open_questions, 1);
+        let question = issues.issues[0].clone();
+        model.orders_ui.issue_note = "ISO-8601 UTC".into();
+        model.order_set_issue_status(
+            &question.id,
+            question.record_revision,
+            rc_runtime::orders::OrderIssueStatus::Answered,
+        );
+        let issues = model.orders_ui.issues.clone().unwrap();
+        assert_eq!(issues.open_questions, 0);
+        assert_eq!(
+            issues.issues[0].status,
+            rc_runtime::orders::OrderIssueStatus::Answered
+        );
+        // Synchronize and read the generated Issues.md document.
+        model.order_sync_documents();
+        model.order_open_document("issues");
+        assert!(model.orders_ui.document_editor.contains("ISO-8601 UTC"));
+        model.order_handover_brief();
+        assert!(
+            model
+                .orders_ui
+                .handover_brief
+                .as_ref()
+                .unwrap()
+                .content
+                .contains("Handover brief")
+        );
+        let _ = order_id;
     }
 }

@@ -1,3 +1,9 @@
+> **Update 31 December 2026 (ORD.2).** `rc_order` now exposes standard Order documentation and
+> structured issues through typed actions (`document_list/read/handover/create/write/sync/
+> sync_all/remove/resolve_conflict/reset_block/upgrade_template`, `issue_list/add/update/
+> set_status`); tool count and action-scoped permissions are unchanged from ORD.1. Document and
+> issue content is data only. See [Docs/Orders-ORD2-2026-12-31.md](Orders-ORD2-2026-12-31.md).
+>
 > **Update 30 December 2026 (ORD.1).** Added external MCP tool `rc_order` for the shared Order
 > workspace: **30 external tools total**, 3 new action-scoped permissions
 > (`external.orders.observe`, `.participate`, `.manage`), **34 agent permissions total / 33

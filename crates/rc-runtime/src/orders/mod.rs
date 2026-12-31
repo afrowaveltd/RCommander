@@ -11,6 +11,8 @@
 //! local administrator; external agents only ever act as their authenticated logical identity.
 
 mod artifacts;
+mod docs;
+mod issues;
 mod tasks;
 
 use crate::durable_tasks::{SqliteTaskStore, TaskError, TaskStore, compute_digest};
@@ -26,6 +28,17 @@ pub use artifacts::{
     AddCommentRequest, CommentLocationStatus, OrderArtifactContent, OrderArtifactDiff,
     OrderArtifactRecord, OrderArtifactRevision, OrderArtifactWriteReceipt, OrderComment,
     OrderCommentView, OrderDecision, WriteArtifactRequest,
+};
+pub use docs::{
+    DEFAULT_HANDOVER_BRIEF_BYTES, DocumentAvailability, DocumentBlockState,
+    DocumentConflictResolution, DocumentHandoverBrief, DocumentTemplateVariant,
+    MAX_DOCUMENT_SECTION_BYTES, ORDER_DOCUMENT_SCHEMA_VERSION, OrderDocumentBlockView,
+    OrderDocumentConflict, OrderDocumentExport, OrderDocumentRecord, OrderDocumentState,
+    OrderDocumentSummary, OrderDocumentSyncOutcome, OrderDocumentView, OrderDocumentsSyncReport,
+};
+pub use issues::{
+    AddIssueRequest, OrderIssue, OrderIssueKind, OrderIssueList, OrderIssueStatus,
+    UpdateIssueRequest,
 };
 pub use tasks::{
     OrderEvidenceReceipt, OrderTaskView, RecordTaskEvidenceRequest, SubmitTaskRequest,
@@ -517,6 +530,8 @@ pub struct OrderChangeRequest {
     pub title: String,
     pub description: String,
     pub assignment: String,
+    #[serde(default)]
+    pub acceptance_criteria: Vec<String>,
     pub reason: String,
     pub base_revision: u32,
     pub status: ChangeRequestStatus,
@@ -706,6 +721,10 @@ pub struct OrderExport {
     pub change_requests: Vec<OrderChangeRequest>,
     pub checkpoints: Vec<OrderCheckpoint>,
     pub events: Vec<OrderEventRecord>,
+    #[serde(default)]
+    pub documents: Vec<OrderDocumentExport>,
+    #[serde(default)]
+    pub issues: Vec<OrderIssue>,
     pub content_trust: String,
     pub excludes: Vec<String>,
 }
@@ -1034,6 +1053,27 @@ impl OrderService {
             )?;
             Ok(order_id.clone())
         })?;
+        if let Err(error) = self.initialize_documents_after_create(actor, &sealed, now) {
+            let _ = self.with_write(|tx| {
+                let order = load_order_tx(tx, &sealed)?;
+                append_event_tx(
+                    tx,
+                    &order,
+                    actor,
+                    "document_initialization_failed",
+                    "Standard Order document initialization failed and can be retried",
+                    serde_json::json!({
+                        "error_code": error.code(),
+                        "recoverable": true,
+                    }),
+                    None,
+                    None,
+                    None,
+                    now,
+                )?;
+                Ok(())
+            });
+        }
         self.get_order(actor, &sealed)
     }
 
@@ -1113,7 +1153,10 @@ impl OrderService {
             let revisions = load_revisions_conn(conn, order_id)?;
             let participants = load_participants_conn(conn, order_id)?;
             let task_links = load_task_links_conn(conn, order_id)?;
-            let artifacts = load_artifacts_conn(conn, order_id)?;
+            let artifacts = load_artifacts_conn(conn, order_id)?
+                .into_iter()
+                .filter(|artifact| docs::definition_for_path(&artifact.path).is_none())
+                .collect();
             let comments_raw = load_comments_conn(conn, order_id)?;
             let mut comments = Vec::new();
             for comment in comments_raw {
@@ -1329,6 +1372,7 @@ impl OrderService {
             )?;
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         self.get_order(actor, order_id)
     }
 
@@ -1525,6 +1569,7 @@ impl OrderService {
             )?;
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         self.get_order(actor, order_id)
     }
 
@@ -1787,6 +1832,7 @@ impl OrderService {
                 title: request.title.trim().to_string(),
                 description: request.description.trim().to_string(),
                 assignment: request.assignment.clone(),
+                acceptance_criteria: request.acceptance_criteria.clone().unwrap_or_default(),
                 reason: request.reason.clone(),
                 base_revision: order.current_assignment_revision,
                 status: ChangeRequestStatus::Requested,
@@ -1822,6 +1868,7 @@ impl OrderService {
             created = Some(change);
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         Ok(created.expect("change request created"))
     }
 
@@ -1860,6 +1907,12 @@ impl OrderService {
                 ));
             }
             let next_revision = order.current_assignment_revision.saturating_add(1);
+            let criteria = if change.acceptance_criteria.is_empty() {
+                load_revision_conn(tx, order_id, order.current_assignment_revision)?
+                    .acceptance_criteria
+            } else {
+                change.acceptance_criteria.clone()
+            };
             let mut revision = OrderAssignmentRevision {
                 schema_version: ORDER_SCHEMA_VERSION,
                 order_id: order_id.to_string(),
@@ -1867,7 +1920,7 @@ impl OrderService {
                 title: change.title.clone(),
                 description: change.description.clone(),
                 assignment: change.assignment.clone(),
-                acceptance_criteria: Vec::new(),
+                acceptance_criteria: criteria,
                 created_by: change.requested_by.clone(),
                 change_request_id: Some(change.id.clone()),
                 created_at: now,
@@ -1912,6 +1965,7 @@ impl OrderService {
             )?;
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         self.get_order(actor, order_id)
     }
 
@@ -1969,6 +2023,7 @@ impl OrderService {
             decided = Some(change);
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         Ok(decided.expect("change request decided"))
     }
 
@@ -2084,6 +2139,7 @@ impl OrderService {
             created = Some(checkpoint);
             Ok(())
         })?;
+        self.sync_documents_best_effort(actor, order_id, now);
         Ok(created.expect("checkpoint created"))
     }
 
@@ -2177,6 +2233,8 @@ impl OrderService {
             }
             Ok(out)
         })?;
+        let documents = self.export_documents(actor, order_id, now)?;
+        let issues = self.list_issues(actor, order_id)?.issues;
         let order = detail.order;
         Ok(OrderExport {
             schema_version: ORDER_SCHEMA_VERSION,
@@ -2195,6 +2253,8 @@ impl OrderService {
             change_requests: detail.change_requests,
             checkpoints: detail.checkpoints,
             events,
+            documents,
+            issues,
             content_trust: ORDER_CONTENT_TRUST.to_string(),
             excludes: vec![
                 "personal residence, rooms and personal files".into(),

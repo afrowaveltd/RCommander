@@ -1,3 +1,38 @@
+# 2026-12-31 — Milestone ORD.2 handoff (Standard Order documents, templates and durable documentation)
+
+**Goal.** Make every Order a durable, transparent and transferable workspace independent of
+conversation/model/provider/session/context: versioned standard Markdown documents projected from
+authoritative structured state, idempotent initialization, explicit conflict reconciliation and
+override recovery, structured questions/blockers, concise handover, MCP `rc_order` and owner CLI
+operations, native Workplace document/issue UI with EN/CS/AR localization, and export/restart
+coverage. Branch `feat/ord2-documents` from integrated `main` (`a7245cbd`); unrelated untracked
+`hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` preserved and not committed.
+
+**Branch/commits.** Branch `feat/ord2-documents` from integrated `main` `a7245cbd`; implementation commit on that branch (exact SHA and PR/CI references recorded in the follow-up documentation commit after hosted CI and merge).
+
+**Changed files.** New: `crates/rc-runtime/src/orders/docs/{mod.rs,markdown.rs,render.rs,tests.rs}`,
+`crates/rc-runtime/src/orders/issues.rs`, `crates/rcommander/tests/orders_docs_cli.rs`,
+`Docs/Orders-ORD2-2026-12-31.md`. Modified: `crates/rc-runtime/src/orders/{mod.rs,artifacts.rs,tasks.rs,tests.rs}`
+(auto-sync hooks, event assertions, document test helpers), `crates/rc-runtime/src/session_store.rs`
+(schema v15 `order_documents`), `crates/rc-runtime/src/mailbox/tests.rs` (schema assertion),
+`crates/rc-runtime/src/external_sessions.rs` (`rc_order` schema/description for document/issue
+actions), `crates/rcommander/src/{external_mcp.rs,orders_cli.rs,model/orders.rs,ui/orders_view.rs}`,
+`crates/rcommander/tests/{external_sessions_mcp.rs,i18n_keys.rs}`, `locales/{en,cs,ar}.toml` and
+`crates/rc-i18n/locales/{en,cs,ar}.toml` (byte-identical), `Docs/Workplace/*`, `Docs/ExternalSessions-2E5-2026-12-28.md`,
+`ImplementationPlan.md`, `ImplementationStatus.md`, this file.
+
+**Validation.** Local Windows 11 validation (2026-12-31): `cargo fmt --all --check` exit 0; clippy `--locked --offline --workspace --all-targets -- -D warnings` exit 0; workspace tests 97 suites / 4 916 passed / 0 failed / 45 ignored; all-targets 83 suites / 4 893 passed / 0 failed / 45 ignored; `cargo check --locked --workspace --all-targets --target x86_64-pc-windows-gnu` exit 0 (cross-check only; the first `--offline` attempt needed the missing `windows_x86_64_gnu` std crate fetched with an unchanged `Cargo.lock`); release build exit 0 (5m 46s). Focused runs: `rc-runtime orders::docs::tests` 9/9, `orders::tests` 5/5, `household::tests` 18/18; `rcommander model::orders::tests` 2/2, `ui::orders_view::tests` 1/1, `i18n_keys` 5/5, `orders_cli` 1/1, `orders_docs_cli` 1/1, `external_sessions_mcp` order tests 2/2; locale trees byte-identical. See `ImplementationStatus.md` for the recorded matrix. Hosted CI: Pending on the ORD.2 PR (recorded after the run).
+
+**Known risks/limitations.** See `Docs/Orders-ORD2-2026-12-31.md` §6 and `ImplementationStatus.md`.
+Orders remain excluded from household packages; no release published; hosted CI optional jobs
+(SFTP/UI snapshots/Windows artifact) not triggered.
+
+**Next step.** Await review/merge into `main` as fast-forward when gates pass (delete
+`feat/ord2-documents` after confirming merge), then record hosted CI success; recommended next
+milestone ORD.3 on this document/issue foundation (KIT.1–2 and CORE.UX remain planned).
+
+---
+
 # 2026-12-30 — Milestone ORD.1 handoff (Transparent shared Order workspace)
 
 **Goal.** Introduce the first production-usable shared Order domain as a coordination and
