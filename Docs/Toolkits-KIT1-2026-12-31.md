@@ -318,7 +318,11 @@ harness, not fabricated.
 ## 11. Validation and recovery
 
 See `ImplementationStatus.md` and `DevelopmentHandoff.md` for final local validation counts,
-cross-check/release/hosted CI references. Focused tests: `toolkits::tests` 6/6,
+cross-check/release/hosted CI references. Final local checks: formatting exit 0, strict clippy exit
+0, workspace tests 99 suites / 4 939 passed / 0 failed / 45 ignored, all-targets 85 suites / 4 917
+passed / 0 failed / 45 ignored, Windows GNU cross-check exit 0 (cross-check only), release build
+exit 0 (361 s final tree). Hosted **Quality gates** PR #107 run `52998894833` succeeded on
+`71cd3dfc`; merged fast-forward into `main`; no release published. Focused tests: `toolkits::tests` 6/6,
 `toolkit_cli` 1/1, `i18n_keys` 5/5, `external_sessions` 13/13, new MCP toolkit test 1/1. Recovery
 behavior is covered by restart/revalidation/stale-pruning tests, digest verification, corrupted
 record fail-closed behavior through schema constraints, idempotent duplicate submission replay and

@@ -8,8 +8,14 @@ without an inference provider; preserve existing broker/permission/task/Order co
 `feat/kit1-toolkits` from `main` `28433258`; unrelated untracked
 `hermes-backup-2026-12-26-012521-ad77c0a0.zip` and `package-lock.json` preserved and not committed.
 
-**Branch/commits.** Branch `feat/kit1-toolkits`; feature commit, PR and CI hashes are recorded in
-`ImplementationStatus.md` and in the documentation record after verification.
+**Branch/commits.** Feature branch `feat/kit1-toolkits` from `main` `28433258`: commit `6864f7ed`
+"feat(kit1): add activity toolkits, on-demand discovery and task-based preparation" (37 files,
++10 646/−122) and commit `71cd3dfc` "fix(kit1): satisfy needless_bool clippy in no-action
+detection"; PR [#107](https://github.com/afrowaveltd/RCommander/pull/107); hosted **Quality gates**
+run `52998894833` success on `71cd3dfc` (Linux workspace including strict clippy/tests/release and
+Windows authentication guard success; optional SFTP/UI snapshots/Windows test build skipped);
+merged fast-forward into `main` at `71cd3dfc`; branch deleted locally and remotely; documentation
+record commit follows.
 
 **Changed files.** New: `crates/rc-runtime/src/toolkits/{mod.rs,service.rs,benchmark.rs,tests.rs}`,
 `crates/rcommander/src/toolkit_cli.rs`, `crates/rcommander/src/model/toolkits.rs`,
@@ -61,7 +67,7 @@ Benchmark measured deterministic baseline (held-out 13 intents; actual+developer
 inference 0, cache reusable, activity-switch/parallel-Order isolation true; context 56 819 B /
 14 205 est. tokens full vs 1 627 B / 407 est. tokens provider fragment (68 entries) and 460 308 B /
 115 077 est. tokens full vs 1 628 B / 407 provider (1 000 synthetic); Laya/Tev1 unavailable and
-not measured, no downloads. Hosted CI: first PR #107 Linux clippy failed on `clippy::needless_bool` (`is_no_action_text`, clippy 1.101 vs local 1.99); fixed by returning the boolean expression directly, local focused tests/clippy/GNU/release revalidated, new hosted run pending; recorded in the documentation record commit. ORD.3 documentation CI run
+not measured, no downloads. Hosted CI: first PR #107 Linux clippy failed on `clippy::needless_bool` (`is_no_action_text`, clippy 1.101 vs local 1.99); fixed in `71cd3dfc` by returning the boolean expression directly, local focused tests/clippy/GNU/release revalidated; **Quality gates** run `52998894833` success on `71cd3dfc`. ORD.3 documentation CI run
 `52978247531` on `28433258` recorded success.
 
 **Known risks/limitations.** No Laya/Tev1/paid inference measurements; deterministic parser asks
